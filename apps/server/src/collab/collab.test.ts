@@ -31,7 +31,7 @@ function memoryNotes(initial: NoteDoc) {
       row.state = state;
       row.content = content;
       row.stores++;
-      return { projectId: PROJECT };
+      return { projectId: PROJECT, workspaceId: null };
     },
   };
   return { row, notes };
@@ -114,7 +114,7 @@ beforeEach(async () => {
     notes: memory.notes,
     files: memoryFiles(),
     fileWriteMs: 50,
-    announce: async (projectId, noteId, userId) => void announced.push({ projectId, noteId, userId }),
+    announce: async ({ projectId }, noteId, userId) => void announced.push({ projectId: projectId!, noteId, userId }),
     debounceMs: 50,
     maxDebounceMs: 200,
     idleUnloadMs: 300,

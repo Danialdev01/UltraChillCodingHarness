@@ -1,5 +1,7 @@
 /**
- * A project's notes, over the API.
+ * Notes over the API: a project's (its Knowledge tab) or a workspace's shared
+ * notes (the Knowledge section). Every call takes a `NotesScope`; a bare string
+ * is a project hash, which is how every project caller already passes it.
  *
  * Mirrors the server's `NotesService`: a tree of pages, one root, with the
  * body fetched one page at a time because it can be large. Images pasted into
@@ -9,6 +11,19 @@
 
 import type { NoteDoc } from "@ucch/protocol";
 import { uploadContentUrl, type StagedUpload } from "./uploads-api";
+
+/** Whose notes: a project, by its hash, or a workspace's shared notes, by its id. */
+export type NotesScope = string | { workspaceId: string }
+
+/** The API path the scope's notes live under. */
+export function notesBase(scope: NotesScope): string {
+  return typeof scope === "string" ? `/api/projects/${scope}/notes` : `/api/workspaces/${scope.workspaceId}/notes`
+}
+
+/** A stable key for caches and effects: scopes compare by value, not identity. */
+export function scopeKey(scope: NotesScope): string {
+  return typeof scope === "string" ? `p:${scope}` : `w:${scope.workspaceId}`
+}
 
 /** A note as the tree lists it: everything but the body. */
 export interface NoteSummary {
@@ -20,6 +35,10 @@ export interface NoteSummary {
   cover: string | null;
   position: number;
   updatedAt: string;
+  /** One line on what the page holds, for people and agents; null until written. */
+  summary?: string | null;
+  /** `user` when a person wrote it; `model` or `heuristic` when it was written for them. */
+  summarySource?: string | null;
 }
 
 /** A page a search found; `snippet` is the text around a match in the body. */
@@ -42,6 +61,8 @@ export interface NotePatch {
   icon?: string | null;
   cover?: string | null;
   content?: NoteDoc;
+  /** The page's one-line description; null hands it back to the summariser. */
+  summary?: string | null;
   /** The `updatedAt` last seen; the server refuses to overwrite anything newer. */
   ifUpdatedAt?: string;
 }
@@ -67,15 +88,15 @@ async function fail(response: Response, fallback: string): Promise<never> {
 
 const json = { "content-type": "application/json" };
 
-/** Every page in the project. The root is created on first call. */
-export async function listNotes(hash: string): Promise<{ notes: NoteSummary[]; rootId: string }> {
-  const response = await fetch(`/api/projects/${hash}/notes`, { credentials: "include" });
+/** Every page in the tree. The root is created on first call. */
+export async function listNotes(scope: NotesScope): Promise<{ notes: NoteSummary[]; rootId: string }> {
+  const response = await fetch(notesBase(scope), { credentials: "include" });
   if (!response.ok) await fail(response, "Could not load the notes.");
   return (await response.json()) as { notes: NoteSummary[]; rootId: string };
 }
 
-export async function fetchNote(hash: string, noteId: string): Promise<Note> {
-  const response = await fetch(`/api/projects/${hash}/notes/${noteId}`, {
+export async function fetchNote(scope: NotesScope, noteId: string): Promise<Note> {
+  const response = await fetch(`${notesBase(scope)}/${noteId}`, {
     credentials: "include",
   });
   if (!response.ok) await fail(response, "Could not open that page.");
@@ -83,10 +104,10 @@ export async function fetchNote(hash: string, noteId: string): Promise<Note> {
 }
 
 export async function createNote(
-  hash: string,
+  scope: NotesScope,
   input: { parentId: string; title?: string; afterId?: string },
 ): Promise<Note> {
-  const response = await fetch(`/api/projects/${hash}/notes`, {
+  const response = await fetch(notesBase(scope), {
     method: "POST",
     credentials: "include",
     headers: json,
@@ -104,11 +125,11 @@ export async function createNote(
  * the document. Throws `NoteConflictError` when `ifUpdatedAt` is stale.
  */
 export async function updateNote(
-  hash: string,
+  scope: NotesScope,
   noteId: string,
   patch: NotePatch,
 ): Promise<NoteSummary> {
-  const response = await fetch(`/api/projects/${hash}/notes/${noteId}`, {
+  const response = await fetch(`${notesBase(scope)}/${noteId}`, {
     method: "PATCH",
     credentials: "include",
     headers: json,
@@ -137,11 +158,11 @@ export class NoteMoveConflictError extends Error {
  * `NoteMoveConflictError` when another tab has moved it since.
  */
 export async function moveNote(
-  hash: string,
+  scope: NotesScope,
   noteId: string,
   to: { parentId: string; position: number; ifParentId?: string },
 ): Promise<NoteSummary[]> {
-  const response = await fetch(`/api/projects/${hash}/notes/${noteId}/move`, {
+  const response = await fetch(`${notesBase(scope)}/${noteId}/move`, {
     method: "POST",
     credentials: "include",
     headers: json,
@@ -155,9 +176,9 @@ export async function moveNote(
 }
 
 /** Pages whose title or body contains `query`. */
-export async function searchNotes(hash: string, query: string): Promise<NoteSearchHit[]> {
+export async function searchNotes(scope: NotesScope, query: string): Promise<NoteSearchHit[]> {
   const params = new URLSearchParams({ q: query });
-  const response = await fetch(`/api/projects/${hash}/notes/search?${params}`, {
+  const response = await fetch(`${notesBase(scope)}/search?${params}`, {
     credentials: "include",
   });
   if (!response.ok) await fail(response, "Could not search the notes.");
@@ -165,8 +186,8 @@ export async function searchNotes(hash: string, query: string): Promise<NoteSear
 }
 
 /** Deletes a page and everything under it. */
-export async function deleteNote(hash: string, noteId: string): Promise<void> {
-  const response = await fetch(`/api/projects/${hash}/notes/${noteId}`, {
+export async function deleteNote(scope: NotesScope, noteId: string): Promise<void> {
+  const response = await fetch(`${notesBase(scope)}/${noteId}`, {
     method: "DELETE",
     credentials: "include",
   });
@@ -181,18 +202,19 @@ export async function deleteNote(hash: string, noteId: string): Promise<void> {
  * decides the served media type, so a clipboard blob -- which has a type but
  * no name -- gets one from its type.
  */
-export async function uploadNoteImage(hash: string, file: File | Blob): Promise<string> {
+export async function uploadNoteImage(scope: NotesScope, file: File | Blob): Promise<string> {
   const name = imageFileName(file);
   const query = new URLSearchParams({ name, type: file.type || "" });
-  const response = await fetch(`/api/projects/${hash}/notes/assets?${query}`, {
+  const response = await fetch(`${notesBase(scope)}/assets?${query}`, {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/octet-stream" },
     body: file,
   });
   if (!response.ok) await fail(response, `Could not upload ${name}.`);
+  if (typeof scope !== "string") return ((await response.json()) as { asset: { url: string } }).asset.url;
   const { upload } = (await response.json()) as { upload: StagedUpload };
-  return uploadContentUrl(hash, upload.id);
+  return uploadContentUrl(scope, upload.id);
 }
 
 /**
@@ -204,4 +226,55 @@ export function imageFileName(file: File | Blob, now = Date.now()): string {
   if (/\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(given)) return given;
   const ext = file.type.split("/")[1]?.replace("jpeg", "jpg").replace("svg+xml", "svg") || "png";
   return `pasted-${now}.${ext}`;
+}
+
+/** A page in the link graph. */
+export interface NoteGraphNode {
+  id: string;
+  parentId: string | null;
+  title: string;
+  icon: string | null;
+  tags: string[];
+}
+
+export interface NoteGraphEdge {
+  source: string;
+  target: string;
+  kind: "wiki" | "page";
+}
+
+export interface NoteGraph {
+  nodes: NoteGraphNode[];
+  edges: NoteGraphEdge[];
+}
+
+/** Every page and link in the workspace's notes. */
+export async function fetchNoteGraph(scope: NotesScope): Promise<NoteGraph> {
+  const response = await fetch(`${notesBase(scope)}/graph`, { credentials: "include" });
+  if (!response.ok) await fail(response, "Could not load the graph.");
+  return (await response.json()) as NoteGraph;
+}
+
+export interface NoteBacklink {
+  id: string;
+  title: string;
+  icon: string | null;
+  snippet: string;
+}
+
+/** Pages that link here, and pages that name it without a link. */
+export async function fetchBacklinks(
+  scope: NotesScope,
+  noteId: string,
+): Promise<{ linked: NoteBacklink[]; unlinked: NoteBacklink[] }> {
+  const response = await fetch(`${notesBase(scope)}/${noteId}/backlinks`, { credentials: "include" });
+  if (!response.ok) await fail(response, "Could not load the backlinks.");
+  return (await response.json()) as { linked: NoteBacklink[]; unlinked: NoteBacklink[] };
+}
+
+/** Every tag in the tree with how many pages carry it. */
+export async function fetchNoteTags(scope: NotesScope): Promise<{ tag: string; count: number }[]> {
+  const response = await fetch(`${notesBase(scope)}/tags`, { credentials: "include" });
+  if (!response.ok) await fail(response, "Could not load the tags.");
+  return ((await response.json()) as { tags: { tag: string; count: number }[] }).tags;
 }

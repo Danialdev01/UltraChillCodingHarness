@@ -246,6 +246,8 @@ export interface SlashMenuState {
   items: SlashItem[]
   command: (item: SlashItem) => void
   clientRect: (() => DOMRect | null) | null | undefined
+  /** What the menu says when nothing matches; "No matching block" by default. */
+  empty?: string
 }
 
 export interface SlashCommandOptions {
@@ -389,7 +391,7 @@ export function SlashMenu({
       }}
     >
       {count === 0 ? (
-        <p className="text-muted-foreground px-2 py-1.5 text-xs">No matching block</p>
+        <p className="text-muted-foreground px-2 py-1.5 text-xs">{state.empty ?? "No matching block"}</p>
       ) : (
         items.map((item, i) => (
           <button

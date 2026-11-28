@@ -4,6 +4,7 @@ import * as React from "react"
 import { FileTextIcon, LibraryBigIcon, NetworkIcon, PlusIcon } from "lucide-react"
 import type { KnowledgeBaseSummary } from "@ucch/protocol"
 
+import { KnowledgeNav } from "@/components/knowledge/knowledge-nav"
 import { KnowledgeBaseDialog } from "@/components/on-demand"
 import { EmptyState } from "@/components/layout/empty-state"
 import { PageContainer, PageHeading } from "@/components/layout/page-container"
@@ -21,23 +22,26 @@ export function KnowledgeIndex({ workspaceId, canWrite }: { workspaceId: string;
   const [creating, setCreating] = React.useState(false)
 
   return (
-    <PageContainer width="wide">
-      <PageHeading
-        icon={section.icon}
-        title={section.title}
-        description={section.blurb}
-        actions={
-          canWrite && (
-            <Button size="sm" onClick={() => setCreating(true)}>
-              <PlusIcon />
-              New knowledge base
-            </Button>
-          )
-        }
-      />
-      <KnowledgeBaseCards workspaceId={workspaceId} canWrite={canWrite} onCreate={() => setCreating(true)} />
-      <KnowledgeBaseDialog workspaceId={workspaceId} open={creating} onOpenChange={setCreating} />
-    </PageContainer>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <KnowledgeNav />
+      <PageContainer width="wide">
+        <PageHeading
+          icon={section.icon}
+          title="Knowledge bases"
+          description="Folders of documents, each with a knowledge graph, that a chat can be answered from."
+          actions={
+            canWrite && (
+              <Button size="sm" onClick={() => setCreating(true)}>
+                <PlusIcon />
+                New knowledge base
+              </Button>
+            )
+          }
+        />
+        <KnowledgeBaseCards workspaceId={workspaceId} canWrite={canWrite} onCreate={() => setCreating(true)} />
+        <KnowledgeBaseDialog workspaceId={workspaceId} open={creating} onOpenChange={setCreating} />
+      </PageContainer>
+    </div>
   )
 }
 

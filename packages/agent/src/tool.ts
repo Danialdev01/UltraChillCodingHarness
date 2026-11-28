@@ -20,6 +20,12 @@ import type { WebProvider } from "./web.js";
 /** What a tool is given when it runs. */
 export interface ToolContext {
   coordination?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
+  /**
+   * The workspace's knowledge -- notes, Resources, knowledge bases -- for the
+   * `knowledge_*`, `note_write` and `resource_write` tools. Bound by the
+   * server to the session's own workspace, like `coordination`.
+   */
+  knowledge?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
   projectId: string;
   threadId: string;
   turnId: string;

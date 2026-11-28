@@ -2,10 +2,10 @@
 
 import * as React from "react"
 
-import type { NoteSummary } from "@/lib/notes-api"
+import type { NotesScope, NoteSummary } from "@/lib/notes-api"
 
 /**
- * What every part of the notes workspace reads: the project, the tree, and
+ * What every part of the notes workspace reads: whose notes, the tree, and
  * the few things a block inside the editor may need to do to it.
  *
  * A context rather than props because the page-link block is rendered by
@@ -13,7 +13,8 @@ import type { NoteSummary } from "@/lib/notes-api"
  * create a page.
  */
 export interface NotesContextValue {
-  hash: string
+  /** A project's notes (its hash) or a workspace's shared notes. */
+  scope: NotesScope
   /** Every page, flat. Empty until the first list arrives. */
   notes: NoteSummary[]
   rootId: string | null

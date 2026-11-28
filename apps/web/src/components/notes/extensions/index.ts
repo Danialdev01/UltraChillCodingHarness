@@ -25,6 +25,8 @@ import { PageLink } from "./page-link"
 import { SlashCommand, type SlashCommandOptions } from "./slash-command"
 import { TextColorMark } from "./text-color"
 import { TldrawBlock } from "./tldraw"
+import { TagHighlight } from "./tag-highlight"
+import { WikiLink, type WikiLinkOptions } from "./wiki-link"
 
 const lowlight = createLowlight(common)
 
@@ -51,6 +53,7 @@ export function buildExtensions(
   slash: SlashCommandOptions,
   blockHandle: BlockHandleOptions,
   collab?: CollabOptions,
+  wikiLinks?: WikiLinkOptions,
 ): Extensions {
   return [
     StarterKit.configure({
@@ -91,6 +94,10 @@ export function buildExtensions(
     Embed,
     Markdown,
     PageLink,
+    // Always in the schema, so a page with links opens anywhere; the `[[`
+    // menu only where the editor was given the pages to offer.
+    wikiLinks ? WikiLink.configure(wikiLinks) : WikiLink,
+    TagHighlight,
     Mermaid,
     TldrawBlock,
     Drawio,

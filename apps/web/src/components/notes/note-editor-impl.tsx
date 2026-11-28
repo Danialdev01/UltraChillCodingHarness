@@ -37,14 +37,15 @@ import { markdownFileName, markdownWithTitle, splitMarkdownTitle } from "@/lib/m
 import { looksLikeMarkdown } from "@/lib/markdown-paste"
 import { NOTE_FIELD, useNoteCollab, type NoteCollab } from "@/lib/note-collab"
 import { createAutosave, type Autosave, type SaveStatus } from "@/lib/note-autosave"
-import { updateNote, uploadNoteImage, type Note, type NoteSummary } from "@/lib/notes-api"
+import { scopeKey, updateNote, uploadNoteImage, type Note, type NotesScope, type NoteSummary } from "@/lib/notes-api"
 import { personColor } from "@/lib/person-color"
 import { useMe } from "@/lib/workspace-context"
 import { useRealtime } from "@/lib/realtime"
 import { cn } from "@/lib/utils"
 
 export interface NoteEditorProps {
-  hash: string
+  /** A project's hash, or a workspace's shared notes. */
+  scope: NotesScope
   note: Note
   /** Title, icon and cover changes, so the tree and crumb keep up without a refetch. */
   onSummaryChange(patch: Partial<NoteSummary>): void
@@ -76,21 +77,34 @@ export function NoteEditorImpl(props: NoteEditorProps) {
  * collab service saves.
  */
 function NotePage({
-  hash,
+  scope,
   note,
   onSummaryChange,
   onEditingChange,
   presence,
   collab,
 }: NoteEditorProps & { collab: NoteCollab }) {
-  const { createPage } = useNotes()
+  const { createPage, notes } = useNotes()
+  // The tree, read when the `[[` menu opens: the extensions are built once per page.
+  const notesRef = React.useRef(notes)
+  notesRef.current = notes
   const me = useMe()
   const userId = useRealtime().client?.userId ?? null
   const [status, setStatus] = React.useState<SaveStatus>("saved")
   const [saveError, setSaveError] = React.useState<string | null>(null)
   const [diskStatus, setDiskStatus] = React.useState<"saving" | "saved" | "error">("saving")
   const [diskError, setDiskError] = React.useState<string | null>(null)
+  const key = scopeKey(scope)
+  // Read through a ref by the callbacks below, which `key` keeps current.
+  const scopeRef = React.useRef(scope)
+  scopeRef.current = scope
   React.useEffect(() => {
+    // Only a project's notes have a Markdown copy on disk to wait for.
+    if (typeof scope !== "string") {
+      setDiskStatus("saved")
+      return
+    }
+    const hash = scope
     let active = true
     let timer: ReturnType<typeof setTimeout>
     setDiskStatus("saving")
@@ -107,7 +121,8 @@ function NotePage({
     }
     timer = setTimeout(check, 600)
     return () => { active = false; clearTimeout(timer) }
-  }, [hash, note.id, status, collab.unsynced])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `scope`
+  }, [key, note.id, status, collab.unsynced])
 
   const [title, setTitle] = React.useState(note.title)
   const [icon, setIcon] = React.useState(note.icon)
@@ -143,7 +158,7 @@ function NotePage({
       // every rename made while someone types into a conflict. Each of
       // these fields is one value, and the last one written stands.
       save: async ({ ifUpdatedAt: _ifUpdatedAt, ...patch }) => {
-        const saved = await updateNote(hash, note.id, patch)
+        const saved = await updateNote(scopeRef.current, note.id, patch)
         onSummaryChangeRef.current({ updatedAt: saved.updatedAt })
         return saved
       },
@@ -165,7 +180,7 @@ function NotePage({
       void instance.flush().finally(() => instance.dispose())
     }
     // Once per page: the parent keys this component on the note id.
-  }, [hash, note.id])
+  }, [key, note.id])
 
   // The fields, renamed elsewhere and passed down by the workspace. Applied
   // only while nothing here is waiting to go out, so a remote title never
@@ -187,7 +202,7 @@ function NotePage({
       const editor = editorRef.current
       if (!editor) return
       try {
-        const src = await uploadNoteImage(hash, file)
+        const src = await uploadNoteImage(scopeRef.current, file)
         const chain = editor.chain().focus()
         if (at !== undefined) chain.setTextSelection(at)
         chain.setImage({ src, alt: "name" in file ? file.name : "image" }).run()
@@ -195,7 +210,7 @@ function NotePage({
         fail(error, "Could not upload the image.")
       }
     },
-    [hash, fail],
+    [key, fail],
   )
 
   /** Fields outside the document: the same write path, mirrored to the tree. */
@@ -209,7 +224,7 @@ function NotePage({
 
   const setCoverFrom = async (file: File) => {
     try {
-      patchField({ cover: await uploadNoteImage(hash, file) })
+      patchField({ cover: await uploadNoteImage(scopeRef.current, file) })
     } catch (error) {
       fail(error, "Could not upload the cover.")
     }
@@ -247,6 +262,11 @@ function NotePage({
         },
         { onHover: setHover },
         { provider, field: NOTE_FIELD, user: caretUserRef.current },
+        {
+          pages: () => notesRef.current,
+          onState: setSlash,
+          onKeyDown: (event) => slashKeydown.current(event),
+        },
       ),
     [slashContext, provider],
   )

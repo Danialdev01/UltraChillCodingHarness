@@ -36,6 +36,8 @@ export interface BridgeServerInput {
   /** `ucch_agent` is offered: subagents on any harness (never to a subagent). */
   subagents: boolean;
   messaging?: boolean;
+  /** The workspace's knowledge tools, answered by the server over the scheduler socket. */
+  knowledge?: boolean;
   /** The worktree the CLI works in; every call runs there. */
   worktree: string;
   /** The server's scheduler socket and this turn's token for it (`BridgeLeases`). */
@@ -70,6 +72,7 @@ export function bridgeServer(input: BridgeServerInput): BridgeServer {
           }
         : { UCCH_BRIDGE_OMP_TOOLS: "0" }),
       ...(input.messaging ? { UCCH_BRIDGE_MESSAGING: "1" } : {}),
+      ...(input.knowledge ? { UCCH_BRIDGE_KNOWLEDGE: "1" } : {}),
       ...(input.subagents ? { UCCH_BRIDGE_SUBAGENTS: "1" } : {}),
       UCCH_WORKTREE: input.worktree,
       UCCH_SCHEDULER_SOCK: input.schedulerSock,

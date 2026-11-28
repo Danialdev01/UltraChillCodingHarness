@@ -762,6 +762,14 @@
     @apply ring-ucch-active ring-2;
   }
 
+  /* `#tags` and `[[wiki links]]`, as Obsidian draws them. */
+  .ucch-note-tag {
+    @apply bg-primary/10 text-primary rounded-sm px-1 py-px;
+  }
+  .ucch-note-editor .ProseMirror-selectednode.ucch-wiki-link > a {
+    @apply ring-ucch-active ring-2;
+  }
+
   /* Callouts: a tinted box with an icon at the left. */
   .ucch-callout {
     @apply my-2 flex items-start gap-2 rounded-md border px-3 py-2;

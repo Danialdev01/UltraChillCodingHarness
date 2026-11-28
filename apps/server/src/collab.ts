@@ -65,8 +65,8 @@ const collab = createCollab({
       if (!response.ok) throw new Error(`the API answered ${response.status}`);
     },
   },
-  async announce(projectId, noteId, userId) {
-    const response = await callApi("/api/internal/collab/saved", { projectId, noteId, userId });
+  async announce({ projectId, workspaceId }, noteId, userId) {
+    const response = await callApi("/api/internal/collab/saved", { projectId, workspaceId, noteId, userId });
     if (!response.ok) throw new Error(`the API answered ${response.status}`);
   },
 });

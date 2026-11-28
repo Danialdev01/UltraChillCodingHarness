@@ -129,6 +129,7 @@ export async function runTool(call: ToolCall, input: ToolRunInput): Promise<Tool
 
   const ctx: ToolContext = {
     ...(input.registry?.coordination ? { coordination: input.registry.coordination } : {}),
+    ...(input.registry?.knowledge ? { knowledge: input.registry.knowledge } : {}),
     projectId: input.projectId,
     threadId: input.threadId,
     turnId: input.turnId,

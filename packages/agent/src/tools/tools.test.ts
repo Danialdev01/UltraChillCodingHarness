@@ -946,7 +946,30 @@ describe("the tool surface", () => {
       "browser_logs",
       "browser_close",
       "browser_motion",
+      "knowledge_list",
+      "knowledge_search",
+      "knowledge_read",
+      "note_write",
+      "resource_write",
     ]);
+  });
+
+  // Offered only where the server binds the workspace's knowledge; reads on
+  // every preset but minimal (Reviewer and Council look things up), writes
+  // on the presets that write.
+  it("gates the knowledge tools on the server's binding and the preset", () => {
+    const knowledge = async () => ({ content: "ok" });
+    const KNOWLEDGE = ["knowledge_list", "knowledge_search", "knowledge_read", "note_write", "resource_write"];
+    const names = (preset: Parameters<typeof toolsFor>[0], bound: boolean) =>
+      toolsFor(preset, bound ? { knowledge } : {}).map((t) => t.name).filter((n) => KNOWLEDGE.includes(n));
+    for (const preset of ["standard", "readonly", "minimal", "ptc", "research", "documentation"] as const) {
+      expect(names(preset, false)).toEqual([]);
+    }
+    expect(names("standard", true)).toEqual(KNOWLEDGE);
+    expect(names("documentation", true)).toEqual(KNOWLEDGE);
+    expect(names("readonly", true)).toEqual(["knowledge_list", "knowledge_search", "knowledge_read"]);
+    expect(names("research", true)).toEqual(["knowledge_list", "knowledge_search", "knowledge_read"]);
+    expect(names("minimal", true)).toEqual([]);
   });
 
   // Withheld unless the server binds a browser, and then on every preset
@@ -1009,7 +1032,16 @@ describe("the tool surface", () => {
     }
     // And the standard preset is exactly what it was before they existed.
     expect(toolsFor("standard").map((t) => t.name)).toEqual(
-      ALL.map((t) => t.name).filter((n) => !n.startsWith("research_") && !n.startsWith("doc_") && !n.startsWith("ucch_") && !n.startsWith("browser_")),
+      ALL.map((t) => t.name).filter(
+        (n) =>
+          !n.startsWith("research_") &&
+          !n.startsWith("doc_") &&
+          !n.startsWith("ucch_") &&
+          !n.startsWith("browser_") &&
+          !n.startsWith("knowledge_") &&
+          n !== "note_write" &&
+          n !== "resource_write",
+      ),
     );
   });
 

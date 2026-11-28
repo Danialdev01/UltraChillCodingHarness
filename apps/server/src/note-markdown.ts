@@ -24,7 +24,7 @@ export function markdownToNote(markdown: string): NoteDoc {
     if (t.type === "br") return [{ type: "hardBreak" }];
     if (t.type === "image") return [{ type: "image", attrs: { src: token.href, alt: token.text, title: token.title } }];
     if (token.tokens) return inline(token.tokens);
-    return token.text || token.raw ? [{ type: "text", text: token.text ?? token.raw }] : [];
+    return token.text || token.raw ? wikiLinks(token.text ?? token.raw) : [];
   });
   const blocks = (tokens: Token[]): Node[] => tokens.flatMap((t): Node[] => {
     const token = t as any;
@@ -57,6 +57,25 @@ export function markdownToNote(markdown: string): NoteDoc {
     }
   });
   return { type: "doc", content: blocks(marked.lexer(markdown)) };
+}
+
+/**
+ * A run of text with its `[[wiki links]]` as link nodes, as the editor makes
+ * them. The target is left to be found by title: the server resolves it for
+ * the graph (`writeOutline`), and the editor when the page is shown.
+ * `[[Title|label]]` keeps the title; the label is Obsidian's, not ours.
+ */
+export function wikiLinks(text: string): Node[] {
+  const out: Node[] = [];
+  let last = 0;
+  for (const match of text.matchAll(/\[\[([^\[\]\n|]{1,200})(?:\|[^\[\]\n]*)?\]\]/g)) {
+    const at = match.index ?? 0;
+    if (at > last) out.push({ type: "text", text: text.slice(last, at) });
+    out.push({ type: "wikiLink", attrs: { noteId: null, title: match[1]!.trim() } });
+    last = at + match[0].length;
+  }
+  if (last < text.length) out.push({ type: "text", text: text.slice(last) });
+  return out;
 }
 
 /** Plain blocks stay readable; unsupported attributes/nodes use an editable JSON fence. */

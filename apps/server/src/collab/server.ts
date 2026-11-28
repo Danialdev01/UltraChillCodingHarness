@@ -13,8 +13,15 @@ export interface CollabAccess {
   userId: string;
   /** The sign-in the editor's ticket came from. */
   sessionId?: string;
-  projectId: string;
+  /** The note's project; null for a workspace's shared note. */
+  projectId: string | null;
   readOnly: boolean;
+}
+
+/** Whose tree a saved note is in: one of the two is set. */
+export interface NoteOwnerRef {
+  projectId: string | null;
+  workspaceId: string | null;
 }
 
 /** Where notes' documents live: the database, behind the collab service. */
@@ -24,7 +31,7 @@ export interface NoteDocuments {
   /** Keeps `state` unless another one got there first, and returns whichever is kept. */
   seed(noteId: string, state: Uint8Array): Promise<Uint8Array>;
   /** Saves the state and its projection; the note's project, or null if it is gone. */
-  store(noteId: string, state: Uint8Array, content: NoteDoc): Promise<{ projectId: string } | null>;
+  store(noteId: string, state: Uint8Array, content: NoteDoc): Promise<NoteOwnerRef | null>;
 }
 
 export type FileRef = Extract<DocumentRef, { kind: "file" }>;
@@ -52,7 +59,7 @@ export interface CollabOptions {
   /** How long after the last keystroke a file is written back. */
   fileWriteMs?: number;
   /** A note's body was saved, last edited by `userId`: tell its project's other viewers. */
-  announce(projectId: string, noteId: string, userId: string | undefined): Promise<void>;
+  announce(owner: NoteOwnerRef, noteId: string, userId: string | undefined): Promise<void>;
   /** For the API's calls in: content writes, the open-document count. */
   secret: string;
   maxDocuments?: number;
@@ -175,7 +182,7 @@ export function createCollab(options: CollabOptions) {
       saved.set(documentName, vector);
       // A write from the API announces and logs itself (notes-routes.ts).
       if (stored && !lastContext?.system) {
-        await options.announce(stored.projectId, ref.noteId, lastContext?.access?.userId).catch((error) => {
+        await options.announce(stored, ref.noteId, lastContext?.access?.userId).catch((error) => {
           options.log?.warn({ err: error, noteId: ref.noteId }, "could not announce a note save");
         });
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeLike, isDescendant, renumber } from "./notes.js";
+import { escapeLike, isDescendant, renumber, underPath } from "./notes.js";
 
 const rows = [
   { id: "root", parentId: null },
@@ -51,5 +51,21 @@ describe("escapeLike", () => {
     expect(escapeLike("100% done_ok")).toBe("100\\% done\\_ok");
     expect(escapeLike("a\\b")).toBe("a\\\\b");
     expect(escapeLike("plain")).toBe("plain");
+  });
+});
+
+describe("underPath", () => {
+  const tree = [
+    { id: "root", parentId: null, title: "Acme" },
+    { id: "co", parentId: "root", title: "Company" },
+    { id: "fin", parentId: "co", title: "Finance" },
+    { id: "q3", parentId: "fin", title: "Q3 targets" },
+    { id: "other", parentId: "root", title: "Finance" },
+  ].map((n, position) => ({ ...n, icon: null, cover: null, position, updatedAt: "", summary: null, summarySource: null }));
+
+  it("finds a folder and everything below it, by a path from anywhere", () => {
+    expect([...underPath(tree, "company/finance")].sort()).toEqual(["fin", "q3"]);
+    expect([...underPath(tree, "finance")].sort()).toEqual(["fin", "other", "q3"]);
+    expect(underPath(tree, "nope").size).toBe(0);
   });
 });

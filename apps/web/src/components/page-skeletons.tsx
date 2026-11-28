@@ -607,13 +607,82 @@ function TabsBarSkeleton({ tabs = 3 }: { tabs?: number }) {
   )
 }
 
+/** The Knowledge section's tab strip, at its real 2.75rem. */
+export function KnowledgeNavSkeleton() {
+  return (
+    <div className="flex h-11 shrink-0 items-center gap-1 border-b px-3" aria-hidden>
+      {[48, 44, 50, 104].map((w, i) => (
+        <Skeleton key={i} className="h-7 rounded-md" style={{ width: w + 28 }} />
+      ))}
+    </div>
+  )
+}
+
+/** Workspace notes: the section's tabs over the notes' own crumb, page and tree. */
+export function WorkspaceNotesSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <KnowledgeNavSkeleton />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex h-10 items-center gap-2 border-b pr-2 pl-4">
+            <div className="flex flex-1 items-center gap-2">
+              <Skeleton className="h-3 w-16" />
+              <Skeleton className="h-3 w-3 opacity-50" />
+              <Skeleton className="h-3 w-24" />
+            </div>
+            <Skeleton className="size-6 rounded-md" />
+            <Skeleton className="size-6 rounded-md" />
+          </div>
+          <NotePageSkeleton />
+        </div>
+        <aside className="bg-sidebar/40 flex w-60 shrink-0 flex-col border-l">
+          <div className="flex h-10 items-center justify-between border-b px-3">
+            <Skeleton className="h-3 w-12" />
+            <Skeleton className="size-6 rounded-md" />
+          </div>
+          <TreeRowsSkeleton />
+        </aside>
+      </div>
+    </div>
+  )
+}
+
+/** The notes graph: the tabs, then the canvas. */
+export function KnowledgeGraphSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <KnowledgeNavSkeleton />
+      <div className="flex min-h-0 flex-1 flex-col p-4">
+        <Skeleton className="h-[min(72vh,680px)] w-full rounded-lg" />
+      </div>
+    </div>
+  )
+}
+
+/** Notes search: the tabs, the search box, and rows. */
+export function KnowledgeSearchSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <KnowledgeNavSkeleton />
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6">
+        <Skeleton className="h-10 w-full rounded-md" />
+        <ListRowsSkeleton rows={4} />
+      </div>
+    </div>
+  )
+}
+
 /** Knowledge: the heading, then a grid of base cards. */
 export function KnowledgeIndexSkeleton() {
   return (
-    <div className="flex flex-1 flex-col p-4 sm:p-6">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-        <PageHeadingSkeleton />
-        <KnowledgeCardsSkeleton />
+    <div className="flex min-h-0 flex-1 flex-col">
+      <KnowledgeNavSkeleton />
+      <div className="flex flex-1 flex-col p-4 sm:p-6">
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+          <PageHeadingSkeleton />
+          <KnowledgeCardsSkeleton />
+        </div>
       </div>
     </div>
   )

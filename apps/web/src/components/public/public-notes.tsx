@@ -47,7 +47,7 @@ export function PublicNotes({ slug, noteId }: { slug: string; noteId: string | n
 
   const context = React.useMemo<NotesContextValue>(
     () => ({
-      hash: slug,
+      scope: slug,
       notes: notes ?? [],
       rootId,
       activeId,

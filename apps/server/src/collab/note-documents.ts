@@ -2,6 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { noteYdocs, notes, type Database } from "@ucch/db";
 import { noteText, type NoteDoc } from "@ucch/protocol";
 
+import { writeOutline } from "../notes.js";
 import type { NoteDocuments } from "./server.js";
 
 /** Notes' collaborative documents in Postgres: `note_ydocs`, projected to `notes`. */
@@ -29,14 +30,15 @@ export function noteDocuments(db: Database): NoteDocuments {
           .update(notes)
           .set({ content, searchText: noteText(content), updatedAt: sql`now()` })
           .where(eq(notes.id, noteId))
-          .returning({ projectId: notes.projectId });
+          .returning({ projectId: notes.projectId, workspaceId: notes.workspaceId });
         // Deleted while open: the cascade took the state too, and there is nothing to keep.
         if (!note) return null;
+        await writeOutline(tx, noteId, content);
         await tx
           .insert(noteYdocs)
           .values({ noteId, state })
           .onConflictDoUpdate({ target: noteYdocs.noteId, set: { state, updatedAt: sql`now()` } });
-        return { projectId: note.projectId };
+        return note;
       });
     },
   };

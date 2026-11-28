@@ -1,6 +1,54 @@
-import { and, asc, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
-import { noteYdocs, notes, type Database, type Note, type Transaction } from "@ucch/db";
-import { NOTE_TITLE_MAX, noteText, snippetAround, type NoteDoc } from "@ucch/protocol";
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { noteLinks, noteTags, noteYdocs, notes, type Database, type Note, type Transaction } from "@ucch/db";
+import {
+  NOTE_TITLE_MAX,
+  noteOutline,
+  noteText,
+  parseNoteQuery as parseQuery,
+  snippetAround,
+  type NoteDoc,
+  type NoteQuery,
+} from "@ucch/protocol";
+
+/**
+ * Whose tree a page is in: a project id (its Knowledge tab), or a workspace's
+ * shared notes. A bare string is a project id, which is every caller that
+ * predates workspace notes.
+ */
+export type NoteOwner = string | { workspaceId: string };
+
+/** The condition that keeps a query inside one tree. */
+export function ownedBy(owner: NoteOwner): SQL {
+  return typeof owner === "string" ? eq(notes.projectId, owner) : eq(notes.workspaceId, owner.workspaceId);
+}
+
+/** The owner columns of a new row. */
+function ownerValues(owner: NoteOwner): { projectId: string } | { workspaceId: string } {
+  return typeof owner === "string" ? { projectId: owner } : { workspaceId: owner.workspaceId };
+}
+
+/** A page in the link graph: just enough to draw and open it. */
+export interface NoteGraphNode {
+  id: string;
+  parentId: string | null;
+  title: string;
+  icon: string | null;
+  tags: string[];
+}
+
+export interface NoteGraphEdge {
+  source: string;
+  target: string;
+  kind: "wiki" | "page";
+}
+
+/** A page that links to another, for its backlinks panel. */
+export interface NoteBacklink {
+  id: string;
+  title: string;
+  icon: string | null;
+  snippet: string;
+}
 
 /**
  * A note as the tree lists it: everything but the body, which can be large
@@ -14,6 +62,9 @@ export interface NoteSummary {
   cover: string | null;
   position: number;
   updatedAt: string;
+  /** One line on what the page holds; null until written. */
+  summary: string | null;
+  summarySource: string | null;
 }
 
 /** A page a search found, with the text around the match when it was in the body. */
@@ -56,39 +107,39 @@ export class NotesService {
    * when two tabs open the notes at once, and neither ends up with a second
    * root.
    */
-  async ensureRoot(projectId: string, projectName: string): Promise<NoteSummary> {
+  async ensureRoot(owner: NoteOwner, rootTitle: string): Promise<NoteSummary> {
     await this.db
       .insert(notes)
       .values({
-        projectId,
+        ...ownerValues(owner),
         parentId: null,
-        title: projectName.slice(0, NOTE_TITLE_MAX),
+        title: rootTitle.slice(0, NOTE_TITLE_MAX),
         updatedAt: stamp(),
       })
       .onConflictDoNothing();
     const [row] = await this.db
       .select(summaryColumns)
       .from(notes)
-      .where(and(eq(notes.projectId, projectId), isNull(notes.parentId)))
+      .where(and(ownedBy(owner), isNull(notes.parentId)))
       .limit(1);
     return summary(row!);
   }
 
   /** Every page in the project, parents before children within a level. */
-  async list(projectId: string, db: Database | Transaction = this.db): Promise<NoteSummary[]> {
+  async list(owner: NoteOwner, db: Database | Transaction = this.db): Promise<NoteSummary[]> {
     const rows = await db
       .select(summaryColumns)
       .from(notes)
-      .where(eq(notes.projectId, projectId))
+      .where(ownedBy(owner))
       .orderBy(asc(notes.parentId), asc(notes.position), asc(notes.createdAt));
     return rows.map(summary);
   }
 
-  async get(projectId: string, noteId: string): Promise<NoteRecord | null> {
+  async get(owner: NoteOwner, noteId: string): Promise<NoteRecord | null> {
     const [row] = await this.db
-      .select()
+      .select(recordColumns)
       .from(notes)
-      .where(and(eq(notes.projectId, projectId), eq(notes.id, noteId)))
+      .where(and(ownedBy(owner), eq(notes.id, noteId)))
       .limit(1);
     return row ? record(row) : null;
   }
@@ -98,21 +149,21 @@ export class NotesService {
    * `afterId`. Null when the parent is not in this project.
    */
   async create(
-    projectId: string,
+    owner: NoteOwner,
     input: { parentId: string; title?: string; afterId?: string; id?: string },
   ): Promise<NoteRecord | null> {
     return this.db.transaction(async (tx) => {
       const [parent] = await tx
         .select({ id: notes.id })
         .from(notes)
-        .where(and(eq(notes.projectId, projectId), eq(notes.id, input.parentId)))
+        .where(and(ownedBy(owner), eq(notes.id, input.parentId)))
         .limit(1);
       if (!parent) return null;
 
       const siblings = await tx
         .select(summaryColumns)
         .from(notes)
-        .where(and(eq(notes.projectId, projectId), eq(notes.parentId, input.parentId)))
+        .where(and(ownedBy(owner), eq(notes.parentId, input.parentId)))
         .orderBy(asc(notes.position), asc(notes.createdAt));
 
       const afterIndex = input.afterId ? siblings.findIndex((s) => s.id === input.afterId) : -1;
@@ -121,14 +172,14 @@ export class NotesService {
       const [row] = await tx
         .insert(notes)
         .values({
-          projectId,
+          ...ownerValues(owner),
           ...(input.id ? { id: input.id } : {}),
           parentId: input.parentId,
           title: (input.title ?? "Untitled").slice(0, NOTE_TITLE_MAX) || "Untitled",
           position,
           updatedAt: stamp(),
         })
-        .returning();
+        .returning(recordColumns);
 
       // Make room when inserted in the middle: everything from the slot on
       // moves down one. Renumbering the whole level keeps positions dense.
@@ -147,13 +198,15 @@ export class NotesService {
    * conflict rather than overwriting what another one saved.
    */
   async update(
-    projectId: string,
+    owner: NoteOwner,
     noteId: string,
     patch: {
       title?: string;
       icon?: string | null;
       cover?: string | null;
       content?: NoteDoc;
+      /** A person's line on the page; null hands it back to the summariser. */
+      summary?: string | null;
       ifUpdatedAt?: string;
     },
   ): Promise<NoteWriteOutcome> {
@@ -161,29 +214,39 @@ export class NotesService {
     if (patch.title !== undefined) set.title = patch.title.slice(0, NOTE_TITLE_MAX) || "Untitled";
     if (patch.icon !== undefined) set.icon = patch.icon;
     if (patch.cover !== undefined) set.cover = patch.cover;
+    if (patch.summary !== undefined) {
+      const line = patch.summary?.replace(/\s+/g, " ").trim().slice(0, NOTE_SUMMARY_MAX) || null;
+      set.summary = line;
+      set.summarySource = line ? "user" : null;
+      set.summaryHash = null;
+    }
     if (patch.content !== undefined) {
       set.content = patch.content;
       // Kept in step with the body on every write, so search reads a column.
       set.searchText = noteText(patch.content);
     }
 
-    const conditions = [eq(notes.projectId, projectId), eq(notes.id, noteId)];
+    const conditions = [ownedBy(owner), eq(notes.id, noteId)];
     if (patch.ifUpdatedAt) conditions.push(eq(notes.updatedAt, new Date(patch.ifUpdatedAt)));
 
     const [before] = await this.db
       .select({ title: notes.title, text: notes.searchText })
       .from(notes)
-      .where(and(eq(notes.projectId, projectId), eq(notes.id, noteId)))
+      .where(and(ownedBy(owner), eq(notes.id, noteId)))
       .limit(1);
-    const [row] = await this.db.update(notes).set(set).where(and(...conditions)).returning();
+    const [row] = await this.db.update(notes).set(set).where(and(...conditions)).returning(recordColumns);
     if (row && patch.content !== undefined) {
       // Written past the collab service (it was down): its stored state no
       // longer matches, and is seeded again from this body when next opened.
       await this.db.delete(noteYdocs).where(eq(noteYdocs.noteId, noteId));
+      await writeOutline(this.db, noteId, patch.content);
+    }
+    if (row && patch.title !== undefined && before && before.title !== row.title) {
+      await resolveLinksTo(this.db, row);
     }
     if (row) return { note: record(row), before: before ?? { title: row.title, text: "" } };
 
-    const current = await this.get(projectId, noteId);
+    const current = await this.get(owner, noteId);
     return current ? { conflict: current } : null;
   }
 
@@ -195,13 +258,13 @@ export class NotesService {
    * cascade on delete would have nothing to hang it from.
    */
   async move(
-    projectId: string,
+    owner: NoteOwner,
     noteId: string,
     to: { parentId: string; position: number; ifParentId?: string },
   ): Promise<NoteSummary[] | "root" | "cycle" | "conflict" | null> {
     return this.db.transaction(async (tx) => {
       const rows = (
-        await tx.select(summaryColumns).from(notes).where(eq(notes.projectId, projectId))
+        await tx.select(summaryColumns).from(notes).where(ownedBy(owner))
       ).map(summary);
       const note = rows.find((n) => n.id === noteId);
       if (!note) return null;
@@ -221,25 +284,59 @@ export class NotesService {
       await tx
         .update(notes)
         .set({ parentId: to.parentId })
-        .where(and(eq(notes.projectId, projectId), eq(notes.id, noteId)));
+        .where(and(ownedBy(owner), eq(notes.id, noteId)));
       await renumberRows(tx, order);
 
       // The old level keeps its order; only the gap closes, which the next
       // renumber there does. Positions need only be monotonic, not dense.
-      return this.list(projectId, tx);
+      return this.list(owner, tx);
     });
   }
 
   /**
-   * Pages whose title or body contains `query`, title matches first and the
-   * most recently edited before the rest. A body match brings the text
-   * around it; a title match brings the start of the page.
+   * Pages matching `query`, ranked: a title match first, then full-text rank
+   * (title words weigh more than body words), then the most recently edited.
+   * Every word is a prefix, so results arrive while a word is half typed.
+   * Plain text is a query too: it is parsed as Obsidian's syntax.
    */
-  async search(projectId: string, query: string, limit = 20): Promise<NoteSearchHit[]> {
-    const q = query.trim();
-    if (!q) return [];
-    const pattern = `%${escapeLike(q)}%`;
-    const titleMatch = ilike(notes.title, pattern);
+  async search(owner: NoteOwner, query: string | NoteQuery, limit = 20): Promise<NoteSearchHit[]> {
+    const q = typeof query === "string" ? parseQuery(query) : query;
+    const conditions: SQL[] = [ownedBy(owner)];
+    const terms = [...q.words];
+    const ts = prefixQuery(terms);
+    // Title-only words: matched against the title's own lexemes.
+    if (q.titleWords.length) {
+      conditions.push(sql`to_tsvector('simple', ${notes.title}) @@ to_tsquery('simple', ${prefixTerms(q.titleWords)})`);
+    }
+    if (ts) {
+      // A title substring still finds the page when a word is cut mid-way
+      // in a way the lexer splits differently ("Q3-targets").
+      conditions.push(or(sql`${notes.searchVector} @@ to_tsquery('simple', ${ts})`, ilike(notes.title, `%${escapeLike(q.words.join(" "))}%`))!);
+    }
+    for (const phrase of q.phrases) {
+      const pattern = `%${escapeLike(phrase)}%`;
+      conditions.push(or(ilike(notes.title, pattern), ilike(notes.searchText, pattern))!);
+    }
+    for (const word of q.exclude) {
+      const pattern = `%${escapeLike(word)}%`;
+      conditions.push(sql`not (${notes.title} ilike ${pattern} or ${notes.searchText} ilike ${pattern})`);
+    }
+    for (const tag of q.tags) {
+      conditions.push(
+        sql`exists (select 1 from ${noteTags} where ${noteTags.noteId} = ${notes.id} and (${noteTags.tag} = ${tag} or ${noteTags.tag} like ${`${escapeLike(tag)}/%`}))`,
+      );
+    }
+    if (q.paths.length) {
+      const all = await this.list(owner);
+      const allowed = q.paths.map((path) => underPath(all, path)).reduce((a, b) => new Set([...a].filter((id) => b.has(id))));
+      if (!allowed.size) return [];
+      conditions.push(inArray(notes.id, [...allowed]));
+    }
+    if (conditions.length === 1) return [];
+
+    const firstWord = q.phrases[0] ?? q.words[0] ?? q.titleWords[0] ?? "";
+    const titleMatch = firstWord ? ilike(notes.title, `%${escapeLike(firstWord)}%`) : sql`false`;
+    const rank = ts ? sql`ts_rank(${notes.searchVector}, to_tsquery('simple', ${ts}))` : sql`0`;
     const rows = await this.db
       .select({
         id: notes.id,
@@ -250,16 +347,102 @@ export class NotesService {
         inTitle: sql<boolean>`${titleMatch}`,
       })
       .from(notes)
-      .where(and(eq(notes.projectId, projectId), or(titleMatch, ilike(notes.searchText, pattern))))
-      .orderBy(desc(sql`${titleMatch}`), desc(notes.updatedAt))
+      .where(and(...conditions))
+      // Postgres refuses a constant in ORDER BY: only the ranks this query has.
+      .orderBy(...[...(firstWord ? [desc(sql`${titleMatch}`)] : []), ...(ts ? [desc(rank)] : []), desc(notes.updatedAt)])
       .limit(limit);
     return rows.map((row) => ({
       id: row.id,
       parentId: row.parentId,
       title: row.title,
       icon: row.icon,
-      snippet: snippetAround(row.searchText, row.inTitle ? "" : q),
+      snippet: snippetAround(row.searchText, row.inTitle && !q.words.slice(1).length ? "" : firstWord),
     }));
+  }
+
+  /** Every page and link in the tree, for the graph. */
+  async graph(owner: NoteOwner): Promise<{ nodes: NoteGraphNode[]; edges: NoteGraphEdge[] }> {
+    const rows = await this.db
+      .select({ id: notes.id, parentId: notes.parentId, title: notes.title, icon: notes.icon })
+      .from(notes)
+      .where(ownedBy(owner));
+    if (!rows.length) return { nodes: [], edges: [] };
+    const ids = rows.map((r) => r.id);
+    const [links, tags] = await Promise.all([
+      this.db
+        .select({ source: noteLinks.sourceId, target: noteLinks.targetId, kind: noteLinks.kind })
+        .from(noteLinks)
+        .where(inArray(noteLinks.sourceId, ids)),
+      this.db.select().from(noteTags).where(inArray(noteTags.noteId, ids)),
+    ]);
+    const known = new Set(ids);
+    const tagsOf = new Map<string, string[]>();
+    for (const t of tags) tagsOf.set(t.noteId, [...(tagsOf.get(t.noteId) ?? []), t.tag]);
+    const seen = new Set<string>();
+    const edges: NoteGraphEdge[] = [];
+    for (const link of links) {
+      // A link to a page in another tree is drawn nowhere: it is not in this graph.
+      if (!link.target || !known.has(link.target) || link.target === link.source) continue;
+      const key = `${link.source}\0${link.target}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      edges.push({ source: link.source, target: link.target, kind: link.kind === "page" ? "page" : "wiki" });
+    }
+    return {
+      nodes: rows.map((r) => ({ ...r, tags: (tagsOf.get(r.id) ?? []).sort() })),
+      edges,
+    };
+  }
+
+  /**
+   * The pages that link to `noteId`, with the words around the link; and the
+   * pages that mention its title without linking ("unlinked mentions").
+   */
+  async backlinks(
+    owner: NoteOwner,
+    noteId: string,
+  ): Promise<{ linked: NoteBacklink[]; unlinked: NoteBacklink[] } | null> {
+    const target = await this.get(owner, noteId);
+    if (!target) return null;
+    const linkedRows = await this.db
+      .selectDistinct({ id: notes.id, title: notes.title, icon: notes.icon, searchText: notes.searchText })
+      .from(noteLinks)
+      .innerJoin(notes, eq(notes.id, noteLinks.sourceId))
+      .where(and(ownedBy(owner), eq(noteLinks.targetId, noteId)))
+      .limit(100);
+    const linkedIds = new Set(linkedRows.map((r) => r.id));
+    const title = target.title.trim();
+    const unlinkedRows =
+      title.length >= 3 && title !== "Untitled"
+        ? await this.db
+            .select({ id: notes.id, title: notes.title, icon: notes.icon, searchText: notes.searchText })
+            .from(notes)
+            .where(and(ownedBy(owner), ilike(notes.searchText, `%${escapeLike(title)}%`)))
+            .orderBy(desc(notes.updatedAt))
+            .limit(50)
+        : [];
+    const shape = (r: { id: string; title: string; icon: string | null; searchText: string }) => ({
+      id: r.id,
+      title: r.title,
+      icon: r.icon,
+      snippet: snippetAround(r.searchText, title),
+    });
+    return {
+      linked: linkedRows.map(shape),
+      unlinked: unlinkedRows.filter((r) => r.id !== noteId && !linkedIds.has(r.id)).map(shape),
+    };
+  }
+
+  /** Every tag in the tree with how many pages carry it, most used first. */
+  async tags(owner: NoteOwner): Promise<{ tag: string; count: number }[]> {
+    const rows = await this.db
+      .select({ tag: noteTags.tag, count: sql<number>`count(*)::int` })
+      .from(noteTags)
+      .innerJoin(notes, eq(notes.id, noteTags.noteId))
+      .where(ownedBy(owner))
+      .groupBy(noteTags.tag)
+      .orderBy(desc(sql`count(*)`), asc(noteTags.tag));
+    return rows;
   }
 
   /**
@@ -267,17 +450,17 @@ export class NotesService {
    * where it was, so readers of it can be sent to its parent.
    */
   async remove(
-    projectId: string,
+    owner: NoteOwner,
     noteId: string,
   ): Promise<{ parentId: string; title: string } | false | "root"> {
     const [row] = await this.db
       .select({ parentId: notes.parentId, title: notes.title })
       .from(notes)
-      .where(and(eq(notes.projectId, projectId), eq(notes.id, noteId)))
+      .where(and(ownedBy(owner), eq(notes.id, noteId)))
       .limit(1);
     if (!row) return false;
     if (row.parentId === null) return "root";
-    await this.db.delete(notes).where(and(eq(notes.projectId, projectId), eq(notes.id, noteId)));
+    await this.db.delete(notes).where(and(ownedBy(owner), eq(notes.id, noteId)));
     return { parentId: row.parentId, title: row.title };
   }
 }
@@ -345,6 +528,8 @@ const summaryColumns = {
   cover: notes.cover,
   position: notes.position,
   updatedAt: notes.updatedAt,
+  summary: notes.summary,
+  summarySource: notes.summarySource,
 };
 
 function summary(row: {
@@ -355,6 +540,8 @@ function summary(row: {
   cover: string | null;
   position: number;
   updatedAt: Date;
+  summary: string | null;
+  summarySource: string | null;
 }): NoteSummary {
   return {
     id: row.id,
@@ -364,10 +551,23 @@ function summary(row: {
     cover: row.cover,
     position: row.position,
     updatedAt: row.updatedAt.toISOString(),
+    summary: row.summary,
+    summarySource: row.summarySource,
   };
 }
 
-function record(row: Note): NoteRecord {
+/** A page's columns as the editor opens it; never the search vector, which can be as large as the body. */
+const recordColumns = {
+  ...summaryColumns,
+  content: notes.content,
+  createdAt: notes.createdAt,
+  projectId: notes.projectId,
+  workspaceId: notes.workspaceId,
+};
+
+type RecordRow = Pick<Note, "content" | "createdAt" | "projectId" | "workspaceId"> & Parameters<typeof summary>[0];
+
+function record(row: RecordRow): NoteRecord {
   return { ...summary(row), content: row.content, createdAt: row.createdAt.toISOString() };
 }
 
@@ -379,4 +579,106 @@ async function renumberRows(
   for (const [index, id] of order.entries()) {
     await tx.update(notes).set({ position: index }).where(eq(notes.id, id));
   }
+}
+
+/** The most a page's one-line description may be. */
+export const NOTE_SUMMARY_MAX = 160;
+
+/**
+ * Rewrites a page's rows in `note_links` and `note_tags` from its body.
+ * `[[links]]` written with a title only are resolved here to a page of that
+ * title in the same tree, when there is one.
+ */
+export async function writeOutline(db: Database | Transaction, noteId: string, content: NoteDoc): Promise<void> {
+  const { links, tags } = noteOutline(content);
+  const unresolved = [...new Set(links.filter((l) => !l.targetId && l.targetTitle).map((l) => l.targetTitle.toLowerCase()))];
+  const byTitle = new Map<string, string>();
+  if (unresolved.length) {
+    const [self] = await db
+      .select({ projectId: notes.projectId, workspaceId: notes.workspaceId })
+      .from(notes)
+      .where(eq(notes.id, noteId))
+      .limit(1);
+    if (self) {
+      const owner: NoteOwner = self.projectId ?? { workspaceId: self.workspaceId! };
+      const rows = await db
+        .select({ id: notes.id, title: notes.title })
+        .from(notes)
+        .where(and(ownedBy(owner), inArray(sql`lower(${notes.title})`, unresolved)))
+        .orderBy(asc(notes.createdAt));
+      for (const row of rows) if (!byTitle.has(row.title.toLowerCase())) byTitle.set(row.title.toLowerCase(), row.id);
+    }
+  }
+  const linkRows = links.map((l) => ({
+    sourceId: noteId,
+    targetId: l.targetId ?? byTitle.get(l.targetTitle.toLowerCase()) ?? null,
+    targetTitle: l.targetTitle,
+    kind: l.kind,
+  }));
+  // A link to a page deleted since would fail the foreign key: drop it.
+  const targetIds = [...new Set(linkRows.map((l) => l.targetId).filter((id): id is string => !!id))];
+  const existing = targetIds.length
+    ? new Set((await db.select({ id: notes.id }).from(notes).where(inArray(notes.id, targetIds))).map((r) => r.id))
+    : new Set<string>();
+  const valid = linkRows.map((l) => (l.targetId && !existing.has(l.targetId) ? { ...l, targetId: null } : l));
+  await db.delete(noteLinks).where(eq(noteLinks.sourceId, noteId));
+  await db.delete(noteTags).where(eq(noteTags.noteId, noteId));
+  if (valid.length) await db.insert(noteLinks).values(valid);
+  if (tags.length) await db.insert(noteTags).values(tags.map((tag) => ({ noteId, tag }))).onConflictDoNothing();
+}
+
+/** A page was named: `[[links]]` in its tree waiting for that title now point at it. */
+async function resolveLinksTo(
+  db: Database | Transaction,
+  note: { id: string; title: string; projectId: string | null; workspaceId: string | null },
+): Promise<void> {
+  const owner: NoteOwner = note.projectId ?? { workspaceId: note.workspaceId! };
+  await db
+    .update(noteLinks)
+    .set({ targetId: note.id })
+    .where(
+      and(
+        isNull(noteLinks.targetId),
+        eq(sql`lower(${noteLinks.targetTitle})`, note.title.toLowerCase()),
+        inArray(noteLinks.sourceId, db.select({ id: notes.id }).from(notes).where(ownedBy(owner))),
+      ),
+    );
+}
+
+/** `revenue tar` as `revenue:* & tar:*`; null when there is no word to look for. */
+function prefixQuery(words: readonly string[]): string | null {
+  return words.length ? prefixTerms(words) : null;
+}
+
+function prefixTerms(words: readonly string[]): string {
+  return words.map((w) => `${w.replace(/[^\p{L}\p{N}_]/gu, "")}:*`).filter((w) => w !== ":*").join(" & ");
+}
+
+/** Every page at or below a page whose title path (`Company/Finance`) ends with `path`, case-insensitively. */
+export function underPath(all: readonly NoteSummary[], path: string): Set<string> {
+  const byId = new Map(all.map((n) => [n.id, n]));
+  const pathOf = (note: NoteSummary): string[] => {
+    const titles: string[] = [];
+    const seen = new Set<string>();
+    let current: NoteSummary | undefined = note;
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      // The root is the tree itself, not a folder anyone names.
+      if (current.parentId !== null) titles.unshift(current.title.toLowerCase());
+      current = current.parentId ? byId.get(current.parentId) : undefined;
+    }
+    return titles;
+  };
+  const wanted = path.split("/").filter(Boolean);
+  const out = new Set<string>();
+  for (const note of all) {
+    const titles = pathOf(note);
+    for (let i = 0; i + wanted.length <= titles.length; i++) {
+      if (wanted.every((part, j) => titles[i + j] === part)) {
+        out.add(note.id);
+        break;
+      }
+    }
+  }
+  return out;
 }

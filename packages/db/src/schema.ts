@@ -3,6 +3,7 @@ import {
   bigint,
   bigserial,
   boolean,
+  check,
   customType,
   date,
   doublePrecision,
@@ -816,22 +817,28 @@ export const knowledgeDocuments = pgTable(
   (t) => [index("knowledge_documents_base_idx").on(t.baseId)],
 );
 
+/** Postgres full-text search vectors: written only by generated columns, never read back. */
+const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
+
 /**
- * A project's notes: a tree of pages, Notion-style.
+ * Notes: trees of pages, Notion-style. A tree belongs to a project (its
+ * Knowledge tab) or to a workspace (the shared notes in the Knowledge
+ * section) -- exactly one of the two, which the check enforces.
  *
  * Plain state rather than a projection of `events`: a note is edited in place
  * by autosave many times a minute, and nothing replays it. Exactly one row per
- * project has a null `parent_id` -- the root page -- which the partial unique
- * index enforces so "create the root if missing" is a conflict-free insert.
+ * tree has a null `parent_id` -- the root page -- which the partial unique
+ * indexes enforce so "create the root if missing" is a conflict-free insert.
  */
 export const notes = pgTable(
   "notes",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    projectId: uuid("project_id")
-      .notNull()
-      .references(() => projects.id, { onDelete: "cascade" }),
-    /** Null exactly once per project: the root page. Children go with their parent. */
+    /** The project whose Knowledge tab this page is in; null for a workspace page. */
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    /** The workspace whose shared notes this page is in; null for a project page. */
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
+    /** Null exactly once per tree: the root page. Children go with their parent. */
     parentId: uuid("parent_id").references((): AnyPgColumn => notes.id, { onDelete: "cascade" }),
     title: text("title").notNull().default("Untitled"),
     /** An emoji, or null for the default page icon. */
@@ -845,6 +852,16 @@ export const notes = pgTable(
       .default(sql`'{"type":"doc","content":[]}'::jsonb`),
     /** The body as the words a reader sees, kept beside it so search never parses JSON. */
     searchText: text("search_text").notNull().default(""),
+    /** One line on what the page holds, for agents' catalog; see `summarySource`. */
+    summary: text("summary"),
+    /** `user` (typed by a person, never overwritten), `model` or `heuristic`. */
+    summarySource: text("summary_source"),
+    /** A hash of the text the summary was written from: unchanged text is not summarised again. */
+    summaryHash: text("summary_hash"),
+    /** Title then body, weighted, for ranked search. */
+    searchVector: tsvector("search_vector").generatedAlwaysAs(
+      sql`setweight(to_tsvector('simple', coalesce("title", '')), 'A') || setweight(to_tsvector('simple', left(coalesce("search_text", ''), 200000)), 'B')`,
+    ),
     /** Order among siblings. */
     position: integer("position").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -852,9 +869,94 @@ export const notes = pgTable(
   },
   (t) => [
     index("notes_project_parent_idx").on(t.projectId, t.parentId, t.position),
+    index("notes_workspace_parent_idx").on(t.workspaceId, t.parentId, t.position),
     uniqueIndex("notes_project_root_idx")
       .on(t.projectId)
-      .where(sql`${t.parentId} is null`),
+      .where(sql`${t.parentId} is null and ${t.projectId} is not null`),
+    uniqueIndex("notes_workspace_root_idx")
+      .on(t.workspaceId)
+      .where(sql`${t.parentId} is null and ${t.workspaceId} is not null`),
+    index("notes_search_idx").using("gin", t.searchVector),
+    check("notes_one_owner", sql`num_nonnulls(${t.projectId}, ${t.workspaceId}) = 1`),
+  ],
+);
+
+/**
+ * The links out of a page: `[[wiki links]]` and page-link blocks. Rewritten
+ * from the body on every save; the graph and backlinks read this, never the
+ * JSON. A `[[link]]` to a title no page has yet is kept with a null target,
+ * and resolved when a page by that title appears.
+ */
+export const noteLinks = pgTable(
+  "note_links",
+  {
+    sourceId: uuid("source_id")
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    targetId: uuid("target_id").references(() => notes.id, { onDelete: "cascade" }),
+    /** The title the link was written with: what an unresolved link waits for. */
+    targetTitle: text("target_title").notNull().default(""),
+    /** `wiki` or `page`. */
+    kind: text("kind").notNull(),
+  },
+  (t) => [
+    index("note_links_source_idx").on(t.sourceId),
+    index("note_links_target_idx").on(t.targetId),
+    index("note_links_title_idx").on(t.targetTitle),
+  ],
+);
+
+/** The `#tags` written in a page's body, lower-cased. Rewritten on every save. */
+export const noteTags = pgTable(
+  "note_tags",
+  {
+    noteId: uuid("note_id")
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    tag: text("tag").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.noteId, t.tag] }), index("note_tags_tag_idx").on(t.tag)],
+);
+
+/**
+ * What the agents know about one file in a workspace's Resources: its text,
+ * read out once and cached on disk, and a line on what it is. The file itself
+ * stays in its store; a row is dropped when the file goes, and rebuilt when its
+ * etag or modification time moves.
+ */
+export const resourceIndex = pgTable(
+  "resource_index",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** A `resource_stores` id, or the fixed id of the built-in disk store. */
+    storeId: text("store_id").notNull(),
+    key: text("key").notNull(),
+    size: bigint("size", { mode: "number" }).notNull().default(0),
+    /** The S3 etag, or the disk file's modification time: a change means read it again. */
+    version: text("version").notNull().default(""),
+    mediaType: text("media_type").notNull().default("application/octet-stream"),
+    /** `pending`, `ready`, `failed` or `skipped` (too large, or nothing to read out). */
+    status: text("status").notNull().default("pending"),
+    error: text("error"),
+    /** Characters of text read out, and pages for a paged document. */
+    textChars: integer("text_chars").notNull().default(0),
+    pages: integer("pages"),
+    /** The start of the text, for search; the whole of it is on disk. */
+    searchText: text("search_text").notNull().default(""),
+    summary: text("summary"),
+    summarySource: text("summary_source"),
+    summaryHash: text("summary_hash"),
+    searchVector: tsvector("search_vector").generatedAlwaysAs(
+      sql`setweight(to_tsvector('simple', coalesce("key", '')), 'A') || setweight(to_tsvector('simple', coalesce("summary", '')), 'A') || setweight(to_tsvector('simple', coalesce("search_text", '')), 'B')`,
+    ),
+    indexedAt: timestamp("indexed_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("resource_index_key_idx").on(t.workspaceId, t.storeId, t.key),
+    index("resource_index_search_idx").using("gin", t.searchVector),
   ],
 );
 
@@ -1209,6 +1311,7 @@ export type Subagent = typeof subagents.$inferSelect;
 export type Thread = typeof threads.$inferSelect;
 export type Turn = typeof turns.$inferSelect;
 export type Note = typeof notes.$inferSelect;
+export type ResourceIndexRow = typeof resourceIndex.$inferSelect;
 export type TimelineTask = typeof timelineTasks.$inferSelect;
 export type ProjectTaskRow = typeof projectTasks.$inferSelect;
 export type ProjectKey = typeof projectKeys.$inferSelect;

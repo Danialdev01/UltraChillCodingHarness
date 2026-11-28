@@ -1,13 +1,20 @@
-import { KnowledgeIndex } from "@/components/knowledge/knowledge-index";
+import { WorkspaceNotesView } from "@/components/knowledge/workspace-notes-view";
 import { requireWorkspace } from "@/lib/workspace-route";
 
 /**
- * A workspace's knowledge bases, at /{ws}/knowledge: every base as a
- * card, and the button that makes a new one. The list itself is fetched on
- * the client, so the page paints as soon as the workspace is known.
+ * The Knowledge section, at /{ws}/knowledge: the workspace's shared notes,
+ * opened on their root page. The tree and the page are fetched on the
+ * client, so the section paints as soon as the workspace is known.
  */
 export default async function KnowledgePage({ params }: { params: Promise<{ workspaceHash: string }> }) {
   const { workspaceHash } = await params;
   const workspace = await requireWorkspace(workspaceHash, "/knowledge");
-  return <KnowledgeIndex workspaceId={workspace.id} canWrite={workspace.permissions.includes("project.write")} />;
+  return (
+    <WorkspaceNotesView
+      workspaceId={workspace.id}
+      workspaceName={workspace.name}
+      noteId={null}
+      canWrite={workspace.permissions.includes("project.write")}
+    />
+  );
 }

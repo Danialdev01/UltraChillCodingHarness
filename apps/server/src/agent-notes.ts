@@ -112,6 +112,13 @@ function inlineText(nodes: Node[], linkFor: LinkFor): string {
         out += target ? `[${label}](${target.href})` : label;
         break;
       }
+      case "wikiLink": {
+        // Obsidian's syntax, which `markdownToNote` reads back.
+        const id = str(node.attrs?.noteId);
+        const title = (id ? linkFor(id)?.title : "") || str(node.attrs?.title);
+        out += title ? `[[${title.replace(/[\[\]|]/g, "")}]]` : "";
+        break;
+      }
       case "mention":
         out += `@${str(node.attrs?.label) || str(node.attrs?.id)}`;
         break;

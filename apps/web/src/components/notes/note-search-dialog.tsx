@@ -31,7 +31,7 @@ export function NoteSearchDialog({
   open: boolean
   onOpenChange(open: boolean): void
 }) {
-  const { hash, notes, open: openPage } = useNotes()
+  const { scope, notes, open: openPage } = useNotes()
   const [query, setQuery] = React.useState("")
   const [bodyHits, setBodyHits] = React.useState<NoteSearchHit[]>([])
   const [searching, setSearching] = React.useState(false)
@@ -57,7 +57,7 @@ export function NoteSearchDialog({
     let cancelled = false
     setSearching(true)
     const timer = setTimeout(() => {
-      searchNotes(hash, q).then(
+      searchNotes(scope, q).then(
         (hits) => {
           if (cancelled) return
           setBodyHits(hits)
@@ -72,7 +72,7 @@ export function NoteSearchDialog({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [hash, query])
+  }, [scope, query])
 
   const hits = React.useMemo(
     () =>

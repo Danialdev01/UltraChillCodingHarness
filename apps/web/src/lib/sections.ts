@@ -139,13 +139,38 @@ export const SECTIONS = [
     "knowledge",
     "Knowledge",
     LibraryBigIcon,
-    "Folders of documents, each with a knowledge graph, that a chat can be answered from.",
+    "The workspace's shared notes, linked into a graph, and folders of documents: what every agent in the workspace can look up.",
   ),
 ] as const satisfies readonly Section[];
 
 /** The page of one knowledge base. */
 export function knowledgeBaseHref(ws: string, baseId: string): string {
   return `/${ws}/knowledge/${encodeURIComponent(baseId)}`;
+}
+
+/** The workspace's shared notes: the root page at the section's own URL, any other under `notes/`. */
+export function workspaceNoteHref(ws: string, noteId: string | null, rootId?: string): string {
+  return !noteId || noteId === rootId ? `/${ws}/knowledge` : `/${ws}/knowledge/notes/${encodeURIComponent(noteId)}`;
+}
+
+/** The Knowledge section's other pages: the notes graph, search, and the knowledge bases. */
+export function knowledgePageHref(ws: string, page: "graph" | "search" | "bases"): string {
+  return `/${ws}/knowledge/${page}`;
+}
+
+/** The workspace note a URL is on; null on the root page, or off the notes. */
+export function workspaceNoteIdFromPath(pathname: string): string | null {
+  const match = /^\/knowledge\/notes\/([0-9a-f-]{36})(?:\/|$)/i.exec(inWorkspace(pathname)?.rest ?? "");
+  return match?.[1] ?? null;
+}
+
+/** Which of the Knowledge section's pages a URL is on. */
+export function knowledgePageOf(pathname: string): "notes" | "graph" | "search" | "bases" {
+  const rest = inWorkspace(pathname)?.rest ?? "";
+  if (/^\/knowledge\/graph(?:\/|$)/.test(rest)) return "graph";
+  if (/^\/knowledge\/search(?:\/|$)/.test(rest)) return "search";
+  if (/^\/knowledge\/(bases|[0-9a-f-]{36})(?:\/|$)/i.test(rest)) return "bases";
+  return "notes";
 }
 
 /** The knowledge base a URL is on, or null off a base's page. */

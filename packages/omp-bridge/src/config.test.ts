@@ -42,6 +42,7 @@ describe("readBridgeConfig", () => {
       messaging: false,
       widgets: true,
       browser: false,
+      knowledge: false,
     });
   });
 
@@ -64,6 +65,7 @@ describe("readBridgeConfig", () => {
       messaging: false,
       widgets: false,
       browser: false,
+      knowledge: false,
     });
   });
 

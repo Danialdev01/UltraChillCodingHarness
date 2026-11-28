@@ -25,6 +25,7 @@ const TEXT_ATTRS: Record<string, readonly string[]> = {
   image: ["caption", "alt"],
   mermaid: ["code"],
   embed: ["original"],
+  wikiLink: ["title"],
 };
 
 export function noteText(doc: NoteDoc): string {
@@ -41,7 +42,9 @@ export function noteText(doc: NoteDoc): string {
     for (const attr of TEXT_ATTRS[n.type ?? ""] ?? []) {
       const value = n.attrs?.[attr];
       if (typeof value === "string" && value.trim()) {
-        blocks.push(value, "\n");
+        // An inline node's words run on with the sentence around them.
+        if (INLINE.has(n.type ?? "")) blocks.push(value);
+        else blocks.push(value, "\n");
         size += value.length;
       }
     }
@@ -67,7 +70,7 @@ function isBlock(node: unknown): boolean {
   return typeof type === "string" && type !== "text" && !INLINE.has(type);
 }
 
-const INLINE = new Set(["hardBreak", "mention", "emoji"]);
+const INLINE = new Set(["hardBreak", "mention", "emoji", "wikiLink"]);
 
 /**
  * The text around the first match of `query`, trimmed to `radius` on each

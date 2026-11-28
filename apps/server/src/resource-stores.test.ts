@@ -60,7 +60,7 @@ describe("LocalBackend", () => {
 
     expect(await store.remove("backups")).toBe(true);
     expect(await store.remove("backups")).toBe(false);
-    expect(await store.walk("", 10)).toEqual([{ key: "logo.png", size: 3 }]);
+    expect(await store.walk("", 10)).toEqual([{ key: "logo.png", size: 3, version: expect.stringMatching(/^3:\d{4}-/) }]);
   });
 
   it("refuses to overwrite unless asked", async () => {
@@ -176,8 +176,8 @@ describe("S3Backend", () => {
     await store.move("a", "b");
     expect([...objects.keys()].sort()).toEqual(["ucch/b/one.txt", "ucch/b/sub/two.txt"]);
     expect(await store.walk("b", 10)).toEqual([
-      { key: "b/one.txt", size: 1 },
-      { key: "b/sub/two.txt", size: 1 },
+      { key: "b/one.txt", size: 1, version: "1:" },
+      { key: "b/sub/two.txt", size: 1, version: "1:" },
     ]);
     expect(await store.remove("b")).toBe(true);
     expect(objects.size).toBe(0);

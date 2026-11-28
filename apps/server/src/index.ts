@@ -9,7 +9,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { and, desc, eq, inArray, isNull, lt, ne, notLike, or, sql } from "drizzle-orm";
-import { accountKeys, createDatabase, events as dbEvents, notes, projects, runMigrations, threads, turns, users, workspaces } from "@ucch/db";
+import { accountKeys, createDatabase, events as dbEvents, notes, projects, runMigrations, threads, turns, users, workspaceMembers, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
   GITHUB_LOGIN_ACCOUNT,
@@ -95,6 +95,7 @@ import { WorkspaceService, type ProjectSummary } from "./workspaces.js";
 import { StorageService } from "./storage.js";
 import { NotesService } from "./notes.js";
 import { registerNoteRoutes } from "./notes-routes.js";
+import { registerWorkspaceNoteRoutes } from "./workspace-notes-routes.js";
 import { registerEnvRoutes } from "./env-routes.js";
 import { registerAccountKeyRoutes } from "./account-keys-routes.js";
 import { gitAuthFor, type GitAuthFor, type GitAuthSource } from "./git-auth.js";
@@ -131,6 +132,10 @@ import { registerResourceRoutes, resourceFailure } from "./resource-routes.js";
 import { KnowledgeService } from "./knowledge.js";
 import { registerKnowledgeRoutes } from "./knowledge-routes.js";
 import { ResourceStoreService, keyOf, readAll, resourceName } from "./resource-stores.js";
+import { ResourceIndexer } from "./resource-index.js";
+import { KnowledgeSummaries } from "./knowledge-summaries.js";
+import { AgentKnowledge } from "./agent-knowledge.js";
+import { KnowledgeCatalog } from "./knowledge-catalog.js";
 import { WorkspaceMemberService } from "./workspace-members.js";
 import { registerWorkspaceMemberRoutes } from "./workspace-members-routes.js";
 import { isPlaceholderTitle, memoriesDirsUnder, SESSION_RETENTION, SessionMemory, sessionKeywords, sharesKeyword, type MemoryBankRef } from "./session-memory.js";
@@ -499,10 +504,24 @@ const knowledge = new KnowledgeService({
   },
   onError: (error) => app.log.error({ err: error }, "knowledge base processing failed"),
 });
+/**
+ * The agents' workspace knowledge: the tools' server side and the catalog
+ * every prompt carries. Built further down, once the notes, Resources and
+ * collab services exist; the agent reads them through getters when a turn
+ * runs.
+ */
+let agentKnowledge: AgentKnowledge | undefined;
+let knowledgeCatalog: KnowledgeCatalog | undefined;
 const agentTurns = new AgentTurnReactor(
   db,
   store,
   {
+    get knowledgeTools() {
+      return agentKnowledge;
+    },
+    get knowledgeCatalog() {
+      return knowledgeCatalog;
+    },
     secretKey: config.SECRET_KEY,
     onKeyUsed: (encrypted) => keyUsage.touchCiphertext("openrouter", encrypted),
     modelKeys: modelKeyStore,
@@ -607,6 +626,63 @@ const sshHosts = new SshHostService(db);
 const sshPool = new SshPool();
 /** The workspace's shared Resources: its own disk storage plus any S3 buckets it adds. */
 const resourceStores = new ResourceStoreService(db, config.WORKSPACE_ROOT, config.SECRET_KEY);
+
+/**
+ * What agents know of each workspace's Resources (their text, read out once)
+ * and the one-line descriptions of those files and of the workspace notes,
+ * which make up the agents' catalog (`knowledge-catalog.ts`).
+ */
+const knowledgeSummaries = new KnowledgeSummaries({
+  db,
+  model: {
+    complete: streamCompletion,
+    model: config.SEARCH_MODEL,
+    // A workspace's descriptions are written on its owner's key, else an admin's, else a member's.
+    apiKeyFor: async (workspaceId) => {
+      const rows = await db
+        .select({ userId: users.id, openrouter: accountOpenRouterKey, role: workspaceMembers.role })
+        .from(workspaceMembers)
+        .innerJoin(users, eq(users.id, workspaceMembers.userId))
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), sql`${accountOpenRouterKey} is not null`));
+      const rank = (role: string) => (role === "owner" ? 0 : role === "admin" ? 1 : 2);
+      const row = rows.sort((a, b) => rank(a.role) - rank(b.role))[0];
+      const key = decryptOrNull(row?.openrouter ?? null);
+      if (key && row) keyUsage.touch(row.userId, "openrouter");
+      return key;
+    },
+  },
+  resourceText: async (workspaceId, storeId, key) => (await resourceIndexer.text(workspaceId, storeId, key))?.text ?? null,
+  onChanged: (workspaceId) => knowledgeCatalogChanged(workspaceId),
+  onError: (error) => app.log.warn({ err: error }, "could not write a knowledge description"),
+});
+const resourceIndexer = new ResourceIndexer({
+  db,
+  stores: resourceStores,
+  cacheDir: join(config.WORKSPACE_ROOT, ".resources-index"),
+  onIndexed: (workspaceId, id) => {
+    knowledgeCatalogChanged(workspaceId);
+    if (id) knowledgeSummaries.schedule({ kind: "resource", id, workspaceId });
+  },
+  onError: (error, context) => app.log.warn({ err: error, ...context }, "could not index a resource"),
+});
+
+/** Every workspace's Resources, walked for what changed outside the app: at boot, then every 15 minutes. */
+async function reconcileResources(): Promise<void> {
+  for (const { id } of await db.select({ id: workspaces.id }).from(workspaces)) {
+    await resourceIndexer.reconcile(id).catch((error) => app.log.warn({ err: error, workspaceId: id }, "could not reconcile resources"));
+  }
+}
+setTimeout(() => void reconcileResources(), 20_000).unref();
+setInterval(() => void reconcileResources(), 15 * 60_000).unref();
+
+/**
+ * Listeners for "this workspace's knowledge changed": its notes, Resources or
+ * descriptions. The agents' catalog drops its cached copy.
+ */
+const knowledgeCatalogListeners: ((workspaceId: string) => void)[] = [];
+function knowledgeCatalogChanged(workspaceId: string): void {
+  for (const listener of knowledgeCatalogListeners) listener(workspaceId);
+}
 
 const clones = new CloneReactor(
   async (event) => {
@@ -3272,9 +3348,10 @@ app.post("/api/internal/collab/authorize", async (request, reply) => {
   const [row] =
     document.kind === "note"
       ? await db
-          .select({ projectId: notes.projectId, workspaceId: projects.workspaceId })
+          // A workspace's shared note has no project: its own workspace decides.
+          .select({ projectId: notes.projectId, workspaceId: sql<string>`coalesce(${notes.workspaceId}, ${projects.workspaceId})` })
           .from(notes)
-          .innerJoin(projects, eq(projects.id, notes.projectId))
+          .leftJoin(projects, eq(projects.id, notes.projectId))
           .where(eq(notes.id, document.noteId))
           .limit(1)
       : await db
@@ -3298,14 +3375,43 @@ app.post("/api/internal/collab/authorize", async (request, reply) => {
   };
 });
 
-const CollabSaved = z.object({ projectId: z.string().uuid(), noteId: z.string().uuid(), userId: z.string().uuid().optional() });
+const CollabSaved = z.object({
+  projectId: z.string().uuid().nullable().optional(),
+  workspaceId: z.string().uuid().nullable().optional(),
+  noteId: z.string().uuid(),
+  userId: z.string().uuid().optional(),
+});
 
 /** A note's body was saved by the collab service: tell the project's tabs, and log the edit. */
 app.post("/api/internal/collab/saved", async (request, reply) => {
   if (!fromCollab(request)) return reply.code(403).send({ error: "forbidden" });
   const parsed = CollabSaved.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "bad request" });
-  const { projectId, noteId, userId } = parsed.data;
+  const { projectId, workspaceId, noteId, userId } = parsed.data;
+  if (!projectId) {
+    // A workspace's shared note: no project feed to tell; the summariser and
+    // the agents' catalog hear of it, and the activity log keeps the edit.
+    if (!workspaceId) return reply.code(400).send({ error: "bad request" });
+    const [note] = await db
+      .select({ title: notes.title })
+      .from(notes)
+      .where(and(eq(notes.id, noteId), eq(notes.workspaceId, workspaceId)))
+      .limit(1);
+    if (!note) return reply.code(404).send({ error: "not found" });
+    workspaceNotesChanged(workspaceId, noteId);
+    void audit.record({
+      projectId: null,
+      userId: userId ?? null,
+      clientId: null,
+      targetType: "workspace-note",
+      targetId: noteId,
+      action: "note.update",
+      summary: `Edited “${note.title}” in workspace notes`,
+      details: { workspaceId },
+      coalesce: true,
+    });
+    return { ok: true };
+  }
   const [note] = await db
     .select({ title: notes.title, updatedAt: notes.updatedAt })
     .from(notes)
@@ -3448,6 +3554,76 @@ registerNoteRoutes(app, {
       .catch((error) => app.log.error({ err: error }, "could not announce a note change"));
   },
   ...(collab ? { writeContent: (noteId, content) => collab.writeNote(noteId, content) } : {}),
+});
+
+registerWorkspaceNoteRoutes(app, {
+  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+  workspaceAllows: (workspaceId, userId, permission) => workspaceService.allows(workspaceId, userId, permission),
+  workspaceName: async (workspaceId) => {
+    const [row] = await db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
+    return row?.name ?? null;
+  },
+  notes: notesService,
+  assetsDir: join(config.WORKSPACE_ROOT, ".knowledge", "notes-assets"),
+  maxImageBytes: config.UPLOAD_MAX_BYTES,
+  audit: (input) => audit.record(input),
+  ...(collab ? { writeContent: (noteId, content) => collab.writeNote(noteId, content) } : {}),
+  changed: (workspaceId, noteId) => workspaceNotesChanged(workspaceId, noteId),
+});
+
+/**
+ * A workspace's shared notes changed: its pages' descriptions are written
+ * again in the background, and agents see the new catalog on their next turn.
+ * Listeners are added once the services that care exist.
+ */
+const workspaceNoteListeners: ((workspaceId: string, noteId: string | null) => void)[] = [
+  (workspaceId, noteId) => {
+    knowledgeCatalogChanged(workspaceId);
+    if (noteId) knowledgeSummaries.schedule({ kind: "note", id: noteId, workspaceId });
+  },
+];
+function workspaceNotesChanged(workspaceId: string, noteId: string | null): void {
+  for (const listener of workspaceNoteListeners) {
+    try {
+      listener(workspaceId, noteId);
+    } catch (error) {
+      app.log.warn({ err: error, workspaceId }, "a workspace notes listener failed");
+    }
+  }
+}
+
+knowledgeCatalog = new KnowledgeCatalog(db, resourceIndexer, async (workspaceId) =>
+  new Map((await resourceStores.list(workspaceId)).map((store) => [store.id, store.name])),
+);
+knowledgeCatalogListeners.push((workspaceId) => knowledgeCatalog?.invalidate(workspaceId));
+agentKnowledge = new AgentKnowledge({
+  db,
+  notes: notesService,
+  knowledge,
+  resources: resourceIndexer,
+  stores: resourceStores,
+  workspaceAllows: (workspaceId, userId, permission) => workspaceService.allows(workspaceId, userId, permission),
+  workspaceName: async (workspaceId) => {
+    const [row] = await db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
+    return row?.name ?? null;
+  },
+  ...(collab ? { writeContent: (noteId: string, content: Parameters<typeof collab.writeNote>[1]) => collab.writeNote(noteId, content) } : {}),
+  projectNoteChanged: async (event) => {
+    notesMirror.schedule(event.projectId);
+    await store
+      .append({ projectId: event.projectId, threadId: null }, [event])
+      .catch((error) => app.log.error({ err: error }, "could not announce a note change"));
+  },
+  workspaceNoteChanged: (workspaceId, noteId) => workspaceNotesChanged(workspaceId, noteId),
+  resourceChanged: (workspaceId, storeId, change) => {
+    if (change.kind === "written") resourceIndexer.enqueue(workspaceId, storeId, change.key);
+    else void resourceIndexer.removed(workspaceId, storeId, change.key).then(() => knowledgeCatalogChanged(workspaceId));
+  },
+  worktreeFor: async (threadId) => {
+    const [thread] = await db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    return thread ? treeFor(config.WORKSPACE_ROOT, thread.projectId, thread) : null;
+  },
+  documents: { kitDir: documents.kitDir, python: documents.python },
 });
 
 /**
@@ -3743,6 +3919,19 @@ registerSshRoutes(app, {
 });
 
 registerResourceRoutes(app, {
+  changed: (workspaceId, storeId, change) => {
+    if (change.kind === "written") resourceIndexer.enqueue(workspaceId, storeId, change.key);
+    else void resourceIndexer.removed(workspaceId, storeId, change.key).then(() => knowledgeCatalogChanged(workspaceId));
+  },
+  describe: async (workspaceId, storeId, key, summary) => {
+    const ok = await resourceIndexer.setSummary(workspaceId, storeId, key, summary);
+    if (ok) knowledgeCatalogChanged(workspaceId);
+    return ok;
+  },
+  indexed: async (workspaceId, storeId, prefix) =>
+    (await resourceIndexer.list(workspaceId, { storeId, ...(prefix ? { prefix } : {}), limit: 500 }))
+      .filter((r) => !r.key.slice(prefix ? prefix.length + 1 : 0).includes("/"))
+      .map((r) => ({ key: r.key, summary: r.summary, summarySource: r.summarySource, status: r.status })),
   principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
   workspaceAllows: (workspaceId, userId, permission) =>
     workspaceService.allows(workspaceId, userId, permission),

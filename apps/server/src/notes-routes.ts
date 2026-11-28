@@ -66,6 +66,8 @@ const NotePatch = z
     icon: z.string().max(16).nullable().optional(),
     cover: z.string().max(2048).refine(isCoverUrl).nullable().optional(),
     content: NoteDoc.optional(),
+    /** The page's one-line description; null hands it back to the summariser. */
+    summary: z.string().max(320).nullable().optional(),
     ifUpdatedAt: z.string().datetime().optional(),
   })
   .refine(
@@ -73,7 +75,8 @@ const NotePatch = z
       p.title !== undefined ||
       p.icon !== undefined ||
       p.cover !== undefined ||
-      p.content !== undefined,
+      p.content !== undefined ||
+      p.summary !== undefined,
     { message: "nothing to change" },
   );
 
@@ -96,7 +99,7 @@ const NoteMove = z.object({
 
 /** Which of a patch's fields were sent, for the activity log. */
 function changedFields(patch: Record<string, unknown>): string[] {
-  return ["title", "icon", "cover", "content"].filter((key) => patch[key] !== undefined);
+  return ["title", "icon", "cover", "content", "summary"].filter((key) => patch[key] !== undefined);
 }
 
 /**
@@ -313,7 +316,7 @@ export function registerNoteRoutes(app: FastifyInstance, deps: NoteRouteDeps): v
 
     const before = { title: current.title, text: noteText(current.content) };
     const { content: _content, ifUpdatedAt: _ifUpdatedAt, ...rest } = patch;
-    const others = rest.title !== undefined || rest.icon !== undefined || rest.cover !== undefined;
+    const others = rest.title !== undefined || rest.icon !== undefined || rest.cover !== undefined || rest.summary !== undefined;
     const written = others ? await notes.update(projectId, noteId, rest) : null;
     if (written && "conflict" in written) return written;
     const note = written?.note ?? (await notes.get(projectId, noteId));

@@ -274,7 +274,7 @@ export function NotesWorkspace({
   }, [])
 
   const context = React.useMemo<NotesContextValue>(
-    () => ({ hash: project.hash, notes, rootId, activeId, createPage, open, href }),
+    () => ({ scope: project.hash, notes, rootId, activeId, createPage, open, href }),
     [project.hash, notes, rootId, activeId, createPage, open, href],
   )
 
@@ -300,7 +300,7 @@ export function NotesWorkspace({
             ) : note && note.id === activeId ? (
               <NoteEditor
                 key={note.id}
-                hash={project.hash}
+                scope={project.hash}
                 note={note}
                 onSummaryChange={(patch) => patchSummary(note.id, patch)}
                 onEditingChange={setEditing}

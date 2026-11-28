@@ -14,8 +14,14 @@ const MAX_NODES = 220
 
 const PALETTE = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)", "var(--chart-6)"]
 
-interface Placed {
-  node: KnowledgeGraphNode
+/** What the layout needs of a node: an id, and how connected it is (for its size). */
+export interface LayoutNode {
+  id: string
+  degree: number
+}
+
+export interface Placed<N extends LayoutNode = KnowledgeGraphNode> {
+  node: N
   x: number
   y: number
   r: number
@@ -27,7 +33,11 @@ interface Placed {
  * between every pair, springs along the edges, a pull to the centre;
  * deterministic, seeded on a spiral, so the same graph lays out the same way.
  */
-export function layoutGraph(graph: KnowledgeGraph, width: number, height: number): Placed[] {
+export function layoutGraph<N extends LayoutNode>(
+  graph: { nodes: readonly N[]; edges: readonly { source: string; target: string }[] },
+  width: number,
+  height: number,
+): Placed<N>[] {
   const nodes = graph.nodes
   const index = new Map(nodes.map((n, i) => [n.id, i]))
   const edges = graph.edges
@@ -43,7 +53,8 @@ export function layoutGraph(graph: KnowledgeGraph, width: number, height: number
     y[i] = height / 2 + radius * Math.sin(angle)
   }
   const ideal = Math.max(40, Math.min(110, Math.sqrt((width * height) / Math.max(1, n)) * 0.75))
-  const iterations = n > 150 ? 220 : 320
+  // Every pair repels, so a step costs n²: fewer steps for a large graph.
+  const iterations = n > 300 ? 140 : n > 150 ? 220 : 320
   for (let step = 0; step < iterations; step++) {
     const cooling = 1 - step / iterations
     const dx = new Float64Array(n)

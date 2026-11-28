@@ -1,5 +1,6 @@
 import { toJsonSchema, type ToolSchema } from "./schema.js";
 import { coordinationTools } from "./tools/coordination.js";
+import { KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_WRITE_TOOLS, knowledgeTools } from "./tools/knowledge.js";
 import type { ToolContext } from "./tool.js";
 import type { AnyTool } from "./tool.js";
 import { deleteFile, editFile, listDir, readFile, writeFile } from "./tools/fs.js";
@@ -74,6 +75,10 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // the server has a browser and the workspace allows it
   // (`RegistryOptions.browser`).
   ...browserTools,
+  // The workspace's knowledge: notes, Resources, knowledge bases. At the end
+  // for the reason above; offered only where the server binds them
+  // (`RegistryOptions.knowledge`).
+  ...knowledgeTools,
 ]);
 
 /**
@@ -155,7 +160,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -210,6 +215,13 @@ const DOCUMENTATION_WRITES: readonly string[] = ["write_file", "edit_file", "del
 
 export interface RegistryOptions {
   coordination?: ToolContext["coordination"];
+  /**
+   * The workspace's knowledge, bound by the server. Absent withholds the
+   * knowledge tools. Their reads are on every preset but `minimal` --
+   * Reviewer and Council look things up too -- and their writes on the
+   * presets that write.
+   */
+  knowledge?: ToolContext["knowledge"];
   subagents?: boolean;
   /**
    * Defaults to true, so the registry offers what the preset names unless
@@ -267,6 +279,11 @@ export function selectPreset(
       if (tool.name.startsWith("ucch_")) {
         if (!options.coordination || (tool.name === "ucch_agent" && !options.subagents)) return false;
         return preset !== "readonly" && preset !== "minimal" || tool.permission === "read";
+      }
+      if (KNOWLEDGE_TOOL_NAMES.includes(tool.name)) {
+        if (!options.knowledge || preset === "minimal") return false;
+        if (!(KNOWLEDGE_WRITE_TOOLS as readonly string[]).includes(tool.name)) return true;
+        return preset === "standard" || preset === "ptc" || preset === "documentation";
       }
       if (!allowHostShell && HOST_SHELL.includes(tool.name)) return false;
       if (!widgets && WIDGET_TOOLS.includes(tool.name)) return false;
@@ -373,6 +390,8 @@ const HOST_TOOLS: readonly string[] = [
   // OMP has a browser of its own; UCCH keeps it off so every agent shares
   // one Chromium, one set of sessions and one live view.
   ...BROWSER,
+  // Nothing of OMP's reaches the workspace's notes or Resources.
+  ...KNOWLEDGE_TOOL_NAMES,
 ];
 
 /** What a preset hands OMP to take over: research writes nothing. */

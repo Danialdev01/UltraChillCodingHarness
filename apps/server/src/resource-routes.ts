@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { z } from "zod";
 import {
   ResourceFolderCreate,
   ResourceMove,
@@ -28,6 +29,15 @@ export interface ResourceRouteDeps {
   secretKey: string | undefined;
   /** The largest file one upload may carry. */
   maxUploadBytes: number;
+  /**
+   * A file or folder changed: the agents' index follows. A folder that was
+   * moved is a removal and a new folder, which a reconcile picks up.
+   */
+  changed?(workspaceId: string, storeId: string, change: { kind: "written" | "removed"; key: string }): void;
+  /** Sets a file's one-line description for agents; false when the index has no such file. */
+  describe?(workspaceId: string, storeId: string, key: string, summary: string | null): Promise<boolean>;
+  /** The index's view of a folder: each file's description and status. */
+  indexed?(workspaceId: string, storeId: string, prefix: string): Promise<{ key: string; summary: string | null; summarySource: string | null; status: string }[]>;
 }
 
 const NO_SECRET_KEY = "SECRET_KEY is not configured, so an S3 secret cannot be stored safely";
@@ -39,6 +49,8 @@ export function resourceFailure(error: unknown, reply: FastifyReply) {
   if (error instanceof ResourceStoreError) return reply.code(502).send({ error: `The store refused: ${error.message}` });
   throw error;
 }
+
+const ResourceDescription = z.object({ key: z.string().min(1).max(1024), summary: z.string().max(320).nullable() });
 
 function badBody(error: { issues: { path: PropertyKey[]; message: string }[] }) {
   const issue = error.issues[0];
@@ -209,6 +221,7 @@ export function registerResourceRoutes(app: FastifyInstance, deps: ResourceRoute
           request.query.type || "application/octet-stream",
           request.query.overwrite === "1",
         );
+        deps.changed?.(request.params.id, request.params.storeId, { kind: "written", key });
         return reply.code(201).send({ key });
       } catch (error) {
         return resourceFailure(error, reply);
@@ -246,6 +259,8 @@ export function registerResourceRoutes(app: FastifyInstance, deps: ResourceRoute
         const from = keyOf(parsed.data.from);
         const to = keyOf(parsed.data.to);
         await backend.move(from, to);
+        deps.changed?.(request.params.id, request.params.storeId, { kind: "removed", key: from });
+        deps.changed?.(request.params.id, request.params.storeId, { kind: "written", key: to });
         return { key: to };
       } catch (error) {
         return resourceFailure(error, reply);
@@ -260,9 +275,41 @@ export function registerResourceRoutes(app: FastifyInstance, deps: ResourceRoute
       const backend = await backendOr404(reply, request.params.id, request.params.storeId);
       if (!backend) return reply;
       try {
-        const removed = await backend.remove(keyOf(request.query.key ?? ""));
+        const key = keyOf(request.query.key ?? "");
+        const removed = await backend.remove(key);
         if (!removed) return reply.code(404).send({ error: "file not found" });
+        deps.changed?.(request.params.id, request.params.storeId, { kind: "removed", key });
         return reply.code(204).send();
+      } catch (error) {
+        return resourceFailure(error, reply);
+      }
+    },
+  );
+
+  /** Each file's description and index status in one folder, for the Resources panel. */
+  app.get<{ Params: { id: string; storeId: string }; Querystring: { prefix?: string } }>(
+    "/api/workspaces/:id/resources/:storeId/index",
+    async (request, reply) => {
+      if (!(await allowed(request, reply, request.params.id, "workspace.view"))) return reply;
+      if (!deps.indexed) return { files: [] };
+      return { files: await deps.indexed(request.params.id, request.params.storeId, request.query.prefix ?? "") };
+    },
+  );
+
+  /** A person's line on what a file is, which agents see in their catalog. Null clears it. */
+  app.patch<{ Params: { id: string; storeId: string } }>(
+    "/api/workspaces/:id/resources/:storeId/description",
+    async (request, reply) => {
+      if (!(await allowed(request, reply, request.params.id, "project.write"))) return reply;
+      const parsed = ResourceDescription.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send(badBody(parsed.error));
+      if (!deps.describe) return reply.code(404).send({ error: "file not indexed" });
+      try {
+        const key = keyOf(parsed.data.key);
+        if (!(await deps.describe(request.params.id, request.params.storeId, key, parsed.data.summary))) {
+          return reply.code(404).send({ error: "that file is not indexed yet" });
+        }
+        return { key, summary: parsed.data.summary };
       } catch (error) {
         return resourceFailure(error, reply);
       }

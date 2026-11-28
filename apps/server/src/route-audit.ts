@@ -51,6 +51,11 @@ export const SELF_AUDITED = new Set([
   "PATCH /api/projects/:hash/notes/:noteId",
   "POST /api/projects/:hash/notes/:noteId/move",
   "DELETE /api/projects/:hash/notes/:noteId",
+  // A workspace's shared notes log themselves (workspace-notes-routes.ts).
+  "POST /api/workspaces/:id/notes",
+  "PATCH /api/workspaces/:id/notes/:noteId",
+  "POST /api/workspaces/:id/notes/:noteId/move",
+  "DELETE /api/workspaces/:id/notes/:noteId",
   "PUT /api/projects/:hash/file",
   "POST /api/projects/:hash/file",
   // A copy from Resources logs itself as the file it created.
@@ -98,6 +103,7 @@ const IGNORED = new Set([
   "POST /api/projects/:hash/env/vars/:varId/reveal",
   // Staging an attachment or an image is part of the message or page it is
   // for, which is what gets logged.
+  "POST /api/workspaces/:id/notes/assets",
   "POST /api/projects/:hash/uploads",
   "DELETE /api/projects/:hash/uploads/:id",
   "POST /api/projects/:hash/notes/assets",

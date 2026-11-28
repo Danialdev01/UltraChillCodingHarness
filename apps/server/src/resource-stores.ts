@@ -54,8 +54,26 @@ export interface ResourceBackend {
   move(from: string, to: string): Promise<void>;
   /** Removes a file, or a folder and everything under it. False when nothing was there. */
   remove(key: string): Promise<boolean>;
-  /** Every file under a folder, as keys relative to the store, for copying a folder out. */
-  walk(prefix: string, limit: number): Promise<{ key: string; size: number }[]>;
+  /**
+   * Every file under a folder, as keys relative to the store, for copying a
+   * folder out and for the agents' index. `version` changes when the file
+   * does (`versionOf`).
+   */
+  walk(prefix: string, limit: number): Promise<WalkedFile[]>;
+}
+
+export interface WalkedFile {
+  key: string;
+  size: number;
+  version?: string;
+}
+
+/**
+ * A file's version as the index compares it: size and modification time,
+ * which both a listing and a walk report the same way on every backend.
+ */
+export function versionOf(size: number, modifiedAt: string | undefined): string {
+  return `${size}:${modifiedAt ?? ""}`;
 }
 
 /** A caller's key, normalised, or a `ResourceKeyError`. `allowRoot` for folders. */
@@ -181,14 +199,14 @@ export class LocalBackend implements ResourceBackend {
     return true;
   }
 
-  async walk(prefix: string, limit: number): Promise<{ key: string; size: number }[]> {
-    const found: { key: string; size: number }[] = [];
+  async walk(prefix: string, limit: number): Promise<WalkedFile[]> {
+    const found: WalkedFile[] = [];
     const queue = [prefix];
     while (queue.length > 0) {
       const folder = queue.shift()!;
       for (const entry of await this.list(folder)) {
         if (entry.kind === "folder") queue.push(entry.key);
-        else found.push({ key: entry.key, size: entry.size ?? 0 });
+        else found.push({ key: entry.key, size: entry.size ?? 0, version: versionOf(entry.size ?? 0, entry.modifiedAt) });
         if (found.length > limit) return found;
       }
     }
@@ -375,9 +393,9 @@ export class S3Backend implements ResourceBackend {
     return true;
   }
 
-  async walk(prefix: string, limit: number): Promise<{ key: string; size: number }[]> {
+  async walk(prefix: string, limit: number): Promise<WalkedFile[]> {
     const folder = prefix ? `${this.#full(prefix)}/` : this.#base;
-    const found: { key: string; size: number }[] = [];
+    const found: WalkedFile[] = [];
     let token: string | undefined;
     do {
       const page: ListObjectsV2CommandOutput = await this.#send(() =>
@@ -385,7 +403,7 @@ export class S3Backend implements ResourceBackend {
       );
       for (const o of page.Contents ?? []) {
         if (o.Key!.endsWith("/")) continue;
-        found.push({ key: o.Key!.slice(this.#base.length), size: o.Size ?? 0 });
+        found.push({ key: o.Key!.slice(this.#base.length), size: o.Size ?? 0, version: versionOf(o.Size ?? 0, o.LastModified?.toISOString()) });
         if (found.length > limit) return found;
       }
       token = page.IsTruncated ? page.NextContinuationToken : undefined;
