@@ -73,6 +73,7 @@ const WORKSPACE_GROUPS: readonly SettingsGroup[] = [
     label: "Agents",
     entries: [
       { scope: "workspace", id: "harness", keywords: "harness subscription claude codex shared login widgets interactive visual chart diagram" },
+      { scope: "workspace", id: "resources", keywords: "server resources cpu ram memory limit pause agents crash usage monitoring" },
     ],
   },
 ];

@@ -113,6 +113,8 @@ export class TurnScheduler {
   readonly #running: Record<TurnKind, number> = { cli: 0, native: 0, omp: 0 };
   readonly #cliByOwner = new Map<string, number>();
   #pressure: MemoryPressure | null = null;
+  /** The resource governor's say (plan6 §3): false holds every new start back. */
+  #gate: (() => boolean) | null = null;
   /** Under pressure: starts stay paused until use drops below `resumeRatio`. */
   #pressurePaused = false;
   /** Turns started recently, and their estimates: not yet in any reading. */
@@ -193,6 +195,16 @@ export class TurnScheduler {
     this.#pump();
   }
 
+  /**
+   * One more condition on every start, beside the counts and the memory:
+   * the resource governor holds new turns back while agents are paused for
+   * the server's limits, so they are not overtaken. Null removes it.
+   */
+  setAdmissionGate(gate: (() => boolean) | null): void {
+    this.#gate = gate;
+    this.#pump();
+  }
+
   /** Looks again at the waiting turns: call it when a new memory reading arrives. */
   recheck(): void {
     this.#pump();
@@ -224,6 +236,7 @@ export class TurnScheduler {
     for (;;) {
       let started = false;
       if (this.#waiting.size === 0) break;
+      if (this.#gate && !this.#gate()) break;
       for (const [ownerId, queue] of this.#waiting) {
         const at = queue.findIndex((entry) => this.#fits(entry) && this.#pressureAllows(entry.kind));
         if (at < 0) continue;

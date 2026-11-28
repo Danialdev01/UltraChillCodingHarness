@@ -64,24 +64,28 @@ export function useLiveTurns(): ReadonlyMap<string, { state: LiveTurnState; at: 
 
 /**
  * Counts for the sidebar's header and rail: how many sessions are running
- * right now, and how many are listed. Reads the same query as the session
+ * right now, how many are paused for the server's limits (counted apart:
+ * they are not using it), and how many are listed. Reads the same query as the session
  * list (`useWorkspaceSessions(id, true)`), so it costs no extra request.
  * A live turn heard on the socket wins over the row, as it does on the cards.
  */
-export function useWorkspaceSessionStats(workspaceId: string): { running: number; sessions: number } {
+export function useWorkspaceSessionStats(workspaceId: string): { running: number; paused: number; sessions: number } {
   const { data, dataUpdatedAt } = useWorkspaceSessions(workspaceId, true)
   const live = useLiveTurns()
   return React.useMemo(() => {
     let running = 0
+    let paused = 0
     let sessions = 0
     for (const session of data?.sessions ?? []) {
       if (session.archivedAt || session.settleState === "settled") continue
       sessions++
       const heard = live.get(session.id)
       const fresh = heard && heard.at > dataUpdatedAt - 1_000 ? heard.state : undefined
-      if (statusOf(session, fresh) === "running") running++
+      const status = statusOf(session, fresh)
+      if (status === "running") running++
+      else if (status === "paused") paused++
     }
-    return { running, sessions }
+    return { running, paused, sessions }
   }, [data, dataUpdatedAt, live])
 }
 

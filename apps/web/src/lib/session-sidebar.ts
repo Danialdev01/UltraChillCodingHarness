@@ -11,8 +11,13 @@ export interface SidebarSession {
   id: string
   hash: string | null
   title: string
-  /** The thread's own: idle, queued, running, cancelling, error. */
+  /** The thread's own: idle, queued, running, paused, cancelling, error. */
   status: string
+  /**
+   * Waiting to continue by itself (plan6): stopped for the server's memory
+   * or CPU limit, or cut off by a restart. Null or absent for none.
+   */
+  pausedFor?: "memory" | "cpu" | "restart" | null
   provider: string | null
   model: string | null
   lastTurn: "done" | "failed" | "stopped" | null
@@ -58,10 +63,10 @@ export interface WorkspaceSessions {
 
 export type SidebarMode = "sessions" | "projects"
 
-export type SessionStatus = "idle" | "running" | "waiting_input" | "settled" | "error" | "archived"
+export type SessionStatus = "idle" | "running" | "paused" | "waiting_input" | "settled" | "error" | "archived"
 
 /** What this tab has heard about a session's turn since the list was read. */
-export type LiveTurnState = "queued" | "running" | "waiting" | "done" | "failed" | "idle"
+export type LiveTurnState = "queued" | "running" | "waiting" | "paused" | "done" | "failed" | "idle"
 
 /**
  * The status to draw. What the socket said wins over the row, which is only
@@ -75,6 +80,8 @@ export function statusOf(session: SidebarSession, live?: LiveTurnState): Session
       return "running"
     case "waiting":
       return "waiting_input"
+    case "paused":
+      return "paused"
     case "failed":
       return "error"
     case "done":
@@ -82,6 +89,8 @@ export function statusOf(session: SidebarSession, live?: LiveTurnState): Session
     case "idle":
       return "idle"
   }
+  // Frozen for the server's limits, or waiting to continue after them or a restart.
+  if (session.status === "paused" || session.pausedFor) return "paused"
   if (session.status === "running" || session.status === "queued" || session.status === "cancelling") return "running"
   if (session.status === "error" || session.lastTurn === "failed") return "error"
   if (session.lastTurn === "done") return "settled"

@@ -113,6 +113,7 @@ describe("a two-iteration tool conversation", () => {
       "context.injected",
       "context.injected",
       "context.injected",
+      "context.injected",
       // Durable before any tool runs: any prefix of this log rebuilds.
       "agent.message",
       "agent.tool_use",
@@ -313,6 +314,7 @@ describe("the prompt", () => {
     expect(injected.map((e) => (e.type === "context.injected" ? e.source : ""))).toEqual([
       "system_prompt",
       "system_prompt",
+      "system_prompt",
       "project_context",
       "file_tree",
     ]);
@@ -372,7 +374,7 @@ describe("the prompt", () => {
     await runTurn(input);
     expect(off.requests[0]!.tools!.map((t) => t.function.name)).not.toContain("show_widget");
     expect(JSON.stringify(off.requests[0]!.messages[0])).not.toContain("show_widget");
-    expect(appended.filter((e) => e.type === "context.injected")).toHaveLength(3);
+    expect(appended.filter((e) => e.type === "context.injected")).toHaveLength(4);
   });
 
   it("tells a message asking for a visual, on that message, to answer with a widget", async () => {
@@ -403,7 +405,7 @@ describe("the prompt", () => {
     await runTurn(input);
 
     const injected = appended.filter((e) => e.type === "context.injected");
-    expect(injected).toHaveLength(4);
+    expect(injected).toHaveLength(5);
     expect(JSON.stringify(script.requests[0]!.messages[0])).not.toContain("research_search");
   });
 });
@@ -421,6 +423,7 @@ describe("a research turn", () => {
 
     const injected = appended.filter((e) => e.type === "context.injected");
     expect(injected.map((e) => (e.type === "context.injected" ? e.source : ""))).toEqual([
+      "system_prompt",
       "system_prompt",
       "system_prompt",
       "system_prompt",

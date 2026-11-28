@@ -9,6 +9,7 @@ export * from "./database.js";
 export * from "./permissions.js";
 export * from "./workspace-roles.js";
 export * from "./agent-settings.js";
+export * from "./server-settings.js";
 export * from "./verifier.js";
 export * from "./session-title.js";
 export * from "./project-commands.js";

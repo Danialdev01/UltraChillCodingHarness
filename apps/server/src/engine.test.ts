@@ -304,7 +304,16 @@ describe("thread status", () => {
     ]);
     // Only while a turn is waiting or running: one that already ended would
     // leave the thread cancelling for good.
-    expect(rendered(wheres.get(statements[1]!)).params).toEqual([THREAD, "queued", "running"]);
+    expect(rendered(wheres.get(statements[1]!)).params).toEqual([THREAD, "queued", "running", "paused"]);
+  });
+
+  it("pauses only a running turn, and resumes only a paused one", async () => {
+    const paused = await apply([{ type: "turn.paused", threadId: THREAD, turnId: TURN, reason: "cpu" }]);
+    expect(paused).toEqual([{ op: "update", table: "threads", values: { status: "paused" } }]);
+    expect(rendered(wheres.get(paused[0]!)).params).toEqual([THREAD, "running"]);
+    const resumed = await apply([{ type: "turn.resumed", threadId: THREAD, turnId: TURN }]);
+    expect(resumed).toEqual([{ op: "update", table: "threads", values: { status: "running" } }]);
+    expect(rendered(wheres.get(resumed[0]!)).params).toEqual([THREAD, "paused"]);
   });
 
   it("returns to idle when the turn completes", async () => {

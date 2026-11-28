@@ -379,6 +379,36 @@ const ThreadCompactionFinished = z.object({
  * Recorded for the same reason as `thread.cancel_requested`: the status is a
  * projection, and replaying the log must not leave a thread `queued`.
  */
+/**
+ * A running turn frozen because the server is at its CPU limit (plan6 §3):
+ * its processes are stopped (SIGSTOP), or the native loop waits at its next
+ * step. The thread is `paused` until `turn.resumed`. The turn stays open.
+ */
+const TurnPaused = z.object({
+  type: z.literal("turn.paused"),
+  threadId: z.string().uuid(),
+  turnId: z.string().uuid(),
+  reason: z.enum(["cpu", "memory"]),
+});
+
+/** A frozen turn runs again: `paused` back to `running`. */
+const TurnResumed = z.object({
+  type: z.literal("turn.resumed"),
+  threadId: z.string().uuid(),
+  turnId: z.string().uuid(),
+});
+
+/**
+ * What a running turn has streamed and not yet stored (`threads.inflight`,
+ * plan6 §4). Not an event: a row the turn overwrites every few seconds.
+ */
+export const InflightText = z.object({
+  turnId: z.string().uuid(),
+  text: z.string(),
+  at: z.string().datetime(),
+});
+export type InflightText = z.infer<typeof InflightText>;
+
 const TurnDequeued = z.object({
   type: z.literal("turn.dequeued"),
   threadId: z.string().uuid(),
@@ -785,6 +815,16 @@ export const ScheduledResume = z.object({
   turn: ResumeTurn,
   /** Who asked for it: it is sent as them. */
   scheduledBy: z.string().uuid(),
+  /**
+   * Why it waits (plan6 §3, §4): a usage limit (absent, the original case),
+   * the server's memory or CPU limit, or a restart that cut the turn off.
+   * Anything but a limit also waits for the resource governor's go-ahead.
+   */
+  reason: z.enum(["limit", "memory", "cpu", "restart"]).optional(),
+  /** Restart continues of this thread in a row: three in half an hour stop the automatic continue. */
+  attempts: z.number().int().nonnegative().optional(),
+  /** When the first of those `attempts` was (ISO). */
+  firstAttemptAt: z.string().datetime().optional(),
 });
 export type ScheduledResume = z.infer<typeof ScheduledResume>;
 
@@ -885,6 +925,8 @@ const AgentMessage = z.object({
   turnId: z.string().uuid(),
   /** Raw `Message.content` from the Anthropic SDK, passed through untouched. */
   content: z.array(z.unknown()),
+  /** Text a crash cut off mid-stream, saved from `threads.inflight` (plan6 §4). */
+  partial: z.boolean().optional(),
 });
 
 const AgentTurnCompleted = z.object({
@@ -1374,8 +1416,10 @@ const PresenceChanged = z.object({
  * `failed` is a turn that failed or was cut off by a limit; `idle` one that
  * was stopped, or a message that never became a turn. `waiting` is a running
  * turn held on a permission prompt; `running` follows once it is answered.
+ * `paused` is a turn frozen for server resources, or one stopped for them
+ * (or by a restart) that continues by itself (plan6).
  */
-export const ProjectActivityState = z.enum(["queued", "running", "waiting", "done", "failed", "idle"]);
+export const ProjectActivityState = z.enum(["queued", "running", "waiting", "paused", "done", "failed", "idle"]);
 export type ProjectActivityState = z.infer<typeof ProjectActivityState>;
 
 const ProjectActivity = z.object({
@@ -1674,6 +1718,8 @@ export const DomainEvent = z.discriminatedUnion("type", [
   ThreadResumeScheduled,
   ThreadResumeCancelled,
   TurnDequeued,
+  TurnPaused,
+  TurnResumed,
   AgentQueued,
   ContextInjected,
   TurnStarted,

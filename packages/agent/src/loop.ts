@@ -101,6 +101,8 @@ export interface TurnInput {
   executor: Executor;
   complete: Complete;
   signal: AbortSignal;
+  /** Awaited before each step: resolves at once unless the resource governor froze the turn (plan6 §3). */
+  pauseGate?: () => Promise<void>;
   /** Staged attachments, for `attach_upload`. Omitted where there are none. */
   uploads?: UploadStaging;
   /**
@@ -207,6 +209,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
         // One switch for the prompt and the tool: `show_widget` is in the
         // registry exactly when the rules that teach it are in the prompt.
         widgets: input.registry.widgets ?? true,
+        threadId,
         signal,
       });
 
@@ -275,6 +278,9 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const repeated = new Map<string, number>();
 
   for (let i = 0; i < input.maxIterations; i++) {
+    // Held here while the server is at its CPU limit (plan6 §3): between
+    // steps, so no stream or tool is cut off. A cancel lets it go.
+    if (input.pauseGate) await input.pauseGate();
     if (signal.aborted) {
       stopReason = "cancelled";
       break;

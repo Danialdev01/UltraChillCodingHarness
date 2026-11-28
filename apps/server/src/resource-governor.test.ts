@@ -1,0 +1,222 @@
+import { describe, expect, it } from "vitest";
+import { readServerResources, type ServerResourceSettings } from "@ucch/protocol";
+import { ResourceGovernor, type GovernedTurn } from "./resource-governor.js";
+
+function setup(overrides: Partial<ServerResourceSettings> = {}) {
+  let now = 0;
+  let cpu: number | null = 10;
+  let memory: number | null = 10;
+  const settings = { ...readServerResources({}), enabled: true, cpuLimitPercent: 80, memoryLimitPercent: 80, resumeMarginPercent: 10, sustainSeconds: 30, ...overrides };
+  const log: string[] = [];
+  const governor = new ResourceGovernor({
+    readings: {
+      cpu: () => (cpu === null ? null : { percent: cpu, at: now }),
+      memory: () => (memory === null ? null : { usedBytes: memory, limitBytes: 100, at: now }),
+    },
+    settings: () => settings,
+    now: () => now,
+  });
+  const turn = (threadId: string, startedAt: number, canFreeze = true) => {
+    const t: GovernedTurn & { calls: string[] } = {
+      threadId,
+      turnId: `${threadId}-turn`,
+      kind: "cli",
+      startedAt,
+      calls: [],
+      freeze(reason) {
+        t.calls.push(`freeze:${reason}`);
+        return canFreeze;
+      },
+      thaw() {
+        t.calls.push("thaw");
+      },
+      checkpointStop(reason) {
+        t.calls.push(`stop:${reason}`);
+      },
+    };
+    log.push(threadId);
+    return t;
+  };
+  return {
+    governor,
+    settings,
+    turn,
+    at: (ms: number) => (now = ms),
+    cpu: (value: number | null) => (cpu = value),
+    memory: (value: number | null) => (memory = value),
+  };
+}
+
+describe("ResourceGovernor", () => {
+  it("freezes the newest turn once CPU stays over its limit, one per sample, and never the last", () => {
+    const g = setup();
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    const c = g.turn("c", 3);
+    for (const t of [a, b, c]) g.governor.register(t);
+    g.cpu(95);
+    g.governor.tick();
+    g.at(20_000);
+    g.governor.tick();
+    expect(c.calls).toEqual([]);
+    // Sustained for 30 s.
+    g.at(30_000);
+    g.governor.tick();
+    expect(c.calls).toEqual(["freeze:cpu"]);
+    expect(b.calls).toEqual([]);
+    g.at(35_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:cpu"]);
+    // Only `a` left running: it stays running.
+    g.at(40_000);
+    g.governor.tick();
+    expect(a.calls).toEqual([]);
+    expect(g.governor.frozenCount).toBe(2);
+    expect(g.governor.holding).toBe(true);
+  });
+
+  it("a spike shorter than the sustain time freezes nothing", () => {
+    const g = setup();
+    g.governor.register(g.turn("a", 1));
+    const b = g.turn("b", 2);
+    g.governor.register(b);
+    g.cpu(99);
+    g.governor.tick();
+    g.at(10_000);
+    g.cpu(50);
+    g.governor.tick();
+    g.at(40_000);
+    g.cpu(99);
+    g.governor.tick();
+    expect(b.calls).toEqual([]);
+  });
+
+  it("thaws oldest-frozen first, only below the resume line", () => {
+    const g = setup({ sustainSeconds: 15 });
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    const c = g.turn("c", 3);
+    for (const t of [a, b, c]) g.governor.register(t);
+    g.cpu(95);
+    g.governor.tick();
+    g.at(15_000);
+    g.governor.tick(); // c
+    g.at(20_000);
+    g.governor.tick(); // b
+    // Between the limit and the resume line: held.
+    g.cpu(75);
+    g.at(25_000);
+    g.governor.tick();
+    expect(c.calls).toEqual(["freeze:cpu"]);
+    g.cpu(60);
+    g.at(30_000);
+    g.governor.tick();
+    expect(c.calls).toEqual(["freeze:cpu", "thaw"]);
+    expect(b.calls).toEqual(["freeze:cpu"]);
+    g.at(35_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:cpu", "thaw"]);
+    expect(g.governor.frozenCount).toBe(0);
+  });
+
+  it("skips a turn that cannot be frozen and freezes the next newest", () => {
+    const g = setup({ sustainSeconds: 15 });
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    const c = g.turn("c", 3, false);
+    for (const t of [a, b, c]) g.governor.register(t);
+    g.cpu(95);
+    g.governor.tick();
+    g.at(15_000);
+    g.governor.tick();
+    expect(c.calls).toEqual(["freeze:cpu"]);
+    expect(b.calls).toEqual(["freeze:cpu"]);
+    expect(g.governor.isFrozen("b")).toBe(true);
+    expect(g.governor.isFrozen("c")).toBe(false);
+  });
+
+  it("over memory: holds new turns, then stops the newest, one per step, until under the resume line", () => {
+    const g = setup();
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    g.governor.register(a);
+    g.governor.register(b);
+    g.memory(90);
+    g.governor.tick();
+    expect(g.governor.holding).toBe(true);
+    expect(g.governor.roomToContinue()).toBe(false);
+    expect(b.calls).toEqual([]);
+    g.at(10_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["stop:memory"]);
+    // The next waits for the step.
+    g.at(15_000);
+    g.governor.tick();
+    expect(a.calls).toEqual([]);
+    g.at(25_000);
+    g.governor.tick();
+    expect(a.calls).toEqual(["stop:memory"]);
+    // Between the limit and the resume line: still holding.
+    g.memory(75);
+    g.at(30_000);
+    g.governor.tick();
+    expect(g.governor.holding).toBe(true);
+    g.memory(60);
+    g.governor.tick();
+    expect(g.governor.holding).toBe(false);
+    expect(g.governor.roomToContinue()).toBe(true);
+  });
+
+  it("stops a turn that stays frozen too long, so it continues later", () => {
+    const g = setup({ sustainSeconds: 15 });
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    g.governor.register(a);
+    g.governor.register(b);
+    g.cpu(95);
+    g.governor.tick();
+    g.at(15_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:cpu"]);
+    g.at(15_000 + 10 * 60_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:cpu", "stop:cpu"]);
+  });
+
+  it("thaws everything when limits are switched off, and holds nothing", () => {
+    const g = setup({ sustainSeconds: 15 });
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    g.governor.register(a);
+    g.governor.register(b);
+    g.cpu(95);
+    g.governor.tick();
+    g.at(15_000);
+    g.governor.tick();
+    g.settings.enabled = false;
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:cpu", "thaw"]);
+    expect(g.governor.holding).toBe(false);
+    expect(g.governor.roomToContinue()).toBe(true);
+  });
+
+  it("decides nothing on stale readings, and 'Resume now' thaws one turn", () => {
+    const g = setup({ sustainSeconds: 15 });
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    g.governor.register(a);
+    const unregister = g.governor.register(b);
+    g.cpu(95);
+    g.governor.tick();
+    g.at(15_000);
+    g.governor.tick();
+    expect(g.governor.thaw("b")).toBe(true);
+    expect(b.calls).toEqual(["freeze:cpu", "thaw"]);
+    expect(g.governor.thaw("b")).toBe(false);
+    unregister();
+    expect(g.governor.isFrozen("b")).toBe(false);
+    g.cpu(null);
+    g.memory(null);
+    expect(g.governor.roomToContinue()).toBe(true);
+  });
+});

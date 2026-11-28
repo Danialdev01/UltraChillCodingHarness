@@ -265,6 +265,16 @@ const Env = z.object({
    */
   AGENT_MEMORY_PAUSE_PERCENT: z.coerce.number().int().min(1).max(100).optional(),
   AGENT_MEMORY_RESUME_PERCENT: z.coerce.number().int().min(1).max(100).optional(),
+  /**
+   * Who may change the server-wide CPU and memory limits in Settings (plan6
+   * §1): a comma-separated list of account emails. Unset, any workspace
+   * owner or admin may -- right for a server one team runs, not for a
+   * shared one.
+   */
+  SERVER_ADMIN_EMAILS: z
+    .string()
+    .optional()
+    .transform((value) => (value ? value.split(",").map((email) => email.trim().toLowerCase()).filter(Boolean) : [])),
   /** A memory sample older than this holds new starts back: no figures, no room. */
   AGENT_MEMORY_STALE_MS: z.coerce.number().int().positive().default(60_000),
 

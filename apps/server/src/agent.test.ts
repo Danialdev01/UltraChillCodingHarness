@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Database } from "@ucch/db";
-import { DEFAULT_MODE_RULES, DomainEvent, HANDOFF_CAP_TOKENS, UCCH_SUBAGENT_RULES, UCCH_WORKING_RULES, WIDGET_PROMPT, WIDGET_TURN_NUDGE, UCCH_AGENT_GUIDE, UCCH_AGENT_UNAVAILABLE_NOTE, type Command } from "@ucch/protocol";
+import { DEFAULT_MODE_RULES, DomainEvent, LONG_TASK_RULES, HANDOFF_CAP_TOKENS, UCCH_SUBAGENT_RULES, UCCH_WORKING_RULES, WIDGET_PROMPT, WIDGET_TURN_NUDGE, UCCH_AGENT_GUIDE, UCCH_AGENT_UNAVAILABLE_NOTE, type Command } from "@ucch/protocol";
 import {
   ClaudeNormaliser,
   createProviders,
@@ -682,7 +682,7 @@ describe("an OMP turn", () => {
     expect(injected).toHaveLength(1);
     const [prompt] = injected as Extract<DomainEvent, { type: "context.injected" }>[];
     expect(prompt!.source).toBe("system_prompt");
-    expect(prompt!.content.startsWith(`${ompInstructions(await readProjectKnowledge(workspace)).trimEnd()}\n\n${WIDGET_PROMPT}\n\n<runtime_info>\n`)).toBe(true);
+    expect(prompt!.content.startsWith(`${ompInstructions(await readProjectKnowledge(workspace)).trimEnd()}\n\n${LONG_TASK_RULES}\n\n${WIDGET_PROMPT}\n\n<runtime_info>\n`)).toBe(true);
     expect(prompt!.content).toContain(`Working directory: ${workspace}\n`);
     expect(prompt!.content.endsWith("</runtime_info>\n")).toBe(true);
     expect(prompt!.content).toContain("Uses pnpm.");

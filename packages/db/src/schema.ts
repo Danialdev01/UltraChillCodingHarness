@@ -22,6 +22,7 @@ import {
 import type {
   ContextReading,
   ScheduledResume,
+  InflightText,
   DomainEvent,
   SessionPrefix,
   NoteDoc,
@@ -127,6 +128,16 @@ export const users = pgTable("users", {
  * it; everyone with access -- the owner included -- has a row in
  * `workspace_members`, and authorization reads that table, never this column.
  */
+/**
+ * Settings for the whole server, not one workspace (plan6 §1): one row, id
+ * `server`. CPU and memory belong to the machine, so their limits do too.
+ */
+export const serverSettings = pgTable("server_settings", {
+  id: text("id").primaryKey().default("server"),
+  resources: jsonb("resources").notNull().default({}),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const workspaces = pgTable(
   "workspaces",
   {
@@ -356,7 +367,7 @@ export const threads = pgTable(
     title: text("title").notNull().default("Untitled"),
     /** Typing, editing or opening a terminal makes this session worth keeping. */
     usedAt: timestamp("used_at", { withTimezone: true }),
-    /** idle | queued | running | cancelling | error */
+    /** idle | queued | running | paused | cancelling | error (paused: frozen for server resources, plan6 §3) */
     agentMessagesPaused: boolean("agent_messages_paused").notNull().default(false),
     status: text("status").notNull().default("idle"),
     /** Set when this thread was forked from another, for provenance. */
@@ -392,6 +403,13 @@ export const threads = pgTable(
     idleCompactAt: timestamp("idle_compact_at", { withTimezone: true }),
     /** A turn a usage limit stopped, waiting for its time; re-armed on startup. Null: none. */
     scheduledResume: jsonb("scheduled_resume").$type<ScheduledResume>(),
+    /**
+     * What the running turn has streamed so far and not yet stored as an
+     * `agent.message` (plan6 §4): deltas are transient, so without this a
+     * crash mid-reply loses the reply. Written every few seconds by the turn,
+     * cleared when it ends; a restart turns what is left into a partial message.
+     */
+    inflight: jsonb("inflight").$type<InflightText>(),
     /** "Don't ask again" on the offer to compact a stale session before it resumes (plan2 §3.7). */
     resumeCompactPromptOff: boolean("resume_compact_prompt_off").notNull().default(false),
     /** Who started the thread; whose own subscription a `member` thread bills. */

@@ -9,8 +9,10 @@ import {
   memoryInUse,
   parseMeminfo,
   parseCmdline,
+  parseCpuMax,
   parseKeyValues,
   parseMemoryMax,
+  parseProcStatCpu,
   parseStat,
   parseStatm,
   ResourceSampler,
@@ -55,6 +57,19 @@ describe("/proc parsers", () => {
     expect(parseKeyValues("low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n").get("oom_kill")).toBe(1);
     expect(parseMemoryMax("max\n")).toBeNull();
     expect(parseMemoryMax("8589934592\n")).toBe(8589934592);
+  });
+});
+
+describe("CPU parsers", () => {
+  it("reads cpu.max as cores, and no quota as null", () => {
+    expect(parseCpuMax("200000 100000\n")).toBe(2);
+    expect(parseCpuMax("50000 100000")).toBe(0.5);
+    expect(parseCpuMax("max 100000\n")).toBeNull();
+  });
+
+  it("reads the machine's busy and total ticks from /proc/stat", () => {
+    expect(parseProcStatCpu("cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4\n")).toEqual({ busy: 150, total: 1000 });
+    expect(parseProcStatCpu("intr 1 2 3\n")).toBeNull();
   });
 });
 
@@ -237,6 +252,57 @@ describe("ResourceSampler", () => {
     await sampler.sample();
     expect(samples).toBe(1);
     expect(sampler.memoryReading).toEqual({ usedBytes: 500 * MB, limitBytes: 1000 * MB, at: 42 });
+  });
+
+  it("reads CPU percent from the cgroup's usage over its quota, smoothed", async () => {
+    const { proc, cgroup } = await fixture([]);
+    await writeFile(join(cgroup, "cpu.max"), "200000 100000\n");
+    let now = 0;
+    const sampler = new ResourceSampler({ procRoot: proc, cgroupRoot: cgroup, registry: new Registry(), now: () => now });
+    await writeFile(join(cgroup, "cpu.stat"), "usage_usec 0\n");
+    await sampler.sample();
+    expect(sampler.cpuReading).toBeNull();
+    // 10 s on 2 cores is 20 s of CPU; 16 s used is 80 %.
+    now = 10_000;
+    await writeFile(join(cgroup, "cpu.stat"), "usage_usec 16000000\n");
+    await sampler.sample();
+    expect(sampler.cpuReading).toMatchObject({ percent: 80, rawPercent: 80, cores: 2, at: 10_000 });
+    // Then idle: the raw figure drops at once, the smoothed one halfway.
+    now = 20_000;
+    await sampler.sample();
+    expect(sampler.cpuReading).toMatchObject({ percent: 40, rawPercent: 0 });
+  });
+
+  it("falls back to /proc/stat without a cgroup counter", async () => {
+    const { proc, cgroup } = await fixture([]);
+    let now = 0;
+    const sampler = new ResourceSampler({ procRoot: proc, cgroupRoot: cgroup, registry: new Registry(), now: () => now });
+    await writeFile(join(proc, "stat"), "cpu  100 0 0 900 0 0 0 0\n");
+    await sampler.sample();
+    now = 5_000;
+    await writeFile(join(proc, "stat"), "cpu  400 0 100 1500 0 0 0 0\n");
+    await sampler.sample();
+    // 400 busy of 1000 ticks.
+    expect(sampler.cpuReading?.rawPercent).toBe(40);
+  });
+
+  it("sums a process tree's memory and CPU", async () => {
+    const { proc, cgroup } = await fixture([
+      { pid: 30, stat: statLine(30, "node", 1), statm: "0 2560 100", cmdline: "node\0server.mjs\0" },
+      { pid: 40, stat: statLine(40, "claude", 30), statm: "0 1000 0", cmdline: "claude\0" },
+      { pid: 41, stat: statLine(41, "bash", 40), statm: "0 100 0", cmdline: "bash\0" },
+      { pid: 50, stat: statLine(50, "git", 30), statm: "0 10 0", cmdline: "git\0" },
+    ]);
+    let now = 0;
+    const sampler = new ResourceSampler({ procRoot: proc, cgroupRoot: cgroup, selfPid: 30, registry: new Registry(), now: () => now });
+    await sampler.sample();
+    now = 10_000;
+    await writeFile(join(proc, "40", "stat"), statLine(40, "claude", 30, 300, 0));
+    await writeFile(join(proc, "41", "stat"), statLine(41, "bash", 40, 200, 0));
+    await sampler.sample();
+    // 5 s of CPU over 10 s is half a core.
+    expect(sampler.treeUsage(40)).toEqual({ rssBytes: 1100 * 4096, cpuPercentOfCore: 50, processes: 2 });
+    expect(sampler.treeUsage(999)).toBeNull();
   });
 
   it("does not start without a /proc", async () => {

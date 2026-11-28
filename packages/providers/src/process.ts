@@ -40,11 +40,14 @@ export interface ExitStatus {
   signal: string | null;
 }
 
+/** SIGSTOP and SIGCONT freeze and thaw the group for the resource governor (plan6 §3). */
+export type ChildSignal = "SIGINT" | "SIGTERM" | "SIGKILL" | "SIGSTOP" | "SIGCONT";
+
 export interface ChildHandle {
   /** Complete lines, in arrival order across both streams. */
   lines: AsyncIterable<OutputLine>;
   exited: Promise<ExitStatus>;
-  signal(sig: "SIGINT" | "SIGTERM" | "SIGKILL"): void;
+  signal(sig: ChildSignal): void;
   /** One line to stdin. Only meaningful with `holdStdin`; a no-op after it closes. */
   write(line: string): void;
   endStdin(): void;
@@ -233,6 +236,8 @@ export class HostProcessHost implements ProcessHost {
       },
       endStdin,
       signal(sig) {
+        // A frozen group cannot act on what it is sent: thaw it first.
+        if (sig !== "SIGSTOP" && sig !== "SIGCONT") signalGroup("SIGCONT");
         signalGroup(sig);
         if (sig === "SIGTERM" && !killTimer) {
           // A process that ignores SIGTERM does not get to hold the turn open.

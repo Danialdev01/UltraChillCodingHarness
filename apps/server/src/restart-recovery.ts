@@ -1,27 +1,61 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { threads, turns, type Database } from "@ucch/db";
-import type { DomainEvent } from "@ucch/protocol";
+import type { DomainEvent, TokenUsage } from "@ucch/protocol";
 import { applyProjection } from "./engine.js";
 import type { EventStore } from "./eventstore.js";
 
-/** What a turn the restart cut off says, in the thread and its log. */
-export const RESTART_ERROR = "The server restarted while this turn was running.";
+/** Restart continues of one thread within this window... */
+export const RESTART_WINDOW_MS = 30 * 60_000;
+/** ...that stop the automatic continue: a crash loop must not spend tokens forever. */
+export const MAX_RESTART_CONTINUES = 3;
+
+const ZERO_USAGE: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
+
+/** A thread whose turn a restart cut off, to be continued once the server is up. */
+export interface InterruptedThread {
+  id: string;
+  /** Restart continues in a row, this one included. */
+  attempts: number;
+  firstAttemptAt: string;
+}
+
+export interface RecoveredTurns {
+  /** Every thread that was reset. */
+  reset: { id: string }[];
+  /** Those to continue by themselves (`AgentTurnReactor.scheduleContinue`). */
+  continues: InterruptedThread[];
+  /** Those that crashed too often in a row to continue again. */
+  gaveUp: string[];
+}
 
 /**
  * A turn lives in this process, so nothing that was running before a
- * restart is running now (plan2 §4.1). Each thread left `running` or
- * `cancelling` gets its open turn -- the latest, with no stop reason and no
- * error -- closed by an `agent.turn_failed`, so the log and the chat show
- * the turn that was cut off rather than one that never ends; then the
- * thread is set `idle`: the crash is the harness's, not the conversation's,
- * and left `running` the one-turn-at-a-time guard would refuse every new
- * message on it.
+ * restart is running now (plan2 §4.1, plan6 §4). For each thread left
+ * `running`, `paused` or `cancelling`, the open turn -- the latest, with no
+ * stop reason and no error -- is closed so its context is kept:
+ *
+ * - what it had streamed and not yet stored (`threads.inflight`) is stored
+ *   as a partial `agent.message`, so the chat and the next turn both see it;
+ * - the turn is closed `interrupted` (completed, not failed: the crash is
+ *   the harness's, not the conversation's) and the thread set `idle`;
+ * - it is listed to continue on its own session, unless the person had
+ *   asked it to stop (`cancelling`) or it has been cut off
+ *   `MAX_RESTART_CONTINUES` times within `RESTART_WINDOW_MS`.
+ *
+ * A turn already closed has nothing to close; its thread is reset all the same.
  */
-export async function failInterruptedTurns(db: Database, store: EventStore, onError: (error: unknown) => void): Promise<{ id: string }[]> {
+export async function recoverInterruptedTurns(
+  db: Database,
+  store: EventStore,
+  onError: (error: unknown) => void,
+  now: () => number = Date.now,
+): Promise<RecoveredTurns> {
   const stuck = await db
-    .select({ id: threads.id, projectId: threads.projectId })
+    .select({ id: threads.id, projectId: threads.projectId, status: threads.status, inflight: threads.inflight, resume: threads.scheduledResume })
     .from(threads)
-    .where(inArray(threads.status, ["running", "cancelling"]));
+    .where(inArray(threads.status, ["running", "paused", "cancelling"]));
+  const continues: InterruptedThread[] = [];
+  const gaveUp: string[] = [];
   for (const thread of stuck) {
     const [turn] = await db
       .select({ id: turns.id, stopReason: turns.stopReason, error: turns.error })
@@ -30,16 +64,68 @@ export async function failInterruptedTurns(db: Database, store: EventStore, onEr
       .orderBy(desc(turns.seq))
       .limit(1);
     if (!turn || turn.stopReason !== null || turn.error !== null) continue;
-    const events: DomainEvent[] = [{ type: "agent.turn_failed", threadId: thread.id, turnId: turn.id, error: RESTART_ERROR }];
-    await store
+    const cancelled = thread.status === "cancelling";
+    const events: DomainEvent[] = [];
+    const partial = thread.inflight?.turnId === turn.id ? thread.inflight.text.trim() : "";
+    if (partial) {
+      events.push({ type: "agent.message", threadId: thread.id, turnId: turn.id, content: [{ type: "text", text: partial }], partial: true });
+    }
+    events.push({
+      type: "agent.turn_completed",
+      threadId: thread.id,
+      turnId: turn.id,
+      stopReason: cancelled ? "cancelled" : "interrupted",
+      usage: ZERO_USAGE,
+      costUsd: 0,
+    });
+    const stored = await store
       .append({ projectId: thread.projectId, threadId: thread.id }, events, (tx) => applyProjection(tx, events, null))
-      .catch(onError);
+      .then(() => true, (error: unknown) => {
+        onError(error);
+        return false;
+      });
+    if (!stored || cancelled) continue;
+    const streak = await restartStreak(store, thread.id, now());
+    if (streak.attempts >= MAX_RESTART_CONTINUES) {
+      gaveUp.push(thread.id);
+      continue;
+    }
+    continues.push({ id: thread.id, attempts: streak.attempts + 1, firstAttemptAt: streak.firstAttemptAt ?? new Date(now()).toISOString() });
   }
-  if (stuck.length === 0) return [];
-  // `agent.turn_failed` leaves a thread in `error`; these go back to idle.
-  return db
+  if (stuck.length === 0) return { reset: [], continues, gaveUp };
+  const ids = stuck.map((thread) => thread.id);
+  await db.update(threads).set({ inflight: null }).where(inArray(threads.id, ids));
+  // A turn that could not be closed still leaves its thread usable.
+  const reset = await db
     .update(threads)
     .set({ status: "idle" })
-    .where(and(inArray(threads.id, stuck.map((thread) => thread.id)), inArray(threads.status, ["running", "cancelling", "error"])))
+    // `idle` too: closing the turn above already moved most of them there.
+    .where(and(inArray(threads.id, ids), inArray(threads.status, ["idle", "running", "paused", "cancelling", "error"])))
     .returning({ id: threads.id });
+  return { reset, continues, gaveUp };
+}
+
+/**
+ * The restart continues this thread had in a row: its scheduled resumes
+ * for a restart since the window opened, counted back from the newest to the
+ * person's next message, which starts the count afresh.
+ */
+async function restartStreak(store: EventStore, threadId: string, now: number): Promise<{ attempts: number; firstAttemptAt: string | null }> {
+  const history = (await store.threadHistory(threadId)).map((row) => row.event);
+  let attempts = 0;
+  let firstAttemptAt: string | null = null;
+  let sent = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const event = history[i]!;
+    if (event.type === "user.message") sent++;
+    if (event.type !== "thread.resume_scheduled") continue;
+    // The continue is one message; a second is the person's, and starts afresh.
+    if (event.reason !== "restart" || sent > 1) break;
+    const at = event.firstAttemptAt ?? event.at;
+    if (now - Date.parse(at) > RESTART_WINDOW_MS) break;
+    attempts = Math.max(attempts, event.attempts ?? 1);
+    firstAttemptAt = at;
+    break;
+  }
+  return { attempts, firstAttemptAt };
 }

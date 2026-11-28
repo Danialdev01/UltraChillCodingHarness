@@ -224,6 +224,13 @@ export interface AgentRun {
   interrupt(): Promise<void>;
   /** Hard stop: SIGTERM, then SIGKILL. For teardown, not for a stop button. */
   kill(): Promise<void>;
+  /**
+   * Freeze the run's whole process group (SIGSTOP) while the server is at
+   * its CPU limit (plan6 §3); `resume` (SIGCONT) lets it carry on where it
+   * was. Absent on a run that cannot be frozen.
+   */
+  suspend?(): void;
+  resume?(): void;
 }
 
 export interface ProviderModel {

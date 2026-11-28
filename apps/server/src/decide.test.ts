@@ -391,6 +391,20 @@ describe("thread.cancel", () => {
     });
   });
 
+  it("records the request while the turn is paused for server resources", () => {
+    expect(run({ project: project(), thread: thread({ status: "paused" }) }, { type: "thread.cancel", threadId: THREAD })).toMatchObject({
+      ok: true,
+      events: [{ type: "thread.cancel_requested", threadId: THREAD }],
+    });
+  });
+
+  it("refuses a new message while the turn is paused, and says it continues by itself", () => {
+    expect(run({ project: project(), thread: thread({ status: "paused" }) }, { type: "thread.send", threadId: THREAD, text: "hi" })).toMatchObject({
+      ok: false,
+      error: { code: "conflict", message: expect.stringMatching(/paused.*continues by itself/) },
+    });
+  });
+
   // Stopped before it opens: the reactor dequeues the turn instead.
   it("records the request while the message is still queued", () => {
     const d = run({ project: project(), thread: thread({ status: "queued" }) }, {

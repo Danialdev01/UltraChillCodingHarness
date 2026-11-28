@@ -29,6 +29,19 @@ function ask(scheduler: TurnScheduler, ownerId: string, kind: TurnKind, threadId
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("TurnScheduler", () => {
+  it("holds every start while the admission gate says no, and starts them once it says yes", async () => {
+    const scheduler = new TurnScheduler(limits);
+    let open = false;
+    scheduler.setAdmissionGate(() => open);
+    const a = ask(scheduler, "u1", "cli", "t1");
+    await settle();
+    expect(a.started).toBe(false);
+    open = true;
+    scheduler.recheck();
+    await settle();
+    expect(a.started).toBe(true);
+  });
+
   it("starts turns while they fit, and the next one as each ends", async () => {
     const scheduler = new TurnScheduler(limits);
     const turns = ["a", "b", "c", "d"].map((owner) => ask(scheduler, owner, "cli", `t-${owner}`));

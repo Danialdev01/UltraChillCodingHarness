@@ -137,6 +137,12 @@ export function runCli(input: {
       input.normaliser.noteInterrupt?.();
       child.signal("SIGTERM");
     },
+    suspend() {
+      if (!interrupted) child.signal("SIGSTOP");
+    },
+    resume() {
+      child.signal("SIGCONT");
+    },
   };
 }
 

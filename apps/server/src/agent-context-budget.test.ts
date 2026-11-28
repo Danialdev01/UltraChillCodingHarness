@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { HARNESS_RULES } from "@ucch/agent";
 import {
   DEFAULT_MODE_RULES,
+  LONG_TASK_RULES,
   PLAN_DRAFT_RULES,
   UCCH_AGENT_GUIDE,
   UCCH_SUBAGENT_RULES,
@@ -36,6 +37,7 @@ const bytes = (text: string | null) => (text ? Buffer.byteLength(text, "utf8") :
 const BASE: CliInstructionsInput = {
   provider: "claude",
   workspace: "/srv/ucch/workspaces/00000000-0000-0000-0000-000000000000/worktrees/0000000000",
+  threadId: "00000000-0000-4000-8000-000000000000",
   model: "claude-opus-5-5",
   effort: "high",
   knowledge: null,
@@ -73,10 +75,12 @@ function measure(): Record<string, number> {
   }
   // The native loop: its fixed rules and widgets, plus the extra
   // instructions the server adds (`agent.ts`, the `runTurn` call).
-  const native = bytes(HARNESS_RULES) + bytes(WIDGET_PROMPT);
+  // The long-task rule rides with its progress file (plan6 §5).
+  const longTask = bytes(LONG_TASK_RULES) + bytes("<runtime_info>\nProgress file for long tasks: .agent/progress/00000000.md\n</runtime_info>");
+  const native = bytes(HARNESS_RULES) + bytes(WIDGET_PROMPT) + longTask;
   figures["native.default"] = native;
   figures["native.every_tool"] = native + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_AGENT_GUIDE}`);
-  figures["native.subagent"] = bytes(HARNESS_RULES) + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_SUBAGENT_RULES}`);
+  figures["native.subagent"] = bytes(HARNESS_RULES) + longTask + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_SUBAGENT_RULES}`);
   figures["native.plan_draft"] = native + bytes(PLAN_DRAFT_RULES);
   // Reviewer and Council (plan4 §3.5): fixed text in a child's first message
   // or the moderator's turn, never in anyone's per-turn prefix.

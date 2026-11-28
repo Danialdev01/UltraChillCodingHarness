@@ -122,7 +122,7 @@ export class SessionLifecycle {
   }
 
   async inspect(session: SessionRecord): Promise<SessionInspection> {
-    const running = session.status === "queued" || session.status === "running" || session.status === "cancelling";
+    const running = session.status === "queued" || session.status === "running" || session.status === "paused" || session.status === "cancelling";
     const [turns, sharers] = await Promise.all([
       this.deps.turnCount(session.id),
       this.deps.sharers?.(session) ?? Promise.resolve({ count: 0, running: false }),

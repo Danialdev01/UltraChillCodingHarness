@@ -1438,6 +1438,8 @@ class OmpTurn implements AgentRun {
   /** Answers sent before the client was ready. */
   #early: OmpClientFrame[] = [];
   #interrupted = false;
+  /** Frozen by the resource governor (plan6 §3), and not thawed since. */
+  #suspended = false;
   #killed = false;
   #failure: string | null = null;
   #timer: NodeJS.Timeout | undefined;
@@ -1475,8 +1477,22 @@ class OmpTurn implements AgentRun {
     return events.length > 0;
   }
 
+  suspend(): void {
+    if (this.#interrupted || !this.#rpc) return;
+    this.#rpc.pause(true);
+    this.#suspended = true;
+  }
+
+  resume(): void {
+    if (!this.#suspended) return;
+    this.#suspended = false;
+    this.#rpc?.pause(false);
+  }
+
   async interrupt(): Promise<void> {
     if (this.#interrupted) return;
+    // A frozen process cannot read the abort.
+    this.resume();
     this.#interrupted = true;
     this.#normaliser.noteInterrupt();
     this.#emit(this.#normaliser.cancelPrompts());

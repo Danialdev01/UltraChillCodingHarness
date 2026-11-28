@@ -2,6 +2,7 @@ import {
   ActivityIcon,
   LibraryBigIcon,
   BotIcon,
+  GaugeIcon,
   ChartColumnIcon,
   DatabaseIcon,
   GitBranchIcon,
@@ -200,7 +201,7 @@ export const WORKSPACE_SETTINGS = {
     "workspace-settings",
     "Settings",
     SettingsIcon,
-    "Workspace limits, members and roles, sharing, and the harness subscription for this workspace.",
+    "Workspace limits, members and roles, sharing, the harness subscription for this workspace, and the server's CPU and memory limits.",
   ),
   entry: "/workspace-settings/general",
 } satisfies Section;
@@ -278,6 +279,7 @@ export const WORKSPACE_SETTINGS_PAGES = [
   settingsPage("members", "Members & roles", UsersRoundIcon),
   settingsPage("sharing", "Sharing", Share2Icon),
   settingsPage("harness", "Harness subscription", BotIcon),
+  settingsPage("resources", "Server resources", GaugeIcon),
 ] as const satisfies readonly SettingsPage[];
 
 export type WorkspaceSettingsPageId = (typeof WORKSPACE_SETTINGS_PAGES)[number]["id"];

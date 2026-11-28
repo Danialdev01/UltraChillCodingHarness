@@ -372,6 +372,13 @@
       "when": 1795875344023,
       "tag": "0052_workspace_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1795880782323,
+      "tag": "0053_server_resources",
+      "breakpoints": true
     }
   ]
 }

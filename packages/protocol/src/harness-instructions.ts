@@ -43,6 +43,54 @@ export const DEFAULT_MODE_RULES = [
   "Make reasonable assumptions and carry out the request. Ask a concise question only when a missing decision would materially change the result, and say which assumption you made.",
 ].join("\n");
 
+/**
+ * Long work is tracked in a file the next model can read (plan6 §5): a
+ * restart, a pause for server resources or a model switch loses nothing the
+ * file holds. Its path is per session and goes in <runtime_info>.
+ */
+export const LONG_TASK_RULES = [
+  "## Long tasks",
+  "",
+  "For a task with more than about three steps, or one likely to outlast this turn, keep a progress file at the path in <runtime_info>:",
+  "- First write `# Spec` (the goal, decisions made, files involved) and `# Todo` (one `- [ ]` line per step).",
+  "- Each time you finish a step, tick it (`- [x]`) before starting the next.",
+  "- If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.",
+  "- Keep it current: it is how the next turn, or the next model, picks up.",
+  "Short tasks need no file.",
+].join("\n");
+
+/** A session's progress file, relative to its checkout: one per thread, so sessions sharing a checkout keep theirs apart. */
+export function progressFileFor(threadId: string): string {
+  return `.agent/progress/${threadId.slice(0, 8)}.md`;
+}
+
+/** A progress file's todo list, counted: `- [ ]` and `- [x]` lines, and the first step not yet done. */
+export function progressOf(text: string): { done: number; total: number; next: string | null } {
+  let done = 0;
+  let total = 0;
+  let next: string | null = null;
+  for (const line of text.split("\n")) {
+    const match = /^\s*[-*+]\s+\[([ xX])\]\s*(.*)$/.exec(line);
+    if (!match) continue;
+    total++;
+    if (match[1] !== " ") done++;
+    else next ??= match[2]!.trim().slice(0, 200) || null;
+  }
+  return { done, total, next };
+}
+
+/**
+ * What a turn the harness continues by itself is sent (plan6 §3, §4): a
+ * turn stopped for the server's limits, or cut off by a restart.
+ */
+export function continueMessage(reason: "memory" | "cpu" | "restart"): string {
+  const why =
+    reason === "restart"
+      ? "The server restarted while you were working, and cut your last turn off."
+      : `The server paused your last turn before it finished: it was at its ${reason === "memory" ? "memory" : "CPU"} limit.`;
+  return `${why} Carry on from where you stopped. If this session has a progress file (see <runtime_info>), read it and continue from the first unticked step; do not redo finished work.`;
+}
+
 /** Each harness's name, as the runtime info says it. */
 export const HARNESS_LABELS: Record<CliProviderId | "native", string> = {
   native: "UCCH native",
@@ -72,6 +120,8 @@ export function buildRuntimeInfo(input: {
   model?: string | null;
   effort?: ReasoningEffort | null;
   workspace: string;
+  /** The session's progress file (`progressFileFor`), relative to the working directory. */
+  progressFile?: string | null;
 }): string {
   const model = input.model ? singleLine(input.model) : "";
   const named = model && !/^(?:auto|default)$/i.test(model) ? ` as ${model}` : "";
@@ -81,6 +131,7 @@ export function buildRuntimeInfo(input: {
     "<runtime_info>",
     `In case you're asked: you're running in UCCH through the ${HARNESS_LABELS[input.harness]} harness${named}${effort}. No need to mention this otherwise.`,
     `Working directory: ${singleLine(input.workspace)}`,
+    ...(input.progressFile ? [`Progress file for long tasks: ${singleLine(input.progressFile)}`] : []),
     "</runtime_info>",
   ].join("\n");
 }

@@ -59,6 +59,7 @@ export async function listWorkspaceSessions(
     select case
       when ${turns.error} is not null then 'failed'
       when ${turns.stopReason} = 'cancelled' then 'stopped'
+      when ${turns.stopReason} in ('paused', 'interrupted') then 'stopped'
       when ${inArray(turns.stopReason, [...LIMIT_STOP_REASONS])} or ${turns.stopReason} like 'error%' then 'failed'
       else 'done'
     end
@@ -72,6 +73,8 @@ export async function listWorkspaceSessions(
       hash: threads.hash,
       title: threads.title,
       status: threads.status,
+      /** Why it waits to continue by itself (plan6): the server's memory or CPU, or a restart. Null for none. */
+      pausedFor: sql<"memory" | "cpu" | "restart" | null>`case when ${threads.scheduledResume} ->> 'reason' in ('memory', 'cpu', 'restart') then ${threads.scheduledResume} ->> 'reason' end`,
       provider: threads.provider,
       profileId: threads.profileId,
       model: latestModel,

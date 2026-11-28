@@ -1,5 +1,6 @@
 import { SettledSessionsSettings } from "@/components/settled-sessions-settings"
 import { BrowserLimitSettings } from "@/components/browser-limit-settings"
+import { ServerResourceSettings } from "@/components/server-resource-settings"
 import { TerminalLimitSettings } from "@/components/terminal-limit-settings"
 import { WorkspaceHarnessSettings } from "@/components/workspace-harness-settings"
 import { WorkspaceMembersSettings } from "@/components/workspace-members-settings"
@@ -42,5 +43,7 @@ export function WorkspaceSettingsPage({
       return <WorkspaceSharingSettings workspace={workspace} />
     case "harness":
       return <WorkspaceHarnessSettings workspace={workspace} projects={projects} />
+    case "resources":
+      return <ServerResourceSettings />
   }
 }

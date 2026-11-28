@@ -256,7 +256,7 @@ export class OrchestrationEngine {
         state.thread = {
           id: row.id,
           projectId: row.projectId,
-          status: row.status as "idle" | "queued" | "running" | "cancelling" | "error",
+          status: row.status as "idle" | "queued" | "running" | "paused" | "cancelling" | "error",
           provider: (row.provider as ProviderId | null) ?? null,
           credentialSource:
             row.credentialSource === "workspace" || row.credentialSource === "member"
@@ -519,6 +519,22 @@ export async function applyProjection(
           .where(eq(projectStats.projectId, projectOfThread(event.threadId)));
         break;
 
+      // Frozen for server resources and back (plan6 §3): only a turn that is
+      // still open, so a stray one never revives a thread that has ended.
+      case "turn.paused":
+        await tx
+          .update(threads)
+          .set({ status: "paused" })
+          .where(and(eq(threads.id, event.threadId), eq(threads.status, "running")));
+        break;
+
+      case "turn.resumed":
+        await tx
+          .update(threads)
+          .set({ status: "running" })
+          .where(and(eq(threads.id, event.threadId), eq(threads.status, "paused")));
+        break;
+
       case "agent.session_started":
         // The resume token, the moment the CLI names it. A turn killed after
         // this point still has a session to continue from.
@@ -698,7 +714,7 @@ export async function applyProjection(
         await tx
           .update(threads)
           .set({ status: "cancelling" })
-          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["queued", "running"])));
+          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["queued", "running", "paused"])));
         break;
 
       case "thread.compaction_requested": {

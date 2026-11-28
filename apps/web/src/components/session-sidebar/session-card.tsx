@@ -10,6 +10,7 @@ import {
   GitMergeIcon,
   HardDriveIcon,
   MoreHorizontalIcon,
+  PauseIcon,
   PinIcon,
   TriangleAlertIcon,
 } from "lucide-react"
@@ -254,7 +255,7 @@ function ActionItems({ actions }: { actions: readonly (SessionAction | "separato
  * takes this corner, so the status steps aside rather than sitting under it.
  */
 function StatusColumn({ status, time, hideOnHover }: { status: SessionStatus; time: string; hideOnHover: boolean }) {
-  const live = status === "running" || status === "waiting_input" || status === "error"
+  const live = status === "running" || status === "paused" || status === "waiting_input" || status === "error"
   return (
     <span
       className={cn(
@@ -279,6 +280,7 @@ function StatusColumn({ status, time, hideOnHover }: { status: SessionStatus; ti
 const STATUS_TEXT: Record<SessionStatus, string> = {
   idle: "",
   running: "Running",
+  paused: "Paused",
   waiting_input: "Needs input",
   settled: "Settled",
   error: "Failed",
@@ -300,12 +302,13 @@ export function StatusBadge({ status }: { status: SessionStatus }) {
       className={cn(
         "flex items-center gap-1",
         status === "running" && "text-success",
-        status === "waiting_input" && "text-warning",
+        (status === "paused" || status === "waiting_input") && "text-warning",
         status === "error" && "text-destructive",
       )}
       aria-hidden
+      title={status === "paused" ? "Paused while the server is at its CPU or memory limit; it continues by itself" : undefined}
     >
-      <StatusDot status={status} />
+      {status === "paused" ? <PauseIcon className="size-3" /> : <StatusDot status={status} />}
       {STATUS_TEXT[status]}
     </span>
   )

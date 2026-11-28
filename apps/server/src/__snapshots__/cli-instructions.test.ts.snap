@@ -19,9 +19,19 @@ You are working in a checkout UCCH manages; its path is in <runtime_info>. Keep 
 
 Make reasonable assumptions and carry out the request. Ask a concise question only when a missing decision would materially change the result, and say which assumption you made.
 
+## Long tasks
+
+For a task with more than about three steps, or one likely to outlast this turn, keep a progress file at the path in <runtime_info>:
+- First write \`# Spec\` (the goal, decisions made, files involved) and \`# Todo\` (one \`- [ ]\` line per step).
+- Each time you finish a step, tick it (\`- [x]\`) before starting the next.
+- If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.
+- Keep it current: it is how the next turn, or the next model, picks up.
+Short tasks need no file.
+
 <runtime_info>
 In case you're asked: you're running in UCCH through the Claude Code harness as claude-opus-5-5 with high effort. No need to mention this otherwise.
 Working directory: /srv/ucch/workspaces/p1
+Progress file for long tasks: .agent/progress/55555555.md
 </runtime_info>"
 `;
 
@@ -65,6 +75,15 @@ You are working in a checkout UCCH manages; its path is in <runtime_info>. Keep 
 
 Make reasonable assumptions and carry out the request. Ask a concise question only when a missing decision would materially change the result, and say which assumption you made.
 
+## Long tasks
+
+For a task with more than about three steps, or one likely to outlast this turn, keep a progress file at the path in <runtime_info>:
+- First write \`# Spec\` (the goal, decisions made, files involved) and \`# Todo\` (one \`- [ ]\` line per step).
+- Each time you finish a step, tick it (\`- [x]\`) before starting the next.
+- If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.
+- Keep it current: it is how the next turn, or the next model, picks up.
+Short tasks need no file.
+
 ## You are a subagent
 
 - Do the work yourself. Start no subagents unless your task says to.
@@ -74,6 +93,7 @@ Make reasonable assumptions and carry out the request. Ask a concise question on
 <runtime_info>
 In case you're asked: you're running in UCCH through the Claude Code harness as claude-opus-5-5 with high effort. No need to mention this otherwise.
 Working directory: /srv/ucch/workspaces/p1
+Progress file for long tasks: .agent/progress/55555555.md
 </runtime_info>"
 `;
 
@@ -95,6 +115,15 @@ You are working in a checkout UCCH manages; its path is in <runtime_info>. Keep 
 ## Default mode
 
 Make reasonable assumptions and carry out the request. Ask a concise question only when a missing decision would materially change the result, and say which assumption you made.
+
+## Long tasks
+
+For a task with more than about three steps, or one likely to outlast this turn, keep a progress file at the path in <runtime_info>:
+- First write \`# Spec\` (the goal, decisions made, files involved) and \`# Todo\` (one \`- [ ]\` line per step).
+- Each time you finish a step, tick it (\`- [x]\`) before starting the next.
+- If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.
+- Keep it current: it is how the next turn, or the next model, picks up.
+Short tasks need no file.
 
 ## OMP tools (the \`omp\` MCP server)
 
@@ -145,6 +174,7 @@ Rules: self-contained; vanilla JS, or libraries loaded with <script src> from ht
 <runtime_info>
 In case you're asked: you're running in UCCH through the Claude Code harness as claude-opus-5-5 with high effort. No need to mention this otherwise.
 Working directory: /srv/ucch/workspaces/p1
+Progress file for long tasks: .agent/progress/55555555.md
 </runtime_info>"
 `;
 
@@ -167,9 +197,19 @@ You are working in a checkout UCCH manages; its path is in <runtime_info>. Keep 
 
 Make reasonable assumptions and carry out the request. Ask a concise question only when a missing decision would materially change the result, and say which assumption you made.
 
+## Long tasks
+
+For a task with more than about three steps, or one likely to outlast this turn, keep a progress file at the path in <runtime_info>:
+- First write \`# Spec\` (the goal, decisions made, files involved) and \`# Todo\` (one \`- [ ]\` line per step).
+- Each time you finish a step, tick it (\`- [x]\`) before starting the next.
+- If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.
+- Keep it current: it is how the next turn, or the next model, picks up.
+Short tasks need no file.
+
 <runtime_info>
 In case you're asked: you're running in UCCH through the Codex harness as gpt-6 with medium effort. No need to mention this otherwise.
 Working directory: /srv/ucch/workspaces/p1
+Progress file for long tasks: .agent/progress/55555555.md
 </runtime_info>"
 `;
 
@@ -190,9 +230,19 @@ You are working in a checkout UCCH manages; its path is in <runtime_info>. Keep 
 
 Make reasonable assumptions and carry out the request. Ask a concise question only when a missing decision would materially change the result, and say which assumption you made.
 
+## Long tasks
+
+For a task with more than about three steps, or one likely to outlast this turn, keep a progress file at the path in <runtime_info>:
+- First write \`# Spec\` (the goal, decisions made, files involved) and \`# Todo\` (one \`- [ ]\` line per step).
+- Each time you finish a step, tick it (\`- [x]\`) before starting the next.
+- If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.
+- Keep it current: it is how the next turn, or the next model, picks up.
+Short tasks need no file.
+
 <runtime_info>
 In case you're asked: you're running in UCCH through the OMP harness as openai/gpt-5. No need to mention this otherwise.
 Working directory: /srv/ucch/workspaces/p1
+Progress file for long tasks: .agent/progress/55555555.md
 </runtime_info>
 "
 `;
@@ -244,9 +294,19 @@ This is a research turn. The developer wants live, sourced information, not code
 
 Then write the answer. Cite the URL beside every claim it supports. Keep what the sources confirm separate from what you inferred, and say what you could not find rather than filling it in. Give dates as the sources give them, and call current_time before saying how recent anything is. The answer is the deliverable: if asked to save the findings, say that this turn cannot write files.
 
+## Long tasks
+
+For a task with more than about three steps, or one likely to outlast this turn, keep a progress file at the path in <runtime_info>:
+- First write \`# Spec\` (the goal, decisions made, files involved) and \`# Todo\` (one \`- [ ]\` line per step).
+- Each time you finish a step, tick it (\`- [x]\`) before starting the next.
+- If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.
+- Keep it current: it is how the next turn, or the next model, picks up.
+Short tasks need no file.
+
 <runtime_info>
 In case you're asked: you're running in UCCH through the OMP harness as openai/gpt-5 with high effort. No need to mention this otherwise.
 Working directory: /srv/ucch/workspaces/p1
+Progress file for long tasks: .agent/progress/55555555.md
 </runtime_info>
 "
 `;

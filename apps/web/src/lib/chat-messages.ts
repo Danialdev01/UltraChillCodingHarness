@@ -386,8 +386,14 @@ export interface ChatState {
    * closes when anything else moves the session on.
    */
   choices: ChoicePrompt[];
-  /** The turn a usage limit stopped, waiting for the time the person set. */
+  /**
+   * The turn waiting to continue by itself: one a usage limit stopped (for
+   * the time the person set), or, with a `reason`, one the server's limits
+   * or a restart stopped (plan6).
+   */
   scheduledResume: ScheduledResume | null;
+  /** The running turn is frozen while the server is at its CPU limit (plan6 §3). */
+  frozen: "cpu" | "memory" | null;
 }
 
 /**
@@ -421,6 +427,7 @@ export function toMessages(
   const prompts = new Map<string, PermissionPrompt>();
   const choices = new Map<string, ChoicePrompt>();
   let scheduledResume: ScheduledResume | null = null;
+  let frozen: "cpu" | "memory" | null = null;
   /** A new turn or switch overtakes the thread's own limit card. */
   const overtake = () => {
     for (const [id, choice] of choices) if (choice.kind === "harness_limit") choices.delete(id);
@@ -807,12 +814,21 @@ export function toMessages(
         break;
       }
 
+      case "turn.paused":
+        frozen = event.reason;
+        break;
+
+      case "turn.resumed":
+        frozen = null;
+        break;
+
       case "agent.turn_completed": {
         const message = turn(event.turnId);
         settle(message);
         message.completedAt = row.receivedAt ?? null;
         message.stopReason = event.stopReason;
         running = false;
+        frozen = null;
         prompts.clear();
         break;
       }
@@ -823,6 +839,7 @@ export function toMessages(
         message.completedAt = row.receivedAt ?? null;
         message.error = event.error;
         running = false;
+        frozen = null;
         prompts.clear();
         break;
       }
@@ -1030,6 +1047,7 @@ export function toMessages(
     switching,
     choices: [...choices.values()],
     scheduledResume,
+    frozen: running ? frozen : null,
   };
 }
 
@@ -1081,6 +1099,9 @@ export function describeStop(stopReason: string | null | undefined): string | nu
     return "Stopped after reaching the maximum number of steps for one turn.";
   }
   if (stopReason === "length") return "Stopped at the model's output limit.";
+  // The server's doing, not the person's or the model's (plan6).
+  if (stopReason === "paused") return "Paused while the server was at its resource limit. It continues by itself.";
+  if (stopReason === "interrupted") return "Cut off by a server restart. Everything up to here is kept.";
   return null;
 }
 

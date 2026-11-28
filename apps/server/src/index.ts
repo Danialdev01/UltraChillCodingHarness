@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import compress from "@fastify/compress";
 import cookie from "@fastify/cookie";
@@ -15,6 +15,8 @@ import {
   GITHUB_LOGIN_ACCOUNT,
   AgentPermissionMode,
   can,
+  progressFileFor,
+  progressOf,
   frameworkForStack,
   type FrameworksResponse,
   type ProjectFrameworkResponse,
@@ -86,7 +88,9 @@ import { BASELINE_HEADERS, originAllowed } from "./http-guards.js";
 import { admitGithubUser } from "./github-admission.js";
 import { ProviderService, workspaceSubject } from "./providers.js";
 import { OrchestrationEngine, applyProjection, type Reactors } from "./engine.js";
-import { failInterruptedTurns } from "./restart-recovery.js";
+import { recoverInterruptedTurns } from "./restart-recovery.js";
+import { ResourceGovernor } from "./resource-governor.js";
+import { registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
 import { EventStore } from "./eventstore.js";
 import { WebSocketGateway } from "./ws.js";
 import { PreviewGateway } from "./preview.js";
@@ -205,9 +209,26 @@ const store = new EventStore(db, bus, {
 });
 
 // A turn lives in this process, so nothing that was running before the
-// restart is running now: each one cut off is closed in its log as failed,
-// and its thread set back to idle (`failInterruptedTurns`, plan2 §4.1).
-const recovered = await failInterruptedTurns(db, store, (error) => console.error(error));
+// restart is running now: each one cut off keeps what it had streamed, is
+// closed as interrupted, and continues on its own session once the server
+// is up (`recoverInterruptedTurns`, plan2 §4.1, plan6 §4).
+const recovered = await recoverInterruptedTurns(db, store, (error) => console.error(error));
+
+// The server-wide CPU and memory limits (plan6 §1), and what keeps the
+// server under them by pausing running agents (plan6 §3). The readings are
+// bound once the sampler exists, further down; until then there are none,
+// and nothing is paused.
+const serverSettings = new ServerSettingsStore(db);
+await serverSettings.load();
+let resourceReadings: {
+  cpu(): { percent: number; rawPercent: number; cores: number; at: number } | null;
+  memory(): { usedBytes: number; limitBytes: number; at: number } | null;
+} | null = null;
+const governor = new ResourceGovernor({
+  readings: { cpu: () => resourceReadings?.cpu() ?? null, memory: () => resourceReadings?.memory() ?? null },
+  settings: () => serverSettings.resources,
+  log: (message, details) => console.warn(JSON.stringify({ msg: message, ...details })),
+});
 
 /**
  * Per-project runtime versions (PHP today): installed once under
@@ -546,6 +567,7 @@ const agentTurns = new AgentTurnReactor(
     profiles: agentProfiles,
     cliEnabled: cliProvidersEnabled(config),
     scheduler: turnScheduler,
+    governor,
     streamFlushMs: config.STREAM_FLUSH_MS,
     ompWorkersPerTurn: config.OMP_WORKERS_PER_TURN,
     ompEnabled: config.OMP_ENABLED,
@@ -1332,8 +1354,21 @@ if (!existsSync(config.OMP_BRIDGE_BIN)) {
     "ucch_agent unavailable: omp-bridge bundle not found; run `pnpm --filter @ucch/omp-bridge build` or set OMP_BRIDGE_BIN",
   );
 }
-if (recovered.length > 0) {
-  app.log.warn({ threads: recovered.length }, "reset threads left running by a previous process");
+if (recovered.reset.length > 0) {
+  app.log.warn({ threads: recovered.reset.length }, "reset threads left running by a previous process");
+}
+if (recovered.gaveUp.length > 0) {
+  app.log.warn({ threads: recovered.gaveUp }, "not continuing threads a restart cut off too often in a row");
+}
+// Spaced apart, and through the scheduler and the governor like any turn,
+// so the server that just came back is not stampeded by its own backlog.
+recovered.continues.forEach((thread, i) => {
+  void agentTurns
+    .scheduleContinue(thread.id, "restart", {}, { delayMs: 5_000 + i * 5_000, attempts: thread.attempts, firstAttemptAt: thread.firstAttemptAt })
+    .catch((error: unknown) => app.log.error({ err: error, threadId: thread.id }, "could not continue a thread the restart cut off"));
+});
+if (recovered.continues.length > 0) {
+  app.log.info({ threads: recovered.continues.length }, "continuing threads the restart cut off");
 }
 // Idle compactions armed before the restart (plan2 §3.3): their due times are kept with the threads.
 void agentTurns
@@ -1486,25 +1521,50 @@ registry.gauge("pg_connections", "This database's server connections, by state",
 // Not there (macOS in development) is no figures rather than an error.
 const resources = new ResourceSampler({
   log: config.LOG_RESOURCE_SAMPLES ? (sample) => app.log.info(sample, "resource sample") : undefined,
-  onSample: () => turnScheduler.recheck(),
+  onSample: () => {
+    governor.tick();
+    turnScheduler.recheck();
+  },
 });
+resourceReadings = { cpu: () => resources.cpuReading, memory: () => resources.memoryReading };
+// New turns wait while agents are paused for the limits, rather than overtake them.
+turnScheduler.setAdmissionGate(() => !governor.holding);
 resources
   .start()
   .then((started) => {
-    const pause = config.AGENT_MEMORY_PAUSE_PERCENT;
-    if (pause === undefined) return;
-    // Without figures the gate would hold every turn back forever; stay
-    // count-only and say so instead.
-    if (!started || !resources.memoryReading) {
-      app.log.warn("AGENT_MEMORY_PAUSE_PERCENT is set but no memory figures are readable; admission stays count-only");
-      return;
-    }
-    turnScheduler.setMemoryPressure({
-      read: () => resources.memoryReading,
-      pauseRatio: pause / 100,
-      resumeRatio: (config.AGENT_MEMORY_RESUME_PERCENT ?? Math.max(1, pause - 5)) / 100,
-      staleMs: config.AGENT_MEMORY_STALE_MS,
-      estimatesMb: { cli: config.AGENT_CLI_MEMORY_MB, omp: config.AGENT_OMP_MEMORY_MB, native: config.AGENT_NATIVE_MEMORY_MB },
+    // Admission by measured memory: the env's line, or the Settings limit
+    // when it is on and lower (plan6 §1). Re-applied whenever they change.
+    const applyLimits = () => {
+      const settings = serverSettings.resources;
+      resources.setInterval(settings.enabled ? 5_000 : null);
+      const envPause = config.AGENT_MEMORY_PAUSE_PERCENT;
+      const settingPause = settings.enabled ? settings.memoryLimitPercent : undefined;
+      const pause = envPause === undefined ? settingPause : settingPause === undefined ? envPause : Math.min(envPause, settingPause);
+      if (pause === undefined) {
+        turnScheduler.setMemoryPressure(null);
+        return;
+      }
+      // Without figures the gate would hold every turn back forever; stay
+      // count-only and say so instead.
+      if (!started || !resources.memoryReading) {
+        app.log.warn("a memory limit is set but no memory figures are readable; admission stays count-only");
+        return;
+      }
+      const resume =
+        pause === settingPause ? pause - settings.resumeMarginPercent : (config.AGENT_MEMORY_RESUME_PERCENT ?? pause - 5);
+      turnScheduler.setMemoryPressure({
+        read: () => resources.memoryReading,
+        pauseRatio: pause / 100,
+        resumeRatio: Math.max(1, Math.min(resume, pause)) / 100,
+        staleMs: config.AGENT_MEMORY_STALE_MS,
+        estimatesMb: { cli: config.AGENT_CLI_MEMORY_MB, omp: config.AGENT_OMP_MEMORY_MB, native: config.AGENT_NATIVE_MEMORY_MB },
+      });
+    };
+    applyLimits();
+    serverSettings.onChange(() => {
+      applyLimits();
+      governor.tick();
+      turnScheduler.recheck();
     });
   })
   .catch((error) => app.log.warn({ err: error }, "could not start the resource sampler"));
@@ -2321,7 +2381,7 @@ app.get<{ Params: { hash: string } }>("/api/projects/:hash/session-settle", asyn
     db
       .select({ id: threads.id })
       .from(threads)
-      .where(and(eq(threads.projectId, project.id), inArray(threads.status, ["queued", "running", "cancelling"])))
+      .where(and(eq(threads.projectId, project.id), inArray(threads.status, ["queued", "running", "paused", "cancelling"])))
       .limit(1),
   ]);
   return { files: files.count, names: files.names, running: Boolean(busy) };
@@ -2339,7 +2399,7 @@ app.post<{ Params: { hash: string } }>("/api/projects/:hash/session-settle", asy
     .select({ id: threads.id, hash: threads.hash, status: threads.status })
     .from(threads)
     .where(eq(threads.projectId, project.id));
-  if (rows.some((row) => row.status === "queued" || row.status === "running" || row.status === "cancelling")) {
+  if (rows.some((row) => row.status === "queued" || row.status === "running" || row.status === "paused" || row.status === "cancelling")) {
     return reply.code(409).send({ error: "the agent is still working in this session -- stop it, then settle" });
   }
   await db
@@ -2438,7 +2498,7 @@ app.delete<{ Params: { hash: string } }>("/api/projects/:hash/settled-session", 
   const [busy] = await db
     .select({ id: threads.id })
     .from(threads)
-    .where(and(eq(threads.projectId, project.id), inArray(threads.status, ["queued", "running", "cancelling"])))
+    .where(and(eq(threads.projectId, project.id), inArray(threads.status, ["queued", "running", "paused", "cancelling"])))
     .limit(1);
   if (busy) return reply.code(409).send({ error: "a turn is still running in this session -- stop it, then delete" });
 
@@ -3946,6 +4006,70 @@ registerKnowledgeRoutes(app, {
     workspaceService.allows(workspaceId, userId, permission),
   knowledge,
   maxUploadBytes: config.UPLOAD_MAX_BYTES,
+});
+
+registerServerSettingsRoutes(app, {
+  db,
+  store: serverSettings,
+  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+  adminEmails: config.SERVER_ADMIN_EMAILS,
+  live: () => {
+    const cpu = resources.cpuReading;
+    const memory = resources.memoryReading;
+    return {
+      cpuPercent: cpu ? Math.round(cpu.rawPercent * 10) / 10 : null,
+      cores: cpu ? cpu.cores : null,
+      memoryPercent: memory && memory.limitBytes > 0 ? Math.round((memory.usedBytes / memory.limitBytes) * 1000) / 10 : null,
+      memoryUsedBytes: memory?.usedBytes ?? null,
+      memoryLimitBytes: memory?.limitBytes ?? null,
+      holding: governor.holding,
+      sampledAt: memory ? new Date(memory.at).toISOString() : null,
+    };
+  },
+});
+
+/**
+ * "Resume now" on a session paused for the server's limits (plan6 §3): a
+ * frozen turn thaws, a stopped one continues at once.
+ */
+app.post<{ Params: { hash: string; threadId: string } }>("/api/projects/:hash/threads/:threadId/resume-now", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  const project = await workspaceService.findByHash(request.params.hash, principal.userId);
+  if (!project) return reply.code(404).send({ error: "project not found" });
+  if (!can(project.membership, "project.write")) return reply.code(403).send({ error: "you cannot resume this session" });
+  if (!z.string().uuid().safeParse(request.params.threadId).success) return reply.code(404).send({ error: "session not found" });
+  const [thread] = await db
+    .select({ id: threads.id })
+    .from(threads)
+    .where(and(eq(threads.id, request.params.threadId), eq(threads.projectId, project.id)))
+    .limit(1);
+  if (!thread) return reply.code(404).send({ error: "session not found" });
+  const resumed = await agentTurns.resumeNow(thread.id);
+  if (!resumed) return reply.code(409).send({ error: "nothing is paused in this session" });
+  return { ok: true };
+});
+
+/**
+ * A session's progress file (plan6 §5), as the agent keeps it: the spec and
+ * the todo list, with how many steps are ticked. Null when there is none.
+ */
+app.get<{ Params: { hash: string; threadId: string } }>("/api/projects/:hash/threads/:threadId/progress", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  const project = await workspaceService.findByHash(request.params.hash, principal.userId);
+  if (!project) return reply.code(404).send({ error: "project not found" });
+  if (!z.string().uuid().safeParse(request.params.threadId).success) return reply.code(404).send({ error: "session not found" });
+  const [thread] = await db
+    .select()
+    .from(threads)
+    .where(and(eq(threads.id, request.params.threadId), eq(threads.projectId, project.id)))
+    .limit(1);
+  if (!thread) return reply.code(404).send({ error: "session not found" });
+  const path = progressFileFor(thread.id);
+  const text = await readFile(join(treeFor(config.WORKSPACE_ROOT, project.id, thread), path), "utf8").catch(() => null);
+  if (text === null) return { path, progress: null };
+  return { path, progress: progressOf(text.slice(0, 256 * 1024)) };
 });
 
 registerWorkspaceMemberRoutes(app, {

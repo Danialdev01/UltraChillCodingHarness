@@ -337,6 +337,13 @@ const TABLE: Record<string, Describe> = {
     resource: "workspace_members",
     scope: "account",
   }),
+  "PATCH /api/server/resources": (_p, b) => ({
+    action: "server.resource_limits",
+    targetType: "account",
+    summary: b?.enabled === false ? "Turned the server's CPU and memory limits off" : "Changed the server's CPU and memory limits",
+    resource: "account_settings",
+    scope: "account",
+  }),
   // The value is never read: only which credential changed.
   "PUT /api/workspaces/:id/credentials/:kind": (p, b) => ({
     action: "workspace.credential_set",

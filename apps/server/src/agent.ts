@@ -64,6 +64,7 @@ import {
   asksForWidget,
   needsApproval,
   readAgentSettings,
+  continueMessage,
   REMOTE_CHAT_PROJECT_ID,
   isModelImageType,
   parseAttachmentManifest,
@@ -114,6 +115,7 @@ import type { KnowledgeService } from "./knowledge.js";
 import { briefedPrompt, EMPTY_BRIEF, researchAsk } from "./research.js";
 import { DeltaCoalescer, isDelta } from "./delta-coalescer.js";
 import { TurnScheduler, type TurnKind } from "./turn-scheduler.js";
+import type { ResourceGovernor } from "./resource-governor.js";
 import { CouncilRunner } from "./council.js";
 import { deliberationSettings, reviewAfterTurn, type DeliberationDeps, type DeliberationParent } from "./deliberations.js";
 import { PeerReviewer } from "./peer-review.js";
@@ -221,6 +223,15 @@ export interface AgentOptions {
    * per account, and no limit beyond that.
    */
   scheduler?: TurnScheduler;
+  /**
+   * Pauses running turns at the server's CPU and memory limits (plan6 §3).
+   * Absent: nothing is ever paused.
+   */
+  governor?: ResourceGovernor;
+  /** How often a running turn saves what it has streamed so far (`threads.inflight`). 5 s when absent. */
+  inflightEveryMs?: number;
+  /** How long a restart's continues are spaced apart, so a recovered server is not stampeded. 5 s when absent. */
+  continueSpacingMs?: number;
   /** How long streamed tokens are held to be sent together; see `DeltaCoalescer`. 40 ms when absent. */
   streamFlushMs?: number;
   /** Subagents one OMP turn may run at once (`OMP_WORKERS_PER_TURN`). 4 when absent. */
@@ -321,6 +332,12 @@ const RESUME_MESSAGE = "The usage limit has reset. Carry on with the task from w
 
 /** How soon a resume whose thread was busy at its time is tried again. */
 const RESUME_RETRY_MS = 60_000;
+
+/** How soon a continue that waits for the server's resources looks again. */
+const CONTINUE_RETRY_MS = 15_000;
+
+/** The most of a turn's streamed text kept in `threads.inflight`. */
+const MAX_INFLIGHT_CHARS = 200_000;
 
 /** The account a turn is billed to; see `#owner`. */
 interface TurnOwner {
@@ -453,6 +470,10 @@ export class AgentTurnReactor {
 
   /** The CLI run per thread, for delivering a permission answer to it. */
   readonly #cliByThread = new Map<string, AgentRun>();
+  /** Turns the resource governor is stopping, and why: they continue by themselves (plan6 §3). */
+  readonly #pausing = new Map<string, "cpu" | "memory">();
+  /** A frozen native turn's gate, awaited by its loop before each step. */
+  readonly #gates = new Map<string, () => Promise<void>>();
   /**
    * Idle compactions armed, per thread (plan2 §3.3). The due time itself is
    * `threads.idle_compact_at`, so a restart re-arms them
@@ -1084,6 +1105,14 @@ export class AgentTurnReactor {
       if (this.#running.get(threadId) === controller) this.#running.delete(threadId);
       if (!controller.signal.aborted) setImmediate(() => void this.messaging?.deliver(threadId).catch(this.onError));
     }
+    // Stopped for the server's resources: it continues on its own session
+    // once there is room again (plan6 §3).
+    const pausedFor = this.#pausing.get(threadId);
+    if (pausedFor) {
+      this.#pausing.delete(threadId);
+      await this.scheduleContinue(threadId, pausedFor, { model: options.model, effort: options.effort, mode: options.mode }).catch(this.onError);
+      return;
+    }
     const reviewer = options.directives?.reviewer;
     const review = reviewer ? reviewAfterTurn(report) : null;
     if (reviewer && review) void this.#peerReview(threadId, reviewer, principal, review).catch(this.onError);
@@ -1096,6 +1125,143 @@ export class AgentTurnReactor {
       });
       if (!compacting) await this.#scheduleIdleCompaction(threadId).catch(this.onError);
     }
+  }
+
+  /**
+   * Puts an open turn under the resource governor (plan6 §3). Freezing a CLI
+   * or OMP turn stops its process group; a native turn waits at its loop's
+   * next step. Either way the thread goes `paused` until it thaws. A
+   * checkpoint stop aborts the turn as the stop button does -- the CLI ends
+   * it cleanly and keeps its session -- and `#run` schedules the continue.
+   * Returns what to call when the turn ends.
+   */
+  #govern(
+    threadId: string,
+    turnId: string,
+    kind: TurnKind,
+    controller: AbortController,
+    append: (events: readonly DomainEvent[]) => Promise<unknown>,
+  ): () => void {
+    const governor = this.options.governor;
+    if (!governor) return () => {};
+    let gate: { promise: Promise<void>; release: () => void } | null = null;
+    const open = () => {
+      gate?.release();
+      gate = null;
+    };
+    const record = (event: DomainEvent) => void append([event]).catch(this.onError);
+    const unregister = governor.register({
+      threadId,
+      turnId,
+      kind,
+      startedAt: Date.now(),
+      freeze: (reason) => {
+        if (controller.signal.aborted || gate) return false;
+        if (kind === "native") {
+          let release!: () => void;
+          const promise = new Promise<void>((resolve) => (release = resolve));
+          gate = { promise, release };
+        } else {
+          const run = this.#cliByThread.get(threadId);
+          if (!run?.suspend) return false;
+          run.suspend();
+        }
+        record({ type: "turn.paused", threadId, turnId, reason });
+        return true;
+      },
+      thaw: () => {
+        if (kind === "native") open();
+        else this.#cliByThread.get(threadId)?.resume?.();
+        record({ type: "turn.resumed", threadId, turnId });
+      },
+      checkpointStop: (reason) => {
+        if (controller.signal.aborted) return;
+        this.#pausing.set(threadId, reason);
+        open();
+        // A frozen CLI is thawed by the interrupt itself (SIGCONT first).
+        controller.abort();
+      },
+    });
+    // A cancel lets a frozen native turn go, so it can see it.
+    controller.signal.addEventListener("abort", open, { once: true });
+    const gateOf = () => gate?.promise ?? Promise.resolve();
+    this.#gates.set(threadId, gateOf);
+    return () => {
+      unregister();
+      controller.signal.removeEventListener("abort", open);
+      if (this.#gates.get(threadId) === gateOf) this.#gates.delete(threadId);
+      open();
+    };
+  }
+
+  /**
+   * Schedules the turn that carries a stopped one on (plan6 §3, §4): a turn
+   * the governor stopped, or one a restart cut off. It goes out through the
+   * scheduled-resume path a usage limit uses, on the same harness and
+   * session, once the governor says there is room. `attempts` counts
+   * restart continues in a row, which `restart-recovery.ts` caps.
+   */
+  async scheduleContinue(
+    threadId: string,
+    reason: "cpu" | "memory" | "restart",
+    turn: { model?: string | undefined; effort?: string | undefined; mode?: MessageMode | undefined } = {},
+    options: { delayMs?: number; attempts?: number; firstAttemptAt?: string } = {},
+  ): Promise<boolean> {
+    const [row] = await this.db
+      .select({ provider: threads.provider, projectId: threads.projectId, createdByUserId: threads.createdByUserId })
+      .from(threads)
+      .where(eq(threads.id, threadId))
+      .limit(1);
+    if (!row?.provider) return false;
+    const by = await this.#internalPrincipal(row);
+    if (!by) return false;
+    // The model the cut-off turn ran on, unless told: a CLI given none picks its own default.
+    const model =
+      turn.model ??
+      (await this.db.select({ model: turns.model }).from(turns).where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1))[0]?.model ??
+      undefined;
+    const resumeId = randomUUID();
+    const at = new Date(Date.now() + (options.delayMs ?? 0)).toISOString();
+    const events: DomainEvent[] = [
+      {
+        type: "thread.resume_scheduled",
+        threadId,
+        resumeId,
+        at,
+        provider: row.provider as ProviderId,
+        turn: {
+          message: continueMessage(reason),
+          ...(model ? { model } : {}),
+          ...(turn.effort ? { effort: turn.effort } : {}),
+          ...(turn.mode ? { mode: turn.mode } : {}),
+        },
+        scheduledBy: by.userId,
+        reason,
+        ...(options.attempts !== undefined ? { attempts: options.attempts } : {}),
+        ...(options.firstAttemptAt ? { firstAttemptAt: options.firstAttemptAt } : {}),
+      },
+    ];
+    await this.store.append({ projectId: row.projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
+    this.#armResume(threadId, resumeId, Date.parse(at));
+    return true;
+  }
+
+  /**
+   * "Resume now" on a paused session: a frozen turn thaws, a stopped one
+   * continues at once whatever the governor would say. False with nothing
+   * paused on the thread.
+   */
+  async resumeNow(threadId: string): Promise<boolean> {
+    if (this.options.governor?.thaw(threadId)) {
+      const [row] = await this.db.select({ projectId: threads.projectId }).from(threads).where(eq(threads.id, threadId)).limit(1);
+      return Boolean(row);
+    }
+    const [row] = await this.db.select({ resume: threads.scheduledResume }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    const resume = row?.resume;
+    if (!resume || !resume.reason || resume.reason === "limit") return false;
+    this.#clearResume(threadId);
+    await this.#resumeDue(threadId, resume.resumeId, { force: true });
+    return true;
   }
 
   /** Lets a `queued` thread go without a turn. */
@@ -1282,7 +1448,7 @@ export class AgentTurnReactor {
     const [running] = await this.db
       .select({ n: count() })
       .from(threads)
-      .where(and(eq(threads.parentThreadId, threadId), inArray(threads.status, ["queued", "running", "cancelling"])));
+      .where(and(eq(threads.parentThreadId, threadId), inArray(threads.status, ["queued", "running", "paused", "cancelling"])));
     // Other work still under way for this session: a review or a council it
     // asked for (whose children may not have started yet), or a background
     // subagent run that has not reported back.
@@ -1475,7 +1641,7 @@ export class AgentTurnReactor {
    * who must still be allowed to. One overtaken by a turn, a switch or
    * another time is gone from the thread. One that cannot be sent says why.
    */
-  async #resumeDue(threadId: string, resumeId: string): Promise<void> {
+  async #resumeDue(threadId: string, resumeId: string, options: { force?: boolean } = {}): Promise<void> {
     const dispatch = this.options.dispatch;
     const [row] = await this.db
       .select({
@@ -1504,6 +1670,12 @@ export class AgentTurnReactor {
     // A compaction, or a message about to open its turn (which overtakes this).
     if (row.status !== "idle" && row.status !== "error") {
       this.#armResume(threadId, resumeId, Date.now() + RESUME_RETRY_MS);
+      return;
+    }
+    // Stopped for resources, or by a restart: only once there is room again.
+    const governor = this.options.governor;
+    if (!options.force && resume.reason && resume.reason !== "limit" && governor && !governor.roomToContinue()) {
+      this.#armResume(threadId, resumeId, Date.now() + CONTINUE_RETRY_MS);
       return;
     }
     const { message, effort, ...turn } = resume.turn;
@@ -1696,6 +1868,22 @@ export class AgentTurnReactor {
     // ends (plan2 §1.4): `context.usage` is never stored as an event, and
     // one write per model call would be one per streamed call.
     let reading: Extract<DomainEvent, { type: "context.usage" }> | null = null;
+    // What has streamed since the last stored message, saved every few
+    // seconds so a crash mid-reply keeps it (plan6 §4).
+    let inflight = "";
+    let inflightSaved = "";
+    const saveInflight = (text: string) => {
+      if (text === inflightSaved) return;
+      inflightSaved = text;
+      void this.db
+        .update(threads)
+        .set({ inflight: text ? { turnId, text: text.slice(-MAX_INFLIGHT_CHARS), at: new Date().toISOString() } : null })
+        .where(eq(threads.id, threadId))
+        .catch(this.onError);
+    };
+    const inflightTimer = setInterval(() => saveInflight(inflight), this.options.inflightEveryMs ?? 5_000);
+    inflightTimer.unref?.();
+    let ungovern: (() => void) | undefined;
     const write = (batch: readonly DomainEvent[]) => {
       if (batch.length === 0) return Promise.resolve([]);
       if (batch.some((event) => event.type === "agent.turn_failed" && event.limit)) {
@@ -1706,6 +1894,11 @@ export class AgentTurnReactor {
         }
       }
       for (const event of batch) {
+        if (event.type === "agent.text_delta") inflight += event.text;
+        else if (event.type === "agent.message") {
+          inflight = "";
+          saveInflight("");
+        }
         if (event.type === "context.usage") reading = event;
         if (event.type === "agent.turn_completed") report.end = event.stopReason === "cancelled" ? "cancelled" : "completed";
         if (event.type === "agent.turn_failed") report.end = "failed";
@@ -1744,9 +1937,13 @@ export class AgentTurnReactor {
       );
     };
     const store = (batch: readonly DomainEvent[]) => {
-      const events = worktreeId
-        ? batch.map((event) => (event.type === "file.changed" ? { ...event, worktreeId } : event))
-        : batch;
+      const pausedFor = this.#pausing.get(threadId);
+      const events = batch.map((event) => {
+        if (worktreeId && event.type === "file.changed") return { ...event, worktreeId };
+        // Stopped by the governor rather than a person: the chat says paused, not stopped.
+        if (pausedFor && event.type === "agent.turn_completed" && event.stopReason === "cancelled") return { ...event, stopReason: "paused" };
+        return event;
+      });
       // The prompt's file tree is cached between turns, and this is the half
       // of its invalidation that is exact: everything the agent itself
       // writes, deletes or attaches passes through here. The tree's own TTL
@@ -1871,6 +2068,7 @@ export class AgentTurnReactor {
         await append([
           { type: "turn.started", threadId, turnId, provider, ...(cliModel ? { model: cliModel } : {}) },
         ]);
+        ungovern = this.#govern(threadId, turnId, turnKindOf(provider), controller, append);
         // After the turn opens, so an account the project refuses shows as
         // this turn's failure, in the conversation.
         const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
@@ -2121,6 +2319,7 @@ export class AgentTurnReactor {
 
       const resolvedModel = resolveModel(model, owner.defaultModel, this.options.defaultModel);
       await append([{ type: "turn.started", threadId, turnId, model: resolvedModel, provider }]);
+      ungovern = this.#govern(threadId, turnId, "native", controller, append);
 
       // Checked after the turn is open, so a missing key surfaces as a failed
       // turn in the conversation rather than as a message that was never
@@ -2155,6 +2354,7 @@ export class AgentTurnReactor {
         projectId: thread.projectId,
         threadId,
         turnId,
+        pauseGate: () => this.#gates.get(threadId)?.() ?? Promise.resolve(),
         apiKey,
         model: route.model,
         // OpenRouter's scale stops at high; Claude Code's levels above it are
@@ -2233,6 +2433,10 @@ export class AgentTurnReactor {
       );
     } finally {
       if (this.#spawnCalls.get(threadId) === spawnCalls) this.#spawnCalls.delete(threadId);
+      ungovern?.();
+      clearInterval(inflightTimer);
+      // The turn is over and its end is stored: nothing is in flight any more.
+      saveInflight("");
       release?.();
       // The tail of the answer, should the turn have ended without anything
       // durable after its last token.
@@ -3299,6 +3503,7 @@ export class AgentTurnReactor {
         widgets,
         knowledgeTools,
         workspaceKnowledge,
+        threadId: input.threadId,
       };
       let instructions: string | null;
       let injected: { source: "system_prompt" | "project_context" | "omp_bridge"; content: string }[];

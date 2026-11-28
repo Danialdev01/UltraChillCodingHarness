@@ -61,7 +61,7 @@ export interface ThreadSnapshot {
   id: string;
   projectId: string;
   /** `queued`: a message was sent and its turn has not opened yet. */
-  status: "idle" | "queued" | "running" | "cancelling" | "error";
+  status: "idle" | "queued" | "running" | "paused" | "cancelling" | "error";
   /** The backend its first turn bound it to; null until one has run. */
   provider: ProviderId | null;
   /** Whose credentials it was started on; null on threads older than the column. */
@@ -400,6 +400,9 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       ) {
         return fail("conflict", "this thread already has a turn in progress");
       }
+      if (thread.value.status === "paused") {
+        return fail("conflict", "this session's turn is paused while the server is at its resource limit; it continues by itself, or press Resume now");
+      }
 
       // A session's turn runs in its worktree. Until that exists the agent
       // would land in the project's main folder, on somebody else's branch.
@@ -520,7 +523,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
     case "thread.cancel": {
       const thread = requireThread(state, ctx, "project.write");
       if ("error" in thread) return thread.decision;
-      if (thread.value.status !== "running" && thread.value.status !== "queued" && !thread.value.hasActiveChildren) {
+      if (thread.value.status !== "running" && thread.value.status !== "paused" && thread.value.status !== "queued" && !thread.value.hasActiveChildren) {
         return fail("conflict", "no turn is running on this thread");
       }
       // The turn is not over yet -- the reactor aborts the run in flight and
@@ -547,7 +550,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
     case "thread.revert": {
       const thread = requireThread(state, ctx, "project.write");
       if ("error" in thread) return thread.decision;
-      if (thread.value.status === "running" || thread.value.status === "queued") {
+      if (thread.value.status === "running" || thread.value.status === "paused" || thread.value.status === "queued") {
         return fail("conflict", "cannot revert while a turn is running");
       }
 

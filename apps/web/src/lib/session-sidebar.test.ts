@@ -58,6 +58,15 @@ describe("statusOf", () => {
     expect(statusOf(session({ archivedAt: "2026-11-01T00:00:00Z", status: "running" }))).toBe("archived")
   })
 
+  it("reads paused from a frozen turn, a pending continue, or the socket", () => {
+    expect(statusOf(session({ status: "paused" }))).toBe("paused")
+    expect(statusOf(session({ status: "idle", pausedFor: "memory" }))).toBe("paused")
+    expect(statusOf(session({ status: "idle", pausedFor: "restart", lastTurn: "stopped" }))).toBe("paused")
+    expect(statusOf(session({ status: "running" }), "paused")).toBe("paused")
+    // Thawed: running again, whatever the row said.
+    expect(statusOf(session({ status: "paused" }), "running")).toBe("running")
+  })
+
   it("prefers what it heard live", () => {
     const s = session({ lastTurn: "done" })
     expect(statusOf(s, "running")).toBe("running")

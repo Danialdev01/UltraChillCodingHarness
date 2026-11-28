@@ -1,7 +1,7 @@
 import type { TextPart } from "./completion.js";
 import { DOCUMENTATION_RULES } from "./documents.js";
 import type { Executor } from "./executor.js";
-import { WIDGET_PROMPT } from "@ucch/protocol/plain";
+import { LONG_TASK_RULES, progressFileFor, WIDGET_PROMPT } from "@ucch/protocol/plain";
 
 /** The `context.injected` sources this assembles, in prompt order. */
 export type ContextSource = "system_prompt" | "project_context" | "agents_md" | "file_tree";
@@ -23,6 +23,8 @@ export interface PromptInput {
   mode?: "research" | "documentation";
   /** Interactive widgets (`WIDGET_PROMPT`). Absent or true teaches them; false is the workspace's "off". */
   widgets?: boolean;
+  /** The thread: names its progress file for long tasks (plan6 §5). Absent: no rule, no file. */
+  threadId?: string;
   signal: AbortSignal;
 }
 
@@ -102,6 +104,14 @@ export async function buildPrompt(input: PromptInput): Promise<{
   if (input.mode === "documentation") parts.push({ source: "system_prompt", content: DOCUMENTATION_RULES });
   // Fixed text too, and on unless the workspace turned widgets off.
   if (input.widgets !== false) parts.push({ source: "system_prompt", content: WIDGET_PROMPT });
+  // The rule and this thread's own path, which is the same on every turn of
+  // it, ahead of the project's context so the context's cache mark holds.
+  if (input.threadId) {
+    parts.push({
+      source: "system_prompt",
+      content: `${LONG_TASK_RULES}\n\n<runtime_info>\nProgress file for long tasks: ${progressFileFor(input.threadId)}\n</runtime_info>`,
+    });
+  }
 
   if (input.stack) {
     parts.push({

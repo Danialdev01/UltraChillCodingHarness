@@ -3,6 +3,8 @@ import { DOCUMENTATION_RULES } from "@ucch/agent";
 import {
   buildRuntimeInfo,
   DEFAULT_MODE_RULES,
+  LONG_TASK_RULES,
+  progressFileFor,
   limitSection,
   MAX_CLI_KNOWLEDGE_BYTES,
   UCCH_AGENT_GUIDE,
@@ -120,6 +122,8 @@ export interface CliInstructionsInput {
   knowledgeTools?: boolean;
   /** The workspace knowledge catalog (`<workspace_knowledge>`), or null when there is nothing in it. */
   workspaceKnowledge?: string | null;
+  /** The thread: names its progress file (plan6 §5). */
+  threadId?: string;
 }
 
 export interface CliInstructions {
@@ -146,13 +150,17 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
     workspace: input.workspace,
     ...(input.model ? { model: input.model } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
+    ...(input.threadId && !input.planDraft ? { progressFile: progressFileFor(input.threadId) } : {}),
   });
+  // Only with a file to keep: the rule points at the path in the runtime info.
+  const longTask = input.planDraft || !input.threadId ? null : LONG_TASK_RULES;
   const widgetRules = input.widgets && input.fresh ? WIDGET_PROMPT : null;
 
   if (input.provider === "omp") {
     // The host tools carry `ucch_agent` and the messaging tools: no bridge.
     const parts = [
       ompInstructions(input.knowledge, input.mode, { planDraft: input.planDraft, subagent: input.subagent }).trimEnd(),
+      longTask,
       input.offersSubagents ? UCCH_AGENT_GUIDE : null,
       input.messaging ? COLLABORATION_GUIDE : null,
       input.knowledgeTools ? KNOWLEDGE_TOOLS_GUIDE : null,
@@ -176,7 +184,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   }
 
   const knowledge = input.knowledge ? limitSection(input.knowledge.trimEnd(), MAX_CLI_KNOWLEDGE_BYTES) : null;
-  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, input.subagent ? UCCH_SUBAGENT_RULES : null]
+  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null]
     .filter((part): part is string => Boolean(part))
     .join("\n\n");
   const guide = bridge

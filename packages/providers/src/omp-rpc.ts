@@ -149,6 +149,11 @@ export class OmpRpc {
     return this.#exited;
   }
 
+  /** Freeze or thaw the process group (plan6 §3). */
+  pause(frozen: boolean): void {
+    this.#child.signal(frozen ? "SIGSTOP" : "SIGCONT");
+  }
+
   /** SIGTERM, and SIGKILL if the process is still there after the grace period. */
   async kill(): Promise<void> {
     this.#child.signal("SIGTERM");

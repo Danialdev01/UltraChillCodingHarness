@@ -1,4 +1,4 @@
-import type { AssignableRole, CredentialPolicy, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
+import type { AssignableRole, CredentialPolicy, ServerResourceSettings, ServerResourcesView, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
 
 /**
  * The workspace writes the switcher and its Manage dialog make. REST rather
@@ -224,4 +224,27 @@ export function setWorkspaceCredential(
     method: "PUT",
     body: JSON.stringify({ value }),
   });
+}
+
+/** The server-wide CPU and memory limits, with live figures (plan6 §1). */
+export function fetchServerResources(): Promise<ServerResourcesView> {
+  return json(`/api/server/resources`);
+}
+
+/** Changes the server's limits; server admins only. */
+export function setServerResources(patch: Partial<ServerResourceSettings>): Promise<ServerResourcesView> {
+  return json(`/api/server/resources`, { method: "PATCH", body: JSON.stringify(patch) });
+}
+
+/** "Resume now" on a session paused for the server's limits. */
+export function resumeSessionNow(projectHash: string, threadId: string): Promise<{ ok: true }> {
+  return json(`/api/projects/${projectHash}/threads/${threadId}/resume-now`, { method: "POST", body: "{}" });
+}
+
+/** A session's progress file (plan6 §5): how many of its steps are ticked. */
+export function fetchSessionProgress(
+  projectHash: string,
+  threadId: string,
+): Promise<{ path: string; progress: { done: number; total: number; next: string | null } | null }> {
+  return json(`/api/projects/${projectHash}/threads/${threadId}/progress`);
 }

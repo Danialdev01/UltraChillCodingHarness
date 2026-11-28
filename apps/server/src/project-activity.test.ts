@@ -35,6 +35,27 @@ describe("activityOf", () => {
     });
   });
 
+  it("says paused for a turn frozen, stopped or cut off for the server's resources, and running once it thaws", () => {
+    expect(activityOf({ type: "turn.paused", threadId: THREAD, turnId: TURN, reason: "cpu" })?.state).toBe("paused");
+    expect(activityOf({ type: "turn.resumed", threadId: THREAD, turnId: TURN })?.state).toBe("running");
+    expect(activityOf(completed("paused"))?.state).toBe("paused");
+    expect(activityOf(completed("interrupted"))?.state).toBe("paused");
+    const resume = {
+      type: "thread.resume_scheduled" as const,
+      threadId: THREAD,
+      resumeId: "77777777-7777-4777-8777-777777777777",
+      at: "2026-11-28T12:00:00.000Z",
+      provider: "claude" as const,
+      turn: { message: "go on" },
+      scheduledBy: WORKSPACE,
+    };
+    expect(activityOf({ ...resume, reason: "memory" })?.state).toBe("paused");
+    expect(activityOf({ ...resume, reason: "restart" })?.state).toBe("paused");
+    // A usage limit's wait is the limit card's, not a pause.
+    expect(activityOf(resume)).toBeNull();
+    expect(activityOf({ ...resume, reason: "limit" })).toBeNull();
+  });
+
   it("is null for everything else", () => {
     expect(activityOf({ type: "agent.text_delta", threadId: THREAD, turnId: TURN, text: "x" })).toBeNull();
     expect(activityOf({ type: "file.changed", projectId: PROJECT, path: "a", change: "modified" })).toBeNull();

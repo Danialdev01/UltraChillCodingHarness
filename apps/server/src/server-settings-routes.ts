@@ -1,0 +1,112 @@
+import type { FastifyInstance } from "fastify";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { serverSettings, threads, users, workspaceMembers, type Database } from "@ucch/db";
+import {
+  readServerResources,
+  ServerResourceSettingsPatch,
+  type ServerResourceSettings,
+  type ServerResourcesView,
+} from "@ucch/protocol";
+
+/**
+ * The server's own settings (plan6 §1), kept in memory and written through:
+ * the resource governor reads them on every sample, and a sample must not
+ * wait on the database.
+ */
+export class ServerSettingsStore {
+  #resources: ServerResourceSettings = readServerResources({});
+  readonly #listeners: ((settings: ServerResourceSettings) => void)[] = [];
+
+  constructor(private readonly db: Database) {}
+
+  async load(): Promise<ServerResourceSettings> {
+    const [row] = await this.db.select({ resources: serverSettings.resources }).from(serverSettings).where(eq(serverSettings.id, "server")).limit(1);
+    this.#resources = readServerResources(row?.resources);
+    this.#emit();
+    return this.#resources;
+  }
+
+  get resources(): ServerResourceSettings {
+    return this.#resources;
+  }
+
+  /** Called with the new settings each time they change. */
+  onChange(listener: (settings: ServerResourceSettings) => void): void {
+    this.#listeners.push(listener);
+  }
+
+  async setResources(patch: ServerResourceSettingsPatch): Promise<ServerResourceSettings> {
+    const next = readServerResources({ ...this.#resources, ...patch });
+    await this.db
+      .insert(serverSettings)
+      .values({ id: "server", resources: next })
+      .onConflictDoUpdate({ target: serverSettings.id, set: { resources: next, updatedAt: sql`now()` } });
+    this.#resources = next;
+    this.#emit();
+    return next;
+  }
+
+  #emit(): void {
+    for (const listener of this.#listeners) listener(this.#resources);
+  }
+}
+
+export interface ServerSettingsRouteDeps {
+  db: Database;
+  store: ServerSettingsStore;
+  principalFor(cookies: Record<string, string | undefined>): Promise<{ userId: string } | null>;
+  /** `SERVER_ADMIN_EMAILS`: when not empty, only these accounts may change the limits. */
+  adminEmails: readonly string[];
+  live(): Omit<ServerResourcesView["live"], "pausedTurns">;
+}
+
+/**
+ * `GET` and `PATCH /api/server/resources`. Anyone signed in may read them --
+ * they are on every workspace's settings page; changing them takes an admin
+ * of the server: one of `SERVER_ADMIN_EMAILS`, or, with that unset, an owner
+ * or admin of any workspace.
+ */
+export function registerServerSettingsRoutes(app: FastifyInstance, deps: ServerSettingsRouteDeps): void {
+  const canEdit = async (userId: string): Promise<boolean> => {
+    if (deps.adminEmails.length > 0) {
+      const [user] = await deps.db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+      return Boolean(user?.email && deps.adminEmails.includes(user.email.toLowerCase()));
+    }
+    const [membership] = await deps.db
+      .select({ role: workspaceMembers.role })
+      .from(workspaceMembers)
+      .where(and(eq(workspaceMembers.userId, userId), inArray(workspaceMembers.role, ["owner", "admin"])))
+      .limit(1);
+    return Boolean(membership);
+  };
+
+  const view = async (userId: string): Promise<ServerResourcesView> => {
+    const [paused] = await deps.db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(threads)
+      .where(
+        sql`${threads.status} = 'paused' or (${isNotNull(threads.scheduledResume)} and ${threads.scheduledResume} ->> 'reason' in ('memory', 'cpu', 'restart'))`,
+      );
+    return {
+      settings: deps.store.resources,
+      canEdit: await canEdit(userId),
+      live: { ...deps.live(), pausedTurns: paused?.n ?? 0 },
+    };
+  };
+
+  app.get("/api/server/resources", async (request, reply) => {
+    const principal = await deps.principalFor(request.cookies);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    return view(principal.userId);
+  });
+
+  app.patch("/api/server/resources", async (request, reply) => {
+    const principal = await deps.principalFor(request.cookies);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const parsed = ServerResourceSettingsPatch.strict().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid settings" });
+    if (!(await canEdit(principal.userId))) return reply.code(403).send({ error: "only a server admin can change the server's limits" });
+    await deps.store.setResources(parsed.data);
+    return view(principal.userId);
+  });
+}

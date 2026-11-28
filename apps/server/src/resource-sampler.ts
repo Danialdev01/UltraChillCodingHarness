@@ -1,4 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { basename } from "node:path";
 import { registry as defaultRegistry, type Registry } from "./metrics.js";
 
@@ -294,6 +295,55 @@ export function memoryInUse(
   return candidates.reduce((a, b) => (b.usedBytes / b.limitBytes > a.usedBytes / a.limitBytes ? b : a));
 }
 
+/**
+ * `cpu.max` is `<quota> <period>` in microseconds, or `max <period>` for no
+ * quota: the cores the cgroup may use, or null when it is not capped.
+ */
+export function parseCpuMax(text: string): number | null {
+  const [quota, period] = text.trim().split(/\s+/);
+  if (!quota || quota === "max") return null;
+  const q = Number(quota);
+  const p = Number(period ?? 100_000);
+  return Number.isFinite(q) && Number.isFinite(p) && q > 0 && p > 0 ? q / p : null;
+}
+
+/**
+ * The first line of `/proc/stat`, the whole machine's CPU time in ticks:
+ * `total` is every field through `steal`, `busy` that less idle and iowait.
+ */
+export function parseProcStatCpu(text: string): { busy: number; total: number } | null {
+  const line = text.split("\n").find((candidate) => candidate.startsWith("cpu "));
+  if (!line) return null;
+  const fields = line.trim().split(/\s+/).slice(1, 9).map(Number);
+  if (fields.length < 4 || !fields.every(Number.isFinite)) return null;
+  const total = fields.reduce((a, b) => a + b, 0);
+  const idle = (fields[3] ?? 0) + (fields[4] ?? 0);
+  return { busy: total - idle, total };
+}
+
+/** How much the smoothed CPU figure moves toward each new one: about three samples' memory. */
+const CPU_SMOOTHING = 0.5;
+
+/** One CPU reading: percent of what the server may use, smoothed and as sampled. */
+export interface CpuReading {
+  /** Smoothed over the last few samples: what decisions use, so one spike decides nothing. */
+  percent: number;
+  /** This sample's own figure: what a meter shows. */
+  rawPercent: number;
+  /** Cores the server may use: the cgroup's quota, or the machine's. */
+  cores: number;
+  at: number;
+}
+
+/** A process tree's share, from the last sample (plan6 §2): which agent to pause. */
+export interface TreeUsage {
+  /** Private resident bytes of the root and everything under it. */
+  rssBytes: number;
+  /** CPU over the last interval, percent of one core. */
+  cpuPercentOfCore: number;
+  processes: number;
+}
+
 export class ResourceSampler {
   readonly #procRoot: string;
   readonly #cgroupRoot: string;
@@ -310,6 +360,13 @@ export class ResourceSampler {
   #lastTicks = new Map<string, number>();
   #lastOomKills: number | null = null;
   #lastCgroup: CgroupSample | null = null;
+  /** The last CPU counters, cgroup (microseconds) or host (ticks), and when they were read. */
+  #lastCpu: { kind: "cgroup"; usageUsec: number; at: number } | { kind: "host"; busy: number; total: number } | null = null;
+  #cpuReading: CpuReading | null = null;
+  /** The last sample's processes, for `treeUsage`. */
+  #lastProcs: { pid: number; ppid: number; rss: number; ticks: number }[] = [];
+  #lastIntervalMs = 0;
+  #currentIntervalMs: number;
 
   readonly #rss;
   readonly #processes;
@@ -321,6 +378,7 @@ export class ResourceSampler {
     this.#procRoot = options.procRoot ?? "/proc";
     this.#cgroupRoot = options.cgroupRoot ?? "/sys/fs/cgroup";
     this.#intervalMs = options.intervalMs ?? INTERVAL_MS;
+    this.#currentIntervalMs = this.#intervalMs;
     this.#selfPid = options.selfPid ?? process.pid;
     this.#log = options.log;
     this.#onSample = options.onSample;
@@ -351,9 +409,64 @@ export class ResourceSampler {
       return false;
     }
     await this.sample();
-    this.#timer = setInterval(() => void this.sample(), this.#intervalMs);
-    this.#timer.unref();
+    this.#arm();
     return true;
+  }
+
+  #arm(): void {
+    if (this.#timer) clearInterval(this.#timer);
+    this.#timer = setInterval(() => void this.sample(), this.#currentIntervalMs);
+    this.#timer.unref();
+  }
+
+  /**
+   * Samples this often from now on; the default again with null. The
+   * resource governor asks for every 5 s while limits are on, since a
+   * limit decided on figures 15 s old is decided late.
+   */
+  setInterval(ms: number | null): void {
+    const next = ms ?? this.#intervalMs;
+    if (next === this.#currentIntervalMs) return;
+    this.#currentIntervalMs = next;
+    if (this.#timer) this.#arm();
+  }
+
+  /** CPU use from the last two samples; null until there have been two. */
+  get cpuReading(): CpuReading | null {
+    return this.#cpuReading;
+  }
+
+  /**
+   * The share of `rootPid` and everything under it, from the last sample.
+   * Null when the process was not in it.
+   */
+  treeUsage(rootPid: number): TreeUsage | null {
+    if (!this.#lastProcs.some((proc) => proc.pid === rootPid)) return null;
+    const children = new Map<number, number[]>();
+    for (const proc of this.#lastProcs) {
+      const list = children.get(proc.ppid);
+      if (list) list.push(proc.pid);
+      else children.set(proc.ppid, [proc.pid]);
+    }
+    const byPid = new Map(this.#lastProcs.map((proc) => [proc.pid, proc]));
+    let rssBytes = 0;
+    let ticks = 0;
+    let processes = 0;
+    const seen = new Set<number>();
+    const stack = [rootPid];
+    while (stack.length > 0) {
+      const pid = stack.pop()!;
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      const proc = byPid.get(pid);
+      if (!proc) continue;
+      rssBytes += proc.rss;
+      ticks += proc.ticks;
+      processes++;
+      stack.push(...(children.get(pid) ?? []));
+    }
+    const seconds = this.#lastIntervalMs / 1000;
+    return { rssBytes, cpuPercentOfCore: seconds > 0 ? (ticks / TICKS_PER_SECOND / seconds) * 100 : 0, processes };
   }
 
   stop(): void {
@@ -396,14 +509,27 @@ export class ResourceSampler {
       }
 
       const seen = new Map<string, number>();
-      for (const { stat } of procs) {
+      const firstSample = this.#lastSampleAt === null;
+      const lastProcs: { pid: number; ppid: number; rss: number; ticks: number }[] = [];
+      for (const { stat, memory } of procs) {
         const key = `${stat.pid}:${stat.startTime}`;
         const previous = this.#lastTicks.get(key) ?? 0;
         seen.set(key, stat.cpuTicks);
         const delta = stat.cpuTicks - previous;
         if (delta > 0) this.#cpu.inc({ group: groupOf.get(stat.pid) ?? "system" }, delta / TICKS_PER_SECOND);
+        // A process new since the last sample counts from its start, which
+        // is close enough for picking which tree is heavy.
+        lastProcs.push({
+          pid: stat.pid,
+          ppid: stat.ppid,
+          rss: Math.max(0, memory.resident - memory.shared),
+          ticks: firstSample ? 0 : Math.max(0, delta),
+        });
       }
       this.#lastTicks = seen;
+      this.#lastIntervalMs = this.#lastSampleAt === null ? 0 : startedAt - this.#lastSampleAt;
+      this.#lastProcs = lastProcs;
+      await this.#sampleCpu(startedAt);
 
       const cgroup = await this.#readCgroup();
       this.#lastCgroup = cgroup;
@@ -436,6 +562,39 @@ export class ResourceSampler {
     } catch {
       // The scheduler's problem, not the sampler's: the next sample tries again.
     }
+  }
+
+  /**
+   * CPU use since the last sample, as a percent of what the server may use.
+   * The cgroup's own counter (`cpu.stat` `usage_usec`) over the cores its
+   * quota allows, when there is one; otherwise the machine's `/proc/stat`,
+   * which is already a share of every core.
+   */
+  async #sampleCpu(at: number): Promise<void> {
+    const read = (path: string) => readFile(path, "utf8").catch(() => null);
+    const [statText, maxText] = await Promise.all([read(`${this.#cgroupRoot}/cpu.stat`), read(`${this.#cgroupRoot}/cpu.max`)]);
+    const usageUsec = statText === null ? undefined : parseKeyValues(statText).get("usage_usec");
+    let raw: number | null = null;
+    let cores = availableParallelism();
+    if (usageUsec !== undefined) {
+      cores = (maxText === null ? null : parseCpuMax(maxText)) ?? cores;
+      const last = this.#lastCpu;
+      if (last?.kind === "cgroup" && at > last.at) {
+        raw = ((usageUsec - last.usageUsec) / ((at - last.at) * 1000 * cores)) * 100;
+      }
+      this.#lastCpu = { kind: "cgroup", usageUsec, at };
+    } else {
+      const host = await read(`${this.#procRoot}/stat`).then((text) => (text === null ? null : parseProcStatCpu(text)));
+      if (!host) return;
+      const last = this.#lastCpu;
+      if (last?.kind === "host" && host.total > last.total) raw = ((host.busy - last.busy) / (host.total - last.total)) * 100;
+      this.#lastCpu = { kind: "host", ...host };
+    }
+    if (raw === null || !Number.isFinite(raw)) return;
+    const rawPercent = Math.min(100, Math.max(0, raw));
+    const previous = this.#cpuReading;
+    const percent = previous ? previous.percent + CPU_SMOOTHING * (rawPercent - previous.percent) : rawPercent;
+    this.#cpuReading = { percent, rawPercent, cores, at };
   }
 
   async #readProcesses(): Promise<ProcSample[]> {

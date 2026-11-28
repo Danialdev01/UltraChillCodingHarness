@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MODE_RULES,
+  LONG_TASK_RULES,
   UCCH_AGENT_GUIDE,
   UCCH_AGENT_UNAVAILABLE_NOTE,
   UCCH_SUBAGENT_RULES,
@@ -16,6 +17,7 @@ import { assembleCliInstructions, type CliInstructionsInput } from "./cli-instru
 const BASE: CliInstructionsInput = {
   provider: "claude",
   workspace: "/srv/ucch/workspaces/p1",
+  threadId: "55555555-5555-4555-8555-555555555555",
   model: "claude-opus-5-5",
   effort: "high",
   knowledge: "# Project\nUses pnpm.\n",
@@ -37,7 +39,7 @@ describe("assembleCliInstructions", () => {
       expect(instructions).toBe(
         [
           "<project-knowledge>\n# Project\nUses pnpm.\n</project-knowledge>",
-          `${UCCH_WORKING_RULES}\n\n${DEFAULT_MODE_RULES}`,
+          `${UCCH_WORKING_RULES}\n\n${DEFAULT_MODE_RULES}\n\n${LONG_TASK_RULES}`,
           injected.at(-1)!.content,
         ].join("\n\n"),
       );
@@ -54,6 +56,17 @@ describe("assembleCliInstructions", () => {
     expect(runtime).toContain("Working directory: /srv/ucch/workspaces/p1");
     const bare = assemble({ model: undefined, effort: undefined }).injected.at(-1)!.content;
     expect(bare).toContain("through the Claude Code harness. No need");
+  });
+
+  it("names the session's progress file and keeps the long-task rule, except on a plan draft or without a thread", () => {
+    for (const provider of ["claude", "codex", "omp"] as const) {
+      const { instructions } = assemble({ provider });
+      expect(instructions).toContain(LONG_TASK_RULES);
+      expect(instructions).toContain("Progress file for long tasks: .agent/progress/55555555.md");
+      expect(assemble({ provider, planDraft: true }).instructions).not.toContain(LONG_TASK_RULES);
+      expect(assemble({ provider, planDraft: true }).instructions).not.toContain("Progress file");
+      expect(assemble({ provider, threadId: undefined }).instructions).not.toContain(LONG_TASK_RULES);
+    }
   });
 
   it("leaves the default-mode rules off a plan draft", () => {

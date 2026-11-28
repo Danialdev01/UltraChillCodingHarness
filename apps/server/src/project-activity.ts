@@ -12,7 +12,17 @@ export function activityOf(event: DomainEvent): { threadId: string; state: Proje
       return { threadId: event.threadId, state: "queued" };
     case "turn.started":
       return { threadId: event.threadId, state: "running" };
+    case "turn.paused":
+      return { threadId: event.threadId, state: "paused" };
+    case "turn.resumed":
+      return { threadId: event.threadId, state: "running" };
+    // Waiting to continue by itself after the server's limits or a restart.
+    case "thread.resume_scheduled":
+      return event.reason && event.reason !== "limit" ? { threadId: event.threadId, state: "paused" } : null;
+    case "thread.resume_cancelled":
+      return { threadId: event.threadId, state: "idle" };
     case "agent.turn_completed": {
+      if (event.stopReason === "paused" || event.stopReason === "interrupted") return { threadId: event.threadId, state: "paused" };
       // Stopped is the person's own doing, and not marked either way.
       if (event.stopReason === "cancelled") return { threadId: event.threadId, state: "idle" };
       return { threadId: event.threadId, state: stoppedShort(event.stopReason) ? "failed" : "done" };

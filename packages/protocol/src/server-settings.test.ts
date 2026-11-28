@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import { continueMessage, progressFileFor, progressOf } from "./harness-instructions.js";
+import { readServerResources, ServerResourceSettingsPatch } from "./server-settings.js";
+
+describe("readServerResources", () => {
+  it("reads nothing as the defaults: off, 85 % each", () => {
+    expect(readServerResources(undefined)).toEqual({
+      enabled: false,
+      cpuLimitPercent: 85,
+      memoryLimitPercent: 85,
+      resumeMarginPercent: 10,
+      sustainSeconds: 30,
+    });
+  });
+
+  it("keeps each valid field and drops each invalid one to its default", () => {
+    expect(readServerResources({ enabled: true, cpuLimitPercent: 70, memoryLimitPercent: 5, sustainSeconds: "x" })).toMatchObject({
+      enabled: true,
+      cpuLimitPercent: 70,
+      memoryLimitPercent: 85,
+      sustainSeconds: 30,
+    });
+  });
+
+  it("refuses an out-of-range patch", () => {
+    expect(ServerResourceSettingsPatch.safeParse({ cpuLimitPercent: 101 }).success).toBe(false);
+    expect(ServerResourceSettingsPatch.safeParse({ memoryLimitPercent: 50 }).success).toBe(true);
+  });
+});
+
+describe("the progress file", () => {
+  it("is per thread, under .agent/progress", () => {
+    expect(progressFileFor("abcdef12-0000-4000-8000-000000000000")).toBe(".agent/progress/abcdef12.md");
+  });
+
+  it("counts ticked and open steps, and names the first open one", () => {
+    const text = "# Spec\nGoal\n\n# Todo\n- [x] Schema\n- [X] Routes\n- [ ] Sidebar badge\n  * [ ] Tests\nnot a step [ ]\n";
+    expect(progressOf(text)).toEqual({ done: 2, total: 4, next: "Sidebar badge" });
+    expect(progressOf("no list")).toEqual({ done: 0, total: 0, next: null });
+  });
+
+  it("tells a continued turn to read it", () => {
+    expect(continueMessage("restart")).toMatch(/restarted[\s\S]*first unticked step/);
+    expect(continueMessage("memory")).toMatch(/memory limit/);
+  });
+});

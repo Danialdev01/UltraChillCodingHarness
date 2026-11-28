@@ -103,7 +103,7 @@ import { ToolWidget } from "@/components/widget-frame";
 import { ChatImageHostProvider } from "@/components/chat-image";
 import { targetOf } from "@/lib/project-target";
 import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";
-import { fetchHarnessSettings } from "@/lib/workspace-api";
+import { fetchHarnessSettings, resumeSessionNow } from "@/lib/workspace-api";
 import { cliContextWindow, isShowWidgetTool } from "@ucch/protocol/plain";
 import { TurnProgress } from "@/components/turn-progress";
 import { PermissionPromptCard } from "@/components/permission-prompt";
@@ -135,7 +135,8 @@ import {
 } from "@/lib/model-preference";
 import { ProviderSelect, useAccounts, useProviders } from "@/components/provider-picker";
 import { ChoicePromptCard } from "@/components/choice-prompt";
-import { ResumeCard } from "@/components/resume-card";
+import { PausedCard, ResumeCard } from "@/components/resume-card";
+import { SessionProgressChip } from "@/components/session-progress-chip";
 import { useProjectSessions } from "@/lib/project-sessions";
 import {
   billingLabel,
@@ -986,6 +987,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     switching,
     choices,
     scheduledResume,
+    frozen,
   } = useMemo(() => overlayLive(settled, liveTurns), [settled, liveTurns]);
   // A subagent's session links back to the one that started it.
   const { sessions: projectSessions } = useProjectSessions(session?.parentThreadId ? project : null);
@@ -2436,7 +2438,20 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               onReply={replyChoice}
             />
           )}
-          {scheduledResume && !running && !sending && (
+          {threadId && <SessionProgressChip projectHash={project.hash} threadId={threadId} running={running} />}
+          {frozen && threadId && (
+            <PausedCard reason={frozen} frozen onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})} />
+          )}
+          {scheduledResume?.reason && scheduledResume.reason !== "limit" && threadId && !running && !sending && (
+            <PausedCard
+              key={scheduledResume.resumeId}
+              reason={scheduledResume.reason}
+              frozen={false}
+              onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})}
+              onCancel={() => updateResume(scheduledResume.resumeId, null)}
+            />
+          )}
+          {scheduledResume && (!scheduledResume.reason || scheduledResume.reason === "limit") && !running && !sending && (
             <ResumeCard
               key={scheduledResume.resumeId}
               resume={scheduledResume}
