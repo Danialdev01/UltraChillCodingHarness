@@ -195,4 +195,5 @@ All of it landed, with these changes from the plan as written:
   - With 8 busy loops on 16 cores, the CPU meter read 53% while `top` read 51%. The memory meter matched `free`.
   - After a SIGKILL of the API mid-turn, the restart stored the partial text, closed the turn as interrupted, scheduled the continue with the last turn's model, and fired it.
   - The settings page and the sidebar Paused badge were checked with a Playwright spec against a production build.
-- **Not exercised live:** an actual SIGSTOP freeze of a real Claude turn. The governor is unit-tested, and `suspend` and `resume` are plain group signals.
+  - A live Claude Code subscription turn ran alongside a CPU workload using the production sampler, governor and CLI provider. At 41% measured CPU against a 20% limit, the governor froze Claude and Linux reported process state `T`. After the workload stopped and CPU fell below 18%, the governor resumed the same process. Claude then returned its five-hour usage limit, so completion of a model reply remains unverified.
+- The CPU and memory resume thresholds have a floor of 1%, matching the scheduler. A margin equal to or greater than the limit previously prevented automatic recovery even at zero usage.

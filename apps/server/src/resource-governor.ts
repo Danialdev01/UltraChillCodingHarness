@@ -124,11 +124,10 @@ export class ResourceGovernor {
     const settings = this.#options.settings();
     if (!settings.enabled) return true;
     if (this.#holding || this.#frozen().length > 0) return false;
-    const resume = (limit: number) => limit - settings.resumeMarginPercent;
     const cpu = this.#fresh(this.#options.readings.cpu());
-    if (cpu && cpu.percent >= resume(settings.cpuLimitPercent)) return false;
+    if (cpu && cpu.percent >= resumeThreshold(settings.cpuLimitPercent, settings.resumeMarginPercent)) return false;
     const memory = this.#memoryPercent();
-    if (memory !== null && memory >= resume(settings.memoryLimitPercent)) return false;
+    if (memory !== null && memory >= resumeThreshold(settings.memoryLimitPercent, settings.resumeMarginPercent)) return false;
     return true;
   }
 
@@ -177,7 +176,7 @@ export class ResourceGovernor {
       return;
     }
     this.#cpuOverSince = null;
-    if (cpu.percent < settings.cpuLimitPercent - settings.resumeMarginPercent) {
+    if (cpu.percent < resumeThreshold(settings.cpuLimitPercent, settings.resumeMarginPercent)) {
       const [oldest] = this.#frozen().sort((a, b) => a.frozenAt! - b.frozenAt!);
       if (oldest) this.#thaw(oldest, "CPU below its resume line");
     }
@@ -198,7 +197,7 @@ export class ResourceGovernor {
       return;
     }
     this.#memoryOverSince = null;
-    if (percent < settings.memoryLimitPercent - settings.resumeMarginPercent) this.#holding = false;
+    if (percent < resumeThreshold(settings.memoryLimitPercent, settings.resumeMarginPercent)) this.#holding = false;
   }
 
   #stop(entry: Entry, reason: "cpu" | "memory", why: string): void {
@@ -235,4 +234,9 @@ export class ResourceGovernor {
 
 function newestFirst(a: Entry, b: Entry): number {
   return b.turn.startedAt - a.turn.startedAt;
+}
+
+/** Even the lowest limit must have a reachable resume threshold. */
+function resumeThreshold(limit: number, margin: number): number {
+  return Math.max(1, limit - margin);
 }

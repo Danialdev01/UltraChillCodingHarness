@@ -119,6 +119,27 @@ describe("ResourceGovernor", () => {
     expect(g.governor.frozenCount).toBe(0);
   });
 
+  it.each([10, 30])("can recover at a 10%% limit with a %i-point margin", (margin) => {
+    const g = setup({ cpuLimitPercent: 10, memoryLimitPercent: 10, resumeMarginPercent: margin });
+    g.memory(0);
+    g.governor.register(g.turn("a", 1));
+    g.governor.register(g.turn("b", 2));
+    g.governor.tick();
+    g.at(30_000);
+    g.governor.tick();
+    expect(g.governor.isFrozen("b")).toBe(true);
+
+    g.cpu(0);
+    g.memory(10);
+    g.governor.tick();
+    expect(g.governor.isFrozen("b")).toBe(false);
+    expect(g.governor.holding).toBe(true);
+    g.memory(0);
+    g.governor.tick();
+    expect(g.governor.holding).toBe(false);
+    expect(g.governor.roomToContinue()).toBe(true);
+  });
+
   it("skips a turn that cannot be frozen and freezes the next newest", () => {
     const g = setup({ sustainSeconds: 15 });
     const a = g.turn("a", 1);
