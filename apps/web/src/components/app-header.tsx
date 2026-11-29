@@ -4,10 +4,10 @@ import * as React from "react"
 import { Fragment, Suspense, useCallback, useEffect, useState } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
-import { ChevronDownIcon, GitBranchIcon, GlobeIcon, PanelLeftIcon, SettingsIcon, XIcon } from "lucide-react"
+import { ChevronDownIcon, GitBranchIcon, PanelLeftIcon, ScreenShareIcon, SettingsIcon, XIcon } from "lucide-react"
 
 import { ConnectionSettingsDialog, PreviewDialog } from "@/components/on-demand"
-import { FilesButton, ProjectSettingsButton, SearchButton } from "@/components/file-explorer-toggle"
+import { BrowserButton, FilesButton, ProjectSettingsButton, SearchButton } from "@/components/file-explorer-toggle"
 import { HarnessIcon } from "@/components/harness-icon"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { RunCluster } from "@/components/topbar/run-cluster"
@@ -108,7 +108,8 @@ function CloseSettingsButton() {
  * over the session's harness and title (which opens the session's menu).
  * Centre, on a project: the view switcher. Right: the run cluster (Dev,
  * Build and the commands picker, which used to be a second row under the
- * bar), the web preview, and the files, search and settings utilities.
+ * bar), the web preview, and the browser, files, search and settings
+ * utilities.
  *
  * Where you are is read off the URL rather than told by the page. The shell
  * is a layout, rendered once and kept across navigations, so the page
@@ -326,6 +327,7 @@ function ProjectContext({
             <PreviewButton project={project} />
           </Suspense>
           <Divider className="hidden md:@3xl:block" />
+          <BrowserButton />
           <FilesButton />
           <SearchButton />
           {/* In a session its menu carries the project's settings on a narrow bar. */}
@@ -463,7 +465,8 @@ function PreviewButton({ project }: { project: Project }) {
         aria-pressed={lit}
         onClick={() => setOpen(true)}
       >
-        <GlobeIcon />
+        {/* Not a globe: that is the Browser button's, a few icons along. */}
+        <ScreenShareIcon />
       </IconButton>
       <PreviewDialog project={project} open={open} onOpenChange={setOpen} />
     </>

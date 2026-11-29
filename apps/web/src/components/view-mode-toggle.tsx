@@ -28,11 +28,15 @@ export type Mode = { id: ViewMode; label: string; icon: typeof MessageSquareIcon
 
 const CHAT: Mode = { id: "chat", label: "Chat", icon: MessageSquareIcon }
 const FILES: Mode = { id: "file", label: "Files", icon: FolderTreeIcon }
-const DOCS: Mode = { id: "docs", label: "Knowledge", icon: BookOpenIcon }
+const DOCS: Mode = { id: "docs", label: "Docs", icon: BookOpenIcon }
 const TERMINAL: Mode = { id: "terminal", label: "Terminal", icon: SquareTerminalIcon }
-const GIT: Mode = { id: "git", label: "Git", icon: GitBranchIcon }
-/** The agents' shared browser, live: the project's, so sessions have it too. */
-const BROWSER: Mode = { id: "browser", label: "Browser", icon: GlobeIcon }
+const GIT: Mode = { id: "git", label: "Changes", icon: GitBranchIcon }
+/**
+ * The agents' shared browser, live: the project's, so sessions have it too.
+ * Not a tab: a toggle beside the Files button (`BrowserButton`), and an
+ * entry in the narrow bar's picker, where that button is hidden.
+ */
+export const BROWSER: Mode = { id: "browser", label: "Browser", icon: GlobeIcon }
 
 /**
  * A project's tabs. No Files tab: the Files button at the right of the bar
@@ -40,13 +44,13 @@ const BROWSER: Mode = { id: "browser", label: "Browser", icon: GlobeIcon }
  * repeated that. Its place goes to the project's documentation, read
  * without leaving the session.
  */
-const MODES = [CHAT, DOCS, TERMINAL, GIT, BROWSER]
+const MODES = [CHAT, DOCS, TERMINAL, GIT]
 
 /**
  * A session is a chat with a working directory: no Git tab, and no project
  * whose documentation there would be to read.
  */
-const SESSION_MODES = [CHAT, FILES, TERMINAL, BROWSER]
+const SESSION_MODES = [CHAT, FILES, TERMINAL]
 
 /** Every view, for naming the one on screen when it has no tab of its own. */
 const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, BROWSER]
@@ -67,7 +71,7 @@ export function ViewModeToggle({ session = false, gitChanges = 0 }: { session?: 
   const mac = useIsMac()
 
   // The view is remembered across projects, so arriving in a session from a
-  // project's Git or Knowledge view would otherwise show a tab that is
+  // project's Changes or Docs view would otherwise show a tab that is
   // not offered here.
   React.useEffect(() => {
     if (session && (mode === "git" || mode === "docs")) setMode("chat")
@@ -98,7 +102,7 @@ export function ViewModeToggle({ session = false, gitChanges = 0 }: { session?: 
 
   return (
     <div className="flex items-center gap-1">
-      <ViewModeSelect modes={modes} mode={mode} onChange={setMode} gitChanges={gitChanges} />
+      <ViewModeSelect modes={[...modes, BROWSER]} mode={mode} onChange={setMode} gitChanges={gitChanges} />
       <SegmentedTabs modes={modes} mode={mode} onChange={setMode} gitChanges={gitChanges} mac={mac} />
 
       {/* Beside the switcher rather than in it: the switcher is where you
