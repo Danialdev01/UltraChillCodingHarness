@@ -59,6 +59,12 @@
    - The daemon must be counted by the Plan 6 governor. Today it would fall into "Other child processes" in `apps/server/src/resource-consumers.ts:27`.
 6. **Maturity.** The project is pre-1.0 and moves fast (v0.33 → v0.62 within its docs). Its own docs disagree on tool counts and config paths. Pin a version and re-test on every upgrade.
 
+### Alternatives
+`documentation/code-index-comparison.md` compares Gortex with codebase-memory-mcp, trace-mcp, code-system-graph, Serena, Codanna and claude-context. Its recommendation:
+- Build §1–§3 behind a provider-agnostic `CodeIntelProvider` interface.
+- Spike codebase-memory-mcp, Gortex and trace-mcp against the same A/B task set.
+- Optionally add code-system-graph as the cross-project contract layer.
+
 ### What exists in UCCH today, to build on
 - **No code index.** Search is ripgrep throughout: `packages/agent/src/tools/search.ts`, and `apps/server/src/search.ts`, whose comment argues for "nothing to index".
 - **One hard-coded MCP server.**
@@ -173,8 +179,10 @@
 - **A/B run (§6):** attach the report to this plan's completion notes.
 
 ## Todo
+- [ ] 0. Define the `CodeIntelProvider` interface; treat Gortex as one implementation (see `code-index-comparison.md`).
 - [ ] 1. Spike: install the pinned Gortex locally. Index a UCCH project and a two-repo workspace. Record the index time and RSS.
 - [ ] 2. Spike: worktree strategy (a/b/c). Pick one and write it into §2.
+- [ ] 2b. Spike: the same index/isolation/RSS checks for codebase-memory-mcp and trace-mcp, plus code-system-graph on the API + mobile workspace.
 - [ ] 3. Spike: confirm the `mcp` flags work against an isolated `HOME` daemon: `--tools nav`, `--tools-mode hide`, cwd scoping.
 - [ ] 4. Run the baseline A/B task set **without** Gortex and save the numbers.
 - [ ] 5. Dockerfile: pinned, signature-verified binary, plus `probeGortex()`.
