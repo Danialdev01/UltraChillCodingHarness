@@ -9,23 +9,18 @@
   - create function for the user to install sub system inside different vpses so that the user can loadbalance the agents and hosting.
   - create function for s3 bucket storage for the code storage or backup
 - monitoring
-- - add monitoring section for monitor system vps or website statistics.
-  - add monitoring for the ai agents, if the server usage is too high then the AI agents will be in standby or queue mode to avoid server crashing.
 
-- add a overview knowledgebase for a workspace for example the meeting notes, the organization information (like obsidian).
-- add function to export all workspace information. zip or something else. 
-- add function to delete workspace. 
+  - add monitoring section for monitor system vps or website statistics.
 
 ## UI UX
 
 - create view for proper git tree managment view. I want the ability for the person to review changes, comment changes, merge changes, review pr and more.
 - inside every empty section create a button to add a new item for the section.
-- add color edit file changes like the claude cli for the transcript chat view.
+- inside the top workspace icon, make sure if it is a dark icon then it has a dark background, if its a light icon then it has a light background.
+- change the top tap naming from "Knowledge" -> "Docs", "Git" -> "Changes".
+- change the preview button and turn the browser tab into a icon beside the folder file tree icon.
 
 ## Important
-
-- add function for the user can check updates for harness.
-- Make sure the laravel, react, nextjs, and more framework development workflow works.
 
 ## Test
 
@@ -46,7 +41,6 @@
 ### Fix
 
 <!-- - make sure to ask the user to select model and harness to continue using other ai model if the primary model hit their limit. or set time to run and continue the task using the same subscription. -->
-- Fix the terminal agent chat section
-  - add ai model select and proper close and open agent tab.
-  - manage agent session context window
 
+- Fix the terminal agent chat section
+  - add ai model select and proper close and open agent tab, the chat with ai for the terminal is the same as the chat section but in a small view at the side, all of the commands is injected to the main cmd for the terminal.
