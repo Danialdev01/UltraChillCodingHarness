@@ -87,6 +87,8 @@ It needs Milvus or Zilliz Cloud and an embedding API key, so code or embeddings 
 - **knot and NexGraph:** cross-repo graphs with too little public detail to assess.
 
 ## Recommendation
+**Decision (2026-11-29):** codebase-memory-mcp was chosen. `documentation/plan/plan7.md` is its implementation plan, covering every harness.
+
 1. **Make plan 7 provider-agnostic.** Build a `CodeIntelProvider` interface in `apps/server/src/code-intel/` with these parts: daemon manager, config writer, MCP server entry, tool allowlist and resource group. Gortex then becomes one implementation rather than the design.
 2. **Spike three primaries on the same A/B task set** (plan 7 §6): **codebase-memory-mcp**, **Gortex** and **trace-mcp**. The decision criteria, in order:
    1. isolation per workspace actually works;

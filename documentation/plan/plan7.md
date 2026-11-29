@@ -1,199 +1,385 @@
-# Plan 7: Gortex code intelligence per project, with cross-project linking per workspace
+# Plan 7: Code index for every harness, built on codebase-memory-mcp
 
 ## Context
 
-**What the user asked.** Research https://gortex.dev and judge whether running it inside UCCH would meaningfully cut token use and make agents more accurate at finding files. The user's target design:
-- Every project uses the Gortex runtime.
-- A project-kind workspace indexes all of its projects together, so the agent can work across them without mixing up their files. Example: an API server and a mobile app.
+**What the user asked.** Every project gets a code index that cuts the tokens agents spend finding code and makes them more accurate at it.
+- In a project-kind workspace, the index also links the workspace's projects to each other. Example: an API server and a mobile app. The agent can then follow a mobile call to its API handler without confusing the two codebases.
+- It must work with **every harness in UCCH**: `native`, `claude`, `codex` and `omp` (`ProviderId`, `packages/protocol/src/events.ts:539`).
 
-### What Gortex is (researched 2026-11-29, v0.62.0, Apache-2.0)
-- **A code-intelligence engine,** shipped as a single Go binary of about 20 MB (CGO). It parses repos into a graph of symbols, imports, calls, types and contracts, stored in SQLite under `~/.cache/gortex/`.
-- **Parsing:** tree-sitter in roughly 30 languages, plus an LSP bridge to 17 language servers for "compiler-grade" resolution. The site says 257 languages if regex and signature-only parsers are included.
-- **Interfaces:** an MCP server (`gortex mcp`, stdio), an HTTP API (`gortex server`, `:4747`, `/mcp` Streamable HTTP, a token is required off localhost), a CLI and a web UI.
-- **Tool surface:** the default preset `facade-v1` has 21 facade tools: `explore`, `search`, `read`, `relations`, `trace`, `analyze`, `change`, `edit`, `refactor`, `recall`, `workspace`, `capabilities`, `session`, `pr`, `review`, and others. They dispatch to more than 100 operations.
-  - Presets: `readonly`, `nav`, `core`, `full`, … chosen with `--tools` or `GORTEX_TOOLS`.
-  - `GORTEX_TOOLS_MODE=hide|defer` controls whether tools outside the preset are removed or only deferred.
-- **Daemon model:** one shared daemon per OS user (`~/.gortex/server.sock`) holds every tracked repo.
-  - `gortex mcp` connects to the daemon and exits if it cannot reach one.
-  - The only alternative is `mcp.allow_embedded: true` in the user config. That gives a private temporary index, rebuilt on every launch.
-  - The daemon watches files with fsnotify and applies per-file incremental patches. A snapshot restores in about 200 ms.
-- **Multi-repo:**
-  - `projects:` in the global config groups repos.
-  - A **workspace slug** is the graph boundary for cross-repo work. It matches contracts between provider and consumer: HTTP routes, gRPC, GraphQL, topics, env vars, OpenAPI. For example, `http::GET::/api/users/{id}` is linked from the mobile client's call to the API's handler.
-  - A session's scope comes from its **cwd**. A cwd that is not tracked gets `repo_not_tracked`.
-  - Query tools accept `repo`, `project`, `workspace` and `scope`.
-- **Claude Code integration:** `gortex init` writes `.mcp.json` and `.claude/settings.json` (an `mcp__gortex__*` allowlist), plus CLAUDE.md and AGENTS.md blocks. It also installs 7 hooks, one of which is a PreToolUse hook that by default **denies** `Read`, `Grep`, `Glob` and `Bash` and redirects them to graph tools. `--no-hooks` turns the hooks off.
+**Why codebase-memory-mcp** (CBM, https://github.com/DeusData/codebase-memory-mcp, MIT). It was chosen over Gortex and the others in `documentation/code-index-comparison.md`:
+- **Packaging:** one static C binary with no runtime, and the image ships the static Linux release.
+- **Indexing:** tree-sitter across 66+ languages, with type-aware resolution for about a dozen.
+- **Storage and search:** SQLite with FTS5, plus local vectors.
+- **Speed:** queries take under 10 ms. Django indexes in about 6 s.
+- **Cross-repo links:** cross-repo edges for HTTP, gRPC, GraphQL, tRPC, async and channels (`CROSS_HTTP_CALLS`, …).
+- **Evidence:** a paper (arXiv 2603.27277) and about 49k stars.
+- **The paper's own result:** about 10× fewer tokens and 2.1× fewer tool calls, but answer quality fell from 0.92 to 0.83 against plain exploration. **So the index is added beside grep and Read, never in place of them.** §8 measures whether it pays off.
 
-### Do the claimed gains hold up? Honest assessment
-- **Headline claim:** "3–50× fewer tokens per response."
-- **The evidence:** `BENCHMARK.md` uses **8 queries on Gortex's own repo**.
-  - On identifier lookups, Gortex used 151–972 tokens. ripgrep plus a full-file read used 14k–31k. ripgrep with `-C` context used 6k–9k.
-  - On natural-language queries the result is mixed. One query cost Gortex 1,825 tokens against ripgrep's 415.
-  - No end-to-end agent-task benchmark is published: no SWE-bench numbers, and no whole-session token totals.
-- **Retrieval:** recall@5 is 96.8% on exact-name queries, but only 25–30% on "concept" and multi-hop queries. Gortex is strongest exactly where grep is already decent: known identifiers.
-- **Wire format:** the GCX1 format shows a −27% median against JSON. That saving only applies when the agent asks for `format:"gcx"`.
-- **How UCCH agents work today:**
-  - Claude Code and Codex already use grep with targeted reads (`offset`/`limit`), not whole-file dumps.
-  - Prompt caching makes re-read context cheap: `turns.usage` already records cache hits.
-  - So the real baseline is close to the "rg + ctx" column, and the realistic gain is **far below 50×**.
-- **Expected gains, an estimate to be measured in §6:**
-  - **Large, multi-language or cross-repo projects:** the gain should be meaningful, roughly 15–40% fewer input tokens on navigation-heavy turns, plus fewer wrong-file edits. This is where `relations`, `trace` and contract linking replace many grep/read rounds. It is also the only route to the "API ↔ mobile app" understanding the user wants. Nothing in UCCH does this today.
-  - **Small repos and short turns:** the gain may be **neutral or negative**. The extra tool schemas cost tokens on every turn. Mitigations: the `readonly`/`nav` presets, and `ENABLE_TOOL_SEARCH`, which defers the schemas.
-  - **Accuracy:** the cross-project gain is the most credible benefit, because it is a capability UCCH lacks, not just a cheaper version of one.
-- **Conclusion:** worth building, but **opt-in per workspace, behind a measured A/B**. It should not be an always-on default until the data in §6 supports that.
+### CBM facts this design depends on (README, CONFIGURATION.md, SECURITY.md, read 2026-11-29)
+- **Run modes:**
+  - The stdio MCP server is `codebase-memory-mcp`.
+  - The CLI is `codebase-memory-mcp cli <tool> --format json`. Arguments go on stdin.
+  - Both attach to **one coordination daemon per OS account**, which owns the watchers and the index workers.
+  - All CBM processes under one account must share one binary build and one canonical cache root.
+- **Config** lives in `${CBM_CACHE_DIR}/_config.db`. It is set with `codebase-memory-mcp config set <key> <value>`:
+  - `auto_index` (default false) and `auto_watch` (default true).
+  - `ignore_worktrees`, `watcher_enabled` and `watch_non_git`.
+  - Index limits: `index_max_files`, `index_max_source_mb`, `index_max_rss_mb` and `index_max_duration_seconds`.
+  - `install_hooks` and `ui_enabled`.
+- **Environment:** `CBM_CACHE_DIR`, `CBM_RUNTIME_DIR` (where the daemon rendezvous lives), `CBM_ALLOWED_ROOT` (confines `index_repository`), `CBM_WORKERS`, `CBM_MEM_BUDGET_MB` and `CBM_LOG_LEVEL`.
+- **Tools** (17): `index_repository`, `list_projects`, `delete_project`, `index_status`, `check_index_coverage`, `search_graph`, `trace_path`, `detect_changes`, `query_graph`, `get_graph_schema`, `compare_graphs`, `get_code_snippet`, `get_file_outline`, `get_architecture`, `search_code`, `manage_adr`, `ingest_traces`.
+  - `index_repository` takes `repo_path`, `name`, `mode` (`full|moderate|fast|cross-repo-intelligence`), `target_projects`, `async` and `persistence`.
+  - Other tools select a project with a free `project` argument.
+- **Worktrees:** a linked git worktree is a separate index. Indexing one explicitly needs `index_worktree=true`.
+- **Repo writes:** none by default. Only `persistence:true` writes `.codebase-memory/`, and UCCH never sets it.
+- **Network:** no telemetry. SECURITY.md does say that each MCP `initialize` makes one update check to `api.github.com`. §1 handles this.
+- **Hooks:** `codebase-memory-mcp install` writes hooks, skills and MCP config into the agent CLIs. **UCCH never runs `install`.**
 
-### Risks found in the research
-1. **Cross-tenant leakage.** One daemon per OS user means every UCCH user's projects would share one graph. Gortex says `read` and `edit` are confined only to "the union of every tracked repository root". **UCCH must run one isolated Gortex daemon per UCCH workspace,** never the shared default.
-2. **Prompt-injection posture.**
-   - The gortex.dev homepage contained hidden text addressed to AI agents: fake "MCP server instructions" and plan-mode rules. Our research fetch ignored it.
-   - Treat Gortex output as untrusted. Keep `GORTEX_MCP_SANITIZE` on, the default. Pin and verify release signatures (cosign). Never run `curl | sh` in the image.
-3. **Tool overlap and conflicts.**
-   - Gortex's `edit`, `refactor` and `change` tools would bypass UCCH's own file-edit accounting, reviews and checkpoints. Use the `readonly` or `nav` preset with `GORTEX_TOOLS_MODE=hide`.
-   - Do **not** install Gortex hooks: their default `deny` mode would break the harness's Read/Grep flow. UCCH passes `--setting-sources user` and `--strict-mcp-config` (`packages/providers/src/claude.ts:175-177`), so a repo's own `.mcp.json` and hooks are already ignored.
-4. **Worktrees.**
-   - Sessions run in `WORKSPACE_ROOT/.worktrees/{projectId}/{threadHash}` (`apps/server/src/trees.ts`), not in the tracked checkout.
-   - Scope comes from the cwd, so untracked worktrees would get `repo_not_tracked`.
-   - Tracking every worktree costs a full index per session. Needs a spike (§2).
-5. **Resources.**
-   - The vscode repo, about 10k files, used about 580 MB of heap to index. Linux peaked at 5 GB.
-   - The daemon must be counted by the Plan 6 governor. Today it would fall into "Other child processes" in `apps/server/src/resource-consumers.ts:27`.
-6. **Maturity.** The project is pre-1.0 and moves fast (v0.33 → v0.62 within its docs). Its own docs disagree on tool counts and config paths. Pin a version and re-test on every upgrade.
+### The design in one paragraph
+- **The server owns CBM.** The UCCH server is the *only* CBM client: one long-lived MCP client session, plus one daemon, under the server's account, with a private cache and runtime directory.
+- **Agents never talk to CBM directly.** Every harness gets the same small set of **UCCH `code_*` tools**, answered by a server-side `CodeIndexService`. Each harness reaches them the way it already reaches the workspace knowledge tools:
+  - `native`: through a registry tool;
+  - `claude` and `codex`: through the OMP bridge;
+  - `omp`: through host tools.
+- **The server enforces isolation.** It maps a session to the CBM projects of *its own workspace only*. It fills in the `project` argument itself, and filters every path and edge in the answers.
+- **This solves CBM's one-daemon-per-account limit:**
+  - No agent can name another workspace's project.
+  - No CBM tool takes an arbitrary path from an agent.
+  - No MCP config, hooks or binary changes per harness are needed.
 
-### Alternatives
-`documentation/code-index-comparison.md` compares Gortex with codebase-memory-mcp, trace-mcp, code-system-graph, Serena, Codanna and claude-context. Its recommendation:
-- Build §1–§3 behind a provider-agnostic `CodeIntelProvider` interface.
-- Spike codebase-memory-mcp, Gortex and trace-mcp against the same A/B task set.
-- Optionally add code-system-graph as the cross-project contract layer.
+### What exists in UCCH today, to reuse
+- **Knowledge tools, the template for everything here:**
+  - Native tools: `packages/agent/src/tools/knowledge.ts`. Each one is a `defineTool` whose `run` is `ctx.knowledge!(name, args, ctx)`. It is registered in `packages/agent/src/registry.ts:81`, with a `RegistryOptions.knowledge` gate at around `:219` and `:284`, and the preset cache key at `:163`.
+  - Bridge copies: `packages/omp-bridge/src/tools/knowledge.ts`. Each calls `callCollaboration(ctx.config, name, args)` over `UCCH_SCHEDULER_SOCK` with the per-turn token. They are enabled by `UCCH_BRIDGE_KNOWLEDGE=1` (`omp-bridge/src/config.ts:132`, `server.ts:37`). Their size is capped by `tools-budget.json`.
+  - Server dispatch: `AgentTurns.collaboration()` (`apps/server/src/agent.ts:814`) routes `KNOWLEDGE_TOOL_NAMES` to `options.knowledgeTools.call(threadId, name, args)`. `#knowledge` (`agent.ts:827`) binds the native callback.
+  - Turn decision: `agent.ts:3642-3700` computes `knowledgeTools` (kept from `stored.tools.knowledge` on a resumed session) and passes it to `#openBridge`, the build and `planSessionPrefix`. It also drives OMP's `hostToolSchemas` (`agent.ts:3722`).
+  - `bridgeServer()` (`apps/server/src/omp-bridge-config.ts:61`) maps those offers to `UCCH_BRIDGE_*` env.
+  - Claude's pre-approved read tools are `OMP_BRIDGE_READ_TOOLS` (`packages/providers/src/claude.ts:96`).
+  - Server implementation: `apps/server/src/agent-knowledge.ts` (`AgentKnowledgeDeps`, checks with `workspaceAllows`).
+- **Data and paths:**
+  - `workspaces.agentSettings`, read with `readAgentSettings` (`packages/protocol/src/agent-settings.ts:38,119`, beside the `ompBridge` toggle).
+  - The `server_settings` row (Plan 6).
+  - `projects`, where one project is one repo.
+  - Checkouts live at `WORKSPACE_ROOT/{projectId}` and worktrees at `WORKSPACE_ROOT/.worktrees/{projectId}/{hash}` (`apps/server/src/trees.ts`, `treeFor`, `projectIdOfPath`).
+- **Patterns:**
+  - `DrainableWorker` (`apps/server/src/worker.ts`).
+  - Lazy launch and idle close: `packages/browser/src/manager.ts`.
+  - Niceness: `child-priority.ts`.
+  - Resource groups: `resource-consumers.ts:27` and `resource-governor.ts`.
+  - Pinned binaries with checksums: the `OMP_VERSION` / `OMP_SHA256` pattern (`Dockerfile:193-202`).
+  - Prompt rules: `packages/protocol/src/harness-instructions.ts`, with the budget `apps/server/src/agent-context-budget.json` and its snapshot.
+  - Usage: `turns.usage` and `usage-report.ts`.
 
-### What exists in UCCH today, to build on
-- **No code index.** Search is ripgrep throughout: `packages/agent/src/tools/search.ts`, and `apps/server/src/search.ts`, whose comment argues for "nothing to index".
-- **One hard-coded MCP server.**
-  - `writeClaudeMcpConfig()` writes `{mcpServers:{omp: server}}` (`apps/server/src/omp-bridge-config.ts:139-146`).
-  - Codex receives `codexMcpArgs("omp", …)` (`packages/providers/src/codex.ts:276`). That function already takes a name.
-  - Read-only bridge tools are pre-approved with `--allowedTools mcp__omp__*` (`claude.ts:180`).
-  - A turn is assembled in `apps/server/src/agent.ts` (around lines 3420–3620 and `#openBridge()` at around 3853). `ProviderRunInput.mcpConfigPath` and `codexMcp` are defined in `packages/providers/src/types.ts:124-160`.
-- **Data model:**
-  - `workspaces` (`packages/db/src/schema.ts:141`) has `kind: project|session` and `agentSettings` jsonb, read with `readAgentSettings`.
-  - `projects` (`schema.ts:247`): one project is one repo. Checkouts live at `WORKSPACE_ROOT/{projectId}`.
-  - `projectIdOfPath()` maps a cwd to its project.
-- **Patterns to reuse:**
-  - Lazy launch with idle close: `packages/browser/src/manager.ts`.
-  - File watching: `apps/server/src/file-watcher.ts`.
-  - Background queues: `DrainableWorker` (`apps/server/src/worker.ts`).
-  - Process priority: `child-priority.ts`.
-  - Resource governor: `resource-governor.ts` and `resource-consumers.ts`.
-  - Per-turn usage: `turns.usage`, `usage-report.ts` and `context-budget.ts`.
-- **Prompt budget:** the system prompt is capped by `apps/server/src/agent-context-budget.json` and a snapshot test. The rules live in `packages/protocol/src/harness-instructions.ts`.
+## 1. Packaging and process
+- **Dockerfile.** Add `ARG CBM_VERSION` and `ARG CBM_SHA256`.
+  - Download `codebase-memory-mcp-linux-amd64-portable` (the static build) from GitHub releases.
+  - Check it with `sha256sum -c`. Optionally also run `cosign verify-blob` in CI.
+  - Install it to `/opt/cbm/bin/codebase-memory-mcp`.
+  - Never use `install.sh` or `codebase-memory-mcp install`.
+  - Set env `CODE_INDEX_BIN`. Dev machines can point it at a local binary.
+- **Config** (`apps/server/src/config.ts`):
+  - `CODE_INDEX_BIN`.
+  - `CODE_INDEX_ROOT`, default `/srv/ucch/code-index`. It holds `cache/` (`CBM_CACHE_DIR`) and `run/` (`CBM_RUNTIME_DIR`), both mode 0700 and owned by the server user.
+  - `CODE_INDEX_MAX_WORKERS`.
+- **Environment for CBM processes:** CBM always runs with an explicit env, never the server's own:
+  - `CBM_CACHE_DIR`, `CBM_RUNTIME_DIR` and `CBM_ALLOWED_ROOT=WORKSPACE_ROOT`;
+  - `CBM_WORKERS`, `CBM_MEM_BUDGET_MB` and `CBM_LOG_LEVEL=warn`;
+  - `HOME=CODE_INDEX_ROOT`, so no `~/.claude*` is ever touched;
+  - no credentials.
+- **Boot config:** `CodeIndexService.ensureConfig()` runs `config set` once per boot:
+  - `auto_index false` and `ignore_worktrees true`;
+  - `install_hooks false` and `ui_enabled false`;
+  - `watch_non_git false` and `watcher_enabled true`;
+  - the `index_max_*` limits from §2.
+- **Probe:** `probeCodeIndex()` runs `codebase-memory-mcp --version`. If the binary is missing or the probe fails, the feature reports "unavailable" and nothing else changes.
+- **Network:** the update check on `initialize` is spiked in todo 1.
+  - If a supported switch exists, use it.
+  - Otherwise run CBM in a network-less namespace (`unshare -n`, when the container allows it).
+  - Otherwise accept and document one HTTPS GET per client start. The server starts one client, so this is rare.
+- **The client** (new `apps/server/src/code-index/cbm-client.ts`):
+  - One `@modelcontextprotocol/sdk` `Client` over `StdioClientTransport` to `codebase-memory-mcp`, started lazily on first use. The SDK is already a dependency of `omp-bridge`; add it to `apps/server`.
+  - Each call has a timeout and an `AbortSignal`.
+  - After a crash it restarts with exponential backoff (1 s → 60 s), and in-flight calls are rejected with a retryable error.
+  - It runs under `child-priority.ts` niceness. `dispose()` runs at server shutdown, beside `agentTurns.killAll()` in `apps/server/src/index.ts`.
+  - The daemon is started by this session and stopped after it. Index jobs use `index_repository` with `async:true` and poll `index_status`. A long index never holds a tool call open.
 
-## 1. Packaging and settings
-- Ship a **pinned** Gortex binary in the Dockerfile.
-  - Download it, verify its checksum and cosign signature, and install it to `/opt/ucch/bin/gortex`.
-  - Record the version in a constant.
-  - `probeGortex()` runs `gortex version` once at boot. The feature is unavailable when the probe fails.
-- **Server setting** (Plan 6 `server_settings` row): `gortex: { enabled, memoryLimitMb, maxConcurrentIndexes }`. Only admins can change it.
-- **Workspace setting** (`workspaces.agentSettings`): `codeIntel: { enabled: boolean, crossProject: boolean, tools: "nav"|"readonly" }`.
-  - Default: off.
-  - The UI goes in Workspace settings → Agents, next to the OMP bridge toggles.
+## 2. Settings
+- **Server (admin):** in `packages/protocol/src/server-settings.ts`, beside `resources`:
+  ```ts
+  codeIndex: {
+    enabled: boolean,               // default true when the binary probes OK
+    maxRssMb: int 256..65536,       // -> index_max_rss_mb, default 2048
+    maxFiles: int,                  // -> index_max_files, default 200000
+    maxDurationSec: int,            // -> index_max_duration_seconds, default 1800
+    concurrency: int 1..4,          // index jobs at once, default 1
+    mode: "full"|"moderate"|"fast", // default "full"
+  }
+  ```
+  It is stored in a new `server_settings.code_index` jsonb column, and served through `ServerSettingsStore` (`apps/server/src/server-settings-routes.ts:17`, `onChange` re-runs config) with `isServerAdmin`.
+  It is edited on Settings → Admin → Usage & resources (`apps/web/src/components/usage/usage-server-cards.tsx`), under a new "Code index" card that also shows disk use and job state. Saving it re-runs `ensureConfig()`.
+- **Workspace:** in `packages/protocol/src/agent-settings.ts`, `codeIndex: { enabled: boolean (default true), linkProjects: boolean (default true) }`.
+  - `linkProjects` only matters for `kind: project` workspaces with two or more projects.
+  - The UI is a new `CodeIndexSection` in `apps/web/src/components/workspace-harness-settings.tsx`, modelled on `OmpBridgeSection` (`:480`). It saves through `setAgentSettings` → `PATCH /api/workspaces/:id/settings` (needs `credentials.manage`). It sits beside the OMP bridge toggle, with a short explainer and the per-project status list (§7).
+- **Effective rule:** a turn has code tools when the server setting is enabled, the binary is OK, the workspace setting is enabled, the session is not sealed, and the session's project index is `ready` or `stale` (§4).
 
-## 2. Isolated daemon per workspace (new `apps/server/src/code-intel/gortex-manager.ts`)
-- **Isolation:** run one daemon per UCCH workspace with its own `HOME`/`XDG_CONFIG_HOME`/`XDG_CACHE_HOME` under `WORKSPACE_ROOT/.gortex/{workspaceId}/`. That gives it a private socket, config and SQLite store, so no other workspace can see its graph.
-- **Lifecycle:** modelled on `packages/browser/src/manager.ts`.
-  - `ensure(workspaceId)` starts it lazily on the first turn.
-  - It is closed after it has been idle for N minutes.
-  - It restarts with backoff on a crash. This is a small supervisor, because UCCH has no generic one yet.
-  - It runs under `child-priority.ts` niceness.
-- **Generated config:** the manager writes `config.yaml` from the DB.
-  - `repos:` lists every project checkout in the workspace.
-  - All repos share `workspace: <workspaceId>`. When `crossProject` is on, a single `projects: {ws: [...]}` entry groups them.
-  - `mcp.tools: {preset: nav, mode: hide}` and `mcp.allow_embedded: false`.
-  - Excludes cover `node_modules`, build output and `.agent/`.
-  - The config is regenerated when a project is added or removed: `gortex track`/`untrack` and a reload.
-- **Worktree spike (decide before building §3):**
-  - **(a)** Track only the main checkout. Scope a worktree session by passing `repo`/`project` explicitly through a session-start instruction. Accept index drift on the session branch.
-  - **(b)** `gortex track` the worktree on the session's first turn and `untrack` it when the session is archived. Measure the indexing cost.
-  - **(c)** Use Gortex `overlay` sessions for the diff against the main checkout.
-  - Pick the cheapest option that keeps `relations`/`search` correct for files the session changed.
+## 3. Data model (`packages/db/src/schema.ts` + migration)
+- **`code_index_projects`:**
+  - `project_id` (pk, fk → projects, cascade);
+  - `cbm_name`, always `ucch_<projectId>`;
+  - `root_path`;
+  - `state`: `none|queued|indexing|ready|stale|error|disabled`;
+  - `indexed_sha`, `indexed_at`;
+  - `nodes`, `edges`, `size_bytes`;
+  - `last_error` (jsonb, e.g. CBM's `resource_limit_exceeded` shape);
+  - `updated_at`.
+- **`code_index_workspaces`:**
+  - `workspace_id` (pk);
+  - `cross_state`: `never|queued|running|ready|error`;
+  - `cross_ran_at`, `cross_edges`, `cross_outcome` (jsonb);
+  - `updated_at`.
+- The protocol's zod types go in a new `packages/protocol/src/code-index.ts`: `CodeIndexStatus`, `CodeLink` and the tool argument schemas, shared by native and bridge.
+
+## 4. Index lifecycle (new `apps/server/src/code-index/service.ts`, `CodeIndexService`)
+- **What is indexed.**
+  - Each project's **main checkout**, `WORKSPACE_ROOT/{projectId}`, is indexed under `name: ucch_<projectId>`.
+  - Session worktrees are **not** indexed: `ignore_worktrees true`, and indexing a worktree is never requested. Indexing every worktree would mean a full index per session.
+  - Sessions instead get the main index plus a drift layer (§5).
+- **Job queue.** A `DrainableWorker` runs at most `concurrency` jobs:
+  - `index(projectId)` calls `index_repository{repo_path, name, mode, async:true}`, then polls `index_status` every 2 s. Its results update the row.
+  - `delete(projectId)` calls `delete_project`.
+  - `cross(workspaceId)` calls `index_repository{mode:"cross-repo-intelligence", target_projects:[the workspace's cbm_names]}`. It is **never** run with `["*"]`.
+- **Triggers:**
+  - A project is cloned: `index`, via `bus.tap` on `project.cloned`, as at `index.ts:971`.
+  - A project is deleted: `delete`. There is no `project.deleted` event, so hook `removeProjectFiles(projectId)` (`index.ts:2382`), which every delete path and `emptyTrash` go through.
+  - A session is settled or merged into the default branch (`SessionLifecycle.settle`, `thread.settled`): mark the row `stale`, and let the HEAD check confirm.
+  - A session worktree is removed (`onTreeRemoved`, `index.ts:3096`): drop that session's drift cache.
+  - A workspace's code index is switched off: `delete` for each of its projects, freeing the disk.
+  - Server boot: reconcile the rows against `list_projects`. Drop orphan CBM projects named `ucch_*` with no row, and re-queue rows left in `queued` or `indexing`.
+  - **Freshness relies on CBM's own watcher.** UCCH's `FileWatcher` only watches while someone is viewing (`file-watcher.ts`), so it is not used here. Todo 1 confirms that the daemon watches every indexed project for the server's one session.
+  - The default branch HEAD of the main checkout moves after a fetch, merge or pull. A 5-minute `.unref()` interval compares `git rev-parse HEAD` with `indexed_sha` and marks the row `stale`. CBM's watcher normally catches up on its own; a reindex is queued only if the watcher has not caught up within 10 minutes.
+  - After any `index` in a workspace with `linkProjects` and two or more ready projects: a debounced `cross(workspaceId)` (60 s).
+  - Manual "Reindex" buttons, for a project or a workspace (§7).
 - **Resources:**
-  - Add a `gortex` group to `resource-consumers.ts`, so the Usage & resources page shows it.
-  - The `resource-governor.ts` policy pauses or stops indexing first, before freezing agents.
-  - Cap concurrent indexing at `maxConcurrentIndexes`.
+  - The CBM daemon and workers become a `code-index` group in `resource-consumers.ts`, matched by executable path, so the Usage & resources page shows them.
+  - `resource-governor.ts`: under memory or CPU pressure the queue admits no new jobs, before any agent is frozen. CBM's `index_max_rss_mb` is the hard cap for a single job. A job over a limit leaves the previous index serving (CBM's `serving_index_preserved`), and the row shows the error.
+- **Errors:**
+  - `last_error` keeps CBM's error JSON as it came.
+  - A retryable error is retried twice with backoff, then the row goes to `error`. Turns still run without code tools.
 
-## 3. Injecting Gortex into agent turns
-- **Generalise the MCP config:**
-  - `writeClaudeMcpConfig(path, servers: Record<string, Server>)` replaces the hard-coded `omp` key.
-  - Codex: loop `codexMcpArgs(name, server)` over every server.
-  - Add a `gortex` entry when the workspace has `codeIntel.enabled` and the daemon is healthy: `{command: gortex, args: ["mcp","--tools",preset,"--tools-mode","hide"], env: {HOME…isolated, GORTEX_MCP_SANITIZE:1}}`. Its cwd is the turn's cwd, which sets the scope.
-- **Allowlist:** pre-approve read-only `mcp__gortex__*` tools with `--allowedTools`, next to `OMP_BRIDGE_READ_TOOLS`.
-- **Resumed sessions:** record `stored.tools.gortex` in the session prefix (the plan 2 mechanism). A resumed CLI session then keeps a stable tool list.
-- **Native and OMP providers:** out of scope for v1. The native loop has no MCP client. Note this as a follow-up.
-- **Degrade gracefully:** if the daemon is down or still on its first index, omit the server for that turn. Do not fail the turn. Surface "Indexing…" state in the session header.
+## 5. Tools offered to agents (one definition, four harnesses)
+- **The tool set** goes in `packages/protocol/src/code-index.ts`, with names exported as `CODE_INDEX_TOOL_NAMES`. It is a small facade, so that tool schemas cost few tokens every turn. Every tool is read-only.
 
-## 4. Agent guidance (prompt-budgeted)
-- **Rule block:** add a short `CODE_INTEL_RULES` block (≤ 600 bytes) in `harness-instructions.ts`. It is included only when Gortex is attached.
-  - "Prefer `search`/`relations`/`trace` to locate symbols and callers before grep."
-  - "Use `read` by symbol, not whole files."
-  - "For other projects in this workspace, pass `project`/`repo` explicitly; never edit another project's files from this session."
-- **Workspace map:** in cross-project mode, include a one-line-per-project map: name → repo, stack, role. This directly addresses "without confusing each project's files".
-- **Budget:** update `agent-context-budget.json` and the snapshot.
+  | UCCH tool | Purpose | CBM calls behind it |
+  |---|---|---|
+  | `code_search` | Find symbols, files and text by name, pattern or meaning; ranked hits with qualified name, file:line and a one-line signature | `search_graph` (+ `semantic_query`), `search_code` |
+  | `code_symbol` | One symbol's source and its callers and callees, depth 1 | `get_code_snippet`, `trace_path{depth:1}` |
+  | `code_outline` | A file's or directory's symbols without reading the file | `get_file_outline` |
+  | `code_trace` | The call or data-flow path from or to a symbol, depth ≤ 5 | `trace_path{mode: calls\|data_flow\|cross_service}` |
+  | `code_architecture` | The project's map: entry points, modules, communities | `get_architecture` |
+  | `code_impact` | What a change to these files or symbols affects, including tests | `detect_changes` |
+  | `code_links` | Cross-project links, e.g. which project and file calls `GET /users/:id` and which handler serves it | the cross edges (`trace_path{mode:"cross_service"}` / `search_graph{label: CROSS_*}`), filtered to the workspace |
 
-## 5. Cross-project workspace features
-- **Contract view:** expose Gortex `analyze(contracts)` results through a server endpoint. The UI shows provider↔consumer links between projects: API route ↔ mobile call site. That gives the user a way to check the linking is real.
-- **Read-only boundary:** a session's edits stay inside its own project worktree. Agents may read other projects through Gortex, which is already true because the preset is read-only.
-- **Session-kind workspaces:** these have one repo, so they get per-project indexing only.
+  - Every tool takes an optional `project`, which is a UCCH project **name** from the workspace map, not a CBM name. It defaults to the session's own project. `code_links` defaults to the whole workspace.
+  - Every tool also takes `limit` and `max_tokens`. These map to CBM's paging and `max_output_tokens`, with server caps of 30 hits and 6,000 tokens.
+  - `query_graph`, `manage_adr`, `ingest_traces` and `compare_graphs` are **not** exposed in v1.
+- **How each harness gets the tools.** Mirror the knowledge tools exactly:
+  - **native:** a new `packages/agent/src/tools/code-index.ts` (`defineTool`, `permission:"read"`, `run: ctx.codeIndex!(name,args,ctx)`). Register it in `registry.ts`, gated by a new `RegistryOptions.codeIndex`, add it to the preset cache key, and keep it off the `minimal` preset.
+  - **claude and codex:** a new `packages/omp-bridge/src/tools/code-index.ts` (`callCollaboration`).
+    - `config.ts` reads `UCCH_BRIDGE_CODE_INDEX=1`, and `server.ts` adds the tools.
+    - `bridgeServer()` gets a `codeIndex` input.
+    - The names join `OMP_BRIDGE_READ_TOOLS` (`claude.ts:96`), so Claude runs them without asking. Codex already gets `toolsApproval: "approve"`.
+  - **omp:** OMP loads no bridge MCP (`omp-overlay.ts:266`); it gets host tools via `set_host_tools`.
+    - Add the names to `HOST_TOOLS` (`packages/agent/src/registry.ts:381-395`).
+    - `hostToolSchemas(...)` (`agent.ts:3722`) and `#runHostTool`'s registry (`agent.ts:4197`) get `codeIndex` the same way they get `knowledge`.
+    - Append the new tools at the **end** of `ALL` in `registry.ts`, so the prompt cache holds.
+  - **Server dispatch:**
+    - `AgentTurns.collaboration()` routes `CODE_INDEX_TOOL_NAMES` to `options.codeIndex.call(threadId, name, args)`.
+    - A new `#codeIndex` getter binds the native and OMP callback.
+    - The turn decision at `agent.ts:3642` gains `const codeIndexTools = … (stored ? stored.tools.codeIndex === true : effectiveRule)`. It is passed to `#openBridge`, the build, `planSessionPrefix` `tools` (as `codeIndex: true`) and the OMP registry.
+    - A resumed CLI session keeps the tool list it started with:
+      - add an optional `codeIndex?` to `SessionPrefix.tools` (`packages/protocol/src/context-budget.ts:185`), so older rows still parse;
+      - add a `"c"` letter flag to `sessionTools()` (`apps/server/src/cli-instructions.ts:323`).
+    - Bridge transport: `callCollaboration` (`omp-bridge/src/spawn.ts:90`) has a 30 s timeout and a 2 MB cap, which fits the 20 s server timeout.
+      - Its error text is hard-coded to messaging, so give code tools their own message.
+      - Identity is only `{ownerId, threadId}` from the lease token (`bridge-leases.ts:55`). Derive project, workspace and user as `AgentKnowledge.#source` does (`agent-knowledge.ts:118`).
+- **`CodeIndexService.call(threadId, name, args)`**, the security boundary (new `apps/server/src/code-index/tools.ts`):
+  1. Load the thread, its project and its workspace. Check `workspaceAllows(workspaceId, userId, "read")`, as `agent-knowledge.ts` does.
+  2. Resolve `project`. A name is looked up **only among the workspace's projects**. An unknown or foreign name returns "no such project in this workspace", followed by the list of valid names. Map it to `ucch_<projectId>`. The agent never supplies a CBM name or a path to index.
+  3. Validate the arguments with the zod schema. Strip any `project` or `repo_path`-like keys, then build the CBM arguments on the server.
+  4. Call CBM through `cbm-client` with a 20 s timeout.
+  5. Post-filter the answer:
+     - Every path must `realpath` under that project's `root_path`. Drop it otherwise.
+     - Every cross edge must have **both** ends in the session's workspace.
+     - Rewrite main-checkout paths to paths relative to the session's worktree.
+  6. Add the drift layer. The session worktree's changed files (`git diff --name-only <base>...` plus untracked files, cached for each turn) are marked in the results as `(changed in this session: read the file for current code)`. `code_search` also runs `rg` over those changed files only and merges their hits. The index never hides the agent's own edits.
+  7. Render compact text, not raw JSON: one hit per line with `project:path:line  kind  qualified-name  signature`. Cap it at `max_tokens`.
+  8. Record a `code_index.call` metric: tool, latency, result tokens. If the index is not ready, return "the index for <project> is still building; use grep/read" instead of failing.
 
-## 6. Measuring the gain (required before turning it on by default)
-- **Tag turns:** add `codeIntel: "gortex"|null` to the turn metadata.
-- **Usage report:** extend `usage-report.ts` to compare cohorts on:
-  - input, cache-read and output tokens per turn;
-  - tool calls per turn;
-  - Read/Grep calls per turn;
-  - turns per finished task;
-  - cost per turn.
-- **A/B harness:** a script runs a fixed task set twice, with and without Gortex, on 2–3 real repos: small, large, and API plus mobile. It uses `@ucch/providers` headless and records totals and correctness. The tasks are locate X, rename across files, "which mobile screens call endpoint Y", and fix a bug from a stack trace.
-- **Decision gate:** enable Gortex by default for large or multi-project workspaces only if it shows ≥15% fewer tokens per task at equal or better success. Otherwise it stays opt-in.
+## 6. Prompt guidance (budgeted)
+- **Rule block.** Add `CODE_INDEX_RULES` (≤ 600 bytes) to `harness-instructions.ts`, with the native copy in `packages/agent/src/prompt.ts`. It is included only when `codeIndexTools` is on.
+  - Locate before reading: use `code_search`/`code_outline` to find the file and line, then Read only that range.
+  - Use `code_symbol`/`code_trace` for callers and callees instead of grep chains.
+  - Use `code_impact` before editing shared code.
+  - For other projects in this workspace, use `code_links`, or pass `project`. Edit only your own project.
+  - The index reflects the default branch. Files you changed are marked, so trust Read for them.
+- **Workspace map** (project workspaces with `linkProjects`, two or more projects): one line per project, e.g. `api (this session) · Laravel · repo …` and `mobile · Expo/React Native · repo …`. It comes from `projects.stack` and `detectStack`. It is cached in the session prefix like `workspaceKnowledge`, so it does not break the CLI prompt cache.
+- **Budget:** update `apps/server/src/agent-context-budget.json`, `packages/omp-bridge/src/tools-budget.json` and the snapshot `apps/server/src/__snapshots__/cli-instructions.test.ts.snap`.
+
+## 7. UI (`apps/web`; theme tokens only, as `ui-color-lint.test.ts` enforces)
+- **Workspace settings → Agents → Code index:**
+  - the toggles from §2;
+  - a project list with state chip (Ready / Indexing n% / Stale / Error), node and edge counts, indexed SHA and time, and a Reindex button;
+  - "Link projects" status: last run and edge count.
+- **Workspace "Project links" panel,** from a new `GET /api/workspaces/:id/code-index/links`. It lists cross-project edges grouped by contract, e.g. `GET /users/{id}`: `mobile src/api/users.ts:42 → api app/Http/Controllers/UserController.php:18`. Each end opens the file viewer. This is how the user checks that the linking is real.
+- **Session header:** a subtle "Code index: ready / building / off" indicator.
+- **Admin → Usage & resources:** the "Code index" card (§2) with the `code-index` process group, disk size of `CODE_INDEX_ROOT` and the queue depth.
+- **Routes:** a new `apps/server/src/code-index/routes.ts`, permission-checked like `resource-routes.ts` and `server-settings-routes.ts`:
+  - `GET status`;
+  - `POST reindex` for a project or workspace;
+  - `GET links`.
+
+## 8. Measuring the gain
+- **Tag turns:** add `turns.code_index boolean`, set when the turn had the tools.
+- **Usage report:** `usage-report.ts` compares the two cohorts for each provider, per turn:
+  - input, cache-read and output tokens;
+  - tool calls;
+  - Read/Grep/Glob calls;
+  - errors and cost.
+- **A/B harness:** a new `scripts/code-index-ab.ts` runs a fixed task set with and without the tools on three repos: a small repo, a large repo, and an API plus mobile workspace. It drives `@ucch/providers` headless, once per provider. Tasks:
+  - locate a symbol;
+  - list the callers of X;
+  - rename across files;
+  - "which mobile screens call endpoint Y";
+  - fix a bug from a stack trace.
+
+  It records tokens, tool calls and pass/fail against expected answers.
+- **Gate:** tools stay on by default only if each provider shows ≥15% fewer tokens per task at **equal or better** pass rate. A provider that regresses gets the tools off by default, through a per-provider default in `codeIndex`.
 
 ## Critical files
-- `Dockerfile`: pinned and verified Gortex binary.
-- `apps/server/src/code-intel/gortex-manager.ts` (new): per-workspace daemon, config generation and supervision.
-- `apps/server/src/omp-bridge-config.ts`: multi-server MCP config.
-- `packages/providers/src/claude.ts`, `codex.ts`, `types.ts`: multiple MCP servers, allowlist.
-- `apps/server/src/agent.ts`: attach Gortex per turn; record `stored.tools`.
-- `packages/protocol/src/agent-settings.ts` and `server-settings.ts`: the `codeIntel` and `gortex` settings.
-- `packages/protocol/src/harness-instructions.ts`, `apps/server/src/agent-context-budget.json`: rules and budget.
-- `apps/server/src/resource-consumers.ts`, `resource-governor.ts`: the `gortex` group and its pause policy.
-- `apps/server/src/usage-report.ts`: cohort comparison.
-- `apps/web`: workspace toggle, indexing status and contract view. Colours use theme tokens only (`ui-color-lint.test.ts`).
+- **New:**
+  - `apps/server/src/code-index/{cbm-client,service,tools,routes}.ts` and their tests;
+  - `packages/protocol/src/code-index.ts`;
+  - `packages/agent/src/tools/code-index.ts`;
+  - `packages/omp-bridge/src/tools/code-index.ts`;
+  - `scripts/code-index-ab.ts`;
+  - a migration in `packages/db/migrations/`.
+- **Changed:**
+  - `Dockerfile` and `apps/server/src/config.ts`;
+  - `packages/db/src/schema.ts`;
+  - `packages/protocol/src/{server-settings,agent-settings,harness-instructions}.ts`;
+  - `packages/agent/src/{registry,prompt}.ts`;
+  - `packages/omp-bridge/src/{config,server}.ts` and `tools-budget.json`;
+  - `packages/providers/src/claude.ts` (`OMP_BRIDGE_READ_TOOLS`);
+  - `apps/server/src/{agent,omp-bridge-config,cli-instructions,resource-consumers,resource-governor,usage-report,index}.ts` and `agent-context-budget.json`;
+  - in `apps/web`: workspace settings, the admin card, the links panel and the session header.
 
 ## Verification
 - **Unit tests:**
-  - Config generation: isolation paths, `workspace` slug, preset.
-  - The multi-server `--mcp-config` JSON and Codex args.
-  - The allowlist.
-  - Prompt snapshot and budget.
-  - The resource group.
-- **Isolation test:** two workspaces. Assert that workspace A's daemon cannot `search` or `read` workspace B's files.
-- **End to end:**
-  - Enable the feature on a workspace that holds an API project and a mobile project. Run a Claude turn and confirm the `mcp__gortex__*` calls in the event log.
-  - Ask "which screens call `GET /users/:id`". The answer must cite the mobile files and the API handler correctly.
-- **Resource check:** index a large repo with the limits on. The governor shows the `gortex` group and holds indexing back under pressure.
-- **A/B run (§6):** attach the report to this plan's completion notes.
+  - `cbm-client` against a fake stdio MCP server (following `packages/omp-bridge/src/test-host.ts`): restart and backoff, timeout, abort.
+  - The service's job queue and triggers, with a fake client.
+  - `tools.ts` isolation:
+    - a foreign project name is refused;
+    - paths outside the root are dropped;
+    - cross edges into another workspace are dropped;
+    - worktree path rewriting;
+    - the drift markers.
+  - Settings schemas.
+  - Bridge config and env (`UCCH_BRIDGE_CODE_INDEX`) and the bridge tool list.
+  - Registry gating and the preset key.
+  - `planSessionPrefix` `tools.codeIndex` on resume.
+  - The prompt snapshot, `tools-budget` and context-budget tests. Add a `UCCH_BRIDGE_CODE_INDEX` fixture to `tools-budget.test.ts` `FIXTURES`, and set `codeIndexTools` in `agent-context-budget.test.ts` `everyTool`. Update with `UCCH_UPDATE_CONTEXT_BUDGET=1`.
+  - The `ALL` order list (`packages/agent/src/tools/tools.test.ts:~900`), the expected `--allowedTools` in `claude.test.ts:182`, the `omp-overlay` snapshot, and bridge-leases collaboration (`bridge-leases.test.ts:155`).
+- **Integration** (gated on `CODE_INDEX_BIN`):
+  - Index a fixture API repo and a fixture client repo, then run `cross`.
+  - `code_links` returns the `GET /users/{id}` edge.
+  - Kill the CBM process mid-call: the client recovers and the turn degrades.
+- **Isolation e2e:** two workspaces with one project each. A session in A asks `code_search{project:"<B's name>"}` and `code_links`. Nothing from B comes back.
+- **Per-harness e2e:** one turn each on `native`, `claude`, `codex` and `omp` (`pnpm e2e`, one spec as in the pnpm filter memory). Each must answer "where is X defined" with at least one `code_*` call visible in the event log.
+- **Resources:** index a large repo with `maxRssMb` low. The row shows `resource_limit_exceeded`, the previous index keeps serving, and the Usage & resources page lists the `code-index` group.
+- **Network:** run CBM with egress blocked and confirm the server works either way. Record what the update check did.
+- **A/B:** run §8 and paste the table into this plan's completion notes.
+- **Branch:** `plan-7-code-index`, with a README section and an `architecture.md` §7 update.
 
 ## Todo
-- [ ] 0. Define the `CodeIntelProvider` interface; treat Gortex as one implementation (see `code-index-comparison.md`).
-- [ ] 1. Spike: install the pinned Gortex locally. Index a UCCH project and a two-repo workspace. Record the index time and RSS.
-- [ ] 2. Spike: worktree strategy (a/b/c). Pick one and write it into §2.
-- [ ] 2b. Spike: the same index/isolation/RSS checks for codebase-memory-mcp and trace-mcp, plus code-system-graph on the API + mobile workspace.
-- [ ] 3. Spike: confirm the `mcp` flags work against an isolated `HOME` daemon: `--tools nav`, `--tools-mode hide`, cwd scoping.
-- [ ] 4. Run the baseline A/B task set **without** Gortex and save the numbers.
-- [ ] 5. Dockerfile: pinned, signature-verified binary, plus `probeGortex()`.
-- [ ] 6. Settings: server `gortex` block and workspace `codeIntel` block, with schema and UI.
-- [ ] 7. `gortex-manager.ts`: per-workspace daemon, generated config, lazy start, idle stop and restart with backoff.
-- [ ] 8. Resource integration: `gortex` consumer group and governor policy.
-- [ ] 9. Generalise the MCP config to multiple servers (Claude and Codex), with tests.
-- [ ] 10. Attach Gortex per turn, with allowlist, `stored.tools` and graceful degrade.
-- [ ] 11. `CODE_INTEL_RULES` and the workspace project map, with budget and snapshot.
-- [ ] 12. Cross-project contract endpoint and UI view.
-- [ ] 13. Turn tagging and the usage-report cohort comparison.
-- [ ] 14. Isolation test across workspaces.
-- [ ] 15. Run the A/B with Gortex. Write completion notes and decide default-on vs opt-in.
-- [ ] 16. README section and update `architecture.md` §7.
+- [ ] **1. Spike CBM in the container.**
+  - Install the pinned static binary.
+  - Index a UCCH project and an API plus mobile pair under a custom `CBM_CACHE_DIR` and `CBM_RUNTIME_DIR`.
+  - Record index time, peak RSS and disk size.
+  - Confirm the exact JSON shapes of the 7 CBM tools used in §5, `index_status` (including `cross_repo`), and the `name` → project mapping.
+  - Confirm `get_code_snippet` stays inside the project root.
+  - Find out whether the `initialize` update check can be turned off, and whether `unshare -n` works in the image.
+  - Write the findings into §1 and §5 before coding.
+- [ ] **2. Baseline A/B without the index.**
+  - Write `scripts/code-index-ab.ts` with the task set and expected answers.
+  - Run it on all four providers, and save the numbers as the baseline.
+- [ ] **3. Packaging.**
+  - Dockerfile `CBM_VERSION`/`CBM_SHA256` stage, installing to `/opt/cbm/bin`.
+  - The `CODE_INDEX_*` config.
+  - `probeCodeIndex()` at boot, logged and exposed in status.
+- [ ] **4. DB and protocol.**
+  - The `code_index_projects` and `code_index_workspaces` tables and their migration.
+  - `packages/protocol/src/code-index.ts` with tool names, zod argument schemas, status and link types.
+  - `codeIndex` in `server-settings.ts` and `agent-settings.ts`, with defaults and tests.
+- [ ] **5. `cbm-client.ts`.**
+  - The MCP SDK client over stdio with the explicit env.
+  - Lazy start, per-call timeout and abort, restart with backoff, and `dispose()` on shutdown.
+  - `ensureConfig()` `config set` calls.
+  - Tests against the fake MCP server.
+- [ ] **6. `CodeIndexService`.**
+  - The DrainableWorker queue for index, delete and cross jobs, with async polling.
+  - Wiring for all triggers: project create, clone and delete, workspace toggle, boot reconcile, the HEAD-drift interval, debounced cross runs.
+  - Retries and the error states.
+  - Tests with a fake client.
+- [ ] **7. Resource integration.**
+  - The `code-index` group in `resource-consumers.ts`.
+  - The governor holds the queue under pressure.
+  - `index_max_*` limits from settings.
+  - Tests.
+- [ ] **8. `tools.ts`, the security boundary.**
+  - Project resolution scoped to the workspace, and argument building on the server.
+  - Path and edge post-filtering, worktree rewrite and the drift layer (changed files plus `rg` merge).
+  - Compact rendering, token caps and the not-ready fallback.
+  - The isolation unit tests.
+- [ ] **9. Native harness.**
+  - `packages/agent/src/tools/code-index.ts`.
+  - `RegistryOptions.codeIndex`, the preset key and kept off `minimal`.
+  - The `#codeIndex` binding in `agent.ts`.
+  - Tests.
+- [ ] **10. Claude and Codex harnesses.**
+  - The bridge tools file, `UCCH_BRIDGE_CODE_INDEX` in bridge `config.ts`/`server.ts`, and `bridgeServer({codeIndex})`.
+  - The `collaboration()` route.
+  - `OMP_BRIDGE_READ_TOOLS`.
+  - `tools-budget.json`.
+  - Tests.
+- [ ] **11. OMP harness.**
+  - `hostToolSchemas` gets `codeIndex`.
+  - Verify an OMP turn lists and runs `code_search`.
+- [ ] **12. Turn decision and resume.**
+  - `codeIndexTools` at `agent.ts:3642` from the effective rule or `stored.tools.codeIndex`.
+  - Pass it through `#openBridge`, the build and `planSessionPrefix`.
+  - Tag `turns.code_index`.
+- [ ] **13. Prompt.**
+  - `CODE_INDEX_RULES`, both copies.
+  - The workspace project map cached in the session prefix.
+  - Budget and snapshot updates.
+- [ ] **14. Routes and UI.**
+  - The `code-index/routes.ts` status, reindex and links routes.
+  - The Workspace settings Code index section.
+  - The Project links panel.
+  - The session header indicator.
+  - The Admin card.
+  - A Playwright spec for the settings page and the links panel.
+- [ ] **15. Verification.**
+  - The integration test with the real binary.
+  - The isolation e2e.
+  - One e2e per harness.
+  - The resource-limit check.
+  - The network check.
+- [ ] **16. A/B with the index.**
+  - Run §8.
+  - Apply the gate, with per-provider defaults.
+  - Write the completion notes with the numbers.
+- [ ] **17. Docs.**
+  - The README section.
+  - `architecture.md` §7 (providers and tools) and the data model.
+  - Mark this plan done.
