@@ -16,9 +16,6 @@
 
 - create view for proper git tree managment view. I want the ability for the person to review changes, comment changes, merge changes, review pr and more.
 - inside every empty section create a button to add a new item for the section.
-- inside the top workspace icon, make sure if it is a dark icon then it has a dark background, if its a light icon then it has a light background.
-- change the top tap naming from "Knowledge" -> "Docs", "Git" -> "Changes".
-- change the preview button and turn the browser tab into a icon beside the folder file tree icon.
 
 ## Important
 
@@ -41,6 +38,3 @@
 ### Fix
 
 <!-- - make sure to ask the user to select model and harness to continue using other ai model if the primary model hit their limit. or set time to run and continue the task using the same subscription. -->
-
-- Fix the terminal agent chat section
-  - add ai model select and proper close and open agent tab, the chat with ai for the terminal is the same as the chat section but in a small view at the side, all of the commands is injected to the main cmd for the terminal.
