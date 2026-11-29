@@ -99,6 +99,12 @@ export const RemoteChatSend = z.object({
   selection: z.string().max(20_000).optional(),
   /** `@keyId/model` or a plain model id; absent means the account's default. */
   model: z.string().min(1).max(200).optional(),
+  /**
+   * The open terminal pane on this host the agent types its commands into,
+   * so they run in the person's own shell. Absent, or not open: they run
+   * out of sight in a shell of their own.
+   */
+  terminalId: z.string().uuid().optional(),
 });
 export type RemoteChatSend = z.infer<typeof RemoteChatSend>;
 

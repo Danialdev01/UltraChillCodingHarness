@@ -16,6 +16,7 @@ import {
 import type { DomainEvent, SshHostSummary } from "@ucch/protocol"
 
 import { TranscriptTurn } from "@/components/chat-transcript"
+import { ModelSelect, useModels } from "@/components/model-picker"
 import { PermissionPromptCard } from "@/components/permission-prompt"
 import {
   DropdownMenu,
@@ -31,6 +32,24 @@ import { cn } from "@/lib/utils"
 import type { AskRequest } from "@/components/terminal/remote-terminal-workspace"
 
 const CHATS_KEY = "ucch.terminal.chats"
+const MODEL_KEY = "ucch.terminal.model"
+
+/** The model last picked for the agent beside the terminals, in this browser. */
+function rememberedModel(): string | null {
+  try {
+    return window.localStorage.getItem(MODEL_KEY)
+  } catch {
+    return null
+  }
+}
+
+function rememberModel(id: string): void {
+  try {
+    window.localStorage.setItem(MODEL_KEY, id)
+  } catch {
+    /* not remembered */
+  }
+}
 
 /** The conversation last open per server, so a reload picks it up while the server still holds it. */
 function rememberedChat(hostId: string): string | null {
@@ -64,23 +83,33 @@ function suggestedCommands(text: string): string[] {
 
 /**
  * The agent beside the terminals. It works on one server -- the focused
- * pane's, unless another is picked -- running commands and editing files
- * there, and asks before each one.
+ * pane's, unless another is picked -- and asks before each command and
+ * each file it changes. Its commands are typed into an open terminal on
+ * that server, where they run in the person's own shell; with none open
+ * they run out of sight. Files go over SFTP.
  *
  * Its events arrive on the person's own topic and are folded like a
  * thread's, so it draws with the chat's own transcript and approval card.
  */
 export function RemoteChatPanel({
   hosts,
+  open,
   focusedHostId,
   ask,
+  terminalFor,
+  hasTerminal,
   onInsert,
   onClose,
 }: {
   hosts: SshHostSummary[]
+  /** Shown, rather than collapsed away; it stays mounted either way. */
+  open: boolean
   focusedHostId: string | null
   ask: AskRequest | null
-  onInsert: (command: string) => void
+  /** The open shell on a host the agent's commands are typed into, if any. */
+  terminalFor: (hostId: string) => string | null
+  hasTerminal: (hostId: string) => boolean
+  onInsert: (hostId: string, command: string) => void
   onClose: () => void
 }) {
   const { client } = useRealtime()
@@ -97,6 +126,25 @@ export function RemoteChatPanel({
   const [error, setError] = React.useState<string | null>(null)
   const scroller = React.useRef<HTMLDivElement>(null)
   const input = React.useRef<HTMLTextAreaElement>(null)
+
+  // The same catalogue as the chat's composer: every key, each model under
+  // the key it bills. The pick is this browser's, kept across reloads.
+  const { models, defaultModel } = useModels({ keyed: true })
+  const [pickedModel, setPickedModel] = React.useState<string | null>(null)
+  React.useEffect(() => setPickedModel(rememberedModel()), [])
+  const model =
+    pickedModel && (models.length === 0 || models.some((m) => m.id === pickedModel)) ? pickedModel : (defaultModel ?? "")
+  const chooseModel = (id: string) => {
+    setPickedModel(id)
+    rememberModel(id)
+  }
+
+  // Opening the panel puts the cursor in the box.
+  React.useEffect(() => {
+    if (open) input.current?.focus()
+  }, [open])
+
+  const inTerminal = hostId ? hasTerminal(hostId) : false
 
   // The conversation for this server: the one this browser had, if the
   // server still holds it, else a fresh one.
@@ -166,7 +214,14 @@ export function RemoteChatPanel({
     setSending(true)
     setError(null)
     try {
-      await sendRemoteChat(hostId, { chatId, text, ...(quote ? { selection: quote } : {}) })
+      const terminalId = terminalFor(hostId)
+      await sendRemoteChat(hostId, {
+        chatId,
+        text,
+        ...(quote ? { selection: quote } : {}),
+        ...(model ? { model } : {}),
+        ...(terminalId ? { terminalId } : {}),
+      })
       rememberChat(hostId, chatId)
       setDraft("")
       setQuote(null)
@@ -187,7 +242,7 @@ export function RemoteChatPanel({
   }
 
   return (
-    <aside aria-label="Server agent" className="bg-sidebar/40 flex h-full min-h-0 flex-col">
+    <aside id="terminal-agent" aria-label="Server agent" className="bg-sidebar/40 flex h-full min-h-0 flex-col">
       <div className="flex h-8 shrink-0 items-center gap-1 border-b px-2 text-xs">
         <SparklesIcon className="text-ucch-active size-3.5 shrink-0" />
         <span className="font-medium">Agent</span>
@@ -238,8 +293,9 @@ export function RemoteChatPanel({
               service is down, what is filling the disk, how to set something up.
             </p>
             <p className="text-xs">
-              Select text in a terminal and choose <span className="text-foreground">Ask the agent</span> to quote it.
-              Every command it wants to run, and every file it wants to change, waits for your approval.
+              Its commands are typed into your open terminal, so you watch them run. Select text in a terminal and
+              choose <span className="text-foreground">Ask the agent</span> to quote it. Every command it wants to run,
+              and every file it wants to change, waits for your approval.
             </p>
           </div>
         ) : (
@@ -283,7 +339,7 @@ export function RemoteChatPanel({
             <button
               key={i}
               type="button"
-              onClick={() => onInsert(command)}
+              onClick={() => hostId && onInsert(hostId, command)}
               title="Paste into the focused terminal (it does not press Enter)"
               className="hover:border-ucch-active/60 hover:bg-muted/50 flex items-center gap-2 rounded-md border px-2 py-1 text-left"
             >
@@ -319,7 +375,7 @@ export function RemoteChatPanel({
             {error}
           </p>
         )}
-        <div className="focus-within:border-ucch-active/60 focus-within:ring-ucch-active/20 focus-within:ring-2 bg-background flex items-end gap-2 rounded-lg border px-2 py-1.5">
+        <div className="focus-within:border-ucch-active/60 focus-within:ring-ucch-active/20 bg-background flex flex-col rounded-lg border focus-within:ring-2">
           <textarea
             ref={input}
             value={draft}
@@ -333,29 +389,51 @@ export function RemoteChatPanel({
             rows={2}
             placeholder={host ? `Ask about ${host.name}…` : "Pick a server first"}
             disabled={!host || !loaded}
-            className="max-h-40 min-h-10 flex-1 resize-none bg-transparent text-sm focus-visible:outline-none"
+            className="max-h-40 min-h-10 resize-none bg-transparent px-2.5 pt-2 text-sm focus-visible:outline-none"
           />
-          {state.running ? (
-            <button
-              type="button"
-              onClick={() => chatId && void stopRemoteChat(chatId)}
-              title="Stop"
-              className="bg-foreground text-background flex size-7 shrink-0 items-center justify-center rounded-md"
+          <div className="flex min-w-0 items-center gap-1 px-1 pb-1">
+            <ModelSelect
+              models={models}
+              value={model}
+              onChange={chooseModel}
+              look="inline"
+              disabled={sending || state.running}
+            />
+            <span
+              className="text-muted-foreground flex min-w-0 items-center gap-1 truncate text-[11px]"
+              title={
+                inTerminal
+                  ? "Commands are typed into your open terminal on this server"
+                  : "No terminal is open on this server: commands run in a shell of their own"
+              }
             >
-              <SquareIcon className="size-3" />
-              <span className="sr-only">Stop</span>
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!draft.trim() || sending || !host}
-              title="Send"
-              className="bg-primary text-primary-foreground flex size-7 shrink-0 items-center justify-center rounded-md disabled:opacity-40"
-            >
-              {sending ? <Loader2Icon className="size-3.5 animate-spin" /> : <ArrowUpIcon className="size-3.5" />}
-              <span className="sr-only">Send</span>
-            </button>
-          )}
+              <TerminalIcon className="size-3 shrink-0" />
+              <span className="truncate">{inTerminal ? "In your terminal" : "In the background"}</span>
+            </span>
+            <div className="ml-auto shrink-0">
+              {state.running ? (
+                <button
+                  type="button"
+                  onClick={() => chatId && void stopRemoteChat(chatId)}
+                  title="Stop"
+                  className="bg-foreground text-background flex size-7 items-center justify-center rounded-md"
+                >
+                  <SquareIcon className="size-3" />
+                  <span className="sr-only">Stop</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!draft.trim() || sending || !host}
+                  title="Send"
+                  className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md disabled:opacity-40"
+                >
+                  {sending ? <Loader2Icon className="size-3.5 animate-spin" /> : <ArrowUpIcon className="size-3.5" />}
+                  <span className="sr-only">Send</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </form>
     </aside>

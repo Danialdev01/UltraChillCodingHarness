@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from "react-resizable-panels"
 import {
   Columns2Icon,
   FolderTreeIcon,
@@ -200,6 +200,33 @@ export function RemoteTerminalWorkspace() {
   const focused = activePane(layout)
   const focusedHost = focused ? (hostById.get(focused.hostId) ?? null) : null
 
+  // The agent's column collapses rather than unmounting, so closing it
+  // keeps the conversation, the draft and a turn still running. The button,
+  // the X and dragging it shut all end up here.
+  const chatPanel = React.useRef<ImperativePanelHandle>(null)
+  React.useEffect(() => {
+    const handle = chatPanel.current
+    if (!handle) return
+    if (panels.chat && handle.isCollapsed()) handle.expand(28)
+    else if (!panels.chat && !handle.isCollapsed()) handle.collapse()
+  })
+
+  // The shell the agent types into on `hostId`: the focused pane if it is on
+  // that host, else one in the open tab, else any.
+  const terminalFor = React.useCallback((hostId: string): string | null => {
+    const manager = sessionsRef.current
+    if (!manager) return null
+    const current = layoutRef.current
+    const open = current.tabs.find((t) => t.id === current.activeTabId)
+    const candidates = [activePane(current), ...(open ? panesOf(open.root) : []), ...allPanes(current)]
+    const pane = candidates.find((p) => p?.hostId === hostId)
+    return pane ? manager.terminalIdOf(pane.id) : null
+  }, [])
+  const paneOnHost = (hostId: string) => {
+    const open = tab ? panesOf(tab.root) : []
+    return [focused, ...open, ...allPanes(layout)].find((p) => p?.hostId === hostId) ?? null
+  }
+
   const split = (tabId: string, paneId: string, direction: SplitDirection, hostId: string) =>
     setLayout((current) => splitPane(current, tabId, paneId, direction, hostId))
 
@@ -291,32 +318,47 @@ export function RemoteTerminalWorkspace() {
               ))}
           </div>
         </Panel>
-        {panels.chat && (
-          <>
-            <ResizeHandle direction="horizontal" />
-            <Panel id="chat" order={3} defaultSize={28} minSize={20} maxSize={50}>
-              <RemoteChatPanel
-                hosts={hosts}
-                focusedHostId={focusedHost?.id ?? null}
-                ask={ask}
-                onInsert={(command) => {
-                  const pane = focused ?? (tab ? panesOf(tab.root)[0] : undefined)
-                  if (pane) sessions?.paste(pane.id, command)
-                }}
-                onClose={() => setPanels((p) => ({ ...p, chat: false }))}
-              />
-            </Panel>
-          </>
-        )}
+        <ResizeHandle direction="horizontal" hidden={!panels.chat} />
+        <Panel
+          id="chat"
+          order={3}
+          ref={chatPanel}
+          collapsible
+          collapsedSize={0}
+          defaultSize={panels.chat ? 28 : 0}
+          minSize={20}
+          maxSize={50}
+          className="overflow-hidden"
+          onCollapse={() => setPanels((p) => (p.chat ? { ...p, chat: false } : p))}
+          onExpand={() => setPanels((p) => (p.chat ? p : { ...p, chat: true }))}
+        >
+          <div className="h-full" hidden={!panels.chat}>
+            <RemoteChatPanel
+              hosts={hosts}
+              open={panels.chat}
+              focusedHostId={focusedHost?.id ?? null}
+              ask={ask}
+              terminalFor={terminalFor}
+              hasTerminal={(hostId) => paneOnHost(hostId) !== null}
+              onInsert={(hostId, command) => {
+                const pane = paneOnHost(hostId)
+                if (pane) sessions?.paste(pane.id, command)
+              }}
+              onClose={() => setPanels((p) => ({ ...p, chat: false }))}
+            />
+          </div>
+        </Panel>
       </PanelGroup>
     </div>
   )
 }
 
-function ResizeHandle({ direction }: { direction: SplitDirection }) {
+function ResizeHandle({ direction, hidden = false }: { direction: SplitDirection; hidden?: boolean }) {
   return (
     <PanelResizeHandle
+      disabled={hidden}
       className={cn(
+        hidden && "hidden",
         "bg-border hover:bg-ucch-active/60 data-[resize-handle-state=drag]:bg-ucch-active relative shrink-0 transition-colors",
         direction === "horizontal" ? "w-px after:absolute after:inset-y-0 after:-left-1 after:w-2" : "h-px after:absolute after:inset-x-0 after:-top-1 after:h-2",
       )}
@@ -373,6 +415,8 @@ function TabStrip({
           variant="ghost"
           size="sm"
           aria-pressed={panels.chat}
+          aria-controls="terminal-agent"
+          title={panels.chat ? "Close the agent" : "Open the agent"}
           className={cn(panels.chat && "bg-muted text-foreground")}
           onClick={() => onTogglePanel("chat")}
         >

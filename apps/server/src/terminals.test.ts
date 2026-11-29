@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DomainEvent } from "@ucch/protocol";
-import { isSecretName, loginShell, shellArgv, terminalEnv, TerminalReactor } from "./terminals.js";
+import { isSecretName, loginShell, shellArgv, terminalEnv, TerminalReactor, type TerminalProcess } from "./terminals.js";
 
 const PROJECT = "33333333-3333-3333-3333-333333333333";
 const TERMINAL = "77777777-7777-7777-7777-777777777777";
@@ -1040,5 +1041,46 @@ describe("terminals shared by a project's sessions", () => {
     // Closing again is a no-op, not a second notice.
     terminals.close(closed, USER);
     expect(events.filter((e) => e.type === "terminal.closed")).toHaveLength(2);
+  });
+});
+
+describe("the agent's way into a remote shell", () => {
+  function fakeRemote() {
+    const data = new Set<(d: string) => void>();
+    const written: string[] = [];
+    const process: TerminalProcess = {
+      write: (d) => written.push(d),
+      resize: () => {},
+      kill: () => {},
+      onData: (listener) => {
+        data.add(listener);
+        return () => data.delete(listener);
+      },
+      onExit: () => () => {},
+    };
+    return { process, written, say: (d: string) => data.forEach((l) => l(d)), listeners: () => data.size };
+  }
+
+  it("is the owner's, on the shell's own host only", () => {
+    const remote = fakeRemote();
+    const terminals = new TerminalReactor({ workspaceRoot: root, allowHostShell: true }, () => {});
+    const id = randomUUID();
+    terminals.openRemote(id, USER, 80, 24, () => remote.process, "host-1");
+    expect(terminals.tap(id, "someone-else", "host-1")).toBeNull();
+    expect(terminals.tap(id, USER, "host-2")).toBeNull();
+    expect(terminals.tap(randomUUID(), USER, "host-1")).toBeNull();
+
+    const tap = terminals.tap(id, USER, "host-1")!;
+    tap.write("ls\r");
+    expect(remote.written).toEqual(["ls\r"]);
+    const heard: string[] = [];
+    const before = remote.listeners();
+    const off = tap.onData((d) => heard.push(d));
+    remote.say("out");
+    off();
+    remote.say("later");
+    expect(heard).toEqual(["out"]);
+    expect(remote.listeners()).toBe(before);
+    terminals.close(id, USER);
   });
 });

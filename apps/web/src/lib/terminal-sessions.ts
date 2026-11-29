@@ -154,6 +154,11 @@ export class TerminalSessions {
     this.#sessions.get(paneId)?.term.focus()
   }
 
+  /** The id the server knows a pane's shell by; it changes when the pane reconnects. */
+  terminalIdOf(paneId: string): string | null {
+    return this.#sessions.get(paneId)?.terminalId ?? null
+  }
+
   /** Types `text` into a pane's shell, as a paste would. */
   paste(paneId: string, text: string): void {
     const session = this.#sessions.get(paneId)
