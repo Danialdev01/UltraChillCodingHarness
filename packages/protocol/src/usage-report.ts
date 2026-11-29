@@ -1,0 +1,90 @@
+import { z } from "zod";
+
+import { USAGE_RANGES } from "./usage-ranges.js";
+
+/**
+ * Settings → Admin → Usage: what a workspace's agents cost, how well their
+ * turns went, over one time range. `GET /api/workspaces/:id/usage-report`.
+ */
+
+export const UsageRange = z.enum(USAGE_RANGES);
+export type UsageRange = z.infer<typeof UsageRange>;
+
+/** Tokens split the way `TokenUsage` counts them: input is the uncached part only. */
+export interface TokenSplit {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export interface UsageTotals extends TokenSplit {
+  costUsd: number;
+  /** Turns: one request each. */
+  requests: number;
+  /** Every token: input, output and both kinds of cache. */
+  tokens: number;
+}
+
+export interface UsageModelRow extends TokenSplit {
+  /** Null on turns recorded before the model was stored with them. */
+  model: string | null;
+  costUsd: number;
+  requests: number;
+  tokens: number;
+}
+
+export interface UsageBucket {
+  /** Start of the bucket, ISO. */
+  t: string;
+  /** Cost per model in the bucket; the key `""` is the unknown model. */
+  byModel: Record<string, number>;
+  requests: number;
+}
+
+export interface UsageProjectRow {
+  id: string;
+  hash: string;
+  name: string;
+  costUsd: number;
+  requests: number;
+  /** Sessions with a turn in the range. */
+  runs: number;
+}
+
+export interface UsageHealth {
+  /** Turns that ended in the range, by how. */
+  ended: number;
+  failed: number;
+  /** Mean length of the ended turns that recorded when they ended; null with none. */
+  avgTurnMs: number | null;
+  toolCalls: number;
+  toolErrors: number;
+  /** Sessions with a turn in the range. */
+  sessions: number;
+  outputTokens: number;
+}
+
+export interface UsageReport {
+  range: UsageRange;
+  /** `[from, to)`, ISO. */
+  from: string;
+  to: string;
+  bucket: "hour" | "day";
+  timeZone: string;
+  totals: UsageTotals;
+  /** The same length of time just before `from`. */
+  previous: { costUsd: number; requests: number; tokens: number };
+  models: UsageModelRow[];
+  series: UsageBucket[];
+  projects: UsageProjectRow[];
+  health: UsageHealth;
+  /** The month so far and the last seven days, whatever the range: the budget card. */
+  month: {
+    costUsd: number;
+    last7DaysUsd: number;
+    /** Days since the first turn this month, at most the days so far. */
+    daysOfData: number;
+    daysLeft: number;
+  };
+}

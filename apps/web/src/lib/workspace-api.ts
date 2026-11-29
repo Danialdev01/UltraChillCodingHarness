@@ -1,4 +1,4 @@
-import type { AssignableRole, CredentialPolicy, ServerResourceSettings, ServerResourcesView, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
+import type { AssignableRole, CredentialPolicy, ServerResourceSettings, ServerResourcesView, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
 
 /**
  * The workspace writes the switcher and its Manage dialog make. REST rather
@@ -224,6 +224,12 @@ export function setWorkspaceCredential(
     method: "PUT",
     body: JSON.stringify({ value }),
   });
+}
+
+/** Settings → Admin → Usage: the workspace's bill over a range, in the reader's time zone. */
+export function fetchUsageReport(workspaceId: string, range: UsageRange, timeZone: string): Promise<UsageReport> {
+  const params = new URLSearchParams({ range, tz: timeZone });
+  return json(`/api/workspaces/${workspaceId}/usage-report?${params}`);
 }
 
 /** The server-wide CPU and memory limits, with live figures (plan6 §1). */

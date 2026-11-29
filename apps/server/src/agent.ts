@@ -1155,6 +1155,7 @@ export class AgentTurnReactor {
       turnId,
       kind,
       startedAt: Date.now(),
+      pid: () => this.#cliByThread.get(threadId)?.pid ?? null,
       freeze: (reason) => {
         if (controller.signal.aborted || gate) return false;
         if (kind === "native") {

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import compress from "@fastify/compress";
 import cookie from "@fastify/cookie";
@@ -30,6 +30,7 @@ import {
   isSessionBranch,
   ResourceCopy,
   ThreadHash,
+  UsageRange,
   WorkspaceHash,
   type ChangeOrigin,
   type Command,
@@ -91,6 +92,9 @@ import { OrchestrationEngine, applyProjection, type Reactors } from "./engine.js
 import { recoverInterruptedTurns } from "./restart-recovery.js";
 import { ResourceGovernor } from "./resource-governor.js";
 import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
+import { usageReport } from "./usage-report.js";
+import { ResourceHistory } from "./resource-history.js";
+import { listConsumers } from "./resource-consumers.js";
 import { EventStore } from "./eventstore.js";
 import { WebSocketGateway } from "./ws.js";
 import { PreviewGateway } from "./preview.js";
@@ -1519,9 +1523,20 @@ registry.gauge("pg_connections", "This database's server connections, by state",
 
 // Memory and CPU by service and kind of child, from /proc and the cgroup.
 // Not there (macOS in development) is no figures rather than an error.
+// The last hour of readings, for the sparklines on Settings → Admin → Usage.
+const resourceHistory = new ResourceHistory();
 const resources = new ResourceSampler({
   log: config.LOG_RESOURCE_SAMPLES ? (sample) => app.log.info(sample, "resource sample") : undefined,
   onSample: () => {
+    const cpu = resources.cpuReading;
+    const memory = resources.memoryReading;
+    if (memory || cpu) {
+      resourceHistory.record({
+        t: memory?.at ?? cpu!.at,
+        cpuPercent: cpu ? Math.round(cpu.rawPercent * 10) / 10 : null,
+        memoryPercent: memory && memory.limitBytes > 0 ? Math.round((memory.usedBytes / memory.limitBytes) * 1000) / 10 : null,
+      });
+    }
     governor.tick();
     turnScheduler.recheck();
   },
@@ -2012,6 +2027,28 @@ app.get<{ Params: { id: string } }>("/api/workspaces/:id/usage", async (request,
   if (!usage) return reply.code(404).send({ error: "workspace not found" });
   return usage;
 });
+
+/**
+ * Settings → Admin → Usage: the bill over a range, with unit costs, a
+ * series per day or hour, the projects it went to and how the turns went.
+ * For an admin of the application who can see the workspace.
+ */
+app.get<{ Params: { id: string }; Querystring: { range?: string; tz?: string } }>(
+  "/api/workspaces/:id/usage-report",
+  async (request, reply) => {
+    const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const range = UsageRange.safeParse(request.query.range ?? "month");
+    if (!range.success) return reply.code(400).send({ error: "unknown range" });
+    if (!(await isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId))) {
+      return reply.code(403).send({ error: "only an admin of the server can see this" });
+    }
+    if (!(await workspaceService.canView(request.params.id, principal.userId))) {
+      return reply.code(404).send({ error: "workspace not found" });
+    }
+    return usageReport(db, request.params.id, range.data, request.query.tz ?? "UTC");
+  },
+);
 
 /**
  * Disk and database footprint, for the same tab.
@@ -4031,8 +4068,22 @@ registerServerSettingsRoutes(app, {
       memoryLimitBytes: memory?.limitBytes ?? null,
       holding: governor.holding,
       sampledAt: memory ? new Date(memory.at).toISOString() : null,
+      history: resourceHistory.list(),
     };
   },
+  disk: async () => {
+    const stats = await statfs(config.WORKSPACE_ROOT);
+    const totalBytes = stats.blocks * stats.bsize;
+    return { totalBytes, usedBytes: totalBytes - stats.bavail * stats.bsize };
+  },
+  consumers: () =>
+    listConsumers({
+      db,
+      running: () => governor.running(),
+      treeUsage: (pid) => resources.treeUsage(pid),
+      groupUsage: () => resources.groupUsage(),
+      cores: () => resources.cpuReading?.cores ?? null,
+    }),
 });
 
 /**

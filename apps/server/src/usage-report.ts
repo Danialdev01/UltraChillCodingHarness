@@ -1,0 +1,251 @@
+import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { projects, threads, turns, type Database } from "@ucch/db";
+import type { UsageBucket, UsageRange, UsageReport } from "@ucch/protocol";
+
+/**
+ * Settings → Admin → Usage: one workspace's bill, unit costs and turn health
+ * over a range (`today`, the last 7 or 30 days, or this month), in the
+ * reader's time zone so "today" and the day buckets are their days.
+ *
+ * Every figure comes from the turn log: a turn is one request, its `usage`
+ * the token split, `ended_at` and the tool counters its health.
+ */
+
+/** A time zone Postgres and Intl both know, else UTC. */
+export function safeTimeZone(zone: string | undefined): string {
+  if (!zone || !/^[A-Za-z0-9_+\-/]{1,64}$/.test(zone)) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return zone;
+  } catch {
+    return "UTC";
+  }
+}
+
+const DAY_MS = 86_400_000;
+
+/** Wall-clock `YYYY-MM-DDTHH:MM:SS` stepped by one bucket, without a time zone. */
+export function wallSteps(start: string, end: string, bucket: "hour" | "day"): string[] {
+  const parse = (wall: string) => {
+    const [date, time = "00:00:00"] = wall.split("T");
+    const [y, m, d] = date!.split("-").map(Number);
+    const [h] = time.split(":").map(Number);
+    return Date.UTC(y!, m! - 1, d!, bucket === "hour" ? h! : 0);
+  };
+  const step = bucket === "hour" ? 3_600_000 : DAY_MS;
+  const out: string[] = [];
+  // A bound on the loop, whatever the input: 31 days of hours is the most.
+  for (let at = parse(start), last = parse(end); at <= last && out.length < 800; at += step) {
+    out.push(new Date(at).toISOString().slice(0, 19));
+  }
+  return out;
+}
+
+export async function usageReport(
+  db: Database,
+  workspaceId: string,
+  range: UsageRange,
+  timeZone: string,
+): Promise<UsageReport> {
+  const tz = safeTimeZone(timeZone);
+  const bucket: "hour" | "day" = range === "today" ? "hour" : "day";
+
+  // The bounds in the database's clock, so they agree with `created_at`.
+  const boundsResult = await db.execute<{
+    from: Date | string;
+    to: Date | string;
+    month_start: Date | string;
+    month_end: Date | string;
+    from_wall: string;
+    to_wall: string;
+  }>(sql`
+    with b as (
+      select
+        now() as "to",
+        case ${range}
+          when 'today' then date_trunc('day', now() at time zone ${tz}) at time zone ${tz}
+          when '7d' then now() - interval '7 days'
+          when '30d' then now() - interval '30 days'
+          else date_trunc('month', now() at time zone ${tz}) at time zone ${tz}
+        end as "from",
+        date_trunc('month', now() at time zone ${tz}) at time zone ${tz} as month_start,
+        (date_trunc('month', now() at time zone ${tz}) + interval '1 month') at time zone ${tz} as month_end
+    )
+    select "from", "to", month_start, month_end,
+      to_char(date_trunc(${bucket}, "from" at time zone ${tz}), 'YYYY-MM-DD"T"HH24:MI:SS') as from_wall,
+      to_char(date_trunc(${bucket}, "to" at time zone ${tz}), 'YYYY-MM-DD"T"HH24:MI:SS') as to_wall
+    from b
+  `);
+  const bounds = boundsResult[0]!;
+  const from = new Date(bounds.from);
+  const to = new Date(bounds.to);
+  const monthStart = new Date(bounds.month_start);
+  const monthEnd = new Date(bounds.month_end);
+  const previousFrom = new Date(from.getTime() - (to.getTime() - from.getTime()));
+
+  const inWorkspace = eq(projects.workspaceId, workspaceId);
+  const tokenSum = (key: string) => sql<number>`coalesce(sum((${turns.usage} ->> ${key})::double precision), 0)`;
+  const cost = sql<number>`coalesce(sum(${turns.costUsd})::double precision, 0)`;
+  const allTokens = sql<number>`${tokenSum("inputTokens")} + ${tokenSum("outputTokens")} + ${tokenSum("cacheReadInputTokens")} + ${tokenSum("cacheCreationInputTokens")}`;
+  const where = (start: Date, end: Date) => and(inWorkspace, gte(turns.createdAt, start), lt(turns.createdAt, end));
+  const bucketExpr = sql<string>`to_char(date_trunc(${bucket}, ${turns.createdAt} at time zone ${tz}), 'YYYY-MM-DD"T"HH24:MI:SS')`;
+
+  const [modelRows, previousRows, seriesRows, projectRows, healthRows, monthRows] = await Promise.all([
+    db
+      .select({
+        model: turns.model,
+        costUsd: cost,
+        requests: sql<number>`count(*)::int`,
+        inputTokens: tokenSum("inputTokens"),
+        outputTokens: tokenSum("outputTokens"),
+        cacheReadTokens: tokenSum("cacheReadInputTokens"),
+        cacheWriteTokens: tokenSum("cacheCreationInputTokens"),
+      })
+      .from(turns)
+      .innerJoin(threads, eq(turns.threadId, threads.id))
+      .innerJoin(projects, eq(threads.projectId, projects.id))
+      .where(where(from, to))
+      .groupBy(turns.model),
+    db
+      .select({ costUsd: cost, requests: sql<number>`count(*)::int`, tokens: allTokens })
+      .from(turns)
+      .innerJoin(threads, eq(turns.threadId, threads.id))
+      .innerJoin(projects, eq(threads.projectId, projects.id))
+      .where(where(previousFrom, from)),
+    db
+      .select({ t: bucketExpr, model: turns.model, costUsd: cost, requests: sql<number>`count(*)::int` })
+      .from(turns)
+      .innerJoin(threads, eq(turns.threadId, threads.id))
+      .innerJoin(projects, eq(threads.projectId, projects.id))
+      .where(where(from, to))
+      // By position: the bucket's bound parameters make the expression itself differ from the select's.
+      .groupBy(sql`1`, turns.model),
+    db
+      .select({
+        id: projects.id,
+        hash: projects.hash,
+        name: projects.name,
+        costUsd: cost,
+        requests: sql<number>`count(*)::int`,
+        runs: sql<number>`count(distinct ${turns.threadId})::int`,
+      })
+      .from(turns)
+      .innerJoin(threads, eq(turns.threadId, threads.id))
+      .innerJoin(projects, eq(threads.projectId, projects.id))
+      .where(where(from, to))
+      .groupBy(projects.id, projects.hash, projects.name),
+    db
+      .select({
+        ended: sql<number>`count(*) filter (where ${turns.endedAt} is not null or ${turns.error} is not null or ${turns.usage} is not null)::int`,
+        failed: sql<number>`count(*) filter (where ${turns.error} is not null)::int`,
+        avgTurnMs: sql<number | null>`avg(extract(epoch from (${turns.endedAt} - ${turns.createdAt})) * 1000) filter (where ${turns.endedAt} is not null)`,
+        toolCalls: sql<number>`coalesce(sum(${turns.toolCalls}), 0)::int`,
+        toolErrors: sql<number>`coalesce(sum(${turns.toolErrors}), 0)::int`,
+        sessions: sql<number>`count(distinct ${turns.threadId})::int`,
+        outputTokens: tokenSum("outputTokens"),
+      })
+      .from(turns)
+      .innerJoin(threads, eq(turns.threadId, threads.id))
+      .innerJoin(projects, eq(threads.projectId, projects.id))
+      .where(where(from, to)),
+    db
+      .select({
+        costUsd: sql<number>`coalesce(sum(${turns.costUsd}) filter (where ${turns.createdAt} >= ${monthStart.toISOString()}::timestamptz), 0)::double precision`,
+        last7DaysUsd: sql<number>`coalesce(sum(${turns.costUsd}) filter (where ${turns.createdAt} >= now() - interval '7 days'), 0)::double precision`,
+        firstAt: sql<Date | string | null>`min(${turns.createdAt}) filter (where ${turns.createdAt} >= ${monthStart.toISOString()}::timestamptz)`,
+      })
+      .from(turns)
+      .innerJoin(threads, eq(turns.threadId, threads.id))
+      .innerJoin(projects, eq(threads.projectId, projects.id))
+      // The month, plus the seven days before now when they reach back past its start.
+      .where(and(inWorkspace, gte(turns.createdAt, new Date(Math.min(monthStart.getTime(), to.getTime() - 7 * DAY_MS))))),
+  ]);
+
+  const models = modelRows
+    .map((row) => {
+      const split = {
+        inputTokens: Number(row.inputTokens),
+        outputTokens: Number(row.outputTokens),
+        cacheReadTokens: Number(row.cacheReadTokens),
+        cacheWriteTokens: Number(row.cacheWriteTokens),
+      };
+      return {
+        model: row.model,
+        costUsd: Number(row.costUsd),
+        requests: Number(row.requests),
+        tokens: split.inputTokens + split.outputTokens + split.cacheReadTokens + split.cacheWriteTokens,
+        ...split,
+      };
+    })
+    .sort((a, b) => b.costUsd - a.costUsd || b.requests - a.requests);
+
+  const totals = models.reduce(
+    (sum, row) => ({
+      costUsd: sum.costUsd + row.costUsd,
+      requests: sum.requests + row.requests,
+      tokens: sum.tokens + row.tokens,
+      inputTokens: sum.inputTokens + row.inputTokens,
+      outputTokens: sum.outputTokens + row.outputTokens,
+      cacheReadTokens: sum.cacheReadTokens + row.cacheReadTokens,
+      cacheWriteTokens: sum.cacheWriteTokens + row.cacheWriteTokens,
+    }),
+    { costUsd: 0, requests: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  );
+
+  const byBucket = new Map<string, UsageBucket>();
+  for (const step of wallSteps(bounds.from_wall, bounds.to_wall, bucket)) byBucket.set(step, { t: step, byModel: {}, requests: 0 });
+  for (const row of seriesRows) {
+    const entry = byBucket.get(row.t) ?? { t: row.t, byModel: {}, requests: 0 };
+    const key = row.model ?? "";
+    entry.byModel[key] = (entry.byModel[key] ?? 0) + Number(row.costUsd);
+    entry.requests += Number(row.requests);
+    byBucket.set(row.t, entry);
+  }
+  const series = [...byBucket.values()].sort((a, b) => a.t.localeCompare(b.t));
+
+  const previous = previousRows[0];
+  const health = healthRows[0];
+  const month = monthRows[0];
+  const firstAt = month?.firstAt ? new Date(month.firstAt) : null;
+
+  return {
+    range,
+    from: from.toISOString(),
+    to: to.toISOString(),
+    bucket,
+    timeZone: tz,
+    totals,
+    previous: {
+      costUsd: Number(previous?.costUsd ?? 0),
+      requests: Number(previous?.requests ?? 0),
+      tokens: Number(previous?.tokens ?? 0),
+    },
+    models,
+    series,
+    projects: projectRows
+      .map((row) => ({
+        id: row.id,
+        hash: row.hash,
+        name: row.name,
+        costUsd: Number(row.costUsd),
+        requests: Number(row.requests),
+        runs: Number(row.runs),
+      }))
+      .sort((a, b) => b.costUsd - a.costUsd || b.requests - a.requests),
+    health: {
+      ended: Number(health?.ended ?? 0),
+      failed: Number(health?.failed ?? 0),
+      avgTurnMs: health?.avgTurnMs == null ? null : Number(health.avgTurnMs),
+      toolCalls: Number(health?.toolCalls ?? 0),
+      toolErrors: Number(health?.toolErrors ?? 0),
+      sessions: Number(health?.sessions ?? 0),
+      outputTokens: Number(health?.outputTokens ?? 0),
+    },
+    month: {
+      costUsd: Number(month?.costUsd ?? 0),
+      last7DaysUsd: Number(month?.last7DaysUsd ?? 0),
+      daysOfData: firstAt ? Math.max(1, Math.ceil((to.getTime() - firstAt.getTime()) / DAY_MS)) : 0,
+      daysLeft: Math.max(0, Math.ceil((monthEnd.getTime() - to.getTime()) / DAY_MS)),
+    },
+  };
+}

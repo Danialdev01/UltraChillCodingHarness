@@ -8,7 +8,6 @@ import { isAdminSettingsPage } from "@/lib/settings-index";
 import {
   getWorkspaceStorage,
   getBootstrap,
-  getWorkspaceUsage,
   listProjects,
   listWorkspaces,
   pickActiveWorkspace,
@@ -40,17 +39,22 @@ export default async function Page({
   const jar = await cookies();
   const requested = jar.get(WORKSPACE_COOKIE_NAME)?.value;
   const active = pickActiveWorkspace(workspaces, requested);
-  // Fetched here rather than in the page: it would otherwise have to
-  // discover the active workspace for itself, which the route already knows.
   // Storage walks every project directory, so only the page that shows it
   // pays for it.
-  const [usage, storage, projects] = active
-    ? await Promise.all([
-        getWorkspaceUsage(active.id),
-        page === "usage" ? getWorkspaceStorage(active.id) : null,
-        listProjects(active.id),
-      ])
-    : [null, null, []];
+  const [storage, projects] = active
+    ? await Promise.all([page === "usage" ? getWorkspaceStorage(active.id) : null, listProjects(active.id)])
+    : [null, []];
+
+  if (page === "usage") {
+    // A board, not a form: the cards sit side by side up to a wide screen.
+    return (
+      <div className="flex flex-1 flex-col">
+        <div className="mx-auto flex w-full max-w-[1400px] flex-col px-4 pt-6 pb-16 sm:px-8 sm:pt-7">
+          <SettingsPage page={page} workspace={active ?? null} storage={storage} projects={[]} />
+        </div>
+      </div>
+    );
+  }
 
   if (page === "ai-provider" || page === "git-provider") {
     // Their own frame: the providers card lays a list beside a detail panel,
@@ -60,7 +64,7 @@ export default async function Page({
         <div className="mx-auto flex w-full max-w-[960px] flex-col gap-7 px-4 pt-6 pb-16 sm:px-8 sm:pt-7">
           <SettingsPage
             page={page}
-            usage={usage}
+            workspace={active ?? null}
             storage={storage}
             projects={projects.map((p) => ({ id: p.id, name: p.name }))}
           />
@@ -75,7 +79,7 @@ export default async function Page({
     <PageContainer width="prose">
       <SettingsPage
         page={page}
-        usage={usage}
+        workspace={active ?? null}
         storage={storage}
         projects={projects.map((p) => ({ id: p.id, name: p.name }))}
       />

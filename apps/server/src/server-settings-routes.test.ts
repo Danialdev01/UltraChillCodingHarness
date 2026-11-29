@@ -33,7 +33,7 @@ async function app(options: { member: boolean; adminEmails?: string[]; email?: s
     store,
     principalFor: async () => ({ userId: "u1" }),
     adminEmails: options.adminEmails ?? [],
-    live: () => ({ cpuPercent: 12, cores: 4, memoryPercent: 40, memoryUsedBytes: 4, memoryLimitBytes: 10, holding: false, sampledAt: null }),
+    live: () => ({ cpuPercent: 12, cores: 4, memoryPercent: 40, memoryUsedBytes: 4, memoryLimitBytes: 10, holding: false, sampledAt: null, history: [] }),
   });
   return { server, store, writes };
 }

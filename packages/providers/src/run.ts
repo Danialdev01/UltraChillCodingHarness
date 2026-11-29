@@ -137,6 +137,7 @@ export function runCli(input: {
       input.normaliser.noteInterrupt?.();
       child.signal("SIGTERM");
     },
+    pid: child.pid ?? null,
     suspend() {
       if (!interrupted) child.signal("SIGSTOP");
     },

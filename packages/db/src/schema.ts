@@ -555,9 +555,18 @@ export const turns = pgTable(
     stopReason: text("stop_reason"),
     error: text("error"),
     revertedAt: timestamp("reverted_at", { withTimezone: true }),
+    /** When the turn completed or failed; null while open, and on turns from before the column. */
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    /** Tool calls the turn made, and how many came back as errors: Settings → Admin → Usage's health. */
+    toolCalls: integer("tool_calls").notNull().default(0),
+    toolErrors: integer("tool_errors").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("turns_thread_seq_idx").on(t.threadId, t.seq)],
+  (t) => [
+    uniqueIndex("turns_thread_seq_idx").on(t.threadId, t.seq),
+    // The usage report reads a time range of turns.
+    index("turns_created_idx").on(t.createdAt),
+  ],
 );
 
 /**

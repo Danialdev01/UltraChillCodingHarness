@@ -56,5 +56,38 @@ export interface ServerResourcesView {
     /** Whether new turns are being held back. */
     holding: boolean;
     sampledAt: string | null;
+    /** The last hour of samples, oldest first: the sparklines. */
+    history: ServerResourceSample[];
+    /** The volume projects live on; null where it cannot be read. */
+    disk: { usedBytes: number; totalBytes: number } | null;
+    /** What is using the server now, heaviest memory first. Only for an admin; null otherwise. */
+    consumers: ServerConsumer[] | null;
   };
+}
+
+export interface ServerResourceSample {
+  /** ms since the epoch. */
+  t: number;
+  cpuPercent: number | null;
+  memoryPercent: number | null;
+}
+
+/** One row of Top consumers: an open agent turn, or a service or kind of process on the server. */
+export interface ServerConsumer {
+  kind: "agent" | "service";
+  /** The thread for an agent; the group for a service. */
+  id: string;
+  /** The session's title, or the service's name. */
+  label: string;
+  status: "running" | "paused" | "service";
+  /** Percent of what the server may use; null when it is not in a process of its own. */
+  cpuPercent: number | null;
+  memoryBytes: number | null;
+  processes: number | null;
+  /** ISO, for an agent's turn. */
+  startedAt: string | null;
+  /** The session's spend so far. */
+  costUsd: number | null;
+  project: { name: string; hash: string; workspaceHash: string; workspaceKind: "project" | "session" } | null;
+  threadHash: string | null;
 }

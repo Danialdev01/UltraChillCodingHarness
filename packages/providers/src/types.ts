@@ -231,6 +231,8 @@ export interface AgentRun {
    */
   suspend?(): void;
   resume?(): void;
+  /** The process at the root of the run's tree, while it runs in one of its own. */
+  readonly pid?: number | null;
 }
 
 export interface ProviderModel {

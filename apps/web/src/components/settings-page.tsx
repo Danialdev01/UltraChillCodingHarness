@@ -8,11 +8,11 @@ import { FontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-s
 import { KeybindingSettings } from "@/components/keybinding-settings"
 import { GitProviderSettings } from "@/components/git-provider-settings"
 import { ProviderSettings } from "@/components/provider-settings"
-import { ServerResourceSettings } from "@/components/server-resource-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
 import { ThemeSettings } from "@/components/theme-settings"
-import { UsageSettings, type WorkspaceStorage, type WorkspaceUsage } from "@/components/usage-settings"
+import { UsageDashboard } from "@/components/usage/usage-dashboard"
+import type { Workspace, WorkspaceStorage } from "@/lib/session"
 import type { SettingsPageId } from "@/lib/sections"
 
 /**
@@ -27,12 +27,13 @@ import type { SettingsPageId } from "@/lib/sections"
  */
 export function SettingsPage({
   page,
-  usage,
+  workspace,
   storage,
   projects,
 }: {
   page: SettingsPageId
-  usage: WorkspaceUsage | null
+  /** The last workspace open: the one Usage reports on. */
+  workspace: Workspace | null
   /** Only fetched for the Usage page; null elsewhere. */
   storage: WorkspaceStorage | null
   /** The active workspace's projects: a sign-in terminal needs one to publish on. */
@@ -60,13 +61,15 @@ export function SettingsPage({
     case "git-provider":
       return <GitProviderSettings />
     case "usage":
-      // Settings → Admin: the workspace's usage, then the server's CPU and
-      // memory limits, which live only here.
-      return (
-        <div className="flex flex-col gap-8">
-          <UsageSettings usage={usage} storage={storage} />
-          <ServerResourceSettings />
-        </div>
+      // Settings → Admin: cost, agent health and the server's capacity and
+      // limits, which live only here.
+      return workspace ? (
+        <UsageDashboard
+          workspace={{ id: workspace.id, hash: workspace.hash, kind: workspace.kind, name: workspace.name }}
+          storage={storage}
+        />
+      ) : (
+        <p className="text-muted-foreground text-sm">There is no workspace to report on yet.</p>
       )
     case "activity":
       // Framed like the project's Activity tab: the feed's toolbar is a

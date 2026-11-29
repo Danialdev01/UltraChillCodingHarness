@@ -892,7 +892,7 @@ export async function applyProjection(
       case "agent.turn_completed": {
         await tx
           .update(turns)
-          .set({ usage: event.usage, costUsd: event.costUsd, stopReason: event.stopReason })
+          .set({ usage: event.usage, costUsd: event.costUsd, stopReason: event.stopReason, endedAt: sql`now()` })
           .where(eq(turns.id, event.turnId));
         await tx
           .update(threads)
@@ -914,12 +914,23 @@ export async function applyProjection(
       }
 
       case "agent.turn_failed":
-        await tx.update(turns).set({ error: event.error }).where(eq(turns.id, event.turnId));
+        await tx.update(turns).set({ error: event.error, endedAt: sql`now()` }).where(eq(turns.id, event.turnId));
         await tx
           .update(threads)
           .set({ status: "error", lastActivityAt: sql`now()` })
           .where(eq(threads.id, event.threadId));
         await markLastTurnFailed(tx, event.turnId);
+        break;
+
+      case "agent.tool_result":
+        // Counted, not stored: the usage report's tool-call error rate.
+        await tx
+          .update(turns)
+          .set({
+            toolCalls: sql`${turns.toolCalls} + 1`,
+            ...(event.isError ? { toolErrors: sql`${turns.toolErrors} + 1` } : {}),
+          })
+          .where(eq(turns.id, event.turnId));
         break;
 
       case "checkpoint.captured":

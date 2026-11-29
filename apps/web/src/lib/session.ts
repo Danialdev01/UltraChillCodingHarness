@@ -291,46 +291,6 @@ export const getProjectStats = cache(async function getProjectStats(hash: string
   }
 });
 
-/** One model's share of the workspace's bill. Mirrors the server. */
-export interface ModelUsage {
-  /** Null on turns recorded before the model was stored with them. */
-  model: string | null;
-  costUsd: number;
-  requests: number;
-  tokens: number;
-}
-
-/** Spend, requests and tokens for a workspace, split by model. */
-export interface WorkspaceUsage {
-  totals: { costUsd: number; requests: number; tokens: number };
-  models: ModelUsage[];
-}
-
-/**
- * The per-model breakdown behind the Usage tab, or null when it failed.
- *
- * Null rather than an empty breakdown, for the same reason `getWorkspaceStats`
- * is: a spend of $0.00 because the API was down reads as a fact.
- */
-export const getWorkspaceUsage = cache(async function getWorkspaceUsage(workspaceId: string): Promise<WorkspaceUsage | null> {
-  if (!workspaceId) return null;
-  const jar = await cookies();
-  const token = jar.get("ucch_session");
-  if (!token) return null;
-
-  const origin = process.env.SERVER_ORIGIN ?? "http://127.0.0.1:3001";
-  try {
-    const response = await apiFetch(`${origin}/api/workspaces/${workspaceId}/usage`, {
-      headers: { cookie: `ucch_session=${token.value}` },
-      cache: "no-store",
-    });
-    if (!response.ok) return null;
-    return (await response.json()) as WorkspaceUsage;
-  } catch {
-    return null;
-  }
-});
-
 /** Projects in a workspace. Empty when the workspace is not the caller's. */
 export const listProjects = cache(async function listProjects(workspaceId: string): Promise<Project[]> {
   if (!workspaceId) return [];

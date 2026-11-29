@@ -36,6 +36,18 @@ export interface GovernedTurn {
   thaw(): void;
   /** Stop it safely and have it continue by itself later. */
   checkpointStop(reason: "cpu" | "memory"): void;
+  /** The process at the root of the turn's tree, when it runs in one of its own. */
+  pid?(): number | null;
+}
+
+/** An open turn as Settings → Admin → Usage lists it. */
+export interface RunningTurn {
+  threadId: string;
+  turnId: string;
+  kind: GovernedKind;
+  startedAt: number;
+  frozen: boolean;
+  pid: number | null;
 }
 
 export interface GovernorReadings {
@@ -86,6 +98,20 @@ export class ResourceGovernor {
     return () => {
       if (this.#turns.get(turn.threadId) === entry) this.#turns.delete(turn.threadId);
     };
+  }
+
+  /** Every open turn, newest first. */
+  running(): RunningTurn[] {
+    return [...this.#turns.values()]
+      .map(({ turn, frozenAt }) => ({
+        threadId: turn.threadId,
+        turnId: turn.turnId,
+        kind: turn.kind,
+        startedAt: turn.startedAt,
+        frozen: frozenAt !== null,
+        pid: turn.pid?.() ?? null,
+      }))
+      .sort((a, b) => b.startedAt - a.startedAt);
   }
 
   /** Whether the thread's turn is frozen right now. */

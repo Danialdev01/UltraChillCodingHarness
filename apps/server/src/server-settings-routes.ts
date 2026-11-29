@@ -5,6 +5,7 @@ import {
   readServerResources,
   ServerResourceSettingsPatch,
   type ServerResourceSettings,
+  type ServerConsumer,
   type ServerResourcesView,
 } from "@ucch/protocol";
 
@@ -57,7 +58,11 @@ export interface ServerSettingsRouteDeps {
   principalFor(cookies: Record<string, string | undefined>): Promise<{ userId: string } | null>;
   /** `SERVER_ADMIN_EMAILS`: when not empty, only these accounts may change the limits. */
   adminEmails: readonly string[];
-  live(): Omit<ServerResourcesView["live"], "pausedTurns">;
+  live(): Omit<ServerResourcesView["live"], "pausedTurns" | "disk" | "consumers">;
+  /** The volume projects live on. */
+  disk?(): Promise<{ usedBytes: number; totalBytes: number } | null>;
+  /** Top consumers; only asked for an admin, since it names every workspace's sessions. */
+  consumers?(): Promise<ServerConsumer[]>;
 }
 
 /**
@@ -95,10 +100,15 @@ export function registerServerSettingsRoutes(app: FastifyInstance, deps: ServerS
       .where(
         sql`${threads.status} = 'paused' or (${isNotNull(threads.scheduledResume)} and ${threads.scheduledResume} ->> 'reason' in ('memory', 'cpu', 'restart'))`,
       );
+    const admin = await canEdit(userId);
+    const [disk, consumers] = await Promise.all([
+      deps.disk ? deps.disk().catch(() => null) : null,
+      admin && deps.consumers ? deps.consumers().catch(() => null) : null,
+    ]);
     return {
       settings: deps.store.resources,
-      canEdit: await canEdit(userId),
-      live: { ...deps.live(), pausedTurns: paused?.n ?? 0 },
+      canEdit: admin,
+      live: { ...deps.live(), pausedTurns: paused?.n ?? 0, disk, consumers },
     };
   };
 

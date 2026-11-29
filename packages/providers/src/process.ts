@@ -48,6 +48,8 @@ export interface ChildHandle {
   lines: AsyncIterable<OutputLine>;
   exited: Promise<ExitStatus>;
   signal(sig: ChildSignal): void;
+  /** The child's pid; undefined when it could not be spawned. */
+  readonly pid?: number;
   /** One line to stdin. Only meaningful with `holdStdin`; a no-op after it closes. */
   write(line: string): void;
   endStdin(): void;
@@ -230,6 +232,7 @@ export class HostProcessHost implements ProcessHost {
     return {
       lines,
       exited,
+      pid: child.pid,
       write(line) {
         if (!stdinOpen || child.stdin.destroyed) return;
         child.stdin.write(line.endsWith("\n") ? line : `${line}\n`);

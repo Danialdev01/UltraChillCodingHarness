@@ -367,6 +367,8 @@ export class ResourceSampler {
   #lastProcs: { pid: number; ppid: number; rss: number; ticks: number }[] = [];
   #lastIntervalMs = 0;
   #currentIntervalMs: number;
+  /** The last sample's totals per group, with the CPU ticks each used since the one before. */
+  #lastGroups: { group: Group; rss: number; processes: number; ticks: number }[] = [];
 
   readonly #rss;
   readonly #processes;
@@ -469,6 +471,17 @@ export class ResourceSampler {
     return { rssBytes, cpuPercentOfCore: seconds > 0 ? (ticks / TICKS_PER_SECOND / seconds) * 100 : 0, processes };
   }
 
+  /** Each service and kind of child from the last sample: Settings → Admin → Usage's top consumers. */
+  groupUsage(): { group: Group; rssBytes: number; cpuPercentOfCore: number; processes: number }[] {
+    const seconds = this.#lastIntervalMs / 1000;
+    return this.#lastGroups.map((entry) => ({
+      group: entry.group,
+      rssBytes: entry.rss,
+      cpuPercentOfCore: seconds > 0 ? (entry.ticks / TICKS_PER_SECOND / seconds) * 100 : 0,
+      processes: entry.processes,
+    }));
+  }
+
   stop(): void {
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = null;
@@ -511,12 +524,17 @@ export class ResourceSampler {
       const seen = new Map<string, number>();
       const firstSample = this.#lastSampleAt === null;
       const lastProcs: { pid: number; ppid: number; rss: number; ticks: number }[] = [];
+      const groupTicks = new Map<Group, number>();
       for (const { stat, memory } of procs) {
         const key = `${stat.pid}:${stat.startTime}`;
         const previous = this.#lastTicks.get(key) ?? 0;
         seen.set(key, stat.cpuTicks);
         const delta = stat.cpuTicks - previous;
         if (delta > 0) this.#cpu.inc({ group: groupOf.get(stat.pid) ?? "system" }, delta / TICKS_PER_SECOND);
+        if (delta > 0 && !firstSample) {
+          const group = groupOf.get(stat.pid) ?? "system";
+          groupTicks.set(group, (groupTicks.get(group) ?? 0) + delta);
+        }
         // A process new since the last sample counts from its start, which
         // is close enough for picking which tree is heavy.
         lastProcs.push({
@@ -529,6 +547,7 @@ export class ResourceSampler {
       this.#lastTicks = seen;
       this.#lastIntervalMs = this.#lastSampleAt === null ? 0 : startedAt - this.#lastSampleAt;
       this.#lastProcs = lastProcs;
+      this.#lastGroups = [...groups].map(([group, totals]) => ({ group, ...totals, ticks: groupTicks.get(group) ?? 0 }));
       await this.#sampleCpu(startedAt);
 
       const cgroup = await this.#readCgroup();
