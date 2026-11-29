@@ -116,6 +116,7 @@ import { AgentProfiles, toRef } from "./agent-profiles.js";
 import { registerAgentProfileRoutes } from "./agent-profiles-routes.js";
 import { backfillSessionTitles } from "./session-titles.js";
 import { registerSessionRoutes } from "./session-routes.js";
+import { exportFileName, loadSessionExport, renderSessionExport } from "./chat-export.js";
 import { DbAccountKeys, KeyUsage, backfillAccountKeyMetadata, checkKeyLive } from "./account-keys.js";
 import { DbStepUpStore } from "./step-up.js";
 import { LoginThrottle } from "./login-throttle.js";
@@ -4128,6 +4129,35 @@ app.get<{ Params: { hash: string; threadId: string } }>("/api/projects/:hash/thr
   const text = await readFile(join(treeFor(config.WORKSPACE_ROOT, project.id, thread), path), "utf8").catch(() => null);
   if (text === null) return { path, progress: null };
   return { path, progress: progressOf(text.slice(0, 256 * 1024)) };
+});
+
+/**
+ * `/export-chat`: the session as one Markdown file -- every event of its log,
+ * its turns' usage and context, and every session under it -- for debugging
+ * the harness. Any member who can read the project may export its sessions.
+ */
+app.get<{ Params: { hash: string; threadId: string } }>("/api/projects/:hash/threads/:threadId/export", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  const project = await workspaceService.findByHash(request.params.hash, principal.userId);
+  if (!project) return reply.code(404).send({ error: "project not found" });
+  if (!z.string().uuid().safeParse(request.params.threadId).success) return reply.code(404).send({ error: "session not found" });
+  const [thread] = await db
+    .select({ id: threads.id })
+    .from(threads)
+    .where(and(eq(threads.id, request.params.threadId), eq(threads.projectId, project.id)))
+    .limit(1);
+  if (!thread) return reply.code(404).send({ error: "session not found" });
+  const loaded = await loadSessionExport(db, (id) => store.readThread(id), thread.id);
+  if (!loaded) return reply.code(404).send({ error: "session not found" });
+  const exportedAt = new Date();
+  const markdown = renderSessionExport({ project: { name: project.name, hash: project.hash }, exportedAt, ...loaded });
+  const name = exportFileName(loaded.sessions[0]!.thread, exportedAt);
+  return reply
+    .header("content-type", "text/markdown; charset=utf-8")
+    .header("content-disposition", `attachment; filename="${name}"`)
+    .header("cache-control", "no-store")
+    .send(markdown);
 });
 
 registerWorkspaceMemberRoutes(app, {

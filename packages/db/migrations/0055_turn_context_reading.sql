@@ -1,0 +1,1 @@
+ALTER TABLE "turns" ADD COLUMN "context_reading" jsonb;

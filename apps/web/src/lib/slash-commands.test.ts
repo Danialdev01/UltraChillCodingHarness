@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asideQuestion, matchCommands, matchOptions, SLASH_COMMANDS, slashAt } from "./slash-commands.js";
+import { asideQuestion, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt } from "./slash-commands.js";
 
 describe("finding the command at the caret", () => {
   it("reads the name, then the argument after a space", () => {
@@ -18,7 +18,7 @@ describe("finding the command at the caret", () => {
 
 describe("matching", () => {
   it("puts commands that start with the query first", () => {
-    expect(matchCommands(SLASH_COMMANDS, "e").map((c) => c.name)).toEqual(["effort", "model", "harness", "research", "documentation", "continue", "reviewer"]);
+    expect(matchCommands(SLASH_COMMANDS, "e").map((c) => c.name)).toEqual(["effort", "export-chat", "model", "harness", "research", "documentation", "continue", "reviewer"]);
     expect(matchCommands(SLASH_COMMANDS, "cl").map((c) => c.name)).toEqual([]);
     expect(matchCommands(SLASH_COMMANDS, "con")).toEqual([expect.objectContaining({ name: "continue", takesArg: "target" })]);
     expect(matchCommands(SLASH_COMMANDS, "zz")).toEqual([]);
@@ -47,5 +47,15 @@ describe("/btw", () => {
     expect(asideQuestion("/btw ")).toBeNull();
     expect(asideQuestion("/btwx hi")).toBeNull();
     expect(asideQuestion("ask /btw hi")).toBeNull();
+  });
+});
+
+describe("/export-chat", () => {
+  it("is listed, takes nothing, and runs only as the whole draft", () => {
+    expect(matchCommands(SLASH_COMMANDS, "exp")).toEqual([expect.objectContaining({ name: "export-chat" })]);
+    expect(SLASH_COMMANDS.find((c) => c.name === "export-chat")?.takesArg).toBeUndefined();
+    expect(isExportChat(" /export-chat ")).toBe(true);
+    expect(isExportChat("/export-chat please")).toBe(false);
+    expect(isExportChat("see /export-chat")).toBe(false);
   });
 });

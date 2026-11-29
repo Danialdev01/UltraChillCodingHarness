@@ -192,7 +192,8 @@ import {
   type AgentArgs,
 } from "@/lib/composer-mention";
 import { parseDirectives } from "@ucch/protocol/plain";
-import { asideQuestion, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
+import { asideQuestion, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
+import { downloadChatExport } from "@/lib/chat-export";
 import { PlanReadyCard } from "@/components/plan-ready";
 import { KnowledgeBaseSelect, KnowledgeModeSubmenu, useKnowledgeChoice } from "@/components/knowledge/knowledge-picker";
 import { toMessageKnowledge, type KnowledgeChoice } from "@/lib/knowledge-api";
@@ -1806,13 +1807,35 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     }
   }, [messages]);
 
+  /**
+   * `/export-chat`: this session, its tool calls, context and subagents, as
+   * a Markdown file to debug the harness with. Works while the agent runs:
+   * the file is the log as it stands.
+   */
+  const [exporting, setExporting] = useState(false);
+  const exportChat = useCallback(async () => {
+    if (!threadId || exporting) return;
+    setExporting(true);
+    setError(null);
+    try {
+      await downloadChatExport(project.hash, threadId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, project.hash, threadId]);
+
   /** What Enter and the arrow button do with the box. */
   const submit = useCallback(() => {
     const question = asideQuestion(draft);
-    if (question) void ask(question);
+    if (isExportChat(draft)) {
+      replaceDraft("", 0);
+      void exportChat();
+    } else if (question) void ask(question);
     else if (running) void steer();
     else void send();
-  }, [ask, draft, running, send, steer]);
+  }, [ask, draft, exportChat, running, send, steer]);
 
   /**
    * Compact and Hand off (solution §5.3), for a thread on OMP between
@@ -2203,6 +2226,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             }
             case "btw":
               return { row: { ...row, icon: icon(MessageCircleQuestionIcon) }, pick: step };
+            case "export-chat":
+              return !threadId
+                ? { row: { ...row, icon: icon(DownloadIcon), disabled: true, detail: "Only in a session" }, pick: () => {} }
+                : {
+                    row: { ...row, icon: icon(DownloadIcon), ...(exporting ? { detail: "Exporting…" } : {}) },
+                    pick: () => (done(), void exportChat()),
+                  };
             default:
               return { row: { ...row, icon: icon(BrainIcon) }, pick: step };
           }

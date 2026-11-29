@@ -793,6 +793,14 @@ export async function applyProjection(
           .update(threads)
           .set({ contextReading: readingOf(event) })
           .where(eq(threads.id, event.threadId));
+        // And the turn's, which the next turn does not overwrite: what an
+        // exported session reports for each turn.
+        if (event.turnId) {
+          await tx
+            .update(turns)
+            .set({ contextReading: readingOf(event) })
+            .where(and(eq(turns.id, event.turnId), eq(turns.threadId, event.threadId)));
+        }
         break;
 
       case "thread.harness_switched":

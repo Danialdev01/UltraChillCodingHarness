@@ -32,6 +32,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "handoff", description: "Hand over: replace the context with a brief of the work so far", takesArg: "focus" },
   // Unlike the rest it is sent: answered on the side, while the agent works or not.
   { name: "btw", description: "Ask a quick side question without interrupting the agent", takesArg: "question" },
+  { name: "export-chat", description: "Download this chat as Markdown: every message, tool call, subagent and context reading" },
   { name: "continue", description: "Carry the work on in a new thread on another harness", takesArg: "target" },
   // These two become `@reviewer(` / `@council(` in the draft; no slash is sent.
   { name: "reviewer", description: "Have another model review the answer (@reviewer)" },
@@ -82,4 +83,9 @@ export function matchCommands(commands: readonly SlashCommand[], query: string):
 export function asideQuestion(draft: string): string | null {
   const match = /^\/btw\s+(\S[\s\S]*)$/.exec(draft);
   return match ? match[1]!.trim() : null;
+}
+
+/** Whether the draft is `/export-chat` and nothing else: run, never sent. */
+export function isExportChat(draft: string): boolean {
+  return draft.trim() === "/export-chat";
 }

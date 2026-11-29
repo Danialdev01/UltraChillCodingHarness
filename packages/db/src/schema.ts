@@ -560,6 +560,13 @@ export const turns = pgTable(
     /** Tool calls the turn made, and how many came back as errors: Settings → Admin → Usage's health. */
     toolCalls: integer("tool_calls").notNull().default(0),
     toolErrors: integer("tool_errors").notNull().default(0),
+    /**
+     * The turn's last context reading, as `threads.context_reading` was when
+     * it ended: kept per turn, where the thread's own is overwritten by the
+     * next, so an exported session (`/export-chat`) can say how full the
+     * context was after each turn. Null on turns from before the column.
+     */
+    contextReading: jsonb("context_reading").$type<ContextReading>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

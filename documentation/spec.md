@@ -135,6 +135,7 @@ Prompt history is available with ↑/↓, and chat-block navigation with the fad
 | `/handoff [focus]` | replace the context with a brief of the work so far |
 | `/continue <harness>` | carry the work on in a new thread on another harness (§8) |
 | `/btw <question>` | ask a side question about the thread without interrupting the agent; the answer is not kept |
+| `/export-chat` | download the session as `{session name}-{session id}-{date}.md`, for debugging the harness |
 | `/reviewer`, `/council` | insert `@reviewer(` / `@council(` and open its model step; nothing is sent as a slash |
 
 **Reviewer and Council.** The `@` menu lists **Reviewer** and **Council** above the file results. Picking one inserts `@reviewer()` or `@council()` with the caret inside, and a second step lists Done, Auto (best available), Same as this session, `fix` / `implement`, and every signed-in harness's models, up to the limit (3 reviewers, 5 members). A mistake in a mention (an unknown option, too many models, a council with no question) shows under the composer, and Send stays off until it is fixed. The server reads the mention with the same parser.
@@ -153,6 +154,8 @@ Prompt history is available with ↑/↓, and chat-block navigation with the fad
 `steer.delivered { messageIds, mode }` says where each went: `live`, `queued` (the next `user.message` carries it, so the chat stops drawing the steer), or `dropped` (the turn was stopped or failed first; the tab that typed it puts it back in the composer). Steering the agent read is folded into the native loop's history and into transcripts. Ctrl/Cmd+Enter while the agent works stops it and sends the box once it has.
 
 **Side questions (`/btw <question>`).** Answered once on the side, while the agent works or not. `thread.aside` records nothing. The reactor asks the thread's own harness (`ask` for Claude Code and Codex; one OpenRouter call on the thread's last model for native and OMP), giving it the thread's transcript and the question, with no tools. It takes no turn slot, because it must not wait behind the turn it is asked during. The answer comes back as a transient `aside.answered` / `aside.failed`, shown in a card above the composer until dismissed. It never enters the conversation or the agent's context.
+
+**Exporting a session (`/export-chat`).** `GET /api/projects/:hash/threads/:id/export` (any member who can read the project) renders the session as Markdown: its context window (the latest reading, the CLI session's prefix and the knowledge it last saw), a table of turns with tokens, cost, tool calls and errors and the context after each (`turns.context_reading`, the turn's last `context.usage`), then every durable event in order -- messages, steering, thinking and text blocks, each tool call with its full input and result, injected context, permissions, subagents -- with any event it has no rendering for kept as JSON. Every session under it (`threads.parent_thread_id`, recursively: `ucch_agent` subagents, reviewers, council members; at most 200) follows, labelled by the event that started it. Nothing is truncated. Transient events (token deltas, progress) are not in the log and not in the file.
 
 **Cancel.** "Stop" dispatches `thread.cancel`. The thread goes to `cancelling`, the run is aborted, and the turn closes with `agent.turn_completed` (or `turn.dequeued` if it never started).
 
