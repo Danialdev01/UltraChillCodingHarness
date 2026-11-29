@@ -1,7 +1,7 @@
 /**
  * What UCCH adds to every harness's own system prompt: one shared rule set
  * for the native loop, Claude Code, Codex and OMP
- * (`documentation/plan/plan1.md`, after t3code's `runtimeInstructions.ts`).
+ * (after t3code's `runtimeInstructions.ts`).
  *
  * Rules for editing this file:
  *

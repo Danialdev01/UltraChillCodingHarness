@@ -37,6 +37,7 @@ import {
 import { SshExecutor } from "./ssh-executor.js";
 import { SshShellProcess } from "./ssh-terminal.js";
 import type { TerminalReactor } from "./terminals.js";
+import { TerminalExecutor } from "./terminal-executor.js";
 import { remoteSystemPrompt, RemoteChatBusy, RemoteChatNotFound, type RemoteChatReactor } from "./remote-chat.js";
 import { contentDisposition } from "./uploads.js";
 
@@ -48,7 +49,7 @@ export interface SshRouteDeps {
   workspaceAllows(workspaceId: string, userId: string, permission: WorkspacePermission): Promise<boolean>;
   hosts: SshHostService;
   pool: SshPool;
-  terminals: Pick<TerminalReactor, "openRemote" | "mayWatch" | "has" | "close">;
+  terminals: Pick<TerminalReactor, "openRemote" | "mayWatch" | "has" | "close" | "tap">;
   /**
    * Whether some socket still watches a terminal's output. A remote shell
    * nobody watches is closed after a short grace (see `REMOTE_UNWATCHED_MS`).
@@ -340,6 +341,7 @@ export function registerSshRoutes(app: FastifyInstance, deps: SshRouteDeps): voi
     };
     const opened = deps.terminals.openRemote(terminalId, principal.userId, cols, rows, (c, r) =>
       deps.shell ? deps.shell(target, c, r, label, pin) : new SshShellProcess(target, c, r, { label, onHostKey: pin }),
+      row.id,
     );
     if (!opened) return reply.code(409).send({ error: "that terminal is already open" });
     if (deps.watched) closeWhenUnwatched(terminalId, deps.watched);
@@ -522,9 +524,22 @@ export function registerSshRoutes(app: FastifyInstance, deps: SshRouteDeps): voi
         ...(parsed.data.model ? { model: parsed.data.model } : {}),
         executor: async () => {
           const pooled = await deps.pool.get(row, targetOf(row, secretKey));
+          const ssh = new SshExecutor(pooled);
+          const terminalId = parsed.data.terminalId;
+          const tap = () => (terminalId ? deps.terminals.tap(terminalId, principal.userId, row.id) : null);
+          const inTerminal = tap() !== null;
           return {
-            executor: new SshExecutor(pooled),
-            systemPrompt: remoteSystemPrompt({ name: row.name, username: row.username, host: row.host, port: row.port, home: pooled.home }),
+            executor: inTerminal
+              ? new TerminalExecutor(tap, ssh, async () => (await pooled.exec('printf %s "$SHELL"', { timeoutMs: 10_000 })).stdout)
+              : ssh,
+            systemPrompt: remoteSystemPrompt({
+              name: row.name,
+              username: row.username,
+              host: row.host,
+              port: row.port,
+              home: pooled.home,
+              inTerminal,
+            }),
           };
         },
       });

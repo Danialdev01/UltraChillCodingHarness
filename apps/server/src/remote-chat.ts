@@ -56,11 +56,22 @@ export class RemoteChatBusy extends Error {}
 export class RemoteChatNotFound extends Error {}
 
 /** What the agent is told about where it is. */
-export function remoteSystemPrompt(host: { name: string; username: string; host: string; port: number; home: string }): string {
+export function remoteSystemPrompt(host: {
+  name: string;
+  username: string;
+  host: string;
+  port: number;
+  home: string;
+  /** Commands are typed into the person's open terminal (`TerminalExecutor`). */
+  inTerminal?: boolean;
+}): string {
+  const bash = host.inTerminal
+    ? `bash types the command into the person's open terminal on that server, where they watch it run: it is their interactive shell, so state carries over between calls (a cd or an export stays), and what you get back is what the terminal printed, stdout and stderr together. Commands run one at a time; one that runs past its timeout is stopped with Ctrl-C.`
+    : `bash runs a command there (each call is a fresh non-interactive shell starting in ${host.home}, so cd within the same command).`;
   return [
     `You are working on a remote server over SSH, as a system administrator would, beside the person's own terminal.`,
     `The server is "${host.name}": ${host.username}@${host.host}${host.port === 22 ? "" : ` port ${host.port}`}. You are logged in as ${host.username}, and your home directory there is ${host.home}.`,
-    `Your tools act on that server, not on any project: bash runs a command there (each call is a fresh non-interactive shell starting in ${host.home}, so cd within the same command), and read_file, write_file, edit_file and delete_file work on its files by absolute path or a path relative to the home directory.`,
+    `Your tools act on that server, not on any project: ${bash} read_file, write_file, edit_file and delete_file work on its files over SFTP, by absolute path or a path relative to the home directory.`,
     `Every command and every change you make is shown to the person to approve before it runs, and they may refuse. Prefer read-only commands to find things out first. Never run something destructive or disruptive -- deleting data, restarting services, changing firewall rules, upgrading packages -- unless the person asked for it, and say what it will do before you do it.`,
     `Interactive programs (editors, pagers, top, prompts waiting for input) will hang: use their batch forms (top -bn1, systemctl --no-pager, git --no-pager, apt-get -y only when asked).`,
     `When the person quotes terminal output, it is from their own shell on this server. Be concise and concrete: say what you found and what you did, and give commands they can run themselves when that is the better answer.`,

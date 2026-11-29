@@ -114,6 +114,22 @@ interface Session {
   bridge?: Promise<{ dispose(): Promise<void> } | null>;
   /** Its bridge being taken down, once that has started. */
   unbridged?: Promise<void>;
+  /** The saved SSH host a remote shell is on; absent for a local one. */
+  hostId?: string;
+}
+
+/** node-pty hands back a disposable, the SSH shell a function: either way, a function. */
+function unsubscriber(handle: unknown): () => void {
+  if (typeof handle === "function") return handle as () => void;
+  if (handle && typeof (handle as { dispose?: unknown }).dispose === "function") return () => (handle as { dispose(): void }).dispose();
+  return () => {};
+}
+
+/** A remote shell the Terminal section's agent types into; see `TerminalReactor.tap`. */
+export interface TerminalTap {
+  write(data: string): void;
+  onData(listener: (data: string) => void): () => void;
+  onExit(listener: () => void): () => void;
 }
 
 /** A program a terminal can run other than the shell. */
@@ -472,7 +488,14 @@ export class TerminalReactor {
    * return at once (an SSH shell connects in the background, buffering what
    * is typed meanwhile), for the reason `#open` is synchronous.
    */
-  openRemote(terminalId: string, userId: string, cols: number, rows: number, start: (cols: number, rows: number) => TerminalProcess): boolean {
+  openRemote(
+    terminalId: string,
+    userId: string,
+    cols: number,
+    rows: number,
+    start: (cols: number, rows: number) => TerminalProcess,
+    hostId?: string,
+  ): boolean {
     if (this.#sessions.has(terminalId)) return false;
     const claim = this.#claims.get(terminalId);
     if (claim && claim.userId !== userId) return false;
@@ -494,8 +517,29 @@ export class TerminalReactor {
       this.#say(null, terminalId, `Could not start the terminal: ${error instanceof Error ? error.message : String(error)}\r\n`);
       return true;
     }
-    this.#attach({ terminalId, projectId: null, userId, child, early, program: "shell", label: "Terminal", sessionHash: null });
+    const session = this.#attach({ terminalId, projectId: null, userId, child, early, program: "shell", label: "Terminal", sessionHash: null });
+    if (hostId) session.hostId = hostId;
     return true;
+  }
+
+  /**
+   * A way into one of `userId`'s open shells on `hostId`, for the agent
+   * beside the terminals: what it types reaches the shell as keystrokes
+   * would, and it reads what the shell prints. Null for a terminal that is
+   * not open, not theirs, or on another host.
+   */
+  tap(terminalId: string, userId: string, hostId: string): TerminalTap | null {
+    const session = this.#mine(terminalId, userId);
+    if (!session || session.hostId !== hostId) return null;
+    return {
+      write: (data) => {
+        if (this.#sessions.get(terminalId) !== session) return;
+        session.pty.write(data);
+        this.#touch(session);
+      },
+      onData: (listener) => unsubscriber(session.pty.onData(listener)),
+      onExit: (listener) => unsubscriber(session.pty.onExit(() => listener())),
+    };
   }
 
   /** Stop a deleted project's shells and command processes, and remove their bridge files. */
