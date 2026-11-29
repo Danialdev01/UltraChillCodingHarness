@@ -21,7 +21,7 @@ import {
   type SettingsScope,
 } from "@/lib/settings-index"
 import { TransitionLink } from "@/lib/view-transitions"
-import { useWorkspaceHash } from "@/lib/workspace-context"
+import { useMe, useWorkspaceHash } from "@/lib/workspace-context"
 
 /**
  * The settings nav in the sidebar panel: the pages of one settings tree, the
@@ -39,6 +39,7 @@ export function SettingsNav({
 }) {
   const pathname = usePathname()
   const ws = useWorkspaceHash()
+  const me = useMe()
   const activeAccount = settingsPageFromPath(pathname)
   const activeWorkspace = workspaceSettingsPageFromPath(pathname)
   const [query, setQuery] = React.useState("")
@@ -58,7 +59,7 @@ export function SettingsNav({
   }, [compact])
 
   const needle = query.trim().toLowerCase()
-  const groups = settingsGroups(scope).map((group) => ({
+  const groups = settingsGroups(scope, { isServerAdmin: me?.isServerAdmin }).map((group) => ({
     ...group,
     entries: group.entries.filter((entry) => {
       // A workspace page needs a workspace to live under.

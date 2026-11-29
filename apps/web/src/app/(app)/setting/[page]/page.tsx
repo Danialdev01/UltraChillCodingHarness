@@ -4,8 +4,10 @@ import { notFound, redirect } from "next/navigation";
 import { PageContainer } from "@/components/layout/page-container";
 import { SettingsPage } from "@/components/settings-page";
 import { isSettingsPageId, settingsPageHref } from "@/lib/sections";
+import { isAdminSettingsPage } from "@/lib/settings-index";
 import {
   getWorkspaceStorage,
+  getBootstrap,
   getWorkspaceUsage,
   listProjects,
   listWorkspaces,
@@ -29,6 +31,8 @@ export default async function Page({
     redirect(settingsPageHref((await searchParams).type === "git" ? "git-provider" : "ai-provider"));
   }
   if (!isSettingsPageId(page)) notFound();
+  // Settings → Admin is only for an admin of the application.
+  if (isAdminSettingsPage(page) && !(await getBootstrap())?.me.isServerAdmin) notFound();
 
   // Outside any workspace's address, so the one these figures are for is
   // the last one open.

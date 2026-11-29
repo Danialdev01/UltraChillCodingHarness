@@ -25,6 +25,13 @@ export type SettingsScope = SettingsEntry["scope"];
 export interface SettingsGroup {
   label: string | null;
   entries: readonly SettingsEntry[];
+  /** Listed only to an admin of the application (`me.isServerAdmin`). */
+  adminOnly?: boolean;
+}
+
+/** Who is looking: decides whether the admin-only groups are listed. */
+export interface SettingsViewer {
+  isServerAdmin?: boolean;
 }
 
 const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
@@ -43,7 +50,6 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
         keywords: "theme colour color accent hue dark light system contrast syntax presets palette",
       },
       { scope: "account", id: "api", keywords: "api keys resend secrets email" },
-      { scope: "account", id: "usage", keywords: "usage tokens cost storage quota" },
       { scope: "account", id: "activity", keywords: "activity log audit history" },
     ],
   },
@@ -52,6 +58,18 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
     entries: [
       { scope: "account", id: "ai-provider", keywords: "providers ai claude codex sign in login cli token custom api keys openrouter anonrouter model keys" },
       { scope: "account", id: "git-provider", keywords: "providers git github gitlab gitea token repository account" },
+    ],
+  },
+  {
+    // The application's, not the person's: what the whole server uses.
+    label: "Admin",
+    adminOnly: true,
+    entries: [
+      {
+        scope: "account",
+        id: "usage",
+        keywords: "usage tokens cost storage quota server resources cpu ram memory limit pause agents admin",
+      },
     ],
   },
 ];
@@ -78,15 +96,21 @@ const WORKSPACE_GROUPS: readonly SettingsGroup[] = [
   },
 ];
 
-/** The groups of one settings tree. */
-export function settingsGroups(scope: SettingsScope): readonly SettingsGroup[] {
-  return scope === "account" ? ACCOUNT_GROUPS : WORKSPACE_GROUPS;
+/** The groups of one settings tree that this viewer may see. */
+export function settingsGroups(scope: SettingsScope, viewer: SettingsViewer = {}): readonly SettingsGroup[] {
+  const groups = scope === "account" ? ACCOUNT_GROUPS : WORKSPACE_GROUPS;
+  return groups.filter((group) => !group.adminOnly || viewer.isServerAdmin);
 }
 
-/** Every settings page of both trees, for the command palette. */
-export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [...ACCOUNT_GROUPS, ...WORKSPACE_GROUPS].flatMap(
-  (group) => group.entries,
-);
+/** Every settings page of both trees this viewer may see, for the command palette. */
+export function settingsEntries(viewer: SettingsViewer = {}): readonly SettingsEntry[] {
+  return [...settingsGroups("account", viewer), ...settingsGroups("workspace", viewer)].flatMap((group) => group.entries);
+}
+
+/** Whether a Settings page is in an admin-only group. */
+export function isAdminSettingsPage(id: SettingsPageId): boolean {
+  return ACCOUNT_GROUPS.some((group) => group.adminOnly && group.entries.some((entry) => entry.id === id));
+}
 
 export function settingsEntryTitle(entry: SettingsEntry): string {
   return settingsEntryPage(entry).title;

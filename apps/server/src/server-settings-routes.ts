@@ -61,24 +61,32 @@ export interface ServerSettingsRouteDeps {
 }
 
 /**
+ * Whether an account is an admin of the server (of the application, not of
+ * one workspace): one of `SERVER_ADMIN_EMAILS`, or, with that unset, an owner
+ * or admin of any workspace. Admins see Settings → Admin and may change the
+ * server's limits.
+ */
+export async function isServerAdmin(db: Database, adminEmails: readonly string[], userId: string): Promise<boolean> {
+  if (adminEmails.length > 0) {
+    const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+    return Boolean(user?.email && adminEmails.includes(user.email.toLowerCase()));
+  }
+  const [membership] = await db
+    .select({ role: workspaceMembers.role })
+    .from(workspaceMembers)
+    .where(and(eq(workspaceMembers.userId, userId), inArray(workspaceMembers.role, ["owner", "admin"])))
+    .limit(1);
+  return Boolean(membership);
+}
+
+/**
  * `GET` and `PATCH /api/server/resources`. Anyone signed in may read them --
  * they are on every workspace's settings page; changing them takes an admin
  * of the server: one of `SERVER_ADMIN_EMAILS`, or, with that unset, an owner
  * or admin of any workspace.
  */
 export function registerServerSettingsRoutes(app: FastifyInstance, deps: ServerSettingsRouteDeps): void {
-  const canEdit = async (userId: string): Promise<boolean> => {
-    if (deps.adminEmails.length > 0) {
-      const [user] = await deps.db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
-      return Boolean(user?.email && deps.adminEmails.includes(user.email.toLowerCase()));
-    }
-    const [membership] = await deps.db
-      .select({ role: workspaceMembers.role })
-      .from(workspaceMembers)
-      .where(and(eq(workspaceMembers.userId, userId), inArray(workspaceMembers.role, ["owner", "admin"])))
-      .limit(1);
-    return Boolean(membership);
-  };
+  const canEdit = (userId: string): Promise<boolean> => isServerAdmin(deps.db, deps.adminEmails, userId);
 
   const view = async (userId: string): Promise<ServerResourcesView> => {
     const [paused] = await deps.db

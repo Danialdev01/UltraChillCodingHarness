@@ -8,6 +8,7 @@ import { FontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-s
 import { KeybindingSettings } from "@/components/keybinding-settings"
 import { GitProviderSettings } from "@/components/git-provider-settings"
 import { ProviderSettings } from "@/components/provider-settings"
+import { ServerResourceSettings } from "@/components/server-resource-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
 import { ThemeSettings } from "@/components/theme-settings"
@@ -59,7 +60,14 @@ export function SettingsPage({
     case "git-provider":
       return <GitProviderSettings />
     case "usage":
-      return <UsageSettings usage={usage} storage={storage} />
+      // Settings → Admin: the workspace's usage, then the server's CPU and
+      // memory -- the same limits as Workspace Settings → Server resources.
+      return (
+        <div className="flex flex-col gap-8">
+          <UsageSettings usage={usage} storage={storage} />
+          <ServerResourceSettings />
+        </div>
+      )
     case "activity":
       // Framed like the project's Activity tab: the feed's toolbar is a
       // full-bleed bar, which needs an edge to sit against.

@@ -90,7 +90,7 @@ import { ProviderService, workspaceSubject } from "./providers.js";
 import { OrchestrationEngine, applyProjection, type Reactors } from "./engine.js";
 import { recoverInterruptedTurns } from "./restart-recovery.js";
 import { ResourceGovernor } from "./resource-governor.js";
-import { registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
+import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
 import { EventStore } from "./eventstore.js";
 import { WebSocketGateway } from "./ws.js";
 import { PreviewGateway } from "./preview.js";
@@ -1662,9 +1662,10 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
 
-  const [profile, listed] = await Promise.all([
+  const [profile, listed, serverAdmin] = await Promise.all([
     auth.getProfile(principal.userId),
     workspaceService.list(principal.userId),
+    isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId),
   ]);
   // Read again only when there was nothing to land in and one was made.
   const landing = await workspaceService.ensureDefault(principal.userId, undefined, listed);
@@ -1693,6 +1694,7 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
       email: profile?.email ?? null,
       avatarUrl: profile?.avatarUrl ?? null,
       hasPassword: profile?.hasPassword ?? false,
+      isServerAdmin: serverAdmin,
     },
     workspaces,
     activeWorkspaceId: active?.id ?? null,
@@ -1710,7 +1712,10 @@ app.get("/api/me", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
 
-  const profile = await auth.getProfile(principal.userId);
+  const [profile, serverAdmin] = await Promise.all([
+    auth.getProfile(principal.userId),
+    isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId),
+  ]);
   return {
     userId: principal.userId,
     scopes: principal.scopes,
@@ -1722,6 +1727,8 @@ app.get("/api/me", async (request, reply) => {
     // whether the settings form asks for the current one and whether it
     // offers "change" or "set".
     hasPassword: profile?.hasPassword ?? false,
+    // An admin of the application: sees Settings → Admin.
+    isServerAdmin: serverAdmin,
   };
 });
 

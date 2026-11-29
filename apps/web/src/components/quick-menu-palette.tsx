@@ -24,8 +24,9 @@ import type { Workspace } from "@/components/workspace-switcher";
 import { countLabel } from "@/lib/workspace-api";
 import { SoonBadge } from "@/components/ui/badge";
 import { SECTIONS, projectHref, sectionEntry } from "@/lib/sections";
+import { useMe } from "@/lib/workspace-context";
 import {
-  SETTINGS_ENTRIES,
+  settingsEntries,
   settingsEntryHref,
   settingsEntryIcon,
   settingsEntryTitle,
@@ -69,6 +70,7 @@ export function QuickMenuPalette({
 }) {
   const sessionWorkspace = activeWorkspace?.kind === "session";
   const ws = activeWorkspace?.hash ?? "";
+  const me = useMe();
 
   return (
     <CommandDialog
@@ -172,7 +174,7 @@ export function QuickMenuPalette({
 
         <CommandSeparator />
         <CommandGroup heading="Settings">
-          {SETTINGS_ENTRIES.filter((entry) => entry.scope === "account" || ws)
+          {settingsEntries({ isServerAdmin: me?.isServerAdmin }).filter((entry) => entry.scope === "account" || ws)
             .map((entry) => {
               const Icon = settingsEntryIcon(entry)
               return (

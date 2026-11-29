@@ -41,7 +41,11 @@ export interface Session {
  */
 export interface Bootstrap {
   buildId: string;
-  me: Session & { hasPassword: boolean };
+  me: Session & {
+    hasPassword: boolean;
+    /** An admin of the application (`SERVER_ADMIN_EMAILS`, else any workspace owner/admin): sees Settings → Admin. */
+    isServerAdmin?: boolean;
+  };
   workspaces: Workspace[];
   activeWorkspaceId: string | null;
   projects: Project[];
