@@ -1,4 +1,4 @@
-import type { AssignableRole, CredentialPolicy, ServerResourceSettings, ServerResourcesView, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
+import type { AssignableRole, CredentialPolicy, ServerResourceSettings, ServerResourcesView, UsageBilling, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
 
 /**
  * The workspace writes the switcher and its Manage dialog make. REST rather
@@ -227,8 +227,13 @@ export function setWorkspaceCredential(
 }
 
 /** Settings → Admin → Usage: the workspace's bill over a range, in the reader's time zone. */
-export function fetchUsageReport(workspaceId: string, range: UsageRange, timeZone: string): Promise<UsageReport> {
-  const params = new URLSearchParams({ range, tz: timeZone });
+export function fetchUsageReport(
+  workspaceId: string,
+  range: UsageRange,
+  timeZone: string,
+  billing: UsageBilling = "all",
+): Promise<UsageReport> {
+  const params = new URLSearchParams({ range, tz: timeZone, billing });
   return json(`/api/workspaces/${workspaceId}/usage-report?${params}`);
 }
 

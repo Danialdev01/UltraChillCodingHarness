@@ -30,6 +30,7 @@ import {
   isSessionBranch,
   ResourceCopy,
   ThreadHash,
+  UsageBilling,
   UsageRange,
   WorkspaceHash,
   type ChangeOrigin,
@@ -2034,20 +2035,22 @@ app.get<{ Params: { id: string } }>("/api/workspaces/:id/usage", async (request,
  * series per day or hour, the projects it went to and how the turns went.
  * For an admin of the application who can see the workspace.
  */
-app.get<{ Params: { id: string }; Querystring: { range?: string; tz?: string } }>(
+app.get<{ Params: { id: string }; Querystring: { range?: string; tz?: string; billing?: string } }>(
   "/api/workspaces/:id/usage-report",
   async (request, reply) => {
     const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
     if (!principal) return reply.code(401).send({ error: "unauthorized" });
     const range = UsageRange.safeParse(request.query.range ?? "month");
     if (!range.success) return reply.code(400).send({ error: "unknown range" });
+    const billing = UsageBilling.safeParse(request.query.billing ?? "all");
+    if (!billing.success) return reply.code(400).send({ error: "unknown billing" });
     if (!(await isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId))) {
       return reply.code(403).send({ error: "only an admin of the server can see this" });
     }
     if (!(await workspaceService.canView(request.params.id, principal.userId))) {
       return reply.code(404).send({ error: "workspace not found" });
     }
-    return usageReport(db, request.params.id, range.data, request.query.tz ?? "UTC");
+    return usageReport(db, request.params.id, range.data, request.query.tz ?? "UTC", billing.data);
   },
 );
 

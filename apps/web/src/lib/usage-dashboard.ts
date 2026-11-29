@@ -1,5 +1,6 @@
 import type {
   ServerResourcesView,
+  UsageBilling,
   UsageBucket,
   UsageModelRow,
   UsageRange,
@@ -17,6 +18,12 @@ export const RANGE_LABELS: Record<UsageRange, string> = {
   "7d": "7 days",
   "30d": "30 days",
   month: "This month",
+}
+
+export const BILLING_LABELS: Record<UsageBilling, string> = {
+  all: "API + subscription",
+  api: "API only",
+  subscription: "Subscription only",
 }
 
 /** What the previous period is called in a delta's note. */

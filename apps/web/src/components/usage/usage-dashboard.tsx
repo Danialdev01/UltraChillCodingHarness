@@ -3,8 +3,8 @@
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
-import { USAGE_RANGES } from "@ucch/protocol/plain"
-import type { UsageRange, UsageReport } from "@ucch/protocol"
+import { USAGE_BILLING, USAGE_RANGES } from "@ucch/protocol/plain"
+import type { UsageBilling, UsageRange, UsageReport } from "@ucch/protocol"
 import { RotateCwIcon, TriangleAlertIcon, XIcon } from "lucide-react"
 
 import { useModels } from "@/components/model-picker"
@@ -14,6 +14,7 @@ import type { WorkspaceStorage } from "@/lib/session"
 import { compactNumber, formatUsd } from "@/lib/stats-format"
 import {
   aliasMap,
+  BILLING_LABELS,
   cacheHitRate,
   delta,
   formatPercent,
@@ -34,7 +35,8 @@ import { LimitsCard, ServerUsage, StorageCards, useServerResources } from "./usa
  * Settings → Admin → Usage: what agents cost, whether their turns succeed,
  * and how close the server is to pausing them, on one page.
  *
- * The range (`?range=`) drives the cost and health cards; the server cards
+ * The range (`?range=`) and who pays (`?billing=`: API, subscription or
+ * both, the default) drive the cost and health cards; the server cards
  * are live, read every 5 s, whatever the range. The report is read in the
  * reader's own time zone, so "today" and the day buckets are their days.
  */
@@ -51,11 +53,15 @@ export function UsageDashboard({
   const [range, setRange] = React.useState<UsageRange>(() =>
     (USAGE_RANGES as readonly string[]).includes(requested ?? "") ? (requested as UsageRange) : "month",
   )
+  const requestedBilling = params.get("billing")
+  const [billing, setBilling] = React.useState<UsageBilling>(() =>
+    (USAGE_BILLING as readonly string[]).includes(requestedBilling ?? "") ? (requestedBilling as UsageBilling) : "all",
+  )
   const timeZone = React.useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", [])
 
   const report = useQuery({
-    queryKey: ["usage-report", workspace.id, range, timeZone],
-    queryFn: () => fetchUsageReport(workspace.id, range, timeZone),
+    queryKey: ["usage-report", workspace.id, range, timeZone, billing],
+    queryFn: () => fetchUsageReport(workspace.id, range, timeZone, billing),
     // Switching range keeps the last figures on screen until the new ones land.
     placeholderData: (previous) => previous,
     staleTime: 30_000,
@@ -71,13 +77,20 @@ export function UsageDashboard({
   const activeAliases = React.useMemo(() => (merge ? aliases : new Map<string, string>()), [merge, aliases])
   const modelRows = React.useMemo(() => (data ? mergeModels(data.models, activeAliases) : []), [data, activeAliases])
 
+  // A filter on the page, not a new page: no navigation, no history entry.
+  const writeParam = (key: string, value: string, fallback: string) => {
+    const url = new URL(window.location.href)
+    if (value === fallback) url.searchParams.delete(key)
+    else url.searchParams.set(key, value)
+    window.history.replaceState(window.history.state, "", url)
+  }
   const chooseRange = (next: UsageRange) => {
     setRange(next)
-    const url = new URL(window.location.href)
-    if (next === "month") url.searchParams.delete("range")
-    else url.searchParams.set("range", next)
-    // A filter on the page, not a new page: no navigation, no history entry.
-    window.history.replaceState(window.history.state, "", url)
+    writeParam("range", next, "month")
+  }
+  const chooseBilling = (next: UsageBilling) => {
+    setBilling(next)
+    writeParam("billing", next, "all")
   }
 
   return (
@@ -92,7 +105,8 @@ export function UsageDashboard({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {report.isFetching && data && <RotateCwIcon className="text-muted-foreground size-4 animate-spin" aria-label="Refreshing" />}
-          <RangeTabs value={range} onChange={chooseRange} />
+          <SegmentedTabs label="Billing" options={USAGE_BILLING} labels={BILLING_LABELS} value={billing} onChange={chooseBilling} />
+          <SegmentedTabs label="Time range" options={USAGE_RANGES} labels={RANGE_LABELS} value={range} onChange={chooseRange} />
         </div>
       </header>
 
@@ -139,21 +153,33 @@ export function UsageDashboard({
   )
 }
 
-/** A segmented control with tab semantics: arrow keys move between ranges. */
-function RangeTabs({ value, onChange }: { value: UsageRange; onChange: (range: UsageRange) => void }) {
+/** A segmented control with tab semantics: arrow keys move between options. */
+function SegmentedTabs<T extends string>({
+  label,
+  options,
+  labels,
+  value,
+  onChange,
+}: {
+  label: string
+  options: readonly T[]
+  labels: Record<T, string>
+  value: T
+  onChange: (next: T) => void
+}) {
   const refs = React.useRef<(HTMLButtonElement | null)[]>([])
   const move = (from: number, by: number) => {
-    const next = (from + by + USAGE_RANGES.length) % USAGE_RANGES.length
-    onChange(USAGE_RANGES[next]!)
+    const next = (from + by + options.length) % options.length
+    onChange(options[next]!)
     refs.current[next]?.focus()
   }
   return (
-    <div role="tablist" aria-label="Time range" className="bg-card flex max-w-full overflow-x-auto rounded-lg border p-[3px]">
-      {USAGE_RANGES.map((range, i) => {
-        const selected = range === value
+    <div role="tablist" aria-label={label} className="bg-card flex max-w-full overflow-x-auto rounded-lg border p-[3px]">
+      {options.map((option, i) => {
+        const selected = option === value
         return (
           <button
-            key={range}
+            key={option}
             ref={(el) => {
               refs.current[i] = el
             }}
@@ -161,7 +187,7 @@ function RangeTabs({ value, onChange }: { value: UsageRange; onChange: (range: U
             role="tab"
             aria-selected={selected}
             tabIndex={selected ? 0 : -1}
-            onClick={() => onChange(range)}
+            onClick={() => onChange(option)}
             onKeyDown={(e) => {
               if (e.key === "ArrowRight") move(i, 1)
               else if (e.key === "ArrowLeft") move(i, -1)
@@ -171,7 +197,7 @@ function RangeTabs({ value, onChange }: { value: UsageRange; onChange: (range: U
               selected ? "bg-ucch-active-bg text-ucch-active" : "text-muted-foreground hover:text-foreground",
             )}
           >
-            {RANGE_LABELS[range]}
+            {labels[option]}
           </button>
         )
       })}

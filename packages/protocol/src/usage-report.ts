@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { USAGE_RANGES } from "./usage-ranges.js";
+import { USAGE_BILLING, USAGE_RANGES } from "./usage-ranges.js";
 
 /**
  * Settings → Admin → Usage: what a workspace's agents cost, how well their
@@ -9,6 +9,9 @@ import { USAGE_RANGES } from "./usage-ranges.js";
 
 export const UsageRange = z.enum(USAGE_RANGES);
 export type UsageRange = z.infer<typeof UsageRange>;
+
+export const UsageBilling = z.enum(USAGE_BILLING);
+export type UsageBilling = z.infer<typeof UsageBilling>;
 
 /** Tokens split the way `TokenUsage` counts them: input is the uncached part only. */
 export interface TokenSplit {
@@ -67,6 +70,8 @@ export interface UsageHealth {
 
 export interface UsageReport {
   range: UsageRange;
+  /** The turns counted, by who pays: every figure below, the month card's too. */
+  billing: UsageBilling;
   /** `[from, to)`, ISO. */
   from: string;
   to: string;

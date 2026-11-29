@@ -1,6 +1,7 @@
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, sql, type SQL } from "drizzle-orm";
 import { projects, threads, turns, type Database } from "@ucch/db";
-import type { UsageBucket, UsageRange, UsageReport } from "@ucch/protocol";
+import { SUBSCRIPTION_PROVIDERS } from "@ucch/protocol/plain";
+import type { UsageBilling, UsageBucket, UsageRange, UsageReport } from "@ucch/protocol";
 
 /**
  * Settings → Admin → Usage: one workspace's bill, unit costs and turn health
@@ -46,6 +47,7 @@ export async function usageReport(
   workspaceId: string,
   range: UsageRange,
   timeZone: string,
+  billing: UsageBilling = "all",
 ): Promise<UsageReport> {
   const tz = safeTimeZone(timeZone);
   const bucket: "hour" | "day" = range === "today" ? "hour" : "day";
@@ -83,7 +85,17 @@ export async function usageReport(
   const monthEnd = new Date(bounds.month_end);
   const previousFrom = new Date(from.getTime() - (to.getTime() - from.getTime()));
 
-  const inWorkspace = eq(projects.workspaceId, workspaceId);
+  // A thread's provider says who pays for its turns: Claude Code and Codex
+  // run on a subscription, everything else (native, OMP, threads from before
+  // the column) on the OpenRouter key.
+  const subscription = inArray(threads.provider, [...SUBSCRIPTION_PROVIDERS]);
+  const billed: SQL | undefined =
+    billing === "subscription"
+      ? subscription
+      : billing === "api"
+        ? sql`(${threads.provider} is null or not ${subscription})`
+        : undefined;
+  const inWorkspace = and(eq(projects.workspaceId, workspaceId), billed);
   const tokenSum = (key: string) => sql<number>`coalesce(sum((${turns.usage} ->> ${key})::double precision), 0)`;
   const cost = sql<number>`coalesce(sum(${turns.costUsd})::double precision, 0)`;
   const allTokens = sql<number>`${tokenSum("inputTokens")} + ${tokenSum("outputTokens")} + ${tokenSum("cacheReadInputTokens")} + ${tokenSum("cacheCreationInputTokens")}`;
@@ -210,6 +222,7 @@ export async function usageReport(
 
   return {
     range,
+    billing,
     from: from.toISOString(),
     to: to.toISOString(),
     bucket,
