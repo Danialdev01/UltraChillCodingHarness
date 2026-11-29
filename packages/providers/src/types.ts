@@ -220,6 +220,14 @@ export interface AgentRun {
    * Absent on a provider that never asks.
    */
   answerPermission?(requestId: string, reply: PermissionReply): boolean;
+  /**
+   * Hands the running agent a message mid-turn: a person steering it. True
+   * when the harness took it, and will read it at its next step. False when
+   * it cannot take input now (the turn is over, or being stopped): the
+   * caller sends it as the next message instead. Absent on a harness that
+   * never takes input mid-turn.
+   */
+  steer?(text: string): boolean;
   /** End the turn cleanly: SIGINT, and the CLI records what it managed. */
   interrupt(): Promise<void>;
   /** Hard stop: SIGTERM, then SIGKILL. For teardown, not for a stop button. */

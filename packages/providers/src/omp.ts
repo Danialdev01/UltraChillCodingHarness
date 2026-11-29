@@ -1438,6 +1438,8 @@ class OmpTurn implements AgentRun {
   /** Answers sent before the client was ready. */
   #early: OmpClientFrame[] = [];
   #interrupted = false;
+  /** Steering messages that came before the prompt went out; null once it has. */
+  #earlySteers: string[] | null = [];
   /** Frozen by the resource governor (plan6 §3), and not thawed since. */
   #suspended = false;
   #killed = false;
@@ -1475,6 +1477,20 @@ class OmpTurn implements AgentRun {
     const events = this.#normaliser.answerPermission(requestId, reply);
     this.#emit(events);
     return events.length > 0;
+  }
+
+  /**
+   * OMP's own steering (`steer`): it reads the message after the tool call
+   * in flight, as Claude Code does. One sent before the prompt waits for it.
+   */
+  steer(text: string): boolean {
+    if (this.#interrupted || this.#normaliser.ended || this.#failure !== null) return false;
+    if (this.#earlySteers) {
+      this.#earlySteers.push(text);
+      return true;
+    }
+    this.#rpc?.request({ type: "steer", message: text }).catch(() => {});
+    return this.#rpc !== null;
   }
 
   suspend(): void {
@@ -1564,6 +1580,9 @@ class OmpTurn implements AgentRun {
       this.#failure = prompt.error || "omp refused the prompt";
       return this.#close(rpc);
     }
+    const early = this.#earlySteers ?? [];
+    this.#earlySteers = null;
+    for (const text of early) rpc.request({ type: "steer", message: text }).catch(() => {});
     const outcome = await Promise.race([this.#settled.then(() => "settled" as const), rpc.exited.then(() => "exited" as const)]);
     // Gone before the turn settled: `#end` reports how.
     if (outcome === "exited") return;

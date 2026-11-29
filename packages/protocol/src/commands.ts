@@ -200,6 +200,32 @@ const ThreadUpdate = z.object({
   archived: z.boolean().optional(),
 });
 
+/**
+ * Steers the turn in flight: a message for the running agent, typed while it
+ * works. A harness that takes input mid-turn (Claude Code, OMP, the native
+ * loop) reads it at its next step; one that cannot (Codex) gets it as the
+ * next message once the turn ends. Refused on a thread with no turn running:
+ * that is an ordinary `thread.send`.
+ */
+const ThreadSteer = z.object({
+  type: z.literal("thread.steer"),
+  threadId: z.string().uuid(),
+  text: z.string().trim().min(1).max(60_000),
+});
+
+/**
+ * `/btw`: a side question about the thread, answered once from its
+ * transcript with no tools. It does not touch the turn in flight or the
+ * agent's history, and its answer is pushed live, never stored.
+ */
+const ThreadAside = z.object({
+  type: z.literal("thread.aside"),
+  threadId: z.string().uuid(),
+  /** The client's id for the question, so it can match the answer to it. */
+  asideId: z.string().uuid(),
+  question: z.string().trim().min(1).max(10_000),
+});
+
 /** Interrupts a running turn between tool calls. */
 const ThreadCancel = z.object({
   type: z.literal("thread.cancel"),
@@ -517,6 +543,8 @@ export const Command = z.discriminatedUnion("type", [
   AgentMessageSend,
   ThreadUpdate,
   ThreadCancel,
+  ThreadSteer,
+  ThreadAside,
   ThreadPermissionReply,
   ThreadRevert,
   ThreadFork,

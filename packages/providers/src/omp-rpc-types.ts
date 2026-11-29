@@ -135,6 +135,8 @@ export interface OmpHostToolCancel extends OmpFrame {
 export type OmpCommand =
   | { type: "prompt"; message: string; [key: string]: unknown }
   | { type: "abort" }
+  /** A message for the agent mid-turn, read after the tool call in flight. */
+  | { type: "steer"; message: string }
   | { type: "get_state" }
   | { type: "get_session_stats" }
   | { type: "get_messages" }

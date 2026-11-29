@@ -319,6 +319,163 @@ describe("a turn over the server's limits", () => {
   });
 });
 
+describe("steering a turn", () => {
+  const claude: Command = { type: "thread.send", threadId: THREAD, text: "hi", provider: "claude" };
+  const steer = (text: string): [Command, DomainEvent[]] => [
+    { type: "thread.steer", threadId: THREAD, text },
+    [{ type: "user.steered", threadId: THREAD, messageId: `9999999${text.length}-9999-4999-8999-999999999999`.slice(-36), text }],
+  ];
+  const completed = (turnId: string): DomainEvent => ({
+    type: "agent.turn_completed",
+    threadId: THREAD,
+    turnId,
+    stopReason: "end_turn",
+    usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+    costUsd: 0,
+  });
+
+  /**
+   * A CLI turn that runs until `finish` is called, against a database that
+   * answers the turn's selects in order and every later one with the thread.
+   */
+  async function steerable(options: { takesInput: boolean }) {
+    const root = await mkdtemp(join(tmpdir(), "ucch-agent-"));
+    const steered: string[] = [];
+    let finish = () => {};
+    const done = new Promise<void>((resolve) => (finish = resolve));
+    let interrupted = false;
+    const providers = {
+      resolve: async () => ({
+        ctx: () => ({}),
+        provider: {
+          run: (input: { turnId: string }) => ({
+            events: (async function* () {
+              await done;
+              yield { ...completed(input.turnId), ...(interrupted ? { stopReason: "cancelled" } : {}) };
+            })(),
+            ...(options.takesInput ? { steer: (text: string) => (steered.push(text), true) } : {}),
+            interrupt: async () => {
+              interrupted = true;
+              finish();
+            },
+            kill: async () => {},
+          }),
+        },
+      }),
+    } as unknown as AgentOptions["providers"];
+    const dispatched: Command[] = [];
+    const dispatch = async (_principal: unknown, command: Command) => {
+      dispatched.push(command);
+      return { ok: true, events: [] };
+    };
+    const rows: unknown[][] = [[thread], [{ stack: null }], [owner], [person]];
+    const appended: DomainEvent[][] = [];
+    const chain: Record<string, unknown> = {};
+    const next = () => Promise.resolve(rows.shift() ?? [thread]);
+    for (const step of ["from", "innerJoin", "where", "orderBy"]) chain[step] = () => chain;
+    chain.limit = next;
+    chain.then = (resolve: (value: unknown) => void, reject: (error: unknown) => void) => next().then(resolve, reject);
+    const db = { select: () => chain, update: noUpdate } as unknown as Database;
+    const store = {
+      append: async (_target: unknown, batch: DomainEvent[]) => {
+        appended.push(batch);
+        return [];
+      },
+      threadHistory: async () => [],
+    } as unknown as EventStore;
+    const errors: unknown[] = [];
+    const agent = new AgentTurnReactor(db, store, { cliEnabled: true, workspaceRoot: root, providers, dispatch } as unknown as AgentOptions, (error) => errors.push(error));
+    const until = async (seen: (events: DomainEvent[]) => boolean) => {
+      const deadline = Date.now() + 2_000;
+      while (!seen(appended.flat()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    const delivered = () => appended.flat().filter((event) => event.type === "steer.delivered");
+    return { agent, steered, finish, dispatched, appended, until, delivered, errors, cleanup: () => rm(root, { recursive: true, force: true }) };
+  }
+
+  it("hands it to a CLI run that takes input, and records it read", async () => {
+    const t = await steerable({ takesInput: true });
+    try {
+      t.agent.react(claude, [message]);
+      await t.until((events) => events.some((event) => event.type === "turn.started"));
+      t.agent.react(...steer("use pnpm"));
+      await t.until((events) => events.some((event) => event.type === "steer.delivered"));
+      expect(t.steered).toEqual(["use pnpm"]);
+      expect(t.delivered()).toEqual([expect.objectContaining({ mode: "live" })]);
+      t.finish();
+      await t.until((events) => events.some((event) => event.type === "agent.turn_completed"));
+      await settle();
+      expect(t.dispatched).toEqual([]);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("sends it on as the next message when the harness takes no input mid-turn", async () => {
+    const t = await steerable({ takesInput: false });
+    try {
+      t.agent.react(claude, [message]);
+      await t.until((events) => events.some((event) => event.type === "turn.started"));
+      t.agent.react(...steer("use pnpm"));
+      t.agent.react(...steer("and add a test"));
+      await settle();
+      expect(t.delivered()).toEqual([]);
+      t.finish();
+      await t.until(() => t.dispatched.length > 0);
+      expect(t.delivered()).toEqual([expect.objectContaining({ mode: "queued", messageIds: [expect.any(String), expect.any(String)] })]);
+      expect(t.dispatched).toEqual([{ type: "thread.send", threadId: THREAD, text: "use pnpm\n\nand add a test", provider: "claude" }]);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("hands it back, and starts nothing, when the turn is stopped", async () => {
+    const t = await steerable({ takesInput: false });
+    try {
+      t.agent.react(claude, [message]);
+      await t.until((events) => events.some((event) => event.type === "turn.started"));
+      t.agent.react(...steer("use pnpm"));
+      t.agent.react({ type: "thread.cancel", threadId: THREAD }, []);
+      await t.until((events) => events.some((event) => event.type === "steer.delivered"));
+      expect(t.delivered()).toEqual([expect.objectContaining({ mode: "dropped" })]);
+      await settle();
+      expect(t.dispatched).toEqual([]);
+    } finally {
+      await t.cleanup();
+    }
+  });
+});
+
+describe("/btw", () => {
+  it("answers on the thread's own harness, from its transcript, and keeps nothing", async () => {
+    const asked: string[] = [];
+    const providers = {
+      resolve: async () => ({
+        ctx: () => ({}),
+        provider: { ask: async (input: { prompt: string }) => (asked.push(input.prompt), "  It was src/index.ts.  ") },
+      }),
+    } as unknown as AgentOptions["providers"];
+    const { agent, appended, history, errors } = reactorWith({ cliEnabled: true, providers }, [{ ...thread, provider: "claude" }], [owner], [person], [thread]);
+    history.push({ type: "user.message", threadId: THREAD, text: "fix the port" }, { type: "user.steered", threadId: THREAD, messageId: "66666666-6666-4666-8666-666666666666", text: "use 4000" });
+    agent.react({ type: "thread.aside", threadId: THREAD, asideId: "88888888-8888-4888-8888-888888888888", question: "which file?" }, []);
+    const deadline = Date.now() + 2_000;
+    while (appended.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(errors).toEqual([]);
+    expect(appended).toEqual([[{ type: "aside.answered", threadId: THREAD, asideId: "88888888-8888-4888-8888-888888888888", question: "which file?", answer: "It was src/index.ts." }]]);
+    expect(asked[0]).toContain("## User\nfix the port");
+    expect(asked[0]).toContain("use 4000");
+    expect(asked[0]!.trimEnd().endsWith("which file?")).toBe(true);
+  });
+
+  it("says why when it cannot answer", async () => {
+    const { agent, appended } = reactorWith({}, [], [thread]);
+    agent.react({ type: "thread.aside", threadId: THREAD, asideId: "88888888-8888-4888-8888-888888888888", question: "which file?" }, []);
+    const deadline = Date.now() + 2_000;
+    while (appended.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(appended).toEqual([[expect.objectContaining({ type: "aside.failed", error: "this session is gone" })]]);
+  });
+});
+
 describe("a turn's streamed tokens", () => {
   /** A CLI that streams what it is given, a little at a time, then ends the turn. */
   function streaming(events: DomainEvent[], gapMs: number) {

@@ -27,6 +27,11 @@
  *                         tokens at --rate, and the result's usage to match.
  *                         After the result it waits for stdin to close, as
  *                         the real CLI does when the harness holds stdin.
+ *   a user line mid-turn  a steering message: echoed back (`isReplay`, with
+ *                         --replay-user-messages) as soon as it is read, and
+ *                         answered with "Steered: <text>" -- at the end of the
+ *                         answer, or after the result in a pass of its own,
+ *                         as the real CLI does when the model had finished.
  *   SIGINT                stops the answer and prints the aborted result the
  *                         real CLI prints for the stop button.
  */
@@ -111,11 +116,47 @@ const textOf = (from, n) => {
 };
 const answer = textOf(0, length);
 
+const replay = cli.includes("--replay-user-messages");
+const userText = (line) => {
+  const content = line?.message?.content;
+  if (typeof content === "string") return content;
+  return Array.isArray(content) ? (content.find((block) => block.type === "text")?.text ?? "") : "";
+};
+const echo = (line) => {
+  if (replay) out({ ...line, session_id: sessionId, parent_tool_use_id: null, uuid: randomUUID(), isReplay: true });
+};
+/** Steering read during the answer, and steering read after its result. */
+const steered = [];
+const late = [];
+let answered = false;
+let onLate = () => {};
+
 let interrupted = false;
 let stdinClosed = false;
 let onStdinClosed = () => {};
 const input = createInterface({ input: process.stdin });
 const firstLine = new Promise((resolve) => input.once("line", resolve));
+let first = true;
+input.on("line", (raw) => {
+  if (first) {
+    first = false;
+    return;
+  }
+  let line;
+  try {
+    line = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (line.type !== "user") return;
+  if (answered) {
+    late.push(line);
+    onLate();
+  } else {
+    echo(line);
+    steered.push(userText(line));
+  }
+});
 input.on("close", () => {
   stdinClosed = true;
   onStdinClosed();
@@ -155,7 +196,10 @@ async function streamText(index) {
   }
 }
 
-await firstLine;
+const opening = await firstLine;
+try {
+  echo(JSON.parse(opening));
+} catch {}
 const startedAt = Date.now();
 let textStreamed = false;
 for (const line of template) {
@@ -170,10 +214,12 @@ for (const line of template) {
     continue;
   }
   if (line.type === "assistant" && line.message?.content?.some((block) => block.type === "text")) {
-    out(stamp({ ...line, message: { ...line.message, content: [{ type: "text", text: answer }] } }));
+    const text = [answer, ...steered.map((said) => `Steered: ${said}`)].join("\n\n");
+    out(stamp({ ...line, message: { ...line.message, content: [{ type: "text", text }] } }));
     continue;
   }
   if (line.type === "result") {
+    answered = true;
     out(
       stamp({
         ...line,
@@ -200,6 +246,26 @@ if (interrupted) {
     result: null,
   });
 }
+
+// A steer the model had finished before: read, answered, another result.
+const passTemplate = template.find((line) => line.type === "assistant" && line.message?.content?.some((block) => block.type === "text"));
+const resultTemplate = template.find((line) => line.type === "result");
+async function latePasses() {
+  while (!interrupted && !stdinClosed) {
+    const line = late.shift();
+    if (!line) {
+      await Promise.race([new Promise((resolve) => (onLate = resolve)), new Promise((resolve) => (onStdinClosed = resolve)), sleep(30_000)]);
+      if (late.length === 0) return;
+      continue;
+    }
+    await sleep(50);
+    echo(line);
+    const text = `Steered: ${userText(line)}`;
+    if (passTemplate) out(stamp({ ...passTemplate, message: { ...passTemplate.message, id: `msg_${randomUUID()}`, content: [{ type: "text", text }] } }));
+    if (resultTemplate) out(stamp({ ...resultTemplate, result: text, duration_ms: Date.now() - startedAt, usage: { ...resultTemplate.usage, output_tokens: 5 } }));
+  }
+}
+if (!interrupted) await latePasses();
 
 // The harness closes stdin once it has read the result; the real CLI waits
 // for that, and so does this -- but not for ever.

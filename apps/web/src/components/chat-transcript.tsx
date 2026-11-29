@@ -12,6 +12,7 @@ import {
   splitThinking,
   type ChatMessage,
   type CompactionPart,
+  type SteerPart,
   type ToolPart,
 } from "@/lib/chat-messages"
 import type { FileDiff } from "@ucch/protocol"
@@ -56,6 +57,10 @@ export function TranscriptTurn({
       items.push(renderCompaction(part, `compaction-${i}`))
       return
     }
+    if (part.kind === "steer") {
+      items.push(<SteerNote key={part.messageId} part={part} turnOpen={message.streaming} />)
+      return
+    }
     if (part.kind === "thinking") {
       const live = message.streaming && part.streaming && i === message.parts.length - 1
       lastIsStreamingProse = live
@@ -97,6 +102,44 @@ export function TranscriptTurn({
       {items}
       {message.streaming && !lastIsStreamingProse && caret}
       {message.turnDiff && message.turnDiff.files.length > 0 && <TurnDiff message={message} turnDiff={message.turnDiff} />}
+    </div>
+  )
+}
+
+/** What a steer's label says, by where it went; null when it is not drawn. */
+function steerLabel(part: SteerPart, turnOpen: boolean): string | null {
+  switch (part.status) {
+    case "live":
+      return "You steered"
+    case "queued":
+      // The next message carries it, and shows it.
+      return null
+    case "dropped":
+      return "Not sent: the agent was stopped first. It is back in the box below."
+    case "pending":
+      return turnOpen ? "Steering: the agent reads this at its next step" : "Not delivered"
+  }
+}
+
+/**
+ * A message typed while the agent worked, in the turn where it was sent:
+ * set off from the agent's own prose, and saying whether the agent read it.
+ */
+export function SteerNote({ part, turnOpen }: { part: SteerPart; turnOpen: boolean }) {
+  const label = steerLabel(part, turnOpen)
+  if (label === null) return null
+  const waiting = part.status === "pending" && turnOpen
+  return (
+    <div
+      className={cn("flex flex-col gap-0.5 border-l-2 py-0.5 pl-3", part.status === "dropped" ? "border-border" : "border-ring")}
+      data-testid="steer-note"
+      data-status={part.status}
+    >
+      <span className="text-muted-foreground flex items-center gap-1.5 text-xs">
+        {waiting && <Loader2Icon className="size-3 animate-spin" />}
+        {label}
+      </span>
+      <p className="text-sm whitespace-pre-wrap">{part.text}</p>
     </div>
   )
 }

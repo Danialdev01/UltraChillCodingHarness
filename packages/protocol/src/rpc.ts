@@ -239,6 +239,9 @@ export const REQUIRED_SCOPE: Record<CommandType, Scope> = {
   "thread.agent_message": "exec",
   "thread.update": "write",
   "thread.cancel": "exec",
+  // Both reach a running agent, or run one once.
+  "thread.steer": "exec",
+  "thread.aside": "exec",
   "thread.permission_reply": "exec",
   "thread.revert": "write",
   "thread.fork": "write",

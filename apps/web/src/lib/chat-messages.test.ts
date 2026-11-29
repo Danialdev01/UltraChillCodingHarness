@@ -1365,3 +1365,39 @@ describe("Reviewer and Council rows (plan4 §4.2, §4.3)", () => {
     expect(messages.at(-1)!.deliberation).toMatchObject({ kind: "peer_review", status: "failed", error: "no other model is available" });
   });
 });
+
+describe("steering", () => {
+  const LIVE = "66666666-6666-4666-8666-666666666666";
+  const EARLY = "77777777-7777-4777-8777-777777777777";
+  const steered = (messageId: string, text: string): DomainEvent => ({ type: "user.steered", threadId: THREAD, messageId, text });
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
+
+  it("is drawn in the turn where it was sent, and says where it went", () => {
+    const { messages } = log(
+      { type: "user.message", threadId: THREAD, text: "build it" },
+      steered(EARLY, "use pnpm"),
+      { type: "turn.started", threadId: THREAD, turnId: TURN },
+      message("Looking.", [{ id: "call_0", name: "list_dir" }]),
+      steered(LIVE, "and add a test"),
+      { type: "steer.delivered", threadId: THREAD, messageIds: [EARLY, LIVE], mode: "live" },
+      message("Done."),
+      { type: "agent.turn_completed", threadId: THREAD, turnId: TURN, stopReason: "end_turn", usage, costUsd: 0 },
+    );
+    expect(messages).toHaveLength(2);
+    const parts = messages[1]!.parts.map((part) => (part.kind === "steer" ? `steer:${part.text}:${part.status}` : part.kind));
+    expect(parts).toEqual(["steer:use pnpm:live", "text", "steer:and add a test:live", "text"]);
+  });
+
+  it("stays pending until the server says, and records a stop's hand-back", () => {
+    const { messages: open } = log({ type: "user.message", threadId: THREAD, text: "build it" }, { type: "turn.started", threadId: THREAD, turnId: TURN }, steered(LIVE, "and add a test"));
+    expect(open[1]!.parts).toEqual([{ kind: "steer", messageId: LIVE, text: "and add a test", status: "pending" }]);
+    const { messages: stopped } = log(
+      { type: "user.message", threadId: THREAD, text: "build it" },
+      { type: "turn.started", threadId: THREAD, turnId: TURN },
+      steered(LIVE, "and add a test"),
+      { type: "agent.turn_completed", threadId: THREAD, turnId: TURN, stopReason: "cancelled", usage, costUsd: 0 },
+      { type: "steer.delivered", threadId: THREAD, messageIds: [LIVE], mode: "dropped" },
+    );
+    expect(stopped[1]!.parts.find((part) => part.kind === "steer")).toMatchObject({ status: "dropped" });
+  });
+});

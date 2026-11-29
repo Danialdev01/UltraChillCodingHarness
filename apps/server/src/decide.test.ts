@@ -379,6 +379,27 @@ describe("thread.update", () => {
   });
 });
 
+describe("thread.steer", () => {
+  it.each(["queued", "running", "paused", "cancelling"] as const)("records the steer while a turn is %s", (status) => {
+    const d = run({ project: project(), thread: thread({ status }) }, { type: "thread.steer", threadId: THREAD, text: "use pnpm" });
+    expect(d).toMatchObject({ ok: true, events: [{ type: "user.steered", threadId: THREAD, text: "use pnpm", messageId: expect.any(String) }] });
+  });
+
+  it.each(["idle", "error"] as const)("refuses on a thread with no turn (%s): that is a send", (status) => {
+    const d = run({ project: project(), thread: thread({ status }) }, { type: "thread.steer", threadId: THREAD, text: "use pnpm" });
+    expect(d).toMatchObject({ ok: false, error: { code: "conflict", message: "no turn in progress" } });
+  });
+});
+
+describe("thread.aside", () => {
+  it.each(["idle", "running"] as const)("is accepted on a %s thread and records nothing", (status) => {
+    const d = run({ project: project(), thread: thread({ status }) }, {
+      type: "thread.aside", threadId: THREAD, asideId: "88888888-8888-4888-8888-888888888888", question: "what file was that?",
+    });
+    expect(d).toEqual({ ok: true, events: [] });
+  });
+});
+
 describe("thread.cancel", () => {
   it("records the request while the turn is running", () => {
     const d = run({ project: project(), thread: thread({ status: "running" }) }, {

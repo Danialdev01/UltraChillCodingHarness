@@ -305,7 +305,7 @@ export class WebSocketGateway {
           () => {},
         );
         const result = await (await queued).result;
-        if (result.ok && frame.command.type === "thread.send") {
+        if (result.ok && (frame.command.type === "thread.send" || frame.command.type === "thread.steer")) {
           // The message has left the prompt box, in every window at once.
           this.#composerChanged(frame.command.threadId, this.options.composer.clear(frame.command.threadId));
         }

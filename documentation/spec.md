@@ -100,7 +100,7 @@ A **session** is a conversation (a `thread`) with an agent, at `/{ws}/p/{project
 
 **Sending a message.**
 1. The composer dispatches `thread.send { text, provider?, model?, effort?, mode?, attachments? }`.
-2. `decide()` claims the thread (`queued`) and appends `user.message`. A second send while one is in flight is refused.
+2. `decide()` claims the thread (`queued`) and appends `user.message`. A second send while one is in flight is refused: typed then, it steers the turn instead (below).
 3. `AgentTurnReactor` asks the `TurnScheduler` for a slot. If none is free, the thread shows `agent.queued` with how many turns are ahead.
 4. When admitted, `turn.started` opens a `turns` row and the provider runs (§5). Its stream becomes `agent.text_delta` / `agent.thinking_delta` (coalesced into ~40 ms frames), `agent.tool_use`, `agent.tool_result`, `agent.permission_requested`, `agent.subagent_*`, `context.usage`, `agent.message`.
 5. The turn ends with `agent.turn_completed` (with usage, cost and stop reason) or `agent.turn_failed` (with `limit: true` for a usage limit). The thread returns to `idle`.
@@ -134,6 +134,7 @@ Prompt history is available with ↑/↓, and chat-block navigation with the fad
 | `/compact [focus]` | fold older turns into a summary now |
 | `/handoff [focus]` | replace the context with a brief of the work so far |
 | `/continue <harness>` | carry the work on in a new thread on another harness (§8) |
+| `/btw <question>` | ask a side question about the thread without interrupting the agent; the answer is not kept |
 | `/reviewer`, `/council` | insert `@reviewer(` / `@council(` and open its model step; nothing is sent as a slash |
 
 **Reviewer and Council.** The `@` menu lists **Reviewer** and **Council** above the file results. Picking one inserts `@reviewer()` or `@council()` with the caret inside, and a second step lists Done, Auto (best available), Same as this session, `fix` / `implement`, and every signed-in harness's models, up to the limit (3 reviewers, 5 members). A mistake in a mention (an unknown option, too many models, a council with no question) shows under the composer, and Send stays off until it is fixed. The server reads the mention with the same parser.
@@ -142,6 +143,16 @@ Prompt history is available with ↑/↓, and chat-block navigation with the fad
 - Both cards are rebuilt from the thread's log on reload. A running reviewer or round shows a skeleton.
 
 **Shared composer and presence.** The draft in a thread's composer is synced to every tab and person viewing it (`composer` frames with a revision; a stale write gets the newer state back). Presence badges show who else has the page open, in their caret colour, pulsing while they type.
+
+**Steering a running turn.** While the agent works, Enter (or the arrow beside Stop) dispatches `thread.steer { text }` (text only). It is refused with `conflict` on a thread with no turn in flight, and the composer then sends the text as an ordinary message. `decide()` appends `user.steered`, which the chat draws inside the running answer, where it was sent. The reactor hands it to the running agent:
+- **Claude Code**: written to the CLI's held stdin as another stream-json user line. The CLI reads it at its next tool boundary; if the model had already finished, it runs a second pass in the same process. `--replay-user-messages` echoes each line back as it is read, and a `result` that arrives while a steer has not been echoed does not end the turn.
+- **OMP**: OMP's own RPC `steer` command (one sent before the prompt waits for it).
+- **Native loop**: added as a user message before the next model call, and once more when the model would otherwise end the turn.
+- **Codex** (`codex exec` takes no input mid-turn), or a steer that arrives as a turn ends: sent on as the next message once the turn finishes, on the same model, harness and mode.
+
+`steer.delivered { messageIds, mode }` says where each went: `live`, `queued` (the next `user.message` carries it, so the chat stops drawing the steer), or `dropped` (the turn was stopped or failed first; the tab that typed it puts it back in the composer). Steering the agent read is folded into the native loop's history and into transcripts. Ctrl/Cmd+Enter while the agent works stops it and sends the box once it has.
+
+**Side questions (`/btw <question>`).** Answered once on the side, while the agent works or not. `thread.aside` records nothing. The reactor asks the thread's own harness (`ask` for Claude Code and Codex; one OpenRouter call on the thread's last model for native and OMP), giving it the thread's transcript and the question, with no tools. It takes no turn slot, because it must not wait behind the turn it is asked during. The answer comes back as a transient `aside.answered` / `aside.failed`, shown in a card above the composer until dismissed. It never enters the conversation or the agent's context.
 
 **Cancel.** "Stop" dispatches `thread.cancel`. The thread goes to `cancelling`, the run is aborted, and the turn closes with `agent.turn_completed` (or `turn.dequeued` if it never started).
 

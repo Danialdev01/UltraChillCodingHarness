@@ -32,6 +32,8 @@ export interface Normaliser {
    * and that result is a cancellation, not a failure.
    */
   noteInterrupt?(): void;
+  /** A steering message for the turn in flight. See `AgentRun.steer`. */
+  steer?(text: string): boolean;
   /**
    * The process is gone. Closes the turn if the stream never did: an
    * interrupted run is a cancelled turn, anything else is a failed one.
@@ -121,6 +123,13 @@ export function runCli(input: {
             if (events.length === 0) return false;
             answered.push(...events);
             return true;
+          },
+        }
+      : {}),
+    ...(input.normaliser.steer
+      ? {
+          steer(text: string): boolean {
+            return !interrupted && input.normaliser.steer!(text);
           },
         }
       : {}),

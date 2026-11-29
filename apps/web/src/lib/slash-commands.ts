@@ -7,14 +7,15 @@
  * and sends as a message like any other.
  */
 
-export type SlashArg = "model" | "effort" | "harness" | "focus" | "target";
+export type SlashArg = "model" | "effort" | "harness" | "focus" | "target" | "question";
 
 export interface SlashCommand {
   name: string;
   description: string;
   /**
    * What the command chooses between, when it takes a value. `focus` is
-   * free text; `target` is a harness to carry the work on in.
+   * free text; `target` is a harness to carry the work on in; `question`
+   * is free text asked on the side (`/btw`).
    */
   takesArg?: SlashArg;
 }
@@ -29,6 +30,8 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "attach", description: "Attach files from your computer" },
   { name: "compact", description: "Fold older turns into a summary now", takesArg: "focus" },
   { name: "handoff", description: "Hand over: replace the context with a brief of the work so far", takesArg: "focus" },
+  // Unlike the rest it is sent: answered on the side, while the agent works or not.
+  { name: "btw", description: "Ask a quick side question without interrupting the agent", takesArg: "question" },
   { name: "continue", description: "Carry the work on in a new thread on another harness", takesArg: "target" },
   // These two become `@reviewer(` / `@council(` in the draft; no slash is sent.
   { name: "reviewer", description: "Have another model review the answer (@reviewer)" },
@@ -73,4 +76,10 @@ export function matchOptions<T>(items: readonly T[], query: string, text: (item:
 
 export function matchCommands(commands: readonly SlashCommand[], query: string): SlashCommand[] {
   return matchOptions(commands, query, (command) => command.name);
+}
+
+/** `/btw <question>`: the question, or null when the draft is not one. */
+export function asideQuestion(draft: string): string | null {
+  const match = /^\/btw\s+(\S[\s\S]*)$/.exec(draft);
+  return match ? match[1]!.trim() : null;
 }

@@ -1100,3 +1100,36 @@ describe("tool images", () => {
     expect(appended.find((e) => e.type === "agent.tool_result")).toMatchObject({ isError: true });
   });
 });
+
+describe("steering a turn mid-flight", () => {
+  it("reads a steer before the next model call, after the tool results", async () => {
+    const script = scripted(
+      reply({ toolCalls: [call("call_0", "read_file", '{"path":"index.ts","offset":null,"limit":null}')], finishReason: "tool_calls" }),
+      reply({ text: "Using port 4000 then.", finishReason: "stop" }),
+    );
+    const steers = [[], ["use port 4000 instead"]];
+    let drained = 0;
+    const { input } = harness({ complete: script.complete, drainSteers: () => steers[drained++] ?? [] });
+
+    await runTurn(input);
+
+    expect(script.requests[0]!.messages.some((m) => m.role === "user" && m.content === "use port 4000 instead")).toBe(false);
+    expect(script.requests[1]!.messages.map((m) => m.role)).toEqual(["system", "assistant", "tool", "user"]);
+    expect(script.requests[1]!.messages.at(-1)).toMatchObject({ role: "user", content: "use port 4000 instead" });
+  });
+
+  it("goes on when a steer came while the model wrote its last answer", async () => {
+    const script = scripted(reply({ text: "Done.", finishReason: "stop" }), reply({ text: "And PINEAPPLE.", finishReason: "stop" }));
+    // Nothing at the first step; the steer is there when the model would end.
+    const steers = [[], ["also say PINEAPPLE"]];
+    let drained = 0;
+    const { input, appended } = harness({ complete: script.complete, drainSteers: () => steers[drained++] ?? [] });
+
+    const outcome = await runTurn(input);
+
+    expect(script.requests).toHaveLength(2);
+    expect(script.requests[1]!.messages.at(-1)).toMatchObject({ role: "user", content: "also say PINEAPPLE" });
+    expect(outcome.text).toBe("And PINEAPPLE.");
+    expect(appended.filter((e) => e.type === "agent.turn_completed")).toHaveLength(1);
+  });
+});

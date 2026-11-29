@@ -15,6 +15,7 @@ import {
   BugIcon,
   CompassIcon,
   ListChecksIcon,
+  MessageCircleQuestionIcon,
   CheckIcon,
   CodeIcon,
   ChevronDownIcon,
@@ -111,7 +112,7 @@ import { subagentConversation, subagentParentRequest } from "@/lib/subagent-chat
 import { CouncilCard } from "@/components/council-card";
 import { PeerReviewCard, type ReviewModelChoice } from "@/components/peer-review-card";
 import { AgentSessionMessage, SubagentCard, SubagentComposer, SubagentDetail, SubagentGroup } from "@/components/subagent-card";
-import { TranscriptTurn } from "@/components/chat-transcript";
+import { SteerNote, TranscriptTurn } from "@/components/chat-transcript";
 import { ConversationRail, type RailTurn } from "@/components/conversation-rail";
 import { useActiveTurn, useTurnShortcuts } from "@/hooks/use-active-turn";
 import { turnPreview } from "@/lib/turn-spy";
@@ -169,6 +170,7 @@ import {
   toMessages,
   type ChatMessage,
   type CompactionPart,
+  type SteerPart,
   type HarnessSwitch,
   type ToolPart,
 } from "@/lib/chat-messages";
@@ -190,7 +192,7 @@ import {
   type AgentArgs,
 } from "@/lib/composer-mention";
 import { parseDirectives } from "@ucch/protocol/plain";
-import { matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
+import { asideQuestion, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
 import { PlanReadyCard } from "@/components/plan-ready";
 import { KnowledgeBaseSelect, KnowledgeModeSubmenu, useKnowledgeChoice } from "@/components/knowledge/knowledge-picker";
 import { toMessageKnowledge, type KnowledgeChoice } from "@/lib/knowledge-api";
@@ -263,6 +265,14 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const uploads = useRef<UploadTracker | null>(null);
   uploads.current ??= new UploadTracker(() => setUploadTick((t) => t + 1));
   const [cancelling, setCancelling] = useState(false);
+  /** `/btw` questions asked here, and their answers as they come: shown once, never stored. */
+  const [asides, setAsides] = useState<{ id: string; question: string; answer?: string; error?: string }[]>([]);
+  /**
+   * Send the box as soon as the thread is free: Ctrl+Enter stops the agent
+   * and sends once it has, and a steer that found the turn already over goes
+   * as an ordinary message.
+   */
+  const [sendNext, setSendNext] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /**
    * The attachment being looked at, or null.
@@ -1109,6 +1119,21 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       if (deltaAt.current === null && now - lastDeltaSample.current >= 500) deltaAt.current = now;
     });
   }, [sharedClient]);
+  // `/btw` answers, pushed live and never stored: only this tab's questions.
+  useEffect(() => {
+    const client = clientRef.current;
+    if (!client) return;
+    return client.onEvent(({ event }) => {
+      if ((event.type !== "aside.answered" && event.type !== "aside.failed") || event.threadId !== threadIdRef.current) return;
+      setAsides((current) =>
+        current.map((aside) =>
+          aside.id !== event.asideId ? aside : event.type === "aside.answered" ? { ...aside, answer: event.answer } : { ...aside, error: event.error },
+        ),
+      );
+    });
+  }, [sharedClient]);
+  useEffect(() => setAsides([]), [threadId]);
+
   useLayoutEffect(() => {
     const at = deltaAt.current;
     if (at === null) return;
@@ -1692,6 +1717,104 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   }, [cancelling, threadId]);
 
   /**
+   * `/btw`: a side question about the thread, answered once from its
+   * transcript on the thread's own harness. The agent is not interrupted and
+   * never sees it; the answer is a card above the box, until dismissed.
+   */
+  const ask = useCallback(async (question: string) => {
+    const client = clientRef.current;
+    if (!client || !threadId) return;
+    const id = crypto.randomUUID();
+    setAsides((current) => [...current, { id, question }]);
+    setError(null);
+    replaceDraft("", 0);
+    try {
+      await client.dispatch({ type: "thread.aside", threadId, asideId: id, question });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setAsides((current) => current.map((aside) => (aside.id === id ? { ...aside, error: message } : aside)));
+    }
+  }, [threadId]);
+
+  /**
+   * Enter while the agent works: the message steers the turn in flight
+   * instead of waiting for it. Text only -- files go with a message of their
+   * own -- and a turn that ended meanwhile takes it as an ordinary send.
+   */
+  const steer = useCallback(async () => {
+    const client = clientRef.current;
+    const text = draft.trim();
+    if (!client || !threadId || sending || !text) return;
+    if (attachments.length > 0 || reference) {
+      setError("Files and code references go with your next message: send them once the agent has finished, or remove them to steer.");
+      return;
+    }
+    syncRef.current?.discard();
+    setSending(true);
+    setError(null);
+    setDraft("");
+    history.current = idleCursor;
+    steersSent.current.add(text);
+    try {
+      await client.dispatch({ type: "thread.steer", threadId, text });
+      scrollToEnd();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setDraft(draft);
+      if (/no turn in progress/.test(message)) {
+        // The turn ended between the keypress and the server: it is a send.
+        setSending(false);
+        setSendNext(true);
+        return;
+      }
+      setError(message);
+    } finally {
+      setSending(false);
+    }
+  }, [attachments.length, draft, reference, scrollToEnd, sending, threadId]);
+
+  useEffect(() => {
+    if (!sendNext || running || sending) return;
+    setSendNext(false);
+    void send();
+  }, [running, send, sendNext, sending]);
+
+  /** Ctrl/Cmd+Enter while the agent works: stop it, and send this instead. */
+  const stopAndSend = useCallback(() => {
+    if (!draft.trim() && attachments.length === 0) return;
+    setSendNext(true);
+    void cancel();
+  }, [attachments.length, cancel, draft]);
+
+  /**
+   * A steer this tab sent that the agent never read -- the turn was stopped
+   * first -- comes back into the box, so stopping loses nothing typed. Only
+   * here, where it was typed: every tab doing it would type it twice.
+   */
+  const steersSent = useRef(new Set<string>());
+  const steerStatus = useRef(new Map<string, SteerPart["status"]>());
+  useEffect(() => {
+    for (const message of messages) {
+      for (const part of message.parts) {
+        if (part.kind !== "steer") continue;
+        const before = steerStatus.current.get(part.messageId);
+        steerStatus.current.set(part.messageId, part.status);
+        if (before !== part.status && part.status === "dropped" && steersSent.current.delete(part.text)) {
+          setDraft((current) => (current.trim() ? `${part.text}\n\n${current}` : part.text));
+        }
+      }
+    }
+  }, [messages]);
+
+  /** What Enter and the arrow button do with the box. */
+  const submit = useCallback(() => {
+    const question = asideQuestion(draft);
+    if (question) void ask(question);
+    else if (running) void steer();
+    else void send();
+  }, [ask, draft, running, send, steer]);
+
+  /**
    * Compact and Hand off (solution §5.3), for a thread on OMP between
    * turns. Requests too: the divider lands from the log when OMP has made
    * it, and `compacting` says it is under way until then.
@@ -2078,6 +2201,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 ? { row: { ...row, icon: icon(ArrowRightLeftIcon), disabled: true, detail: why }, pick: () => {} }
                 : { row: { ...row, icon: icon(ArrowRightLeftIcon) }, pick: step };
             }
+            case "btw":
+              return { row: { ...row, icon: icon(MessageCircleQuestionIcon) }, pick: step };
             default:
               return { row: { ...row, icon: icon(BrainIcon) }, pick: step };
           }
@@ -2100,6 +2225,23 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             pick: () => (done(), setEffort(e)),
           };
         });
+      case "question": {
+        const question = slash.arg.trim();
+        return [
+          {
+            row: {
+              key: "btw",
+              icon: icon(MessageCircleQuestionIcon),
+              label: "Ask on the side",
+              detail: question ? (running ? "The agent keeps working, and never sees it" : "Answered once, kept out of the conversation") : "Type your question",
+              disabled: !question,
+            },
+            pick: () => {
+              if (question) void ask(question);
+            },
+          },
+        ];
+      }
       case "focus": {
         const method = slash.name === "handoff" ? "handoff" : "compact";
         if (!(method === "handoff" ? hasRun : ompThread) || running) return [];
@@ -2483,6 +2625,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               inside the field rather than beside it. `focus-within` puts the
               ring up when the textarea inside takes focus, which is the only
               thing that ever does. */}
+          {asides.length > 0 && (
+            <div className="flex flex-col gap-1.5 pb-1.5" data-testid="aside-cards">
+              {asides.map((aside) => (
+                <AsideCard key={aside.id} aside={aside} onDismiss={() => setAsides((current) => current.filter((a) => a.id !== aside.id))} />
+              ))}
+            </div>
+          )}
           <form
             className={cn(
               "border-border relative bg-background focus-within:ring-ring/50 flex flex-col rounded-2xl border shadow-sm focus-within:ring-2",
@@ -2491,7 +2640,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             )}
             onSubmit={(e) => {
               e.preventDefault();
-              void send();
+              submit();
             }}
           >
             {menu && (
@@ -2678,9 +2827,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   }
                   // Enter sends; Shift+Enter is a newline. A chat composer that
                   // needs the mouse to send is a chat composer nobody uses.
+                  // While the agent works, Enter steers it and Ctrl/Cmd+Enter
+                  // stops it to send this instead.
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    if (!running) void send();
+                    if (running && (e.ctrlKey || e.metaKey) && !asideQuestion(draft)) stopAndSend();
+                    else submit();
                   }
                   // What the progress line above says it does.
                   if (e.key === "Escape" && waitingForUploads) {
@@ -2708,19 +2860,18 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   }
                 }}
                 rows={MIN_COMPOSER_LINES}
-                // Open while the agent works, so the next message can be
-                // drafted; Enter only sends once the turn is over.
+                // Open while the agent works: Enter steers the turn in flight.
                 disabled={!threadId || sending}
                 placeholder={
                   threadId
                     ? running
                       ? queuedAhead !== null
-                        ? `Queued — ${queuedAhead} ahead. Draft your next message…`
+                        ? `Queued — ${queuedAhead} ahead. Type to steer it, /btw to ask aside…`
                         : research
-                          ? "Researching… Draft your next message"
+                          ? "Researching… Type to steer it, /btw to ask aside"
                           : documentation
-                            ? "Documenting… Draft your next message"
-                            : "The agent is working… Draft your next message"
+                            ? "Documenting… Type to steer it, /btw to ask aside"
+                            : "The agent is working… Type to steer it, /btw to ask aside"
                       : research
                         ? "What should the agent find out?"
                         : documentation
@@ -2880,10 +3031,25 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   look="inline"
                   disabled={sending || running}
                 />
+                {running && draft.trim() && (
+                  // Beside Stop while there is something to say: the message
+                  // goes to the agent at its next step, and the turn goes on.
+                  <Button
+                    type="submit"
+                    size="icon"
+                    className="size-8 shrink-0 rounded-full"
+                    disabled={sending || !threadId}
+                    title={asideQuestion(draft) ? "Ask on the side (Enter)" : "Steer the agent (Enter) · Stop and send instead (Ctrl+Enter)"}
+                    data-testid="composer-steer"
+                  >
+                    {sending ? <Loader2Icon className="animate-spin" /> : asideQuestion(draft) ? <MessageCircleQuestionIcon /> : <ArrowUpIcon />}
+                    <span className="sr-only">{asideQuestion(draft) ? "Ask on the side" : "Steer the agent"}</span>
+                  </Button>
+                )}
                 {running ? (
                   // The same button position, so the reader does not have to
-                  // look for it: while a turn runs, Send is Stop. The server
-                  // refuses a second message on a running thread anyway.
+                  // look for it: while a turn runs, Send is Stop; a message
+                  // typed meanwhile steers it, from the button beside.
                   <Button
                     type="button"
                     size="icon"
@@ -3395,6 +3561,7 @@ const Message = memo(function Message({
     | { kind: "answer"; key: string; text: string; streaming: boolean }
     | { kind: "compaction"; key: string; part: CompactionPart }
     | { kind: "widget"; key: string; call: ToolPart }
+    | { kind: "steer"; key: string; part: SteerPart }
   )[] = [];
   // Subagents are drawn on the page, not folded into the work: they are
   // the turn's delegated work, and a reader wants to see who is on what
@@ -3415,6 +3582,10 @@ const Message = memo(function Message({
     }
     if (part.kind === "compaction") {
       flow.push({ kind: "compaction", key: `compaction-${i}`, part });
+      return;
+    }
+    if (part.kind === "steer") {
+      flow.push({ kind: "steer", key: part.messageId, part });
       return;
     }
     splitThinking(part.text).forEach((segment, j) => {
@@ -3455,6 +3626,7 @@ const Message = memo(function Message({
 
       {!transcript && flow.map((item) => {
         if (item.kind === "compaction") return <CompactionDivider key={item.key} part={item.part} />;
+        if (item.kind === "steer") return <SteerNote key={item.key} part={item.part} turnOpen={message.streaming} />;
         if (item.kind === "widget") return <ToolWidget key={item.key} name={item.call.name} input={item.call.input} />;
         const answer = item;
         const caret = message.streaming && lastIsAnswer && answer.key === answers.at(-1)?.key;
@@ -3660,6 +3832,54 @@ function CompactionDivider({ part }: { part: CompactionPart }) {
       </summary>
       <p className="mt-1 rounded-md border px-3 py-2 whitespace-pre-wrap">{part.summary.trim()}</p>
     </details>
+  );
+}
+
+/**
+ * A `/btw` question and its answer, above the box: a side note, not part of
+ * the conversation, gone once dismissed (or the page is left).
+ */
+function AsideCard({
+  aside,
+  onDismiss,
+}: {
+  aside: { question: string; answer?: string; error?: string };
+  onDismiss: () => void;
+}) {
+  const pending = aside.answer === undefined && aside.error === undefined;
+  return (
+    <div className="bg-muted relative rounded-xl border px-3 py-2 text-sm" data-testid="aside-card" data-pending={pending || undefined}>
+      <div className="text-muted-foreground flex items-start gap-1.5 pr-6 text-xs">
+        <MessageCircleQuestionIcon className="mt-px size-3.5 shrink-0" />
+        <span className="min-w-0 break-words">
+          <span className="font-medium">btw</span> {aside.question}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        className="text-muted-foreground hover:text-foreground absolute top-1.5 right-1.5 rounded p-0.5"
+        title="Dismiss"
+        data-testid="aside-dismiss"
+      >
+        <XIcon className="size-3.5" />
+        <span className="sr-only">Dismiss</span>
+      </button>
+      <div className="mt-1 max-h-72 overflow-y-auto">
+        {pending ? (
+          <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
+            <Loader2Icon className="size-3 animate-spin" />
+            Answering on the side…
+          </p>
+        ) : aside.error !== undefined ? (
+          <p role="alert" className="text-danger text-xs">
+            {aside.error}
+          </p>
+        ) : (
+          <Markdown>{aside.answer!}</Markdown>
+        )}
+      </div>
+    </div>
   );
 }
 

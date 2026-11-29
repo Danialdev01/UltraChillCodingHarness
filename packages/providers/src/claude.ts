@@ -152,6 +152,9 @@ export function claudeArgv(input: {
     // channel the CLI's permission prompts come back on.
     "--input-format",
     "stream-json",
+    // Each user line is echoed back (`isReplay`) when the CLI takes it in:
+    // how a steering message written mid-turn is known to have been read.
+    "--replay-user-messages",
     // `-p` starts at manual on every plan, so a mode must be named. Edits in
     // the workspace are the point; nothing here ever ships bypassPermissions.
     "--permission-mode",
@@ -395,6 +398,8 @@ interface Line {
   type?: string;
   subtype?: string;
   session_id?: string;
+  /** `user`: an echo of a line read from stdin (`--replay-user-messages`). */
+  isReplay?: boolean;
   request_id?: string;
   request?: {
     subtype?: string;
@@ -484,6 +489,13 @@ export class ClaudeNormaliser implements Normaliser {
    * and prints another `result` then.
    */
   #backgroundTasks = new Set<string>();
+  /**
+   * Steering messages written to stdin mid-turn that the CLI has not echoed
+   * back yet. It reads one at its next tool boundary; one that arrives after
+   * the model's last call runs on after a `result` of its own, which is then
+   * not the end of the turn.
+   */
+  #steers: string[] = [];
   /** A `result` held back for the background tasks, with its cost so far. */
   #heldResult: { costUsd: number } | null = null;
   /** The model the CLI said it runs (`system` `init`), for its window. */
@@ -546,6 +558,14 @@ export class ClaudeNormaliser implements Normaliser {
 
   bind(io: { write(line: string): void; endStdin(): void }): void {
     this.#io = io;
+  }
+
+  /** Writes a steering message as another user line. See `AgentRun.steer`. */
+  steer(text: string): boolean {
+    if (this.#closed || this.#interrupted || !this.#io) return false;
+    this.#io.write(`${JSON.stringify(userLine(text))}\n`);
+    this.#steers.push(text);
+    return true;
   }
 
   /**
@@ -831,6 +851,14 @@ export class ClaudeNormaliser implements Normaliser {
       }
 
       case "user": {
+        // The CLI echoing a line it read from stdin: the prompt, or a
+        // steering message, which is then no longer waiting.
+        if (line.isReplay) {
+          const said = replayText(line.message?.content);
+          const at = said === null ? -1 : this.#steers.indexOf(said);
+          if (at >= 0) this.#steers.splice(at, 1);
+          return [];
+        }
         // The summary a compaction left in the history's place (2.1.330:
         // "This session is being continued from a previous conversation…").
         const content = (line.message as { content?: unknown } | undefined)?.content;
@@ -906,7 +934,7 @@ export class ClaudeNormaliser implements Normaliser {
         // (closed, every one fails with "Stream closed"), and the turn ends
         // on the `result` that follows them.
         this.#learnWindow(line.modelUsage);
-        if (!line.is_error && !this.#interrupted && this.#backgroundTasks.size > 0) {
+        if (!line.is_error && !this.#interrupted && (this.#backgroundTasks.size > 0 || this.#steers.length > 0)) {
           const events = [...this.#compactionDivider(""), ...this.#flushMessage()];
           if (this.#usedTokens !== null) events.push(...this.#contextEvent(this.#usedTokens));
           this.#usage = addUsage(this.#usage, mapUsage(line.usage));
@@ -1461,6 +1489,15 @@ type ClaudeUserContent =
  * attached ride along as image blocks, after the text that refers to them,
  * so Claude sees the screenshot rather than reading that there was one.
  */
+/** The text of a replayed user line, as `userLine` wrote it. */
+function replayText(content: unknown): string | null {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return null;
+  const text = content.find((block): block is { type: "text"; text: string } =>
+    typeof block === "object" && block !== null && (block as { type?: unknown }).type === "text" && typeof (block as { text?: unknown }).text === "string");
+  return text?.text ?? null;
+}
+
 export function userLine(
   prompt: string,
   images: readonly ProviderImage[] = [],

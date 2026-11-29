@@ -534,6 +534,29 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       return ok([{ type: "thread.cancel_requested", threadId: thread.value.id }]);
     }
 
+    case "thread.steer": {
+      const thread = requireThread(state, ctx, "project.write");
+      if ("error" in thread) return thread.decision;
+      // Only a turn in flight can be steered. `cancelling` is still one: the
+      // stop wins, and the reactor hands the message back to the composer.
+      if (!["queued", "running", "paused", "cancelling"].includes(thread.value.status)) {
+        return fail("conflict", "no turn in progress");
+      }
+      return ok([{
+        type: "user.steered",
+        threadId: thread.value.id,
+        messageId: ctx.newId(),
+        text: command.text,
+      }]);
+    }
+
+    case "thread.aside": {
+      const thread = requireThread(state, ctx, "project.write");
+      if ("error" in thread) return thread.decision;
+      // Nothing is recorded: the reactor answers it on the side.
+      return ok([]);
+    }
+
     case "thread.permission_reply": {
       const thread = requireThread(state, ctx, "project.write");
       if ("error" in thread) return thread.decision;

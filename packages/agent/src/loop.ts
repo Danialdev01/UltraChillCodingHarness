@@ -103,6 +103,12 @@ export interface TurnInput {
   signal: AbortSignal;
   /** Awaited before each step: resolves at once unless the resource governor froze the turn (plan6 §3). */
   pauseGate?: () => Promise<void>;
+  /**
+   * Steering messages a person typed while the turn runs, taken (and so
+   * delivered) when read: before each model call, and once more when the
+   * model would otherwise end the turn, so a late one still gets an answer.
+   */
+  drainSteers?: () => string[];
   /** Staged attachments, for `attach_upload`. Omitted where there are none. */
   uploads?: UploadStaging;
   /**
@@ -285,6 +291,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       stopReason = "cancelled";
       break;
     }
+    for (const steer of input.drainSteers?.() ?? []) messages.push({ role: "user", content: steer });
     iterations++;
 
     // Before the request, not after it: the tool results from the previous
@@ -424,6 +431,12 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     // report "stop" with tool calls present, and believing them ends the
     // turn with the work undone.
     if (calls.length === 0) {
+      // Steered while it wrote its answer: the turn goes on to read it.
+      const late = i + 1 < input.maxIterations && !signal.aborted ? (input.drainSteers?.() ?? []) : [];
+      if (late.length > 0) {
+        for (const steer of late) messages.push({ role: "user", content: steer });
+        continue;
+      }
       stopReason = completion.finishReason;
       text = completion.text;
       break;

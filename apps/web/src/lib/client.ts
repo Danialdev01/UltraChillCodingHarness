@@ -14,6 +14,9 @@ import { reportServerBuild } from "./app-update";
  */
 const EPHEMERAL: ReadonlySet<DomainEvent["type"]> = new Set([
   "composer.changed",
+  // `/btw` answers: shown once, by the tab that asked.
+  "aside.answered",
+  "aside.failed",
   "presence.changed",
   "project.activity",
   "audit.recorded",

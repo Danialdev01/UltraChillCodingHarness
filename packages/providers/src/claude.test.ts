@@ -152,7 +152,7 @@ describe("claudeArgv", () => {
       const turn = { bin: "claude", caps, model: "sonnet", effort: "high", resumeToken: "s1", appendSystemPrompt: "k" } as const;
       expect(claudeArgv(turn)).toEqual([
         "claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-        "--input-format", "stream-json", "--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio",
+        "--input-format", "stream-json", "--replay-user-messages", "--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio",
         "--permission-prompts", "host", "--setting-sources", "user", "--model", "sonnet", "--effort", "high",
         "--resume", "s1", "--append-system-prompt", "k",
       ]);
@@ -365,6 +365,77 @@ describe("ClaudeNormaliser on a turn that runs a subagent (OM5.2)", () => {
     normaliser.push(JSON.stringify({ type: "assistant", parent_tool_use_id: "toolu_x", message: { content: [{ type: "text", text: "Working." }] } }));
     const events = normaliser.finish({ code: 143, signal: null, interrupted: true, stderrTail: "" });
     expect(events.find((e) => e.type === "agent.subagent_finished")).toMatchObject({ subagentId: "toolu_x", status: "aborted", result: "Working." });
+  });
+});
+
+describe("ClaudeNormaliser steering a turn mid-flight", () => {
+  // Both orders recorded from Claude Code 2.1.332 with --replay-user-messages.
+  const SESSION = "3e6df83b-04ea-43df-80e5-7a8ee8554601";
+  const usage = (output: number) => ({ input_tokens: 2, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+  const prompt = { type: "user", message: { role: "user", content: "run the three commands" }, session_id: SESSION, isReplay: true };
+  const steerEcho = (text: string) => ({ type: "user", message: { role: "user", content: text }, session_id: SESSION, isReplay: true });
+
+  function start() {
+    const writes: string[] = [];
+    let ended = 0;
+    const normaliser = new ClaudeNormaliser({ ...ids, workspace: WORKSPACE });
+    normaliser.bind({ write: (line) => writes.push(line), endStdin: () => (ended += 1) });
+    const events: DomainEvent[] = [];
+    const push = (line: unknown) => events.push(...normaliser.push(JSON.stringify(line)));
+    return { normaliser, writes, events, push, ended: () => ended };
+  }
+
+  it("writes the steer as another user line", () => {
+    const { normaliser, writes, push } = start();
+    push({ type: "system", subtype: "init", session_id: SESSION });
+    expect(normaliser.steer("stop after B")).toBe(true);
+    expect(JSON.parse(writes[0]!)).toEqual({ type: "user", message: { role: "user", content: "stop after B" } });
+  });
+
+  it("read at a tool boundary: one result ends the turn, and the echo is not a message", () => {
+    const { normaliser, events, push, ended } = start();
+    push({ type: "system", subtype: "init", session_id: SESSION });
+    push(prompt);
+    push({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "toolu_b", name: "Bash", input: { command: "echo B" } }] } });
+    normaliser.steer("stop after B");
+    push({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_b", content: "B" }] } });
+    push(steerEcho("stop after B"));
+    push({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Stopped after B." }] } });
+    push({ type: "result", subtype: "success", is_error: false, result: "Stopped after B.", total_cost_usd: 0.01, usage: usage(5) });
+    expect(events.filter((e) => e.type === "agent.turn_completed")).toHaveLength(1);
+    expect(ended()).toBe(1);
+    expect(events.filter((e) => e.type === "context.injected")).toEqual([]);
+  });
+
+  it("sent as the model finished: the first result is held, and the turn ends on the next", () => {
+    const { normaliser, events, push, ended } = start();
+    push({ type: "system", subtype: "init", session_id: SESSION });
+    push(prompt);
+    normaliser.steer("also say PINEAPPLE");
+    push({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: "A story." }] } });
+    push({ type: "result", subtype: "success", is_error: false, result: "A story.", total_cost_usd: 0.01, usage: usage(10) });
+    expect(ended()).toBe(0);
+    expect(events.some((e) => e.type === "agent.turn_completed")).toBe(false);
+    push({ type: "system", subtype: "init", session_id: SESSION });
+    push(steerEcho("also say PINEAPPLE"));
+    push({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: "PINEAPPLE" }] } });
+    push({ type: "result", subtype: "success", is_error: false, result: "PINEAPPLE", total_cost_usd: 0.02, usage: usage(3) });
+    const ends = events.filter((e) => e.type === "agent.turn_completed");
+    expect(ends).toHaveLength(1);
+    expect(ends[0]).toMatchObject({ costUsd: 0.02 });
+    expect((ends[0] as Extract<DomainEvent, { type: "agent.turn_completed" }>).usage.outputTokens).toBe(13);
+    expect(ended()).toBe(1);
+    expect(events.filter((e) => e.type === "agent.message")).toHaveLength(2);
+  });
+
+  it("refuses a steer once the turn is over or being stopped", () => {
+    const done = start();
+    done.push({ type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0, usage: usage(1) });
+    expect(done.normaliser.steer("late")).toBe(false);
+    const stopping = start();
+    stopping.normaliser.noteInterrupt();
+    expect(stopping.normaliser.steer("late")).toBe(false);
+    expect(stopping.writes).toEqual([]);
   });
 });
 

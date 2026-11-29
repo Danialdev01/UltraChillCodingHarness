@@ -94,9 +94,17 @@ function replay(
     }
   }
 
+  // Steering the agent read mid-turn is part of what it was told. One sent
+  // on as the next message is that message, and one handed back was never said.
+  const steeredLive = new Set(events.flatMap((event) => (event.type === "steer.delivered" && event.mode === "live" ? event.messageIds : [])));
+
   const messages: ChatMessage[] = [];
 
   for (const [index, event] of events.entries()) {
+    if (event.type === "user.steered") {
+      if (steeredLive.has(event.messageId)) messages.push({ role: "user", content: event.text });
+      continue;
+    }
     if (event.type === "user.message") {
       const text = index < keepFrom ? elideInlinedAttachments(event.text) : event.text;
       messages.push({ role: "user", content: userContent(text, event.images, images, descriptions, canSee) });

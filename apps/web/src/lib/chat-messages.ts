@@ -192,7 +192,21 @@ export interface CompactionPart {
   tokensAfter: number | null;
 }
 
-export type MessagePart = TextPart | ThinkingPart | ToolPart | CompactionPart;
+/**
+ * A message typed to steer the turn while it ran (`user.steered`), where it
+ * was sent. `pending` until the server says where it went: `live` the agent
+ * read it mid-turn; `queued` it went on as the next message (which shows it,
+ * so this one is not drawn); `dropped` the turn was stopped first, and it
+ * went back to the composer.
+ */
+export interface SteerPart {
+  kind: "steer";
+  messageId: string;
+  text: string;
+  status: "pending" | "live" | "queued" | "dropped";
+}
+
+export type MessagePart = TextPart | ThinkingPart | ToolPart | CompactionPart | SteerPart;
 
 /** A CLI's question, open until a person or the end of the turn answers it. */
 export interface PermissionPrompt {
@@ -517,6 +531,9 @@ export function toMessages(
   /** The calls subagents made, by id: their results land on them, not on the turn. */
   const subagentCalls = new Map<string, ToolPart>();
 
+  /** Steering by id, for where it went; and any sent before its turn opened. */
+  const steers = new Map<string, SteerPart>();
+  let earlySteers: SteerPart[] = [];
   const deliveredMessages = new Set(events.flatMap(({ event }) => event.type === "agent.message_delivered" ? event.messageIds : event.type === "user.message" ? event.agentMessageIds ?? [] : []));
   /** Reviews and councils by id; each has one row, placed where it began. */
   const deliberations = new Map<string, DeliberationState>();
@@ -580,10 +597,29 @@ export function toMessages(
         break;
       }
 
+      case "user.steered": {
+        const part: SteerPart = { kind: "steer", messageId: event.messageId, text: event.text, status: "pending" };
+        steers.set(event.messageId, part);
+        if (activeTurn) turn(activeTurn).parts.push(part);
+        else earlySteers.push(part);
+        break;
+      }
+
+      case "steer.delivered":
+        for (const id of event.messageIds) {
+          const part = steers.get(id);
+          if (part) part.status = event.mode;
+        }
+        break;
+
       case "turn.started":
         // The bubble appears the moment the turn is recorded, so the reader
         // sees the work start rather than a pause with nothing in it.
         turn(event.turnId).startedAt = row.receivedAt ?? null;
+        if (earlySteers.length) {
+          turn(event.turnId).parts.push(...earlySteers);
+          earlySteers = [];
+        }
         if (event.provider) turn(event.turnId).provider = event.provider;
         running = true;
         activeTurn = event.turnId;

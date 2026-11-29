@@ -454,6 +454,25 @@ const subagentsTotal = metrics.counter("omp_subagents_total", "Subagents agent t
   "status",
 ]);
 
+/** `/btw`: how long a side question may take, and how long its answer may run. */
+const ASIDE_TIMEOUT_MS = 120_000;
+const ASIDE_MAX_TOKENS = 2_000;
+
+/** The frame a `/btw` question is asked in: the conversation, then the question. */
+export function asidePrompt(transcript: string, question: string): string {
+  return [
+    "You are answering a quick side question about the coding session below, while its agent may still be working.",
+    "Answer briefly, from the conversation alone. You have no tools: do not offer to run, read or change anything.",
+    "",
+    "<transcript>",
+    transcript || "(nothing has been said yet)",
+    "</transcript>",
+    "",
+    "Side question:",
+    question,
+  ].join("\n");
+}
+
 export class AgentTurnReactor {
   /**
    * One controller per running turn.
@@ -470,6 +489,14 @@ export class AgentTurnReactor {
 
   /** The CLI run per thread, for delivering a permission answer to it. */
   readonly #cliByThread = new Map<string, AgentRun>();
+  /**
+   * Steering messages not yet handed to the agent, per thread, with who sent
+   * each. A CLI run that takes input gets them at once (`#steerLive`); the
+   * native loop takes them at its next step (`#drainSteers`); what is left
+   * when the turn ends goes on as the next message, or back to the composer
+   * when the turn was stopped (`#afterSteers`).
+   */
+  readonly #steers = new Map<string, { messageId: string; text: string; principal: Principal | undefined }[]>();
   /** Turns the resource governor is stopping, and why: they continue by themselves (plan6 §3). */
   readonly #pausing = new Map<string, "cpu" | "memory">();
   /** A frozen native turn's gate, awaited by its loop before each step. */
@@ -866,6 +893,22 @@ export class AgentTurnReactor {
       return;
     }
 
+    if (command.type === "thread.steer") {
+      for (const event of batch) {
+        if (event.type !== "user.steered") continue;
+        const pending = this.#steers.get(event.threadId) ?? [];
+        pending.push({ messageId: event.messageId, text: event.text, principal });
+        this.#steers.set(event.threadId, pending);
+      }
+      void this.#steerLive(command.threadId).catch(this.onError);
+      return;
+    }
+
+    if (command.type === "thread.aside") {
+      void this.#aside(command.threadId, command.asideId, command.question).catch(this.onError);
+      return;
+    }
+
     if (command.type === "thread.peer_review_fix") {
       void this.#peerReviewFix(command, principal).catch(this.onError);
       return;
@@ -1089,6 +1132,8 @@ export class AgentTurnReactor {
     this.#running.set(threadId, controller);
     let limited: LimitHit | undefined;
     const report: TurnReport = {};
+    // False when the turn never ran to its end here: dequeued, or thrown.
+    let reached = false;
     try {
       const ready = await this.#deliberate(threadId, text, options, controller.signal).catch(async (error: unknown) => {
         await this.#dequeue(threadId, "error");
@@ -1099,11 +1144,25 @@ export class AgentTurnReactor {
         return;
       }
       limited = await this.#turn(threadId, text, ready, controller, report);
+      reached = true;
     } finally {
       // Only if it is still ours: a turn that overran its own cancellation
       // must not clear a controller the next turn has already registered.
       if (this.#running.get(threadId) === controller) this.#running.delete(threadId);
-      if (!controller.signal.aborted) setImmediate(() => void this.messaging?.deliver(threadId).catch(this.onError));
+      // Steering left over goes first (`#afterSteers`); the inbox after it.
+      if (!controller.signal.aborted && !this.#steers.get(threadId)?.length) {
+        setImmediate(() => void this.messaging?.deliver(threadId).catch(this.onError));
+      }
+      // Nothing to send them on to: they go back to the composer.
+      if (!reached && !this.#pausing.has(threadId)) void this.#afterSteers(threadId, options, true).catch(this.onError);
+    }
+    // Paused for resources, the continue takes them; otherwise they are
+    // sent on, or handed back on a stop or a limit.
+    if (!this.#pausing.has(threadId) && (await this.#afterSteers(threadId, options, controller.signal.aborted || limited !== undefined).catch((error: unknown) => {
+      this.onError(error);
+      return false;
+    }))) {
+      return;
     }
     // Stopped for the server's resources: it continues on its own session
     // once there is room again (plan6 §3).
@@ -1266,6 +1325,123 @@ export class AgentTurnReactor {
   }
 
   /** Lets a `queued` thread go without a turn. */
+  /** Appends to a thread's log from outside a turn. */
+  async #appendTo(threadId: string, events: DomainEvent[]): Promise<void> {
+    const [thread] = await this.db.select({ projectId: threads.projectId }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread) return;
+    await this.store.append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
+  }
+
+  /**
+   * Hands the thread's pending steering messages to its CLI run, if it has
+   * one that takes input. Those it took are delivered; the rest wait.
+   */
+  async #steerLive(threadId: string): Promise<void> {
+    const run = this.#cliByThread.get(threadId);
+    const pending = this.#steers.get(threadId);
+    if (!run?.steer || !pending?.length) return;
+    const taken = pending.filter((steer) => run.steer!(steer.text));
+    if (taken.length === 0) return;
+    const left = pending.filter((steer) => !taken.includes(steer));
+    if (left.length) this.#steers.set(threadId, left);
+    else this.#steers.delete(threadId);
+    await this.#appendTo(threadId, [{ type: "steer.delivered", threadId, messageIds: taken.map((steer) => steer.messageId), mode: "live" }]);
+  }
+
+  /** The native loop taking the thread's pending steering messages, between its steps. */
+  #drainSteers(threadId: string): string[] {
+    const pending = this.#steers.get(threadId);
+    if (!pending?.length) return [];
+    this.#steers.delete(threadId);
+    void this.#appendTo(threadId, [{ type: "steer.delivered", threadId, messageIds: pending.map((steer) => steer.messageId), mode: "live" }]).catch(this.onError);
+    return pending.map((steer) => steer.text);
+  }
+
+  /**
+   * The turn is over and steering is left that it never read: Codex takes
+   * no input mid-turn, or the message came as the turn ended. Sent on as the
+   * next message, as the same turn was asked for. A stopped turn hands them
+   * back instead (`dropped`; the composer puts them in the draft): stopping
+   * means stopping. True when a turn was started with them.
+   */
+  async #afterSteers(threadId: string, options: TurnOptions, stopped: boolean): Promise<boolean> {
+    const pending = this.#steers.get(threadId);
+    this.#steers.delete(threadId);
+    if (!pending?.length) return false;
+    const messageIds = pending.map((steer) => steer.messageId);
+    const dispatch = this.options.dispatch;
+    const drop = async () => {
+      await this.#appendTo(threadId, [{ type: "steer.delivered", threadId, messageIds, mode: "dropped" }]);
+      setImmediate(() => void this.messaging?.deliver(threadId).catch(this.onError));
+      return false;
+    };
+    if (stopped || !dispatch) return drop();
+    const [thread] = await this.db.select({ projectId: threads.projectId, createdByUserId: threads.createdByUserId }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    const by = pending.at(-1)?.principal ?? (thread ? await this.#internalPrincipal(thread) : null);
+    if (!by) return drop();
+    await this.#appendTo(threadId, [{ type: "steer.delivered", threadId, messageIds, mode: "queued" }]);
+    const result = await dispatch(by, {
+      type: "thread.send",
+      threadId,
+      text: pending.map((steer) => steer.text).join("\n\n"),
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.effort ? { effort: options.effort } : {}),
+      ...(options.provider ? { provider: options.provider } : {}),
+      // A plan draft stays one; carrying `run` would carry the plan out again.
+      ...(options.plan === "draft" ? { plan: "draft" as const } : options.mode ? { mode: options.mode } : {}),
+    });
+    if (!result.ok) {
+      this.onError(new Error(`steering for ${threadId} could not be sent on: ${result.message}`));
+      await this.#appendTo(threadId, [{ type: "steer.delivered", threadId, messageIds, mode: "dropped" }]);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * `/btw`: a side question answered once from the thread's transcript, on
+   * its own harness, with no tools and nothing kept. No turn slot: it must
+   * not wait behind the very turn it is asked during, and it is one call.
+   */
+  async #aside(threadId: string, asideId: string, question: string): Promise<void> {
+    const signal = AbortSignal.timeout(ASIDE_TIMEOUT_MS);
+    const publish = (event: DomainEvent) => this.#appendTo(threadId, [event]);
+    try {
+      const answer = (await this.#answerAside(threadId, question, signal)).trim();
+      if (!answer) throw new Error("the model gave no answer");
+      await publish({ type: "aside.answered", threadId, asideId, question, answer });
+    } catch (error) {
+      await publish({ type: "aside.failed", threadId, asideId, question, error: (error instanceof Error ? error.message : String(error)).slice(0, 2_000) });
+    }
+  }
+
+  async #answerAside(threadId: string, question: string, signal: AbortSignal): Promise<string> {
+    const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread) throw new Error("this session is gone");
+    const owner = await this.#owner(thread.projectId, thread);
+    if (!owner) throw new Error("there is nobody to bill this thread to");
+    const history = sinceCleared((await this.store.threadHistory(threadId)).map((row) => row.event));
+    const prompt = asidePrompt(renderTranscript(history), question);
+    const provider = thread.provider;
+    if ((provider === "claude" || provider === "codex") && this.options.providers && this.options.cliEnabled) {
+      const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
+      const resolved = await this.options.providers.resolve(owner.id, provider, account ? { profile: toRef(account) } : {});
+      const asker = resolved.provider as { ask?: (input: import("@ucch/providers").ProviderAskInput) => Promise<string> };
+      if (!asker.ask) throw new Error(`this server's ${harnessLabel(provider)} provider cannot answer on the side`);
+      return asker.ask({ ctx: resolved.ctx(treeFor(this.options.workspaceRoot, thread.projectId, thread)), prompt, signal });
+    }
+    // The native loop and OMP: one call on OpenRouter, on the model the
+    // thread last ran.
+    const started = history.findLast((event) => event.type === "turn.started");
+    const lastModel = started?.type === "turn.started" && (provider === "native" || provider === null) ? started.model : undefined;
+    const route = await this.#nativeRoute(owner, resolveModel(lastModel, owner.defaultModel, this.options.defaultModel));
+    const completion = await route.complete(
+      { apiKey: route.apiKey, model: route.model, messages: [{ role: "user", content: prompt }], maxTokens: ASIDE_MAX_TOKENS, tools: [], signal },
+      () => {},
+    );
+    return completion.text;
+  }
+
   async #dequeue(threadId: string, reason: "error" | "cancelled"): Promise<void> {
     const [thread] = await this.db.select({ projectId: threads.projectId }).from(threads).where(eq(threads.id, threadId)).limit(1);
     if (!thread) return;
@@ -2356,6 +2532,7 @@ export class AgentTurnReactor {
         threadId,
         turnId,
         pauseGate: () => this.#gates.get(threadId)?.() ?? Promise.resolve(),
+        drainSteers: () => this.#drainSteers(threadId),
         apiKey,
         model: route.model,
         // OpenRouter's scale stops at high; Claude Code's levels above it are
@@ -3616,6 +3793,8 @@ export class AgentTurnReactor {
       });
       this.#cliRuns.add(run);
       this.#cliByThread.set(input.threadId, run);
+      // Steered while the turn was queued: the run takes them now.
+      void this.#steerLive(input.threadId).catch(this.onError);
 
       // The stop button is SIGINT: the CLI ends the turn and records what
       // it managed. SIGTERM would strand the turn unfinished (see `killAll`).

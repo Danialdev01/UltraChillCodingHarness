@@ -100,10 +100,16 @@ export function renderTranscript(events: readonly DomainEvent[], options: { maxT
   const calls = new Map<string, { at: number; name: string; input: string }>();
   const files = new Map<string, string>();
 
+  // A steer sent on as the next message is that message; one handed back was never said.
+  const unsaid = new Set(events.flatMap((event) => (event.type === "steer.delivered" && event.mode !== "live" ? event.messageIds : [])));
+
   for (const event of events) {
     switch (event.type) {
       case "user.message":
         if (event.text.trim()) sections.push(`## User\n${event.text.trim()}`);
+        break;
+      case "user.steered":
+        if (event.text.trim() && !unsaid.has(event.messageId)) sections.push(`## User (while the agent worked)\n${event.text.trim()}`);
         break;
       case "agent.message": {
         const text = textOf(event.content);

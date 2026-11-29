@@ -302,3 +302,32 @@ describe("a context clear", () => {
     expect(messages).toEqual([{ role: "user", content: "third" }]);
   });
 });
+
+describe("steering", () => {
+  const steered = (messageId: string, text: string): DomainEvent => ({ type: "user.steered", threadId: THREAD, messageId, text });
+  const delivered = (messageIds: string[], mode: "live" | "queued" | "dropped"): DomainEvent => ({ type: "steer.delivered", threadId: THREAD, messageIds, mode });
+  const LIVE = "66666666-6666-4666-8666-666666666666";
+  const QUEUED = "77777777-7777-4777-8777-777777777777";
+
+  it("replays what the agent read mid-turn, after the call it came during, and not what went on or back", () => {
+    const messages = rebuild([
+      userMessage("build it"),
+      assistant([toolUse("call_0", "list_dir", '{"path":"src"}')]),
+      steered(LIVE, "use pnpm"),
+      delivered([LIVE], "live"),
+      toolResult("call_0", "index.ts"),
+      assistant([{ type: "text", text: "Done with pnpm." }]),
+      steered(QUEUED, "and add a test"),
+      delivered([QUEUED], "queued"),
+      userMessage("and add a test"),
+    ]);
+    expect(messages.map((m) => [m.role, typeof m.content === "string" ? m.content : null])).toEqual([
+      ["user", "build it"],
+      ["assistant", null],
+      ["tool", "index.ts"],
+      ["user", "use pnpm"],
+      ["assistant", "Done with pnpm."],
+      ["user", "and add a test"],
+    ]);
+  });
+});

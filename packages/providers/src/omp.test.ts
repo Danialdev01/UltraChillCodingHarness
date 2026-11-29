@@ -1158,6 +1158,30 @@ describe("OmpProvider", () => {
     expect(closing(events)).toEqual([expect.objectContaining({ type: "agent.turn_completed", stopReason: "cancelled" })]);
   });
 
+  it("steers the turn with OMP's own steer command, after the prompt", async () => {
+    const host = fakeOmp({ turn: promptFrames("omp-plain") });
+    const run = startTurn(host);
+    // Before the prompt has gone out: it waits for it.
+    expect(run.steer?.("use pnpm")).toBe(true);
+    let steeredMid = false;
+    await drain(run, (event) => {
+      if (event.type === "agent.text_delta" && !steeredMid) steeredMid = run.steer?.("and add a test") === true;
+    });
+    const frames = host.children[0]!.frames;
+    const sent = frames.map((f) => f.type);
+    expect(sent.indexOf("steer")).toBeGreaterThan(sent.indexOf("prompt"));
+    expect(frames.filter((f) => f.type === "steer").map((f) => f.message)).toEqual(["use pnpm", "and add a test"]);
+    expect(run.steer?.("too late")).toBe(false);
+  });
+
+  it("refuses a steer while it is being stopped", async () => {
+    const host = fakeOmp({ stallAfter: 8 });
+    const run = startTurn(host);
+    void run.interrupt();
+    expect(run.steer?.("late")).toBe(false);
+    await drain(run);
+  });
+
   it("stops before the prompt when interrupted while starting", async () => {
     const host = fakeOmp();
     const run = startTurn(host);

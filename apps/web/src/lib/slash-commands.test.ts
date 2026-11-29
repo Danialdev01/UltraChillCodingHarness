@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchCommands, matchOptions, SLASH_COMMANDS, slashAt } from "./slash-commands.js";
+import { asideQuestion, matchCommands, matchOptions, SLASH_COMMANDS, slashAt } from "./slash-commands.js";
 
 describe("finding the command at the caret", () => {
   it("reads the name, then the argument after a space", () => {
@@ -32,5 +32,20 @@ describe("matching", () => {
 
   it("returns everything for an empty query", () => {
     expect(matchOptions(["a", "b"], " ", (s) => s)).toEqual(["a", "b"]);
+  });
+});
+
+describe("/btw", () => {
+  it("is listed, and takes its question as free text", () => {
+    expect(matchCommands(SLASH_COMMANDS, "bt")).toEqual([expect.objectContaining({ name: "btw", takesArg: "question" })]);
+  });
+
+  it("reads the question out of the draft, and nothing else", () => {
+    expect(asideQuestion("/btw which file was that?")).toBe("which file was that?");
+    expect(asideQuestion("/btw  two\nlines ")).toBe("two\nlines");
+    expect(asideQuestion("/btw")).toBeNull();
+    expect(asideQuestion("/btw ")).toBeNull();
+    expect(asideQuestion("/btwx hi")).toBeNull();
+    expect(asideQuestion("ask /btw hi")).toBeNull();
   });
 });

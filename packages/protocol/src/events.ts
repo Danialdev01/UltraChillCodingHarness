@@ -315,6 +315,52 @@ const UserMessage = z.object({
 });
 
 /**
+ * A message typed to steer the turn in flight (`thread.steer`). Part of the
+ * conversation, so it is stored: the chat shows it where it was sent, and the
+ * native loop folds it into the history of later turns as a user message.
+ * Text only: pictures go with an ordinary message.
+ * Whether the agent read it mid-turn or it went on as the next message is
+ * `steer.delivered`; until then it is pending.
+ */
+const UserSteered = z.object({
+  type: z.literal("user.steered"),
+  threadId: z.string().uuid(),
+  messageId: z.string().uuid(),
+  text: z.string(),
+});
+
+/**
+ * Where steering messages went. `live`: the running agent read them mid-turn.
+ * `queued`: the harness could not take input while it worked, so they were
+ * sent as the next message (whose own `user.message` carries their text).
+ * `dropped`: the turn was stopped first, and they were handed back to the
+ * composer instead of starting another turn.
+ */
+const SteerDelivered = z.object({
+  type: z.literal("steer.delivered"),
+  threadId: z.string().uuid(),
+  messageIds: z.array(z.string().uuid()).min(1),
+  mode: z.enum(["live", "queued", "dropped"]),
+});
+
+/** `/btw`'s answer. Transient: shown once, never part of the conversation. */
+const AsideAnswered = z.object({
+  type: z.literal("aside.answered"),
+  threadId: z.string().uuid(),
+  asideId: z.string().uuid(),
+  question: z.string(),
+  answer: z.string(),
+});
+
+const AsideFailed = z.object({
+  type: z.literal("aside.failed"),
+  threadId: z.string().uuid(),
+  asideId: z.string().uuid(),
+  question: z.string(),
+  error: z.string(),
+});
+
+/**
  * A cancellation was asked for. The turn is not over at this point: the
  * reactor aborts the run in flight, and the loop still closes it with an
  * `agent.turn_completed` carrying `stopReason: "cancelled"`.
@@ -1701,6 +1747,10 @@ export const DomainEvent = z.discriminatedUnion("type", [
   ThreadSettled,
   ThreadUpdated,
   UserMessage,
+  UserSteered,
+  SteerDelivered,
+  AsideAnswered,
+  AsideFailed,
   AgentSessionMessage,
   AgentSessionMessageSent,
   AgentMessageDelivered,
@@ -1810,6 +1860,8 @@ const TRANSIENT: ReadonlySet<DomainEventType> = new Set([
   "agent.rate_limit",
   "context.usage",
   "agent.queued",
+  "aside.answered",
+  "aside.failed",
   "note.changed",
   "task.changed",
   "upload.changed",
