@@ -42,6 +42,13 @@ export interface RuntimeProvider {
   /** Variables a process using `version` (installed at `dir`) needs: `DOTNET_ROOT`, `RUSTUP_TOOLCHAIN`. */
   processEnv?(dir: string, version: string): Record<string, string>;
 
+  /**
+   * At boot, for every installed version: fixes what an earlier server
+   * installed wrongly (Node's looping npx shims). Returns what it changed,
+   * for the log. Throws only on I/O errors.
+   */
+  repair?(dir: string): string[];
+
   /** What else an uninstall removes besides the version's folder (rustup's toolchain). */
   remove?(version: string): Promise<void>;
 }

@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -15,13 +16,63 @@ import type { RuntimeProvider, RuntimeRelease } from "./types.js";
 const DIST = "https://nodejs.org/dist/";
 const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
 
-const COREPACK_FALLBACK: [string, string][] = [
-  ["corepack", "corepack"],
-  ["pnpm", "pnpm"],
-  ["pnpx", "pnpm dlx"],
-  ["yarn", "yarn"],
-  ["yarnpkg", "yarn"],
+/**
+ * Node 25 and later ship without corepack: each of these becomes a small
+ * script that runs the package manager through npx instead, cached per
+ * workspace. `[shim, package, command]`.
+ *
+ * The package is named outright (`--package=pnpm -- pnpm`): given a bare
+ * `npx pnpm`, npx first looks for a `pnpm` binary in the global bin folder,
+ * which for this Node is the shim's own folder, so the shim ran itself
+ * until the server ran out of memory.
+ */
+const NPX_SHIMS: [string, string, string][] = [
+  ["corepack", "corepack", "corepack"],
+  ["pnpm", "pnpm", "pnpm"],
+  ["pnpx", "pnpm", "pnpm dlx"],
+  ["yarn", "yarn", "yarn"],
+  ["yarnpkg", "yarn", "yarn"],
 ];
+
+/** Calls nested deeper than this are taken for a shim calling itself. Scripts that run pnpm from pnpm nest a few levels. */
+export const NPX_SHIM_MAX_DEPTH = 16;
+const SHIM_MARK = "# ucch npx shim v2";
+/** What the first shims began with: a bare `npx --yes pnpm`, which loops. */
+const BROKEN_SHIM_PREFIX = '#!/bin/sh\nexec "$(dirname "$0")/npx" --yes ';
+
+export function npxShim(name: string, pkg: string, command: string): string {
+  return [
+    "#!/bin/sh",
+    SHIM_MARK,
+    `depth=\${UCCH_NPX_SHIM_DEPTH:-0}`,
+    `if [ "$depth" -ge ${NPX_SHIM_MAX_DEPTH} ]; then echo "ucch: the ${name} shim kept calling itself (${NPX_SHIM_MAX_DEPTH} levels deep); stopped" >&2; exit 127; fi`,
+    "export UCCH_NPX_SHIM_DEPTH=$((depth + 1))",
+    `exec "$(dirname "$0")/npx" --yes --package=${pkg} -- ${command} "$@"`,
+    "",
+  ].join("\n");
+}
+
+/**
+ * Rewrites the shims in `bin` that an earlier server wrote in the looping
+ * form. Leaves corepack's own shims and anything else alone. Returns the
+ * names it rewrote.
+ */
+export function repairNpxShims(bin: string): string[] {
+  const fixed: string[] = [];
+  for (const [shim, pkg, command] of NPX_SHIMS) {
+    const at = join(bin, shim);
+    let text: string;
+    try {
+      text = readFileSync(at, "utf8");
+    } catch {
+      continue;
+    }
+    if (!text.startsWith(BROKEN_SHIM_PREFIX)) continue;
+    writeFileSync(at, npxShim(shim, pkg, command), { mode: 0o755 });
+    fixed.push(shim);
+  }
+  return fixed;
+}
 
 export const NODE_BINARIES = ["node", "npm", "npx", "corepack", "pnpm", "pnpx", "yarn", "yarnpkg"] as const;
 
@@ -88,12 +139,11 @@ export function createNodeProvider(): RuntimeProvider {
         timeout: 60_000,
         env: probeEnv({ PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` }),
       }).catch(async () => {
-        // Node 25 and later ship without corepack: small scripts that run
-        // the package manager through npx instead, cached per workspace.
-        for (const [shim, line] of COREPACK_FALLBACK) {
+        // Node 25 and later ship without corepack (see NPX_SHIMS).
+        for (const [shim, pkg, command] of NPX_SHIMS) {
           const at = join(bin, shim);
           if (await lstat(at).catch(() => null)) continue;
-          await writeFile(at, `#!/bin/sh\nexec "$(dirname "$0")/npx" --yes ${line} "$@"\n`, { mode: 0o755 });
+          await writeFile(at, npxShim(shim, pkg, command), { mode: 0o755 });
         }
       });
       await mkdir(bin, { recursive: true });
@@ -108,6 +158,10 @@ export function createNodeProvider(): RuntimeProvider {
       } catch {
         return null;
       }
+    },
+
+    repair(dir) {
+      return repairNpxShims(join(dir, "bin"));
     },
 
     constraintOf: nodeConstraint,

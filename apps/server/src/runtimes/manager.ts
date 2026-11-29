@@ -422,7 +422,11 @@ export class RuntimeManager {
         COMPOSER_HOME: join(cache, "composer"),
         COMPOSER_CACHE_DIR: join(cache, "composer", "cache"),
         npm_config_cache: join(cache, "npm"),
+        // pnpm 10 and earlier read the store from npm's variable (npm warns
+        // it does not know `store-dir`, harmlessly); pnpm 11 and later only
+        // from its own. Both, or a newer pnpm shares the machine-wide store.
         npm_config_store_dir: join(cache, "pnpm-store"),
+        pnpm_config_store_dir: join(cache, "pnpm-store"),
         COREPACK_HOME: join(cache, "corepack"),
         YARN_CACHE_FOLDER: join(cache, "yarn"),
         BUN_INSTALL_CACHE_DIR: join(cache, "bun"),
@@ -472,6 +476,17 @@ export class RuntimeManager {
       for (const name of names) {
         if (name.startsWith(".tmp-") || name.startsWith(".rustup-init-")) {
           rmSync(join(this.options.root, id, name), { recursive: true, force: true });
+        }
+      }
+    }
+    for (const provider of this.providers) {
+      if (!provider.repair) continue;
+      for (const version of this.installed(provider.id)) {
+        try {
+          const fixed = provider.repair(this.#versionDir(provider.id, version));
+          if (fixed.length > 0) this.options.log?.(null, `repaired ${provider.id} ${version}: ${fixed.join(", ")}`);
+        } catch (error) {
+          this.options.log?.(error, `could not check ${provider.id} ${version} for repairs`);
         }
       }
     }

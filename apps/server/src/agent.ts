@@ -65,6 +65,7 @@ import {
   needsApproval,
   readAgentSettings,
   continueMessage,
+  type InterruptedCall,
   REMOTE_CHAT_PROJECT_ID,
   isModelImageType,
   parseAttachmentManifest,
@@ -499,6 +500,10 @@ export class AgentTurnReactor {
   readonly #steers = new Map<string, { messageId: string; text: string; principal: Principal | undefined }[]>();
   /** Turns the resource governor is stopping, and why: they continue by themselves (plan6 §3). */
   readonly #pausing = new Map<string, "cpu" | "memory">();
+  /** Each thread's tool calls that have started and not yet returned, oldest first. */
+  readonly #inFlight = new Map<string, Map<string, InterruptedCall>>();
+  /** The call that was running when the governor stopped a thread's turn, for its continue message. */
+  readonly #stoppedDuring = new Map<string, InterruptedCall>();
   /** A frozen native turn's gate, awaited by its loop before each step. */
   readonly #gates = new Map<string, () => Promise<void>>();
   /**
@@ -1237,6 +1242,10 @@ export class AgentTurnReactor {
       checkpointStop: (reason) => {
         if (controller.signal.aborted) return;
         this.#pausing.set(threadId, reason);
+        // Taken now: once aborted, the CLI answers the call as rejected.
+        const running = [...(this.#inFlight.get(threadId)?.values() ?? [])].at(-1);
+        if (running) this.#stoppedDuring.set(threadId, running);
+        else this.#stoppedDuring.delete(threadId);
         open();
         // A frozen CLI is thawed by the interrupt itself (SIGCONT first).
         controller.abort();
@@ -1280,6 +1289,8 @@ export class AgentTurnReactor {
       turn.model ??
       (await this.db.select({ model: turns.model }).from(turns).where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1))[0]?.model ??
       undefined;
+    const interrupted = reason === "restart" ? undefined : this.#stoppedDuring.get(threadId);
+    this.#stoppedDuring.delete(threadId);
     const resumeId = randomUUID();
     const at = new Date(Date.now() + (options.delayMs ?? 0)).toISOString();
     const events: DomainEvent[] = [
@@ -1290,7 +1301,7 @@ export class AgentTurnReactor {
         at,
         provider: row.provider as ProviderId,
         turn: {
-          message: continueMessage(reason),
+          message: continueMessage(reason, interrupted),
           ...(model ? { model } : {}),
           ...(turn.effort ? { effort: turn.effort } : {}),
           ...(turn.mode ? { mode: turn.mode } : {}),
@@ -2130,6 +2141,17 @@ export class AgentTurnReactor {
       // with it the empty transaction that would otherwise be opened once
       // per streamed token.
       const durable = events.some((event) => !isTransient(event.type));
+      for (const event of events) {
+        if (event.type === "agent.tool_use") {
+          let calls = this.#inFlight.get(threadId);
+          if (!calls) this.#inFlight.set(threadId, (calls = new Map()));
+          calls.set(event.toolUseId, { tool: event.name, input: event.input });
+        } else if (event.type === "agent.tool_result") {
+          this.#inFlight.get(threadId)?.delete(event.toolUseId);
+        } else if (event.type === "agent.turn_completed" || event.type === "agent.turn_failed") {
+          this.#inFlight.delete(threadId);
+        }
+      }
       // The turn's end carries its last reading into the projection, which
       // keeps it with the thread; the event itself went out when it came.
       const ends = events.some((event) => event.type === "agent.turn_completed" || event.type === "agent.turn_failed");

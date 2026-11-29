@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { continueMessage, progressFileFor, progressOf } from "./harness-instructions.js";
+import { continueMessage, describeCall, progressFileFor, progressOf } from "./harness-instructions.js";
 import { readServerResources, ServerResourceSettingsPatch } from "./server-settings.js";
 
 describe("readServerResources", () => {
@@ -42,5 +42,15 @@ describe("the progress file", () => {
   it("tells a continued turn to read it", () => {
     expect(continueMessage("restart")).toMatch(/restarted[\s\S]*first unticked step/);
     expect(continueMessage("memory")).toMatch(/memory limit/);
+    expect(continueMessage("memory")).not.toMatch(/rejected/);
+  });
+  it("names the call a limit cut off, so the model does not run it again blindly", () => {
+    const message = continueMessage("memory", { tool: "Bash", input: { command: "pnpm -v", description: "x" } });
+    expect(message).toContain("Bash `pnpm -v` call was still running");
+    expect(message).toMatch(/did not reject it[\s\S]*first unticked step/);
+    expect(continueMessage("restart", { tool: "Bash", input: { command: "pnpm -v" } })).not.toContain("pnpm");
+    expect(describeCall({ tool: "Read", input: { file_path: "a.ts" } })).toBe("Read `a.ts`");
+    expect(describeCall({ tool: "Bash", input: { command: "x".repeat(300) } }).length).toBeLessThan(220);
+    expect(describeCall({ tool: "TaskStop" })).toBe("TaskStop");
   });
 });

@@ -79,16 +79,41 @@ export function progressOf(text: string): { done: number; total: number; next: s
   return { done, total, next };
 }
 
+/** A tool call that was still running when the server stopped a turn. */
+export interface InterruptedCall {
+  tool: string;
+  input?: unknown;
+}
+
+/** One line for a call: its command, path or URL, else its input as JSON, cut short. */
+export function describeCall(call: InterruptedCall, max = 200): string {
+  const input = call.input && typeof call.input === "object" ? (call.input as Record<string, unknown>) : null;
+  const key = input && ["command", "cmd", "file_path", "path", "url", "pattern", "query"].find((k) => typeof input[k] === "string");
+  let detail = key ? String(input![key]) : call.input === undefined ? "" : JSON.stringify(call.input) ?? "";
+  detail = detail.replace(/\s+/g, " ").trim();
+  if (detail.length > max) detail = `${detail.slice(0, max - 1)}…`;
+  return detail ? `${call.tool} \`${detail.replaceAll("`", "'")}\`` : call.tool;
+}
+
 /**
  * What a turn the harness continues by itself is sent (plan6 §3, §4): a
- * turn stopped for the server's limits, or cut off by a restart.
+ * turn stopped for the server's limits, or cut off by a restart. A call cut
+ * off by the limit reads to the model as one the person rejected, so it is
+ * named here: it is often what used the memory (a command that forks
+ * itself, a runaway build), and running it again unchanged only stops the
+ * turn again.
  */
-export function continueMessage(reason: "memory" | "cpu" | "restart"): string {
+export function continueMessage(reason: "memory" | "cpu" | "restart", interrupted?: InterruptedCall): string {
+  const resource = reason === "memory" ? "memory" : "CPU";
   const why =
     reason === "restart"
       ? "The server restarted while you were working, and cut your last turn off."
-      : `The server paused your last turn before it finished: it was at its ${reason === "memory" ? "memory" : "CPU"} limit.`;
-  return `${why} Carry on from where you stopped. If this session has a progress file (see <runtime_info>), read it and continue from the first unticked step; do not redo finished work.`;
+      : `The server paused your last turn before it finished: it was at its ${resource} limit.`;
+  const call =
+    interrupted && reason !== "restart"
+      ? ` Your ${describeCall(interrupted)} call was still running when the turn was stopped, so its result says it was rejected; the person did not reject it. It may be what used the ${resource}: find out why (a process that keeps spawning itself, a build or install using too much) before running it again, and do not run it again unchanged.`
+      : "";
+  return `${why}${call} Carry on from where you stopped. If this session has a progress file (see <runtime_info>), read it and continue from the first unticked step; do not redo finished work.`;
 }
 
 /** Each harness's name, as the runtime info says it. */

@@ -4,7 +4,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import type { Database } from "@ucch/db";
 import type { DomainEvent, StoredEvent } from "@ucch/protocol";
 import { EventBus, type Publication } from "./bus.js";
-import { EventStore } from "./eventstore.js";
+import { EventStore, jsonbSafe } from "./eventstore.js";
 
 const PROJECT = "33333333-3333-3333-3333-333333333333";
 const THREAD = "44444444-4444-4444-4444-444444444444";
@@ -90,6 +90,13 @@ describe("EventStore.append", () => {
     expect(log.map((line) => line.split(" ")[0])).toEqual(["execute", "select", "projection", "insert"]);
   });
 
+  it("stores and publishes tool output with NUL bytes cleaned, instead of failing the append", async () => {
+    const { db } = recorder();
+    const binary = { ...fileChanged, path: "bin/node\u0000" } as DomainEvent;
+    const [stored] = await new EventStore(db, new EventBus()).append({ projectId: PROJECT, threadId: null }, [binary]);
+    expect((stored!.event as { path: string }).path).toBe("bin/node\uFFFD");
+  });
+
   it("leaves a transient-only batch out of the database, lock and all", async () => {
     const { db, log, transactions } = recorder();
     const bus = new EventBus();
@@ -126,6 +133,18 @@ class MemoryStore extends EventStore {
     return events;
   }
 }
+
+describe("jsonbSafe", () => {
+  it("replaces NULs and lone surrogates, which Postgres jsonb rejects", () => {
+    const event = { type: "agent.tool_result", output: "\u007fELF\u0002\u0001\u0000\u0000 x\uD800", nested: [{ "k\u0000": "fine" }] };
+    expect(jsonbSafe(event)).toEqual({ type: "agent.tool_result", output: "\u007fELF\u0002\u0001\uFFFD\uFFFD x\uFFFD", nested: [{ "k\uFFFD": "fine" }] });
+    expect(event.output).toContain("\u0000");
+  });
+  it("returns the same object when nothing needs changing", () => {
+    const event = { type: "file.changed", path: "a.txt", list: ["😀", { n: 1 }] };
+    expect(jsonbSafe(event)).toBe(event);
+  });
+});
 
 describe("EventStore.threadHistory", () => {
   it("reads only what was appended since, for a thread it keeps", async () => {

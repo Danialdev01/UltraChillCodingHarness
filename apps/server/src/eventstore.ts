@@ -11,6 +11,53 @@ export interface RawStoredEvent {
   payload: string;
 }
 
+/**
+ * `value` as Postgres `jsonb` takes it. jsonb rejects a NUL (`\u0000`,
+ * "unsupported Unicode escape sequence") and a lone UTF-16 surrogate, and
+ * tool output carries both: `head` of a binary, a truncated emoji. One such
+ * string used to fail the whole append, and the turn with it. Each becomes
+ * U+FFFD. Returns `value` itself when nothing needed changing, so the usual
+ * append copies nothing.
+ */
+export function jsonbSafe<T>(value: T): T {
+  return clean(value) as T;
+}
+
+const REPLACEMENT = "\uFFFD";
+
+/** A NUL, or half of a surrogate pair without its other half. */
+const UNSTORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function cleanString(text: string): string {
+  UNSTORABLE.lastIndex = 0;
+  return UNSTORABLE.test(text) ? text.replace(UNSTORABLE, REPLACEMENT) : text;
+}
+
+function clean(value: unknown): unknown {
+  if (typeof value === "string") return cleanString(value);
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    let out: unknown[] | null = null;
+    for (let i = 0; i < value.length; i++) {
+      const next = clean(value[i]);
+      if (next !== value[i]) (out ??= value.slice())[i] = next;
+    }
+    return out ?? value;
+  }
+  // Only plain objects: a Date and the like serialize themselves.
+  if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return value;
+  let out: Record<string, unknown> | null = null;
+  for (const [key, child] of Object.entries(value)) {
+    const nextKey = cleanString(key);
+    const next = clean(child);
+    if (next === child && nextKey === key) continue;
+    out ??= { ...(value as Record<string, unknown>) };
+    if (nextKey !== key) delete out[key];
+    out[nextKey] = next;
+  }
+  return out ?? value;
+}
+
 export interface AppendTarget {
   projectId: string;
   threadId: string | null;
@@ -50,10 +97,12 @@ export class EventStore {
    */
   async append(
     target: AppendTarget,
-    batch: readonly DomainEvent[],
+    input: readonly DomainEvent[],
     projection?: (tx: Transaction) => Promise<void>,
   ): Promise<StoredEvent[]> {
-    if (batch.length === 0) return [];
+    if (input.length === 0) return [];
+    // Stored and published alike, so a live subscriber sees what a replay will.
+    const batch = input.map((event) => (isTransient(event.type) ? event : jsonbSafe(event)));
 
     const durable = batch.filter((e) => !isTransient(e.type));
     const stored: StoredEvent[] = [];

@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,7 +8,7 @@ import { bunAsset, parseBunReleases } from "./bun.js";
 import { parseShasums, verifyDigest } from "./checksum.js";
 import { parseComposerVersions } from "./composer.js";
 import { dotnetConstraint, parseDotnetIndex, parseDotnetReleases } from "./dotnet.js";
-import { nodeConstraint, parseNodeIndex } from "./node.js";
+import { NPX_SHIM_MAX_DEPTH, nodeConstraint, npxShim, parseNodeIndex, repairNpxShims } from "./node.js";
 import { parseRustChannel, rustConstraint, rustSelectionFor } from "./rust.js";
 import { compareVersions, matchesSelection, newestFirst, pickVersion } from "./version.js";
 
@@ -50,6 +51,46 @@ describe("node", () => {
     expect(nodeConstraint(dir)).toBe("22");
     writeFileSync(join(dir, "package.json"), JSON.stringify({ engines: { node: ">=20" } }));
     expect(nodeConstraint(dir)).toBe(">=20");
+  });
+});
+
+describe("node's npx shims (Node 25+, no corepack)", () => {
+  /** A `bin/` holding the pnpm shim and an `npx` that records its arguments, or runs the shim again when told to. */
+  function shimDir(npx: string) {
+    const bin = tmp();
+    writeFileSync(join(bin, "npx"), `#!/bin/sh\n${npx}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "pnpm"), npxShim("pnpm", "pnpm", "pnpm"), { mode: 0o755 });
+    return bin;
+  }
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+
+  it("names the package, so npx never resolves the shim itself", () => {
+    const bin = shimDir(`printf '%s\\n' "$@" > "$(dirname "$0")/argv"`);
+    execFileSync(join(bin, "pnpm"), ["-v"], { env });
+    expect(readFileSync(join(bin, "argv"), "utf8").trim().split("\n")).toEqual(["--yes", "--package=pnpm", "--", "pnpm", "-v"]);
+  });
+
+  it("stops a shim that calls itself instead of forking until memory runs out", () => {
+    // The old bug: npx found the shim on PATH and ran it again.
+    const bin = shimDir(`exec "$(dirname "$0")/pnpm" "$@"`);
+    const result = spawnSync(join(bin, "pnpm"), ["-v"], { env, timeout: 10_000, encoding: "utf8" });
+    expect(result.status).toBe(127);
+    expect(result.stderr).toContain(`${NPX_SHIM_MAX_DEPTH} levels deep`);
+  });
+
+  it("lets pnpm run pnpm a few levels deep", () => {
+    const bin = shimDir(`[ "$UCCH_NPX_SHIM_DEPTH" -lt 4 ] && exec "$(dirname "$0")/pnpm" "$@"; echo ok`);
+    expect(execFileSync(join(bin, "pnpm"), [], { env, encoding: "utf8" }).trim()).toBe("ok");
+  });
+
+  it("rewrites the looping shims an earlier server installed, and nothing else", () => {
+    const bin = tmp();
+    writeFileSync(join(bin, "pnpm"), '#!/bin/sh\nexec "$(dirname "$0")/npx" --yes pnpm "$@"\n', { mode: 0o755 });
+    writeFileSync(join(bin, "yarn"), "#!/usr/bin/env node\n// corepack's own shim\n", { mode: 0o755 });
+    expect(repairNpxShims(bin)).toEqual(["pnpm"]);
+    expect(readFileSync(join(bin, "pnpm"), "utf8")).toBe(npxShim("pnpm", "pnpm", "pnpm"));
+    expect(readFileSync(join(bin, "yarn"), "utf8")).toContain("corepack's own shim");
+    expect(repairNpxShims(bin)).toEqual([]);
   });
 });
 
