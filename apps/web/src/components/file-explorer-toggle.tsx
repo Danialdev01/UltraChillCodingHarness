@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { FolderIcon, FolderOpenIcon, SearchIcon, SettingsIcon } from "lucide-react"
+import { FolderIcon, FolderOpenIcon, GlobeIcon, SearchIcon, SettingsIcon } from "lucide-react"
 
 import { useFilesPanel } from "@/components/files-panel"
 import { Hint, ICON_BUTTON, IconButton } from "@/components/topbar/primitives"
@@ -37,6 +37,29 @@ export function FilesButton() {
       className="hidden md:@3xl:inline-flex"
     >
       <TreeIcon />
+    </IconButton>
+  )
+}
+
+/**
+ * The agents' shared browser: a view rather than a column, so pressing it
+ * swaps the page for the browser and pressing it again goes back to the
+ * chat. Lit while the browser is on screen. Hidden with the Files button
+ * on a narrow bar, where the view picker lists it instead.
+ */
+export function BrowserButton() {
+  const { project, mode, setMode } = useFilesPanel()
+  const open = mode === "browser"
+  return (
+    <IconButton
+      label={open ? "Hide browser" : "Browser"}
+      active={open}
+      aria-pressed={open}
+      disabled={!project}
+      onClick={() => setMode(open ? "chat" : "browser")}
+      className="hidden md:@3xl:inline-flex"
+    >
+      <GlobeIcon />
     </IconButton>
   )
 }
