@@ -1,8 +1,6 @@
-, 
-
 # UCCH architecture
 
-**UCCH (Ultra Chill Coding Harness)** is a self-hosted, browser-based coding workspace. You clone a GitHub repository (or start an empty one), talk to an AI agent that edits it, watch the files, terminal and git change live, preview the running dev server on its own subdomain, and keep notes, tasks and database tools next to the code.
+**UCCH (Ultra Chill Coding Harness)** is a self-hosted, browser-based coding workspace. You clone a repository from GitHub, GitLab or Gitea (or start an empty one) and talk to an AI agent that edits it. You watch the files, terminal and git change live, and preview the running dev server on its own subdomain. Notes, tasks, a shared browser, database tools, a workspace knowledge section and SSH terminals on your own servers sit next to the code.
 
 This document covers the tech stack, how the pieces fit together inside the one container, the data model, and every external system UCCH talks to.
 
@@ -11,6 +9,7 @@ Companion documents:
 - [`spec.md`](./spec.md): what each feature does and how it works end to end.
 - [`solutions.md`](./solutions.md): the problems that shaped the design, and the solution built for each.
 - [`reference.md`](./reference.md): routes, WebSocket frames, commands, events, modules and scripts.
+- Subsystem documents: [`agent-browser.md`](./agent-browser.md) (the shared browser), [`agent-coordination.md`](./agent-coordination.md) (cross-harness agents, messages, `@reviewer` / `@council`), [`agent-storage.md`](./agent-storage.md) (the `.agent/` files), [`workspace-knowledge.md`](./workspace-knowledge.md) (Knowledge and Resources), [`type-checking.md`](./type-checking.md) (tsc-rs and tsc).
 
 ---
 
@@ -25,10 +24,10 @@ flowchart TB
     collab["collab (Hocuspocus, 127.0.0.1:3002)"]
     pg[("PostgreSQL 16<br/>ucch + dev databases")]
     my[("MariaDB<br/>only with ENABLE_MYSQL")]
-    procs["child processes<br/>bash/pty · git · rg · claude · codex · omp<br/>users' dev servers · doc toolchain"]
-    fs[("/data/workspaces<br/>/data/creds · /data/secrets")]
+    procs["child processes<br/>bash/pty · git · rg · claude · codex · omp<br/>codebase-memory-mcp · headless Chromium<br/>users' dev servers · doc toolchain"]
+    fs[("/data/workspaces · /data/code-index<br/>/data/creds · /data/secrets")]
   end
-  ext["External services<br/>OpenRouter · Anthropic · OpenAI · GitHub<br/>Crawl4AI · Browser Use · alert webhook"]
+  ext["External services<br/>OpenRouter · AnonRouter · Anthropic · OpenAI<br/>GitHub · GitLab · Gitea · S3 stores · SSH hosts<br/>Crawl4AI · Browser Use · alert webhook"]
 
   browser -- "HTTPS /api, WSS /ws, WSS /collab" --> server
   browser -- "p{port}-{hash}.ROOT_DOMAIN" --> server
@@ -47,40 +46,44 @@ flowchart TB
 
 **The server is the execution boundary.** Every terminal, git command, file read or write, agent turn and dev-server proxy runs in the API server process or a child of it. The browser renders events and diffs. It never executes anything and has no independent model of the world.
 
-**One public port.** The server owns `:3000`. It serves `/api/*`, `/ws`, `/health` and `/metrics`, passes `/collab` upgrades to the collab service, serves `/_next/static/*` (as the `.br`/`.gz` copies `apps/web/scripts/precompress.mjs` made at build time, by `Accept-Encoding`) and `/sw.js` from disk, and streams every other request to Next.js on loopback (`apps/server/src/web-proxy.ts`). Requests for `p{port}-{hash}.<ROOT_DOMAIN>` are intercepted before Fastify sees them and reverse-proxied to that project's dev server (`apps/server/src/preview.ts`).
+**One public port.** The server owns `:3000`. It serves `/api/*`, `/ws`, `/browser-ws` (the Browser view's live tabs), `/health` and `/metrics`, passes `/collab` upgrades to the collab service, serves `/_next/static/*` (as the `.br`/`.gz` copies `apps/web/scripts/precompress.mjs` made at build time, by `Accept-Encoding`) and `/sw.js` from disk, and streams every other request to Next.js on loopback (`apps/server/src/web-proxy.ts`). Requests for `p{port}-{hash}.<ROOT_DOMAIN>` are intercepted before Fastify sees them and reverse-proxied to that project's dev server (`apps/server/src/preview.ts`).
 
 ---
 
 ## 2. Tech stack
 
-| Layer               | Technology                                                                                                                                   | Version (from `package.json`)                                                            | Used for                                                         |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| Runtime             | Node.js                                                                                                                                      | ≥ 22 (`node:22-bookworm-slim` image)                                                    | server, web, collab, scripts                                     |
-| Package manager     | pnpm workspaces                                                                                                                              | 10.33                                                                                      | monorepo                                                         |
-| Language            | TypeScript 7 (type-checked with tsc-rs; see type-checking.md)                                                                                | 7.0 (tsc-rs 0.8)                                                                           | everything except the doc kit's Python                           |
-| API server          | Fastify                                                                                                                                      | 5.2                                                                                        | HTTP routes, hooks, cookies, rate limits, compression            |
-| WebSocket           | `ws`                                                                                                                                       | 8.18                                                                                       | the `/ws` gateway                                              |
-| Validation          | zod                                                                                                                                          | 3.24                                                                                       | protocol schemas, config, route bodies                           |
-| Database            | PostgreSQL 16 + Drizzle ORM (`postgres` driver)                                                                                            | drizzle-orm 0.38, drizzle-kit 0.30                                                         | event log and projections                                        |
-| Terminals           | `@lydell/node-pty`                                                                                                                         | 1.2.0-beta.15                                                                              | real pseudo-terminals                                            |
-| Co-editing          | Yjs + Hocuspocus                                                                                                                             | yjs 13.6.33, `@hocuspocus/server`/`provider` 4.7.1                                     | notes, files and diagrams edited by several people at once       |
-| Web framework       | Next.js (App Router) + React                                                                                                                 | Next 16.4 (webpack), React 19.3                                                            | the UI                                                           |
-| Styling             | Tailwind CSS v4, shadcn/ui on `@base-ui/react`                                                                                             | Tailwind 4.3, base-ui 1.7                                                                  | components and theming                                           |
-| Data fetching       | TanStack Query                                                                                                                               | 5.104                                                                                      | client cache, persisted for recent projects                      |
-| Code editor         | CodeMirror 6 + `@replit/codemirror-vim` + `y-codemirror.next`                                                                            | view 6.43                                                                                  | file editor, SQL console, diagram source                         |
-| Rich text           | Tiptap 3 + `@tiptap/y-tiptap`                                                                                                              | 3.31.3                                                                                     | the documentation (notes) editor                                 |
-| Whiteboard          | tldraw                                                                                                                                       | 5.4                                                                                        | whiteboard blocks inside notes                                   |
-| Terminal UI         | xterm.js                                                                                                                                     | 6.0                                                                                        | terminal panes                                                   |
-| Diagrams            | Mermaid                                                                                                                                      | 12                                                                                         | diagram previews (browser) and `mermaid-cli` (server, doc kit) |
-| Command palette     | cmdk                                                                                                                                         | 1.1                                                                                        | quick menu, switchers                                            |
-| PWA                 | Serwist (`@serwist/next`)                                                                                                                  | 9.5.15                                                                                     | service worker and offline page, behind `NEXT_PUBLIC_PWA=1`    |
-| MCP                 | `@modelcontextprotocol/sdk`                                                                                                                | 1.32.1                                                                                     | `omp-bridge`                                                   |
-| Bundling            | esbuild                                                                                                                                      | 0.28                                                                                       | server, collab and bridge bundles                                |
-| Tests               | vitest 2.1, Playwright 1.64                                                                                                                  |                                                                                            | unit tests next to the code, e2e in `apps/web/e2e`             |
-| Process supervision | s6-overlay                                                                                                                                   | 3.2.3.2                                                                                    | the single container's services                                  |
-| Agent CLIs          | Claude Code (`claude` 2.1.318), Codex (`codex` 0.166.0), OMP (`omp` 18.14.1)                                                           | OMP pinned with SHA-256; the other two pinned npm installs in the image, found on `PATH` | agent providers                                                  |
-| Document toolchain  | pandoc 3.6, Typst 0.13.1, LibreOffice Writer, poppler, graphviz, Chromium + mermaid-cli, Python (python-docx, pypdf, pdfplumber, vl-convert) |                                                                                            | Documentation mode                                               |
-| Search              | ripgrep                                                                                                                                      | (Debian package)                                                                           | project search, the agent's `grep`                             |
+| Layer | Technology | Version (from `package.json`) | Used for |
+| --- | --- | --- | --- |
+| Runtime | Node.js | ≥ 22 (`node:22-bookworm-slim` image) | server, web, collab, scripts |
+| Package manager | pnpm workspaces | 10.33 | monorepo |
+| Language | TypeScript 7, type-checked with tsc-rs ([`type-checking.md`](./type-checking.md)) | 7.0 (tsc-rs 0.8) | everything except the doc kit's Python |
+| API server | Fastify | 5.12 | HTTP routes, hooks, cookies, rate limits, compression |
+| WebSocket | `ws` | 8.18 | the `/ws` gateway and `/browser-ws` |
+| Validation | zod | 3.24 | protocol schemas, config, route bodies |
+| Database | PostgreSQL 16 + Drizzle ORM (`postgres` driver) | drizzle-orm 0.45, drizzle-kit 0.31 | event log, projections, organisation tables |
+| Terminals | `@lydell/node-pty`; `ssh2` for remote shells and SFTP | node-pty 1.2.0-beta.15, ssh2 1.17 | local pseudo-terminals, the Terminal section's SSH hosts |
+| File watching | `@parcel/watcher` | 2.6 | `file.changed` for open trees (inotify on Linux) |
+| Shared browser | `playwright-core` driving the image's Chromium | 1.64 | the agents' browser tools and the Browser view |
+| Object storage | `@aws-sdk/client-s3` | 3.x | S3-compatible Resources stores |
+| Code index | codebase-memory-mcp (CBM) | 0.12.1, SHA-256 pinned in the image | the `code_*` tools on every harness |
+| Co-editing | Yjs + Hocuspocus | yjs 13.6.33, `@hocuspocus/server`/`provider` 4.7.1 | notes, files and diagrams edited by several people at once |
+| Web framework | Next.js (App Router) + React | Next 16.4 (webpack), React 19.3 | the UI |
+| Styling | Tailwind CSS v4, shadcn/ui on `@base-ui/react` | Tailwind 4.3, base-ui 1.7 | components and theming |
+| Data fetching | TanStack Query | 5.104 | client cache, persisted for recent projects |
+| Code editor | CodeMirror 6 + `@replit/codemirror-vim` + `y-codemirror.next` | view 6.43 | file editor, SQL console, diagram source |
+| Rich text | Tiptap 3 + `@tiptap/y-tiptap` + `@tiptap/markdown`; `marked` on the server | 3.31.3, marked 17 | the notes editor, and notes ↔ Markdown for `.agent/notes/` |
+| Whiteboard | tldraw | 5.4 | whiteboard blocks inside notes |
+| Terminal UI | xterm.js | 6.0 | terminal panes |
+| Diagrams | Mermaid | 12 | diagram previews (browser) and `mermaid-cli` (server, doc kit) |
+| Command palette | cmdk | 1.1 | quick menu, switchers |
+| PWA | Serwist (`@serwist/next`) | 9.5.15 | service worker and offline page, behind `NEXT_PUBLIC_PWA=1` |
+| MCP | `@modelcontextprotocol/sdk` | 1.32.1 | `omp-bridge`, the CBM client |
+| Bundling | esbuild | 0.28 | server, collab and bridge bundles |
+| Tests | vitest 4.1, Playwright 1.64 |  | unit tests next to the code, e2e in `apps/web/e2e` |
+| Process supervision | s6-overlay | 3.2.3.2 | the single container's services |
+| Agent CLIs | Claude Code (`claude` 2.1.318), Codex (`codex` 0.166.0), OMP (`omp` 18.14.1) | OMP pinned with SHA-256; the other two pinned npm installs in the image, found on `PATH` | agent providers |
+| Document toolchain | pandoc 3.6, Typst 0.13.1, LibreOffice Writer, poppler, tesseract OCR, graphviz, Chromium + mermaid-cli, Python (python-docx, pypdf, pdfplumber, vl-convert) |  | Documentation mode, attachment and knowledge text extraction |
+| Search | ripgrep | (Debian package) | project search, the agent's `grep` |
 
 ---
 
@@ -92,16 +95,21 @@ apps/server         Fastify API, /ws gateway, engine, reactors, terminals, previ
 apps/web            Next.js UI
 packages/protocol   zod schemas shared by both sides: commands, events, RPC frames, hostnames,
                     roles, permissions; `@ucch/protocol/plain` is the zod-free subset for the browser
-packages/db         Drizzle schema, 52 SQL migrations, bootstrap (migrate on boot)
+packages/db         Drizzle schema, 59 SQL migrations, bootstrap (migrate on boot)
 packages/agent      the native agent loop, tool registry, tools, executor, doc kit (doc-kit/)
 packages/providers  the provider boundary: Claude Code, Codex and OMP adapters, process host
-packages/omp-bridge MCP server that lends OMP's tools to Claude Code and Codex
+packages/omp-bridge MCP server that lends OMP's tools (and the code_* and browser_* tools)
+                    to Claude Code and Codex
+packages/browser    BrowserManager: one headless Chromium, per-session contexts, tab locks,
+                    live view; the browser_* tool specs (`@ucch/browser/tools`)
 deploy/             s6 services, init scripts, backup/restore, DB init SQL
-scripts/            dev.sh, load-test kit (scripts/load), OMP spike tooling (scripts/omp),
+scripts/            dev.sh, typecheck.sh / compare-typecheckers.sh, load-test kit (scripts/load),
+                    OMP spike tooling (scripts/omp), code-index A/B harness (code-index-ab),
                     pg-top.sh, smoke-container.sh
+tests/              cross-package regression tests and captured CLI fixtures
 ```
 
-Dependency direction: `protocol` ← `db` ← `agent` / `providers` ← `server`; `protocol` ← `web`; `omp-bridge` ← `providers`. `packages/agent` must not import the database, the event store or Fastify. That boundary is a package edge rather than a convention.
+Dependency direction: `protocol` ← `db` ← `agent` / `providers` ← `server`; `protocol` ← `web`; `browser` ← `agent` / `omp-bridge` / `server`; `providers` ← `omp-bridge`. `packages/agent` must not import the database, the event store or Fastify. That boundary is a package edge rather than a convention.
 
 ---
 
@@ -133,7 +141,7 @@ client ── dispatch{command} ──▶ WebSocketGateway (scope check: REQUIRE
 - **Reactors** do the side effects after the commit and record what actually happened as new events. A decision records intent (`thread.handoff_requested`); the reactor records the outcome (`thread.handed_off` or `thread.handoff_failed`).
 - **The bus** (`bus.ts`) is in-process fan-out by topic. A single instance owns the processes, so no broker is needed. Going to several replicas would mean swapping this class for LISTEN/NOTIFY or Redis behind the same interface.
 
-Not everything is event-sourced. Organisation data (workspaces, members, invites, database connections, keys, notes, tasks, settings) is plain REST over tables. Each successful write is described for the activity log by `route-audit.ts` and announced to other tabs as a `resource.changed` / `*.changed` event, so their caches refetch.
+Not everything is event-sourced. Organisation data (workspaces, members, invites, database connections, SSH hosts, Resources stores, knowledge bases, keys and git accounts, notes, tasks, settings) is plain REST over tables. Each successful write is described for the activity log by `route-audit.ts` and announced to other tabs as a `resource.changed` / `*.changed` event, so their caches refetch.
 
 ### 4.2 Realtime: the `/ws` gateway
 
@@ -156,6 +164,9 @@ Not everything is event-sourced. Organisation data (workspaces, members, invites
    - **native**: an in-process call to `@ucch/agent`'s `runTurn` over OpenRouter, with the tool registry, context pruning and compaction (`packages/agent/src/loop.ts`, `context.ts`);
    - **claude / codex / omp**: a child process through `ProcessHost`. Its JSONL stream is normalised into the same events (`agent.text_delta`, `agent.tool_use`, `agent.tool_result`, `agent.message`, `agent.turn_completed`, …).
 4. Optional phases: research before a CLI turn (`#researchPhase`), retaining facts into OMP memory after one (`#retainAnswer`), automatic handoff when a usage limit is hit (`#handOffOnLimit`), stack re-detection every 5 turns.
+5. Around the turn: `turn-snapshot.ts` writes the tree into a private git directory before and after it, so changes made by `sed`, a formatter or a generator are recorded like the agent's own edits. `restart-recovery.ts` continues turns that a server restart cut off, with a cap so a crash loop can't keep spending tokens. `ResourceGovernor` can freeze or checkpoint-stop a running turn (see §4.4).
+
+Attachments are turned into text once, when they're staged (`extract.ts`: documents, PDFs with OCR fallback, spreadsheets). A link pasted in the chat is fetched by the server (`link-fetch.ts`), and a picture is described in words for a model that can't see (`describe-image.ts`). Voice input goes to an audio-capable OpenRouter model (`transcribe-routes.ts`, `TRANSCRIBE_MODEL`).
 
 ### 4.4 Other server subsystems
 
@@ -164,35 +175,51 @@ Not everything is event-sourced. Organisation data (workspaces, members, invites
 | Auth                   | `auth.ts`, `password.ts`, `github-admission.ts`                                                                         | Postgres sessions (cookie), scrypt passwords, GitHub OAuth, WS tickets in memory                                                |
 | Access                 | `access.ts`, `workspace-members.ts`                                                                                       | any member of a project's workspace may open it; role permissions decide each action                                            |
 | Files                  | `files.ts`, `trees.ts`, `confine.ts`                                                                                    | the project's checkout or a session's worktree, path-confined, no symlinks out, no `.git` writes                              |
-| File watching          | `file-watcher.ts`                                                                                                           | inotify per open tree, coalesced into `file.changed` events                                                                   |
-| Git                    | `git.ts`, `git-exec.ts`, `git-cache.ts`, `git-routes.ts`, `clone.ts`, `github.ts`                                 | status/diff/log/branches/commit/push/pull/merge, clone with progress, cached reads, token passed by env-based credential helper |
-| Sessions and worktrees | `worktrees.ts`, `session-lifecycle.ts`                                                                                    | each session is a git worktree on branch `ucch/{hash}` under `WORKSPACE_ROOT/.worktrees/{projectId}/{hash}`                 |
-| Terminals              | `terminals.ts`, `terminal-bridge.ts`, `shell/`                                                                          | PTY per tab, caps, idle close, shell rc files that wire the OMP bridge into hand-run CLIs                                       |
+| File watching | `file-watcher.ts` | `@parcel/watcher` per open tree (and a minute after), coalesced into `file.changed`; the server's own writes aren't echoed |
+| Git | `git.ts`, `git-exec.ts`, `git-cache.ts`, `git-routes.ts`, `clone.ts`, `project-git.ts` | status/diff/log/branches/commit/push/pull/merge, clone with progress, cached reads, settling a session's branch into the base (`--no-ff`) |
+| Git accounts | `git-accounts.ts`, `git-hosts/{github,gitlab,gitea}.ts`, `git-auth.ts`, `git-base-url.ts`, `github.ts` | several named GitHub, GitLab and Gitea accounts per person; list and create repositories; the token goes only to the account's own origin (plain http only for private addresses), through an env-based credential helper |
+| Sessions and worktrees | `worktrees.ts`, `session-lifecycle.ts`, `session-settle.ts`, `session-revive.ts`, `session-titles.ts`, `cli-session-files.ts` | each session is a git worktree on branch `ucch/{hash}` under `WORKSPACE_ROOT/.worktrees/{projectId}/{hash}`; settling, reviving an archived or settled session, titling, removing the CLIs' own transcripts when a session is deleted |
+| Terminals | `terminals.ts`, `terminal-bridge.ts`, `terminal-executor.ts`, `shell/` | PTY per tab, caps, idle close, shell rc files that wire the OMP bridge into hand-run CLIs; `TerminalExecutor` types an agent's command into an open pane and reads output and exit status back between invisible OSC marks |
+| SSH hosts | `ssh-hosts.ts`, `ssh-routes.ts`, `ssh-terminal.ts`, `ssh-executor.ts`, `sftp-files.ts`, `remote-chat.ts` | the Terminal section's servers: saved per workspace (secret encrypted, host key trusted on first use), interactive shells shaped like a local pty, files over SFTP, and an agent beside the terminals (see below) |
 | Search and replace     | `search.ts`, `replace.ts`                                                                                                 | ripgrep with structured matches; replace only the ticked ranges that still match                                                |
-| Uploads                | `uploads.ts`                                                                                                                | attachments staged at `WORKSPACE_ROOT/.uploads/{projectId}`, outside every tree                                               |
+| Uploads | `uploads.ts`, `extract.ts`, `link-fetch.ts`, `describe-image.ts`, `transcribe-routes.ts` | attachments staged at `WORKSPACE_ROOT/.uploads/{projectId}`, outside every tree, with their text extracted once |
 | Preview                | `preview.ts`, `port-watcher.ts`                                                                                           | reverse proxy for `p{port}-{hash}` hosts, preview cookie, static-folder previews, `port.opened/closed`                      |
 | Collab                 | `collab.ts`, `collab/*`, `collab-link.ts`                                                                               | Hocuspocus process for notes and files; Yjs ↔ ProseMirror; disk merges                                                         |
-| Notes, diagrams        | `notes.ts`, `notes-routes.ts`, `diagrams.ts`, `mermaid-repair.ts`                                                     | documentation pages, Mermaid diagrams generated from the codebase                                                               |
+| Notes, diagrams | `notes.ts`, `notes-routes.ts`, `note-markdown.ts`, `note-files.ts`, `diagrams.ts`, `mermaid-repair.ts` | project documentation pages (with `[[wiki links]]` and `#tags`), Mermaid diagrams generated from the codebase |
+| Knowledge and Resources | `workspace-notes-routes.ts`, `knowledge.ts`, `knowledge-graph.ts`, `knowledge-routes.ts`, `knowledge-catalog.ts`, `knowledge-summaries.ts`, `agent-knowledge.ts`, `resource-stores.ts`, `resource-index.ts`, `resource-routes.ts` | the workspace's shared notes, knowledge bases (documents with an entity graph) and Resources (built-in disk or S3 stores); every agent is handed a one-line-per-item catalogue and reads with `knowledge_list` / `knowledge_read` / `knowledge_search` ([`workspace-knowledge.md`](./workspace-knowledge.md)) |
+| `.agent/` files | `agent-sync.ts`, `agent-notes.ts`, `agent-todo.ts`, `agent-shared-files.ts`, `project-commands.ts`, `env-vault.ts`, `env-vars.ts`, `env-routes.ts`, `commands-routes.ts` | what the harness writes for agents: notes as Markdown (both ways), the Tasks board as `todo.md` (one way), command buttons and the encrypted `env.val`, kept live in every worktree ([`agent-storage.md`](./agent-storage.md)) |
 | Tasks                  | `tasks.ts`, `tasks-routes.ts`, `task-pipeline.ts`, `task-scheduler.ts`                                                | Kanban board whose cards an agent carries through research → work → verification                                              |
 | Databases              | `database-connections.ts`, `database-routes.ts`, `db-manager/*`, `dev-database.ts`                                    | saved MySQL/Postgres servers, a phpMyAdmin-style manager, per-project dev databases                                             |
-| Keys                   | `keys.ts`, `keys-routes.ts`                                                                                               | per-project secrets, encrypted at rest                                                                                          |
+| Keys | `keys.ts`, `keys-routes.ts` | per-project secrets, encrypted at rest |
+| Account keys and subscriptions | `account-keys.ts`, `model-keys.ts`, `key-credits.ts`, `agent-profiles.ts`, `profile-ref.ts`, `step-up.ts` | the account's OpenRouter/Resend keys (masked without decrypting; revealing one needs a password step-up in the last 5 minutes), named OpenRouter and AnonRouter model keys, credits left, and named Claude Code / Codex logins ("Work", "Personal") with their limit state |
 | Public sites           | `public-routes.ts`                                                                                                          | read-only notes, files and history at `/shared/{slug}`                                                                        |
-| Providers              | `providers.ts`, `quotas.ts`, `openrouter.ts`                                                                            | credential directories, environments, probes, quota meters, model catalogue                                                     |
+| Providers | `providers.ts`, `quotas.ts`, `openrouter.ts`, `host-path.ts` | credential directories, environments, probes, quota meters, model catalogue; PATH refreshed without a restart after a CLI install |
+| Agent coordination | `subagents.ts`, `agent-messaging.ts`, `choices.ts`, `bridge-leases.ts`, `peer-review.ts`, `council.ts`, `deliberations.ts` | `ucch_agent` child sessions (`agent_runs`, foreground or background), the project-local mailbox (`agent_messages`), choice cards a waiting subagent holds open, `@reviewer` / `@council` ([`agent-coordination.md`](./agent-coordination.md)) |
+| Shared browser | `packages/browser`, `browser.ts` | one headless Chromium; a context per (project, session name), tab locks, private-network policy, state saved under `CREDS_ROOT/browser`; REST under `/api/projects/:hash/browser`, live view on `/browser-ws` ([`agent-browser.md`](./agent-browser.md)) |
+| Code index | `code-index/*` | codebase-memory-mcp behind the `code_*` tools (see §7) |
 | OMP                    | `omp-overlay.ts`, `omp-handoff.ts`, `omp-memory*.ts`, `omp-review.ts`, `omp-bridge-config.ts`, `bridge-leases.ts` | the OMP provider's server half                                                                                                  |
 | Runtimes               | `runtimes/manager.ts`, `runtimes/{php,composer,node,bun,dotnet,rust}.ts`, `runtimes-routes.ts`                                | per-project toolchain versions, see below                                                                                       |
 | Framework profiles     | `framework-profile.ts`, `packages/protocol/src/frameworks.ts`                                                                 | what choosing Laravel, Next.js, React, ASP.NET or Rust sets up, see below                                                       |
-| Observability          | `metrics.ts`, `resource-sampler.ts`, `watchdog.ts`, `audit.ts`                                                        | `/metrics`, per-service memory/CPU, alerts, the activity log                                                                  |
-| Process hygiene        | `child-priority.ts`, `worker.ts`                                                                                          | OOM score and nice for children; observable queues                                                                              |
+| Observability | `metrics.ts`, `resource-sampler.ts`, `resource-history.ts`, `resource-consumers.ts`, `watchdog.ts`, `audit.ts`, `usage-report.ts`, `storage.ts`, `chat-export.ts` | `/metrics`, per-service memory/CPU and the last hour of samples, alerts, the activity log, Settings → Admin → Usage (cost and turn health per workspace), disk and table sizes, `/export-chat` |
+| Resource governor | `resource-governor.ts`, `server-settings-routes.ts` | keeps the server under the CPU and memory limits set in Settings (see below) |
+| Process hygiene | `child-priority.ts`, `worker.ts`, `project-files.ts` | OOM score and nice for children; observable queues; removing a deleted project's processes and folders |
+| Request safety | `http-guards.ts`, `login-throttle.ts`, `log-redact.ts`, `crypto.ts`, `field-guard.ts` | API-wide request checks, the per-account sign-in brake, keys and passwords censored before a log line is written, AES-256-GCM, per-field write conflicts |
 
 **Runtimes.** Each provider downloads a version into `RUNTIMES_ROOT/{runtime}/{version}` and the manager links the project's choice into `RUNTIMES_ROOT/projects/{projectId}/bin`, which is first on PATH for terminals, command buttons, the preview's dev server and every agent turn. The choice is `.agent/runtimes.json` (committed): `latest`, `system`, a major, `x.y`, `x.y.z`, `lts` (Node, .NET: the index's own tag, kept beside the install in `.ucch-tags.json`) or, for Rust, `stable | beta | nightly`. Downloads are checksum-checked against the publisher's list: nodejs.org `SHASUMS256.txt`, bun's release `SHASUMS256.txt`, getcomposer.org `.sha256sum`, the .NET release metadata's sha512, and a pinned `rustup-init` hash. Rust toolchains share one `RUSTUP_HOME` (`rust/.rustup`); a version's `bin/` links into its toolchain. Only PHP is linked and installed for a project that does not name it; every other runtime is "system" until `runtimes.json` names it, so a project never downloads what it does not use. `envFor(cwd)` adds the per-process variables next to PATH: package caches per workspace under `RUNTIMES_ROOT/cache/w-{workspaceId}` (`CARGO_HOME`, `NUGET_PACKAGES`, `COMPOSER_HOME`, `npm_config_cache`, the pnpm store, `BUN_INSTALL_CACHE_DIR`, …), with `CARGO_INSTALL_ROOT` set to the project's `bin` so `cargo install`ed tools land on its PATH, plus `DOTNET_ROOT` and `RUSTUP_HOME` / `RUSTUP_TOOLCHAIN`.
 
 **Framework profiles.** A profile is a data record in `packages/protocol/src/frameworks.ts` (browser-safe): options with defaults, and pure functions from the chosen options to runtime selections, command buttons, `.env` defaults, per-process env, preview port, a starter command and an agent hint. `planFramework` is the one derive function the dialog's summary and the server both use. The choice is `.agent/framework.json`, committed. `applyProfile` (`framework-profile.ts`) is additive: it adds runtime selections the repo does not already state (the repository's `composer.json`, `engines`, `.nvmrc`, `global.json` and `rust-toolchain` win), command buttons whose ids are free, `.env` keys that are absent and small files that do not exist. It records a hash of each command it wrote, so a later change replaces only the ones nobody edited. For an Empty or New Repo project the starter (`composer create-project`, `create-next-app`, `create-vite`/`create-rsbuild`, `dotnet new`, `cargo init`) runs in the clone reactor's `settle` step before the first commit: in a `{name}-starter` folder inside the project (argv only, 5-minute limit, after the profile's toolchains are installed), then moved up without overwriting anything but the README; `.gitignore` and `.env` are merged. The result goes into `.agent/index.md` as a `## Framework` section between markers (counted in `agent-context-budget.json`), and the preview port is set when none is. `project.framework_set` → `project.framework_changed` re-applies a profile later, or with `null` dismisses the "looks like Laravel" offer the project page shows for a matching detected stack. Set `FRAMEWORK_SCAFFOLD=off` on a server without registry access.
 
+**SSH hosts and the terminal agent.** The workspace's Terminal section (`/{ws}/terminal`) lists `ssh_hosts`. The password or private key is encrypted under `SECRET_KEY` and decrypted only when a connection opens. The host key is pinned on first use, and a different key is refused until a manager re-trusts the host (`/api/ssh-hosts/:id/retrust`). `ssh-terminal.ts` wraps an `ssh2` shell so the terminal reactor runs it like a local PTY: it connects in the background and holds input and resizes until the shell is up. Files go over SFTP (`sftp-files.ts`). The agent column beside the terminals (`/api/ssh-hosts/:id/chat`, `remote-chat.ts`) gets `bash` and the file tools and nothing that assumes a project. It uses the composer's model picker. With a pane open on that host, its commands are typed into that pane through `TerminalExecutor`, so the person watches them run and `cd`/`export` carry over. With no pane open, they run in a background shell through `SshExecutor`.
+
+**Resource governor.** The turn scheduler only decides who may start. `ResourceGovernor` decides who must pause, against the CPU and memory limits in `server_settings` (Settings → Admin, held in memory and written through). When CPU stays over its limit, the newest running turn is frozen: its process group is SIGSTOPped, or the native loop is held at its next step. Frozen turns thaw oldest first once CPU drops, and one turn is always left running. When memory goes over, new turns are held back. If it stays over, the newest turn is stopped the way the Stop button does it, and continued on its session once there's room. The policy is pure, with readings, clock and turns injected. Per-kind memory estimates (`AGENT_*_MEMORY_MB`) and an optional shared `AGENT_MEMORY_BUDGET_MB` gate admission.
+
 ---
 
 ## 5. Web internals
 
-- **Routes** (`apps/web/src/app`): `(app)` holds the signed-in app: `/{workspaceHash}` dashboard, `/code`, `/p/{projectHash}` (chat, `/{sessionHash}`, `documentation`, `tasks`, `keys`, `activity`, `manage`), `/database/...`, `/publish`, `/todo`, `/workspace-settings/...`, `/setting/...`, `/invite/{token}`. Outside it: `/login`, `/shared/{slug}/...` (public sites), `/offline`, `/healthz`, `/file-icons/*`, `/dev/themes`.
+- **Routes** (`apps/web/src/app`): `(app)` holds the signed-in app: `/{workspaceHash}` dashboard, `/code`, `/p/{projectHash}` (chat, `/{sessionHash}`, `documentation`, `tasks`, `keys`, `activity`, `manage`), `/s/{sessionHash}` (a session workspace's chat), `/knowledge` (notes, `notes/{noteId}`, `graph`, `search`, `bases`, `{baseId}`), `/terminal` (SSH hosts and their agent), `/database/...`, `/publish`, `/todo`, `/workspace-settings/...`, `/setting/...`, `/invite/{token}`, and a `[...legacy]` catch-all that redirects old addresses. Outside it: `/login`, `/shared/{slug}/...` (public sites: notes, documents, timeline), `/offline`, `/healthz`, `/file-icons/*`, `/dev/themes`.
+- **Workspace kinds**: `workspaces.kind` is `project` (named codebases) or `session` (each project row is a lightweight chat with its own files and terminal). Only the UI treats them differently.
+- **The project header** switches between view modes (Chat, Files, Docs, Terminal, Changes; `view-mode-toggle.tsx`). Toggles for the file explorer, the Browser view and file search sit beside them (`file-explorer-toggle.tsx`). The Browser view streams a session's tabs live from `/browser-ws`, where a person can take a tab over from the agent.
 - **The shell is a layout** (`app-shell.tsx`): the icon rail, the section panel, the header and the session/workspace resolution render once and stay mounted across navigations.
 - **Instant navigation** (`apps/web/CLAUDE.md`): every route has a `loading.tsx` skeleton; layouts await nothing; navigation only goes through `TransitionLink` / `useTransitionRouter`; data changes invalidate queries rather than calling `router.refresh()`. `navigation.test.ts` enforces the mechanical parts.
 - **Data**: TanStack Query, with a persisted cache for recent projects. `lib/warmup.ts` and `lib/preload.ts` load a small, fixed set of data once the shell is idle (`route-warmup.tsx`). Pages are never pre-rendered in the background.
@@ -211,8 +238,14 @@ Not everything is event-sourced. Organisation data (workspaces, members, invites
 | Table                    | Kind          | Holds                                                                                                                                                                            |
 | ------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `users`                | table         | accounts: email, name, avatar (URL or `data:`), password hash, GitHub id, encrypted OpenRouter/GitHub/Resend/Claude credentials, default model/provider, agent permission mode |
+| `server_settings` | table | one row for the whole server: resource limits (the governor) and code-index limits |
 | `sessions`             | table         | sign-in sessions (cookie → user), expiry                                                                                                                                        |
 | `workspaces`           | table         | name, hash, kind, logo, archived, `credential_policy`, `agent_settings` (jsonb), dedicated credentials                                                                       |
+| `ssh_hosts` | table | a workspace's SSH servers: address, user, auth method, encrypted password or key (and passphrase), host-key fingerprint pinned on first use |
+| `resource_stores` | table | a workspace's S3-compatible Resources stores (endpoint, bucket, prefix, encrypted secret); the built-in disk store has no row |
+| `resource_index` | table | what agents know about each Resources file: status, text size, start of the text for search, a one-line summary; rebuilt when the etag or mtime moves |
+| `knowledge_bases` | table | a workspace's named folders of documents a chat can be answered from |
+| `knowledge_documents` | table | one document in a base: text read out of it, its slice of the entity graph (`model` or `heuristic`), status |
 | `workspace_members`    | table         | role (`owner`/`admin`/`member`/`viewer`), `can_create_project`, `can_create_session` overrides                                                                       |
 | `workspace_invites`    | table         | invite token hash, role, expiry, revocation                                                                                                                                      |
 | `projects`             | projection    | workspace, hash, name, repo URL/branch, detected stack, container state, preview port/folder, public slug, `omp_trusted`, task settings                                        |
@@ -227,10 +260,19 @@ Not everything is event-sourced. Organisation data (workspaces, members, invites
 | `database_connections` | table         | a workspace's saved MySQL/Postgres servers (password encrypted)                                                                                                                  |
 | `notes`                | table         | documentation pages: tree position, title, icon, cover, ProseMirror body, plain text for search                                                                                  |
 | `note_ydocs`           | table         | each note's Yjs state, projected back to `notes`                                                                                                                               |
+| `note_links` | table | links out of a page (`[[wiki]]` and page-link blocks), rewritten on every save; unresolved links wait by title |
+| `note_tags` | table | a page's `#tags`, lower-cased |
 | `timeline_tasks`       | table         | Unused: the removed Gantt page's rows                                                                                                                                                   |
 | `project_tasks`        | table         | Tasks-board cards: stage, status, research, verification, feedback                                                                                                               |
 | `project_keys`         | table         | the project's saved keys (encrypted)                                                                                                                                             |
+| `account_keys` | table | display metadata for the account's OpenRouter and Resend keys (prefix, last four, used, revealed); the ciphertext stays on `users` |
+| `model_keys` | table | named model keys (OpenRouter, AnonRouter), encrypted; one OpenRouter key is the account default; optional AnonRouter management key for the balance |
+| `git_accounts` | table | named GitHub/GitLab/Gitea accounts: fixed `base_url`, login, encrypted token, scopes |
+| `agent_profiles` | table | named Claude Code / Codex logins per subject: folder under `CREDS_ROOT`, sign-in status, when a plan limit lifts |
+| `project_profile_defaults` | table | which profile a person's new sessions in a project use, per provider |
 | `audit_log`            | table         | the activity log: who, what, target, summary, details                                                                                                                            |
+| `agent_messages` | projection | the project-local agent mailbox between sessions (sender, reply-to, depth, delivered) |
+| `agent_runs` | table | `ucch_agent` child runs: parent and child thread, background or not, provider, model, routing, result |
 | `agent_deliberations`  | table         | `@reviewer` and `@council` runs: kind, the turn reviewed or held, status, members, verdicts or positions by round and the conclusion, cost (projected from `agent.peer_review_*` / `agent.council_*`) |
 | `code_index_projects`  | table         | one project's code index (plan7): CBM name `ucch_<projectId>`, checkout path, state (`none`/`queued`/`indexing`/`ready`/`stale`/`error`/`disabled`), indexed commit and time, node/edge counts, size, CBM's last error as it came |
 | `code_index_workspaces` | table        | a workspace's cross-project linking run: state, when it ran, how many links, outcome |
@@ -244,9 +286,13 @@ Migrations live in `packages/db/migrations` (59 of them, up to `0058_turn_lookup
 | `WORKSPACE_ROOT/{projectId}/`                       | the project's own checkout                                                                                             |
 | `WORKSPACE_ROOT/.worktrees/{projectId}/{treeHash}/` | one session's git worktree                                                                                             |
 | `WORKSPACE_ROOT/.uploads/{projectId}/`              | staged attachments (`{id}` + metadata), swept after `UPLOAD_TTL_HOURS`                                             |
-| `{project}/.agent/`                                 | project knowledge the agents read: `index.md`, `diagrams/*.mmd`, and `env.val` (encrypted environment variables) |
+| `{project}/.agent/` | what agents read: `index.md`, `diagrams/*.mmd`, `notes/` (documentation as Markdown), `todo.md` and `references/todo/` (the Tasks board), `commands.json` (command buttons), `env.val` (encrypted environment variables), `runtimes.json`, `framework.json` |
+| `WORKSPACE_ROOT/.knowledge/` | knowledge-base originals and their extracted text, per base |
+| `WORKSPACE_ROOT/.resources/{workspaceId}/` | the built-in Resources disk store (`WORKSPACE_ROOT/.resources-index/` caches the text read out of Resources files) |
+| `RUNTIMES_ROOT/` (default `runtimes` beside `CREDS_ROOT`) | toolchain versions, per-project `bin/` links, per-workspace package caches |
 | `CODE_INDEX_ROOT/` (`/data/code-index`)            | the code index, `0700`: `cache/` (CBM's indexes, `ucch_<projectId>.db`, and `_config.db`), `run/` (the daemon's rendezvous), `home/` (the HOME CBM runs with), `bin/` (the `curl` stub) |
-| `CREDS_ROOT/{subject}/claude`, `/codex`, `/omp` | CLI logins (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, OMP's agent dir), `0700`, per user or `ws-<workspaceId>`        |
+| `CREDS_ROOT/{subject}/claude`, `/codex`, `/omp` | CLI logins (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, OMP's agent dir), `0700`, per user or `ws-<workspaceId>`; a named profile gets its own folder beside the default one |
+| `CREDS_ROOT/browser/` | saved state of the shared browser's sessions |
 | `/data/postgres`, `/data/mysql`                   | embedded database data                                                                                                 |
 | `/data/secrets`                                     | generated `secret_key`, database passwords, default user password                                                    |
 | `/data/backups/<timestamp>/`                        | `ucch-backup` output                                                                                                 |
@@ -281,6 +327,7 @@ flowchart LR
 - **Untrusted repositories don't configure the agents**: `claude --setting-sources user`, `codex --ignore-rules`, and OMP `--no-extensions --no-rules` plus a guard hook and a per-turn overlay. `--no-lsp` and debugging stay off unless the project is marked trusted.
 - **OMP** is pinned (18.14.1, `/opt/omp`, SHA-256 checked at build) with its ~120 MB of native modules unpacked once at build time into `PI_NATIVES_DIR`. New "Custom" threads use it only with `OMP_ENABLED=true`. `NATIVE_LOOP_FALLBACK` keeps threads already on the native loop running there.
 - **omp-bridge** (`packages/omp-bridge`): an MCP stdio server that gives Claude Code and Codex the tools `omp_task`, `omp_review`, `omp_symbols`, `omp_rename`, `omp_codemod`, `omp_debug`, `omp_recall`, `omp_retain` and `omp_handoff_brief`. Each call is one `omp` process billed to OpenRouter. It takes a slot from the server's scheduler over `UCCH_SCHEDULER_SOCK`, and the call's own guard overlay denies subagents every tool the call didn't ask for.
+- **Shared browser**: the `browser_*` tools (`browser_open`, `browser_navigate`, `browser_act`, `browser_snapshot`, `browser_screenshot`, `browser_extract`, `browser_design`, `browser_compare`, …) reach every harness the same way: the native registry when `RegistryOptions.browser` is set, MCP tools on the bridge for Claude Code and Codex (`UCCH_BROWSER=1`, over the scheduler socket), and host tools for OMP (whose own `browser` tool stays off). All of them go to the one `BrowserManager` in the server ([`agent-browser.md`](./agent-browser.md)).
 - **Code index** (plan7, `apps/server/src/code-index/`): every harness gets the same seven read-only tools, `code_search`, `code_symbol`, `code_outline`, `code_trace`, `code_architecture`, `code_impact` and `code_links` (`CODE_INDEX_TOOL_NAMES`, `packages/protocol/src/code-index.ts`).
   - **Behind them** is codebase-memory-mcp (CBM, pinned `CBM_VERSION`/`CBM_SHA256` in the image, `/opt/cbm/bin`). The server is its only client: one MCP session over stdio (`cbm-client.ts`) and one daemon, run with an explicit environment under `CODE_INDEX_ROOT`. That environment has no credentials and no real home, and a `curl` stub first on `PATH` keeps the update check CBM runs after each `initialize` on the machine. The client starts lazily and runs under `child-priority` niceness. After a crash it restarts with backoff from 1 s to 60 s. `dispose()` runs at shutdown.
   - **Reaching them:** native through the registry (`RegistryOptions.codeIndex`, appended at the end of `ALL`, never on the `minimal` preset); Claude Code and Codex through the OMP bridge (`UCCH_BRIDGE_CODE_INDEX=1`, pre-approved in `OMP_BRIDGE_READ_TOOLS`); OMP as host tools (`HOST_TOOLS`). Every call arrives at `AgentTurns.collaboration()` and goes to `CodeIndexTools.call(threadId, …)` (`tools.ts`), the security boundary. The session decides the workspace and project, and `project` is a name looked up among that workspace's projects. CBM's arguments are built on the server. Paths outside the project's checkout and cross-project edges leaving the workspace are dropped.
@@ -423,7 +470,7 @@ Built from the `Dockerfile` (stages `base → deps → web-build / server-build 
 
 ### 8.3 CI
 
-`.github/workflows/ci.yml` runs on every push and PR: `pnpm install`, `pnpm typecheck && pnpm test`, the web build, and `apps/web/scripts/bundle-budget.mjs --check`. `image.yml` builds the `app` target on `main`, pushes `ghcr.io/<owner>/ucch:<sha>` and `:main`, and calls `DOKPLOY_DEPLOY_WEBHOOK` when that secret is set.
+`.github/workflows/ci.yml` runs on every push and PR: `pnpm install --frozen-lockfile`, `pnpm typecheck` (tsc-rs), `pnpm typecheck:tsc` (the backup checker), `pnpm test`, the web build, and `apps/web/scripts/bundle-budget.mjs --check`. `image.yml` builds the `app` target on `main`, pushes `ghcr.io/<owner>/ucch:<sha>` and `:main`, and calls `DOKPLOY_DEPLOY_WEBHOOK` when that secret is set.
 
 ---
 
@@ -435,8 +482,13 @@ Built from the `Dockerfile` (stages `base → deps → web-build / server-build 
 | **Claude Code CLI** (Anthropic)                | Claude Code turns, subscription billed                                                                                                                         | per-subject `CLAUDE_CONFIG_DIR` from a login in a terminal dialog, or a pasted `CLAUDE_CODE_OAUTH_TOKEN`; `CLAUDE_BIN`                                             | probe reports not installed or not signed in; usage-limit failures can hand off automatically |
 | **Codex CLI** (OpenAI)                         | Codex turns, ChatGPT subscription billed                                                                                                                       | per-subject `CODEX_HOME` from a device login; `CODEX_BIN`                                                                                                            | same as Claude; the UI shows a terms warning that must be acknowledged                        |
 | **OMP (oh-my-pi)**                             | the "Custom" provider, handoff briefs, code review, memory (mnemopi), bridge tools                                                                             | OpenRouter key; `OMP_BIN`, `OMP_ENABLED`, `OMP_BRIDGE_BIN`, `OMP_TURN_TOTAL`, `OMP_WORKERS_PER_TURN`                                                           | off by default; native loop serves "Custom"                                                   |
+| **AnonRouter** | Custom turns on a named AnonRouter model key; credits left on the session card | the key in `model_keys`; an optional `arm_` management key for the balance | the key's models aren't listed |
 | **Vendor quota endpoints**                     | the sidebar's usage meters for Claude, Codex and OpenRouter                                                                                                    | the subject's stored credentials                                                                                                                                         | the meter is hidden or says why                                                               |
 | **GitHub**                                     | OAuth sign-in, repository and branch listing, clone/pull/push credentials                                                                                      | `GITHUB_CLIENT_ID` / `SECRET`, `GITHUB_ALLOWED_USERS` / `ORGS`; a personal token in Settings or the OAuth token                                                  | sign-in button hidden; public repositories still clone                                        |
+| **GitLab / Gitea** | repository listing and creation, clone/pull/push credentials | named accounts in `git_accounts` (self-hosted base URL, token) | not offered in the new project dialog |
+| **SSH hosts** | the Terminal section's shells, SFTP files and terminal agent | saved per workspace in `ssh_hosts` (password or key, host key pinned on first use) | the host shows its connection error; a changed host key is refused |
+| **S3-compatible storage** | Resources stores beside the built-in disk store | `resource_stores` (endpoint, region, bucket, encrypted secret) | the store reports its error; disk storage still works |
+| **codebase-memory-mcp** (local) | the code index behind the `code_*` tools | `CODE_INDEX_BIN`, `CODE_INDEX_ROOT`; no network | the tools aren't offered; the index shows `error` |
 | **Crawl4AI**                                   | research mode's "read" step (pages as Markdown)                                                                                                                | `CRAWL4AI_URL`, `CRAWL4AI_API_TOKEN`                                                                                                                                 | the tool tells the model it isn't configured                                                  |
 | **Browser Use**                                | research mode's "browse" escalation for gated pages                                                                                                            | `BROWSER_USE_API_KEY`, `BROWSER_USE_API_URL`                                                                                                                         | gated pages are reported instead of browsed                                                   |
 | **Resend**                                     | stored per account (`PUT /api/settings/resend`) for outgoing email                                                                                           | the account's key                                                                                                                                                        | not used by any feature yet                                                                   |
@@ -485,6 +537,20 @@ Configuration is validated once at boot by zod (`apps/server/src/config.ts`). A 
 | `AGENT_ALLOW_HOST_SHELL`                                               | off in production                                                                  | enables `bash` and the CLI providers in production                                                                                |
 | `AGENT_MAX_CONCURRENT_PER_USER` / `_TOTAL`                           | `2` / `5`                                                                      | CLI turn caps                                                                                                                       |
 | `AGENT_MAX_NATIVE_TOTAL`                                               | `32`                                                                             | native turns and diagram jobs                                                                                                       |
+| `AGENT_MEMORY_BUDGET_MB` | unset | opt-in shared memory budget for agent turns; set, it turns on memory admission |
+| `AGENT_CLI_MEMORY_MB`, `AGENT_OMP_MEMORY_MB`, `AGENT_NATIVE_MEMORY_MB` | `512`, `512`, `128` | the estimate each kind of turn is admitted with |
+| `AGENT_MEMORY_PAUSE_PERCENT`, `AGENT_MEMORY_RESUME_PERCENT` | unset (resume 5 points below pause) | system memory at which new starts wait, and resume |
+| `AGENT_MEMORY_STALE_MS` | `60000` | a memory sample older than this holds new starts back |
+| `AGENT_MAX_WAITING`, `AGENT_WAIT_TIMEOUT_MS` | unset (`256`, 5 min with memory admission) | queued turns allowed, and how long one may wait |
+| `PEER_REVIEW_MAX_COST_USD`, `COUNCIL_MAX_COST_USD` | `2`, `5` | the most one `@reviewer` review or `@council` may spend |
+| `IDLE_COMPACT_LEAD_MS` | 2 min | how long before an idle Claude Code session's prompt cache runs out its compaction starts |
+| `SERVER_ADMIN_EMAILS` | unset | who may change server-wide resource limits; unset, any workspace owner or admin |
+| `BROWSER_ENABLED`, `BROWSER_EXECUTABLE` | on, the image's `chromium` | the shared browser and its binary |
+| `BROWSER_MAX_CONTEXTS`, `BROWSER_MAX_TABS_PER_AGENT`, `BROWSER_IDLE_MS` | `8`, `20`, 15 min | browser sessions open at once, tabs per agent, idle sessions saved and closed |
+| `BROWSER_ALLOW_PRIVATE` | `false` | allow private addresses beyond loopback (the dev servers) |
+| `TRANSCRIBE_MODEL` | `google/gemini-2.5-flash` | the audio-capable model voice input goes to |
+| `RUNTIMES_ROOT`, `RUNTIMES_AUTO_INSTALL` | `runtimes` beside `CREDS_ROOT`, on | toolchain installs; off, only an explicit install downloads |
+| `FRAMEWORK_SCAFFOLD` | on | run framework starters (needs registry access) |
 | `CLAUDE_BIN`, `CODEX_BIN`, `OMP_BIN`                               | `claude`, `codex`, `omp`                                                     | CLI paths                                                                                                                           |
 | `CODEX_SANDBOX`                                                        | `auto` (image: `danger-full-access`)                                           | Codex's `--sandbox`; `auto` uses workspace-write where its bubblewrap sandbox starts, full access where it cannot (a container) |
 | `OMP_ENABLED`                                                          | `false`                                                                          | new Custom threads run on OMP                                                                                                       |
@@ -502,10 +568,11 @@ Configuration is validated once at boot by zod (`apps/server/src/config.ts`). A 
 | `LOG_LEVEL`, `LOG_SLOW_MS`                                           | `info`/`debug`, `1000`                                                       | logging                                                                                                                             |
 | `STREAM_FLUSH_MS`                                                      | `40`                                                                             | delta coalescing window                                                                                                             |
 | `HISTORY_CACHE_EVENTS`                                                 | `20000`                                                                          | thread events kept in memory for context                                                                                            |
+| `HISTORY_CACHE_MB` | `128` | the same cache bounded by approximate size |
 | `TERMINAL_MAX_PER_PROJECT` / `_PER_USER` / `_TOTAL`                | `10` / `5` / `40`                                                            | terminal caps                                                                                                                       |
 | `TERMINAL_IDLE_MINUTES`                                                | `15`                                                                             | idle terminals close                                                                                                                |
 
-Image and runtime variables read outside `config.ts`: `SERVER_HEAP_MB`, `WEB_HEAP_MB`, `COLLAB_HEAP_MB`, `COLLAB_MAX_DOCS`, `COLLAB_PORT`, `COLLAB_SECRET`, `ENABLE_MYSQL`, `BACKUP_KEEP`, the `PG_*` tuning set, `PG_LOG_MIN_DURATION_MS`. Build arguments: `BUILD_ID`, `NEXT_PUBLIC_PWA`, `NEXT_PUBLIC_TLDRAW_LICENSE_KEY`, `NEXT_PUBLIC_VITALS_SAMPLE_RATE`, `OMP_VERSION`, `OMP_SHA256`. The bridge reads the `UCCH_*` variables listed in `README.md`.
+Image and runtime variables read outside `config.ts`: `SERVER_HEAP_MB`, `WEB_HEAP_MB`, `COLLAB_HEAP_MB`, `COLLAB_MAX_DOCS`, `COLLAB_PORT`, `COLLAB_SECRET`, `ENABLE_MYSQL`, `BACKUP_KEEP`, the `PG_*` tuning set, `PG_LOG_MIN_DURATION_MS`. Build arguments: `BUILD_ID`, `NEXT_PUBLIC_PWA`, `NEXT_PUBLIC_TLDRAW_LICENSE_KEY`, `NEXT_PUBLIC_VITALS_SAMPLE_RATE`, `OMP_VERSION`, `OMP_SHA256`, `CBM_VERSION`, `CBM_SHA256`, `CLAUDE_CODE_VERSION`, `CODEX_VERSION`. The bridge reads the `UCCH_*` variables listed in `README.md`.
 
 ---
 
