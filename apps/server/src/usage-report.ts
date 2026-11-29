@@ -102,7 +102,7 @@ export async function usageReport(
   const where = (start: Date, end: Date) => and(inWorkspace, gte(turns.createdAt, start), lt(turns.createdAt, end));
   const bucketExpr = sql<string>`to_char(date_trunc(${bucket}, ${turns.createdAt} at time zone ${tz}), 'YYYY-MM-DD"T"HH24:MI:SS')`;
 
-  const [modelRows, previousRows, seriesRows, projectRows, healthRows, monthRows] = await Promise.all([
+  const [modelRows, previousRows, seriesRows, projectRows, healthRows, monthRows, cohortRows] = await Promise.all([
     db
       .select({
         model: turns.model,
@@ -171,6 +171,25 @@ export async function usageReport(
       .innerJoin(projects, eq(threads.projectId, projects.id))
       // The month, plus the seven days before now when they reach back past its start.
       .where(and(inWorkspace, gte(turns.createdAt, new Date(Math.min(monthStart.getTime(), to.getTime() - 7 * DAY_MS))))),
+    db
+      .select({
+        provider: sql<string>`coalesce(${threads.provider}, 'native')`,
+        codeIndex: turns.codeIndex,
+        turns: sql<number>`count(*)::int`,
+        inputTokens: tokenSum("inputTokens"),
+        cacheReadTokens: tokenSum("cacheReadInputTokens"),
+        outputTokens: tokenSum("outputTokens"),
+        toolCalls: sql<number>`coalesce(sum(${turns.toolCalls}), 0)::int`,
+        lookupCalls: sql<number>`coalesce(sum(${turns.lookupCalls}), 0)::int`,
+        failedTurns: sql<number>`count(*) filter (where ${turns.error} is not null)::int`,
+        toolErrors: sql<number>`coalesce(sum(${turns.toolErrors}), 0)::int`,
+        costUsd: cost,
+      })
+      .from(turns)
+      .innerJoin(threads, eq(turns.threadId, threads.id))
+      .innerJoin(projects, eq(threads.projectId, projects.id))
+      .where(where(from, to))
+      .groupBy(sql`1`, turns.codeIndex),
   ]);
 
   const models = modelRows
@@ -254,6 +273,21 @@ export async function usageReport(
       sessions: Number(health?.sessions ?? 0),
       outputTokens: Number(health?.outputTokens ?? 0),
     },
+    codeIndex: cohortRows
+      .map((row) => ({
+        provider: row.provider,
+        codeIndex: row.codeIndex,
+        turns: Number(row.turns),
+        inputTokens: Number(row.inputTokens),
+        cacheReadTokens: Number(row.cacheReadTokens),
+        outputTokens: Number(row.outputTokens),
+        toolCalls: Number(row.toolCalls),
+        lookupCalls: Number(row.lookupCalls),
+        failedTurns: Number(row.failedTurns),
+        toolErrors: Number(row.toolErrors),
+        costUsd: Number(row.costUsd),
+      }))
+      .sort((a, b) => a.provider.localeCompare(b.provider) || Number(b.codeIndex) - Number(a.codeIndex)),
     month: {
       costUsd: Number(month?.costUsd ?? 0),
       last7DaysUsd: Number(month?.last7DaysUsd ?? 0),

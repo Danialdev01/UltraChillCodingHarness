@@ -41,7 +41,7 @@ const TICKS_PER_SECOND = 100;
 const PAGE_SIZE = 4096;
 
 export type Service = "server" | "web" | "postgres" | "mysqld";
-export type ChildClass = "claude" | "codex" | "shell" | "git" | "rg" | "python" | "soffice" | "chromium" | "other";
+export type ChildClass = "claude" | "codex" | "shell" | "git" | "rg" | "python" | "soffice" | "chromium" | "code-index" | "other";
 export type Group = Service | ChildClass | "system";
 
 export interface ProcStat {
@@ -130,6 +130,7 @@ export function classify(comm: string, argv: readonly string[]): ChildClass {
   }
   const own = names[0]!;
   const program = names[1] ?? own;
+  if (isCodeIndex(own, argv)) return "code-index";
   for (const name of [own, program]) {
     if (SHELLS.has(name.replace(/^-/, ""))) return "shell";
     if (name === "git" || name.startsWith("git-")) return "git";
@@ -141,12 +142,20 @@ export function classify(comm: string, argv: readonly string[]): ChildClass {
   return "other";
 }
 
+/** codebase-memory-mcp, its daemon or a worker: `comm` is cut to 15 bytes. */
+function isCodeIndex(comm: string, argv: readonly string[]): boolean {
+  return comm.toLowerCase().startsWith("codebase-memor") || (argv[0] !== undefined && basename(argv[0]) === "codebase-memory-mcp");
+}
+
 /**
  * Which service a process outside the server's tree roots, if any. The
  * server is found by its pid, not here: a user's dev server may well be a
  * `node server.js` too.
  */
-export function serviceOf(proc: ProcStat, argv: readonly string[]): Exclude<Service, "server"> | null {
+export function serviceOf(proc: ProcStat, argv: readonly string[]): Exclude<Service, "server"> | "code-index" | null {
+  // The code index's daemon detaches from the server's tree (plan7 §4):
+  // it and its workers are found by their executable wherever they run.
+  if (isCodeIndex(proc.comm, argv)) return "code-index";
   if (proc.comm === "mysqld" || proc.comm === "mariadbd") return "mysqld";
   if (proc.comm === "postgres") return "postgres";
   if (proc.comm.startsWith("next-server")) return "web";
@@ -237,6 +246,7 @@ const CHILD_CLASSES: readonly ChildClass[] = [
   "python",
   "soffice",
   "chromium",
+  "code-index",
   "other",
 ];
 export const GROUPS: readonly Group[] = ["server", "web", "postgres", "mysqld", ...CHILD_CLASSES, "system"];

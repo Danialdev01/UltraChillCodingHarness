@@ -1,6 +1,7 @@
 import { toJsonSchema, type ToolSchema } from "./schema.js";
 import { coordinationTools } from "./tools/coordination.js";
 import { KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_WRITE_TOOLS, knowledgeTools } from "./tools/knowledge.js";
+import { CODE_INDEX_TOOL_NAMES, codeIndexTools } from "./tools/code-index.js";
 import type { ToolContext } from "./tool.js";
 import type { AnyTool } from "./tool.js";
 import { deleteFile, editFile, listDir, readFile, writeFile } from "./tools/fs.js";
@@ -79,6 +80,9 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // for the reason above; offered only where the server binds them
   // (`RegistryOptions.knowledge`).
   ...knowledgeTools,
+  // The code index (plan7 §5). At the end for the reason above; offered
+  // only where the server binds it (`RegistryOptions.codeIndex`).
+  ...codeIndexTools,
 ]);
 
 /**
@@ -160,7 +164,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -222,6 +226,12 @@ export interface RegistryOptions {
    * presets that write.
    */
   knowledge?: ToolContext["knowledge"];
+  /**
+   * The code index, bound by the server when the session's project has a
+   * serving index. Absent withholds the `code_*` tools. All of them read,
+   * and they are on every preset but `minimal`.
+   */
+  codeIndex?: ToolContext["codeIndex"];
   subagents?: boolean;
   /**
    * Defaults to true, so the registry offers what the preset names unless
@@ -285,6 +295,7 @@ export function selectPreset(
         if (!(KNOWLEDGE_WRITE_TOOLS as readonly string[]).includes(tool.name)) return true;
         return preset === "standard" || preset === "ptc" || preset === "documentation";
       }
+      if (CODE_INDEX_TOOL_NAMES.includes(tool.name)) return Boolean(options.codeIndex) && preset !== "minimal";
       if (!allowHostShell && HOST_SHELL.includes(tool.name)) return false;
       if (!widgets && WIDGET_TOOLS.includes(tool.name)) return false;
       if (!web && WEB_TOOLS.includes(tool.name)) return false;
@@ -392,6 +403,8 @@ const HOST_TOOLS: readonly string[] = [
   ...BROWSER,
   // Nothing of OMP's reaches the workspace's notes or Resources.
   ...KNOWLEDGE_TOOL_NAMES,
+  // Nor the server's code index.
+  ...CODE_INDEX_TOOL_NAMES,
 ];
 
 /** What a preset hands OMP to take over: research writes nothing. */

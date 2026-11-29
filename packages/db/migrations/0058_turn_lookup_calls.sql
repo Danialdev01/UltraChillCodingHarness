@@ -1,0 +1,1 @@
+ALTER TABLE "turns" ADD COLUMN "lookup_calls" integer DEFAULT 0 NOT NULL;

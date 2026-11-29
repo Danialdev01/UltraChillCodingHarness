@@ -951,7 +951,35 @@ describe("the tool surface", () => {
       "knowledge_read",
       "note_write",
       "resource_write",
+      "code_search",
+      "code_symbol",
+      "code_outline",
+      "code_trace",
+      "code_architecture",
+      "code_impact",
+      "code_links",
     ]);
+  });
+
+  // The code index (plan7 §5): only where the server binds it, every tool a
+  // read, on every preset but minimal, and last in the tool block so the
+  // cached prefix in front of it holds.
+  it("gates the code index tools on the server's binding and the preset", () => {
+    const codeIndex = async () => ({ content: "ok" });
+    const CODE = ["code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links"];
+    const names = (preset: Parameters<typeof toolsFor>[0], bound: boolean) =>
+      toolsFor(preset, bound ? { codeIndex } : {}).map((t) => t.name).filter((n) => CODE.includes(n));
+    for (const preset of ["standard", "readonly", "minimal", "ptc", "research", "documentation"] as const) {
+      expect(names(preset, false)).toEqual([]);
+    }
+    for (const preset of ["standard", "readonly", "ptc", "research", "documentation"] as const) {
+      expect(names(preset, true)).toEqual(CODE);
+    }
+    expect(names("minimal", true)).toEqual([]);
+    const bound = toolsFor("standard", { codeIndex }).map((t) => t.name);
+    expect(bound.slice(-CODE.length)).toEqual(CODE);
+    expect(bound.slice(0, -CODE.length)).toEqual(toolsFor("standard").map((t) => t.name));
+    expect(toolsFor("standard", { codeIndex }).every((t) => !CODE.includes(t.name) || t.permission === "read")).toBe(true);
   });
 
   // Offered only where the server binds the workspace's knowledge; reads on
@@ -1039,6 +1067,7 @@ describe("the tool surface", () => {
           !n.startsWith("ucch_") &&
           !n.startsWith("browser_") &&
           !n.startsWith("knowledge_") &&
+          !n.startsWith("code_") &&
           n !== "note_write" &&
           n !== "resource_write",
       ),

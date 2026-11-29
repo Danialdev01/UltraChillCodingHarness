@@ -4,5 +4,7 @@
   "bridge.coordinated": 4945,
   "bridge.coordinated.always_loaded": 2651,
   "bridge.every_tool": 11778,
-  "bridge.every_tool.always_loaded": 2651
+  "bridge.every_tool.always_loaded": 2651,
+  "bridge.code_index": 5274,
+  "bridge.code_index.always_loaded": 0
 }

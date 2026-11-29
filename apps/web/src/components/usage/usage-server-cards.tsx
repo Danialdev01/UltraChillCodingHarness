@@ -552,7 +552,7 @@ export function LimitsCard({ resources }: { resources: ServerResources }) {
 }
 
 /** One limit: what it is on the left, − value + on the right, how it stands below. */
-function LimitTile({
+export function LimitTile({
   label,
   hint,
   value,

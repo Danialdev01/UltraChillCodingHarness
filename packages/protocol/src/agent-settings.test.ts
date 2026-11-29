@@ -14,6 +14,7 @@ describe("readAgentSettings", () => {
       browser: { enabled: true, maxTabsPerSession: 5 },
         idleCompaction: { enabled: true },
         terminals: { maxPerProject: 10 },
+        codeIndex: { enabled: true, linkProjects: true },
       });
     }
   });
@@ -29,7 +30,9 @@ describe("readAgentSettings", () => {
       browser: { enabled: true, maxTabsPerSession: 5 },
       idleCompaction: { enabled: true },
       terminals: { maxPerProject: 10 },
+      codeIndex: { enabled: true, linkProjects: true },
     });
+    expect(readAgentSettings({ codeIndex: { enabled: false } }).codeIndex).toEqual({ enabled: false, linkProjects: true });
     expect(readAgentSettings({ isolatedFanOut: { enabled: true } }).isolatedFanOut).toEqual({ enabled: true });
     expect(readAgentSettings({ ompBridge: { enabled: true } }).ompBridge).toEqual({ enabled: true });
     expect(readAgentSettings({ ompVerify: { enabled: true } }).ompVerify).toEqual({ enabled: true });

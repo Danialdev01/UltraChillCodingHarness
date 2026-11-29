@@ -12,6 +12,7 @@ import { HarnessIcon } from "@/components/harness-icon"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { RunCluster } from "@/components/topbar/run-cluster"
 import { SessionMenu } from "@/components/topbar/session-menu"
+import { CodeIndexIndicator } from "@/components/code-index-settings"
 import { Divider, Hint, ICON_BUTTON, IconButton, shortcut, useIsMac } from "@/components/topbar/primitives"
 import { ViewModeToggle } from "@/components/view-mode-toggle"
 import { useSidebar } from "@/components/ui/sidebar"
@@ -258,6 +259,7 @@ function ProjectContext({
       </span>
       <span className="truncate">{name}</span>
       {branch && <BranchLabel branch={branch} />}
+      {inSession && !sessionWorkspace && workspace && project && <CodeIndexIndicator workspaceId={workspace.id} projectId={project.id} />}
     </TransitionLink>
   )
 

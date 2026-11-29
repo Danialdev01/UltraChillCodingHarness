@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { DOCUMENTATION_RULES } from "@ucch/agent";
 import {
   buildRuntimeInfo,
+  CODE_INDEX_RULES,
   DEFAULT_MODE_RULES,
   LONG_TASK_RULES,
   progressFileFor,
@@ -122,6 +123,10 @@ export interface CliInstructionsInput {
   knowledgeTools?: boolean;
   /** The workspace knowledge catalog (`<workspace_knowledge>`), or null when there is nothing in it. */
   workspaceKnowledge?: string | null;
+  /** The code index tools are on the turn (plan7 §5): on the bridge, or OMP's host tools. */
+  codeIndexTools?: boolean;
+  /** The workspace's projects (`<workspace_projects>`, `buildWorkspaceMap`), or null for a workspace of one. */
+  codeIndexMap?: string | null;
   /** The thread: names its progress file (plan6 §5). */
   threadId?: string;
 }
@@ -165,6 +170,8 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.messaging ? COLLABORATION_GUIDE : null,
       input.knowledgeTools ? KNOWLEDGE_TOOLS_GUIDE : null,
       input.knowledgeTools ? (input.workspaceKnowledge ?? null) : null,
+      input.codeIndexTools ? CODE_INDEX_RULES : null,
+      input.codeIndexTools ? (input.codeIndexMap ?? null) : null,
       widgetRules,
       runtime,
     ].filter((part): part is string => Boolean(part));
@@ -193,6 +200,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
         input.offersSubagents ? UCCH_AGENT_GUIDE : null,
         input.messaging ? COLLABORATION_GUIDE : null,
         input.knowledgeTools ? KNOWLEDGE_TOOLS_GUIDE : null,
+        input.codeIndexTools ? CODE_INDEX_RULES : null,
       ]
         .filter((part): part is string => Boolean(part))
         .join("\n\n") || null
@@ -218,6 +226,12 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   if (catalog) {
     parts.push(catalog);
     injected.push({ source: "project_context", content: catalog });
+  }
+  // The workspace's projects, beside the code tools that reach them.
+  const map = bridge && input.codeIndexTools ? (input.codeIndexMap ?? null) : null;
+  if (map) {
+    parts.push(map);
+    injected.push({ source: "project_context", content: map });
   }
   if (widgetRules) {
     parts.push(widgetRules);
@@ -324,7 +338,7 @@ export interface SessionPrefixPlan {
 export function sessionTools(tools: SessionPrefix["tools"]): string {
   // The browser is appended only when on, so a session stored before it
   // existed keeps its text.
-  return `${tools.omp ? 1 : 0}${tools.subagents ? 1 : 0}${tools.messaging ? 1 : 0}${tools.widgets ? 1 : 0}${tools.browser ? "b" : ""}${tools.knowledge ? "k" : ""}`;
+  return `${tools.omp ? 1 : 0}${tools.subagents ? 1 : 0}${tools.messaging ? 1 : 0}${tools.widgets ? 1 : 0}${tools.browser ? "b" : ""}${tools.knowledge ? "k" : ""}${tools.codeIndex ? "c" : ""}`;
 }
 
 /**

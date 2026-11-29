@@ -2,6 +2,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { HARNESS_RULES } from "@ucch/agent";
 import {
+  buildWorkspaceMap,
+  CODE_INDEX_RULES,
   DEFAULT_MODE_RULES,
   LONG_TASK_RULES,
   PLAN_DRAFT_RULES,
@@ -50,7 +52,13 @@ const BASE: CliInstructionsInput = {
   widgets: false,
 };
 
-const everyTool: Partial<CliInstructionsInput> = { bridge: { omp: true }, offersSubagents: true, messaging: true, widgets: true };
+/** A project workspace of two (plan7 §6): the workspace map the code tools come with. */
+const WORKSPACE_MAP = buildWorkspaceMap([
+  { name: "api", stack: "laravel", repo: "github.com/acme/api", self: true },
+  { name: "mobile", stack: "expo", repo: "github.com/acme/mobile", self: false },
+]);
+const codeIndex: Partial<CliInstructionsInput> = { codeIndexTools: true, codeIndexMap: WORKSPACE_MAP };
+const everyTool: Partial<CliInstructionsInput> = { bridge: { omp: true }, offersSubagents: true, messaging: true, widgets: true, ...codeIndex };
 
 const CLI_CASES: Record<string, Partial<CliInstructionsInput>> = {
   "claude.default": {},
@@ -64,7 +72,10 @@ const CLI_CASES: Record<string, Partial<CliInstructionsInput>> = {
   "omp.default": { provider: "omp", model: "openai/gpt-5" },
   "omp.plan_draft": { provider: "omp", model: "openai/gpt-5", planDraft: true },
   "omp.subagent": { provider: "omp", model: "openai/gpt-5", subagent: true },
-  "omp.every_tool": { provider: "omp", model: "openai/gpt-5", offersSubagents: true, messaging: true, widgets: true },
+  "omp.every_tool": { provider: "omp", model: "openai/gpt-5", offersSubagents: true, messaging: true, widgets: true, ...codeIndex },
+  // The code index alone: its rules and the workspace map (plan7 §6).
+  "claude.code_index": { bridge: { omp: false }, ...codeIndex },
+  "omp.code_index": { provider: "omp", model: "openai/gpt-5", ...codeIndex },
 };
 
 /** What each fixture is handed, in bytes. */
@@ -79,7 +90,8 @@ function measure(): Record<string, number> {
   const longTask = bytes(LONG_TASK_RULES) + bytes("<runtime_info>\nProgress file for long tasks: .agent/progress/00000000.md\n</runtime_info>");
   const native = bytes(HARNESS_RULES) + bytes(WIDGET_PROMPT) + longTask;
   figures["native.default"] = native;
-  figures["native.every_tool"] = native + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_AGENT_GUIDE}`);
+  figures["native.every_tool"] = native + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_AGENT_GUIDE}\n\n${CODE_INDEX_RULES}\n\n${WORKSPACE_MAP}`);
+  figures["native.code_index"] = native + bytes(`${CODE_INDEX_RULES}\n\n${WORKSPACE_MAP}`);
   figures["native.subagent"] = bytes(HARNESS_RULES) + longTask + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_SUBAGENT_RULES}`);
   figures["native.plan_draft"] = native + bytes(PLAN_DRAFT_RULES);
   // Reviewer and Council (plan4 §3.5): fixed text in a child's first message

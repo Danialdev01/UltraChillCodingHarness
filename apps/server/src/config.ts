@@ -363,6 +363,24 @@ const Env = z.object({
    */
   OMP_BRIDGE_MAX_SECONDS: z.coerce.number().int().positive().default(300),
 
+  /**
+   * The code index (plan7): codebase-memory-mcp, one static binary the
+   * server runs as its only client. A bare name resolves through PATH; the
+   * image pins `/opt/cbm/bin/codebase-memory-mcp`. Missing or failing its
+   * `--version` probe, the feature is unavailable and nothing else changes.
+   */
+  CODE_INDEX_BIN: z.string().default("codebase-memory-mcp"),
+  /**
+   * Where the index lives, private to the server user (0700): `cache/` is
+   * CBM's `CBM_CACHE_DIR` (indexes and its `_config.db`), `run/` its
+   * `CBM_RUNTIME_DIR` (the daemon's rendezvous), `home/` the HOME it runs
+   * with, so it never reads or writes a real home's agent configs, and
+   * `bin/` the `curl` that keeps CBM's update check from leaving the machine.
+   */
+  CODE_INDEX_ROOT: z.string().default("/srv/ucch/code-index"),
+  /** CBM's indexing worker threads (`CBM_WORKERS`). Unset: CBM picks from the cores. */
+  CODE_INDEX_MAX_WORKERS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().min(1).max(256).optional()),
+
   GITHUB_CLIENT_ID: z.string().optional(),
   GITHUB_CLIENT_SECRET: z.string().optional(),
 

@@ -59,6 +59,54 @@ export const LONG_TASK_RULES = [
   "Short tasks need no file.",
 ].join("\n");
 
+/**
+ * The `code_*` tools (plan7 §6): added only to a turn that has them. The
+ * index sits beside grep and read, never in place of them -- the paper
+ * behind it measured fewer tokens but lower answer quality when agents
+ * trusted the index alone -- so the rules say when each is the better tool.
+ * At most 600 bytes (`harness-instructions.test.ts`).
+ */
+export const CODE_INDEX_RULES = [
+  "## Code index",
+  "",
+  "- Locate before reading: code_search or code_outline gives file:line; then read only that range.",
+  "- For callers and callees use code_symbol or code_trace, not chains of grep. Run code_impact before changing shared code.",
+  "- Other projects in this workspace: code_links, or pass project. Edit only your own project.",
+  "- The index is of the default branch. Files you changed are marked: trust a read for those. If the index is still building, use grep and read.",
+].join("\n");
+
+/** One project in a workspace's map: `api (this session) · laravel · github.com/acme/api`. */
+export interface WorkspaceMapProject {
+  name: string;
+  stack: string | null;
+  repo: string | null;
+  self: boolean;
+}
+
+/**
+ * The workspace's projects, for the code tools' `project` argument (plan7
+ * §6): one line each. Interpolated, so it goes after the fixed blocks; a
+ * Claude Code or Codex session keeps the one it started with in its prefix.
+ * Null with fewer than two projects: there is nothing to link.
+ */
+export function buildWorkspaceMap(projects: readonly WorkspaceMapProject[]): string | null {
+  if (projects.length < 2) return null;
+  const line = (project: WorkspaceMapProject) =>
+    [
+      `${singleLine(project.name)}${project.self ? " (this session)" : ""}`,
+      project.stack && project.stack !== "unknown" ? singleLine(project.stack) : null,
+      project.repo ? singleLine(project.repo) : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  return [
+    "<workspace_projects>",
+    "This workspace's projects; pass a name as `project` to the code_* tools:",
+    ...projects.slice(0, 40).map((project) => `- ${line(project)}`),
+    "</workspace_projects>",
+  ].join("\n");
+}
+
 /** A session's progress file, relative to its checkout: one per thread, so sessions sharing a checkout keep theirs apart. */
 export function progressFileFor(threadId: string): string {
   return `.agent/progress/${threadId.slice(0, 8)}.md`;

@@ -328,6 +328,7 @@ export class WorkspaceMemberService {
    */
   async setAgentSettings(workspaceId: string, actorId: string, patch: WorkspaceAgentSettingsPatch): Promise<boolean> {
     if (!(await this.workspaces.allows(workspaceId, actorId, "credentials.manage"))) return false;
+    let change: { before: unknown; after: WorkspaceAgentSettings } | null = null;
     await this.db.transaction(async (tx) => {
       const [row] = await tx
         .select({ agent: workspaces.agentSettings })
@@ -338,8 +339,27 @@ export class WorkspaceMemberService {
       if (!row) return;
       const next: WorkspaceAgentSettings = { ...readAgentSettings(row.agent), ...patch };
       await tx.update(workspaces).set({ agentSettings: next }).where(eq(workspaces.id, workspaceId));
+      change = { before: row.agent, after: next };
     });
+    // Set inside the transaction's callback, which the compiler cannot follow.
+    const saved = change as { before: unknown; after: WorkspaceAgentSettings } | null;
+    if (saved) {
+      for (const listener of this.#agentSettingsListeners) {
+        try {
+          listener(workspaceId, saved.before, saved.after);
+        } catch {
+          // A listener's failure is its own; the settings are saved.
+        }
+      }
+    }
     return true;
+  }
+
+  readonly #agentSettingsListeners: ((workspaceId: string, before: unknown, after: WorkspaceAgentSettings) => void)[] = [];
+
+  /** Called after a workspace's agent settings are saved, with what they were and are. */
+  onAgentSettingsChange(listener: (workspaceId: string, before: unknown, after: WorkspaceAgentSettings) => void): void {
+    this.#agentSettingsListeners.push(listener);
   }
 
   async setPolicy(workspaceId: string, actorId: string, policy: CredentialPolicy): Promise<boolean> {

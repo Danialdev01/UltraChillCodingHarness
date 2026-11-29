@@ -68,6 +68,29 @@ export interface UsageHealth {
   outputTokens: number;
 }
 
+/**
+ * One harness's turns, with or without the code index's tools (plan7 §8):
+ * the two cohorts the A/B gate compares. Per-turn means are the totals
+ * divided by `turns`.
+ */
+export interface UsageCodeIndexCohort {
+  /** The thread's harness; `native` for threads from before the column. */
+  provider: string;
+  /** The turns were offered the `code_*` tools. */
+  codeIndex: boolean;
+  turns: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  toolCalls: number;
+  /** Of `toolCalls`, the reads and searches by hand (Read, Grep, Glob, ...). */
+  lookupCalls: number;
+  /** Turns that failed, and tool calls that came back as errors. */
+  failedTurns: number;
+  toolErrors: number;
+  costUsd: number;
+}
+
 export interface UsageReport {
   range: UsageRange;
   /** The turns counted, by who pays: every figure below, the month card's too. */
@@ -84,6 +107,8 @@ export interface UsageReport {
   series: UsageBucket[];
   projects: UsageProjectRow[];
   health: UsageHealth;
+  /** Turns with and without the code index, per harness, in the range. */
+  codeIndex: UsageCodeIndexCohort[];
   /** The month so far and the last seven days, whatever the range: the budget card. */
   month: {
     costUsd: number;

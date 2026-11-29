@@ -122,6 +122,29 @@ python3 -m venv ~/.ucch-doc-venv
 
 Running `DOC_PYTHON=… pnpm test` also runs the scripts' own tests, which are skipped without it.
 
+### Code index
+
+Every project gets a code index, so an agent finds code with fewer tokens and fewer greps ([`plan7.md`](documentation/plan/plan7.md)). The index is [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) (CBM): a static binary that parses the code with tree-sitter into a symbol and call graph in SQLite. All four harnesses get the same seven read-only tools. They run beside `grep` and `read`, never instead of them:
+
+| tool | does |
+|---|---|
+| `code_search` | symbols by name or pattern, and text in the code: `file:line`, kind, qualified name, signature |
+| `code_symbol` | one symbol's source, with its callers and callees |
+| `code_outline` | a file's or folder's symbols, without reading it |
+| `code_trace` | the call or data-flow path from or to a symbol (depth ≤ 5) |
+| `code_architecture` | the project's map: entry points, modules, communities |
+| `code_impact` | the callers (and tests) a change to these files or symbols reaches |
+| `code_links` | in a project workspace, the links between its projects: which screen of the mobile app calls `GET /users/{id}`, and which API handler serves it |
+
+- **One client, the server.** The server is CBM's only client. It runs one MCP session and one daemon, private to `CODE_INDEX_ROOT`, with an explicit environment: no credentials, no real home, and a `curl` stub that keeps CBM's update check on the machine. Agents never talk to CBM. Native gets the tools from its registry, Claude Code and Codex through the OMP bridge, and OMP as host tools. The server answers every call.
+- **Isolation.** A session sees only its own workspace's projects. A `project` argument is a project *name* from that workspace. Every path in an answer must be inside that project, and every cross-project link must have both ends in the workspace.
+- **What is indexed.** Each project's main checkout, never a session worktree. Files the session has changed are marked in the answers ("read the file for current code"), and `code_search` also greps those files. The index never hides the agent's own edits.
+- **When.** A project is indexed when it is cloned. It is reindexed when its default branch moves (a check every 5 minutes, and after a session settles), or when someone presses **Reindex**. A failed reindex leaves the previous index serving.
+- **Settings.** **Workspace settings → Harness subscription → Code index** has the switches (index this workspace, link its projects), each project's state and a Reindex button, plus the **Project links** panel. Switching a workspace's index off deletes its indexes. **Settings → Admin → Usage & resources → Code index** has the server's switch, the memory, file, time and concurrency limits, the mode, the per-harness switches, the disk use and the job queue. The session header shows whether the index is ready.
+- **Measuring it.** The usage report compares turns with and without the tools per harness: tokens, tool calls, Read/Grep/Glob calls, errors and cost. `npx tsx scripts/code-index-ab.ts run` runs a fixed task set both ways (see its header).
+
+The image pins the binary (`CBM_VERSION`, `CBM_SHA256`). Locally, put `codebase-memory-mcp` on the `PATH`, or set `CODE_INDEX_BIN`, and set `CODE_INDEX_ROOT` to a directory you own. Without the binary, the feature reports "unavailable" and nothing else changes.
+
 ---
 
 ## Running it locally

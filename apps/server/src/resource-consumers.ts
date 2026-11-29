@@ -15,6 +15,7 @@ const SERVICE_LABELS: Partial<Record<Group, string>> = {
   shell: "Terminals",
   python: "Python",
   soffice: "LibreOffice",
+  "code-index": "Code index",
   other: "Other child processes",
   system: "Rest of the system",
 };

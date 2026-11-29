@@ -97,6 +97,17 @@ export const WorkspaceAgentSettings = z.object({
    */
   idleCompaction: z.object({ enabled: z.boolean().default(true) }).default({}),
   /**
+   * The code index (plan7 §2): the agents' `code_*` tools on every harness,
+   * answered from the server's index of each project's main checkout. On
+   * by default where the server has the index. `linkProjects` also links a
+   * project workspace's projects to one another (an app's API calls to the
+   * server's handlers); it applies only with two or more projects. Off:
+   * no tools, and the workspace's indexes are deleted to free the disk.
+   */
+  codeIndex: z
+    .object({ enabled: z.boolean().default(true), linkProjects: z.boolean().default(true) })
+    .default({}),
+  /**
    * Terminals: how many may be open at once in one of the workspace's
    * projects, counting every member's. The server's own
    * `TERMINAL_MAX_PER_PROJECT` stays a ceiling above it.

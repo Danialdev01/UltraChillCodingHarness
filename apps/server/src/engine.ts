@@ -3,6 +3,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   generateHash,
   hasScope,
+  isFileLookupTool,
   PLACEHOLDER_TITLES,
   titleFromPrompt,
   REQUIRED_SCOPE,
@@ -928,6 +929,13 @@ export async function applyProjection(
           .set({ status: "error", lastActivityAt: sql`now()` })
           .where(eq(threads.id, event.threadId));
         await markLastTurnFailed(tx, event.turnId);
+        break;
+
+      case "agent.tool_use":
+        // A read or a search by hand: the usage report's code index cohorts (plan7 §8).
+        if (!event.subagentId && isFileLookupTool(event.name)) {
+          await tx.update(turns).set({ lookupCalls: sql`${turns.lookupCalls} + 1` }).where(eq(turns.id, event.turnId));
+        }
         break;
 
       case "agent.tool_result":

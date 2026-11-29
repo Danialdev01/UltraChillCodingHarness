@@ -250,6 +250,8 @@ describe("workspace member routes", () => {
       // On unless turned off (plan2 §3.3).
       idleCompaction: { enabled: true },
       terminals: { maxPerProject: 10 },
+      // On by default where the server has the index (plan7 §2).
+      codeIndex: { enabled: true, linkProjects: true },
     });
     const bad = await app.inject({
       method: "PATCH", url: `/api/workspaces/${WS}/settings`, headers: as(ADMIN),

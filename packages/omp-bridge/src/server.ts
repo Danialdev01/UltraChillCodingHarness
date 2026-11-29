@@ -6,6 +6,7 @@ import { ompEnv, refuseForeignCredentials, type BridgeConfig } from "./config.js
 import { callGate } from "./lease.js";
 import { coordinationTools } from "./tools/coordination.js";
 import { knowledgeTools } from "./tools/knowledge.js";
+import { codeIndexTools } from "./tools/code-index.js";
 import { ucchAgent } from "./tools/agent.js";
 import { BRIDGE_TOOLS } from "./tools/index.js";
 import { showWidget } from "./tools/widget.js";
@@ -35,6 +36,7 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
     ...(config.messaging ? coordinationTools : []),
     ...(config.widgets ? [showWidget] : []),
     ...(config.knowledge ? knowledgeTools : []),
+    ...(config.codeIndex ? codeIndexTools : []),
   ];
 
   if (config.ompTools) server.registerTool(

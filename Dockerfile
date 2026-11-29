@@ -206,6 +206,25 @@ RUN set -eux; \
   test -d "/opt/omp/natives/${OMP_VERSION}"; \
   rm -rf /tmp/omp-warm
 ENV PATH=/opt/omp/bin:$PATH
+# codebase-memory-mcp (plan7), the code index behind every harness's code_*
+# tools. The static ("portable") Linux release, checked against its pinned
+# checksum; never its install script or `codebase-memory-mcp install`, which
+# write hooks and MCP config into the agent CLIs. The server is its only
+# client and runs it with an explicit environment (CODE_INDEX_ROOT).
+# Bumping it: version and checksum together, then re-run the plan7 spike.
+ARG CBM_VERSION=0.12.1
+ARG CBM_SHA256=8c3d0341064301e78ecc84cf7348d4e2c6562a0f57448243ea560aaa34de36c1
+ENV CODE_INDEX_BIN=/opt/cbm/bin/codebase-memory-mcp
+RUN set -eux; \
+  mkdir -p /opt/cbm/bin /tmp/cbm; \
+  curl -fsSL -o /tmp/cbm/cbm.tar.gz \
+    "https://github.com/DeusData/codebase-memory-mcp/releases/download/v${CBM_VERSION}/codebase-memory-mcp-linux-amd64-portable.tar.gz"; \
+  echo "${CBM_SHA256}  /tmp/cbm/cbm.tar.gz" | sha256sum -c -; \
+  tar -xzf /tmp/cbm/cbm.tar.gz -C /tmp/cbm codebase-memory-mcp LICENSE; \
+  install -m 755 /tmp/cbm/codebase-memory-mcp /opt/cbm/bin/codebase-memory-mcp; \
+  install -m 644 /tmp/cbm/LICENSE /opt/cbm/LICENSE; \
+  rm -rf /tmp/cbm; \
+  /opt/cbm/bin/codebase-memory-mcp --version
 # Language servers for OMP's `lsp` tool (solution §8.2, OM7.4): TypeScript
 # and Python. They start only for a trusted project; every other turn runs
 # `--no-lsp`, because a repository's own LSP config is a command (§0.3). A

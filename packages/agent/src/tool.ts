@@ -26,6 +26,11 @@ export interface ToolContext {
    * server to the session's own workspace, like `coordination`.
    */
   knowledge?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
+  /**
+   * The code index, for the `code_*` tools (plan7 §5). Bound by the server
+   * to the session's own workspace, like `knowledge`.
+   */
+  codeIndex?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
   projectId: string;
   threadId: string;
   turnId: string;

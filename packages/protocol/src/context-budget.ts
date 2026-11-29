@@ -182,7 +182,16 @@ export interface SessionPrefix {
   model: string | null;
   effort: string | null;
   /** The bridge's tool set, decided once at the session's start. */
-  tools: { omp: boolean; subagents: boolean; messaging: boolean; widgets: boolean; browser?: boolean; knowledge?: boolean };
+  tools: {
+    omp: boolean;
+    subagents: boolean;
+    messaging: boolean;
+    widgets: boolean;
+    browser?: boolean;
+    knowledge?: boolean;
+    /** The `code_*` tools (plan7 §5). Optional, so a row stored before them still parses. */
+    codeIndex?: boolean;
+  };
   /** The workspace knowledge catalog the session last saw (in `text`, or a later diff), for the next diff. */
   workspaceKnowledge?: string | null;
   /**

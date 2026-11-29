@@ -1,0 +1,98 @@
+{
+  "$comment": "The code index A/B task set (plan7 §8). Each repo names the UCCH workspace and project its sessions run in (override with --repo key=workspace/project). Answers are graded by regex on the final reply (`expect`, all must match, case-insensitive), and edits by the session's own diff (`changed`: these files must differ; `patch`: every regex must match the combined diff). The fixtures are in ./fixtures: `npx tsx scripts/code-index-ab.ts fixtures <dir>` writes them as git repos to import.",
+  "repos": {
+    "small": { "workspace": "code-index-ab", "project": "ab-small" },
+    "large": { "workspace": "UltraChillCodingHarness", "project": "UltraChillCodingHarness" },
+    "mobile": { "workspace": "code-index-ab-pair", "project": "ab-mobile" },
+    "api": { "workspace": "code-index-ab-pair", "project": "ab-api" }
+  },
+  "tasks": [
+    {
+      "id": "small-locate",
+      "repo": "small",
+      "kind": "locate",
+      "prompt": "Where is the function `formatCents` defined? Answer with the file path and line number only. Don't change any files.",
+      "expect": ["src/money\\.ts"]
+    },
+    {
+      "id": "small-callers",
+      "repo": "small",
+      "kind": "callers",
+      "prompt": "List every function that calls `subtotal`, with its file. Don't change any files.",
+      "expect": ["applyCoupon", "cartTotal"]
+    },
+    {
+      "id": "small-rename",
+      "repo": "small",
+      "kind": "rename",
+      "prompt": "Rename the function `formatCents` to `formatMoney` everywhere in this project: its definition, every import, export and call. Change nothing else, and don't commit.",
+      "changed": ["src/money.ts", "src/cart.ts", "src/receipt.ts", "src/index.ts"],
+      "patch": ["^\\+.*formatMoney", "^-.*formatCents"]
+    },
+    {
+      "id": "small-stacktrace",
+      "repo": "small",
+      "kind": "stacktrace",
+      "prompt": "Checkout crashes when no coupon is given:\n\nTypeError: Cannot read properties of undefined (reading 'percent')\n    at applyCoupon (src/discount.ts:11:36)\n    at cartTotal (src/cart.ts:11:29)\n    at cartSummary (src/cart.ts:15:46)\n\nFix the bug so a missing coupon gives no discount. Don't commit.",
+      "changed": ["src/discount.ts"],
+      "patch": ["coupon"]
+    },
+    {
+      "id": "large-locate",
+      "repo": "large",
+      "kind": "locate",
+      "prompt": "Where is the function `safeRepoUrl` defined? Answer with the file path and line number only. Don't change any files.",
+      "expect": ["apps/server/src/git-exec\\.ts"]
+    },
+    {
+      "id": "large-callers",
+      "repo": "large",
+      "kind": "callers",
+      "prompt": "Which source files (not tests) call `safeRepoUrl`? List the files. Don't change any files.",
+      "expect": ["clone\\.ts", "git\\.ts"]
+    },
+    {
+      "id": "large-impact",
+      "repo": "large",
+      "kind": "callers",
+      "prompt": "If the signature of `stoppedShort` changed, which source files outside the file that defines it would need updating? List them. Don't change any files.",
+      "expect": ["project-activity\\.ts"]
+    },
+    {
+      "id": "large-rename",
+      "repo": "large",
+      "kind": "rename",
+      "prompt": "Rename the private function `deriveName` in the server's command decider to `nameFromRepoUrl`, with its call. Change nothing else, and don't commit.",
+      "changed": ["apps/server/src/decide.ts"],
+      "patch": ["^\\+.*nameFromRepoUrl", "^-.*deriveName"]
+    },
+    {
+      "id": "pair-locate",
+      "repo": "mobile",
+      "kind": "locate",
+      "prompt": "Where is `placeOrder` defined in this app? Answer with the file path only. Don't change any files.",
+      "expect": ["src/api/orders\\.ts"]
+    },
+    {
+      "id": "pair-callers",
+      "repo": "mobile",
+      "kind": "callers",
+      "prompt": "Which screens call `fetchUser`? Name the files. Don't change any files.",
+      "expect": ["ProfileScreen", "EditProfileScreen"]
+    },
+    {
+      "id": "pair-cross-from-mobile",
+      "repo": "mobile",
+      "kind": "cross",
+      "prompt": "`ProfileScreen` loads a user from the API. Which handler function in this workspace's ab-api project serves that request, and in which file? Don't change any files.",
+      "expect": ["getUser", "handlers/users\\.ts"]
+    },
+    {
+      "id": "pair-cross-from-api",
+      "repo": "api",
+      "kind": "cross",
+      "prompt": "Which screens of this workspace's ab-mobile app call the endpoint `GET /users/:id` that this API serves? Name the screen files. Don't change any files.",
+      "expect": ["ProfileScreen", "EditProfileScreen"]
+    }
+  ]
+}

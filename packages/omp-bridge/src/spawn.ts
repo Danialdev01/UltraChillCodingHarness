@@ -87,8 +87,14 @@ export function spawnSubagent(
 }
 
 /** A short authenticated collaboration RPC, sharing the turn-bound bridge transport. */
-export function callCollaboration(config: Pick<BridgeConfig, "schedulerSock" | "leaseToken">, name: string, args: Record<string, unknown>): Promise<SpawnOutcome> {
-  if (!config.schedulerSock || !config.leaseToken) return Promise.resolve({ error: "project messaging needs a UCCH turn" });
+export function callCollaboration(
+  config: Pick<BridgeConfig, "schedulerSock" | "leaseToken">,
+  name: string,
+  args: Record<string, unknown>,
+  /** What to say when this process was not started by a UCCH turn. */
+  noTurn = "project messaging needs a UCCH turn",
+): Promise<SpawnOutcome> {
+  if (!config.schedulerSock || !config.leaseToken) return Promise.resolve({ error: noTurn });
   return new Promise((resolve) => {
     const socket = createConnection(config.schedulerSock!);
     let buffer = "";

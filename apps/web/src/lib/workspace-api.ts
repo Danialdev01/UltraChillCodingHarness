@@ -1,4 +1,4 @@
-import type { AssignableRole, CredentialPolicy, ServerResourceSettings, ServerResourcesView, UsageBilling, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
+import type { AssignableRole, CodeIndexWorkspaceStatus, CodeLinksView, CredentialPolicy, ServerCodeIndexSettingsPatch, ServerCodeIndexView, ServerResourceSettings, ServerResourcesView, UsageBilling, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
 
 /**
  * The workspace writes the switcher and its Manage dialog make. REST rather
@@ -245,6 +245,34 @@ export function fetchServerResources(): Promise<ServerResourcesView> {
 /** Changes the server's limits; server admins only. */
 export function setServerResources(patch: Partial<ServerResourceSettings>): Promise<ServerResourcesView> {
   return json(`/api/server/resources`, { method: "PATCH", body: JSON.stringify(patch) });
+}
+
+/** The workspace's code index (plan7 §7): each project's index and the linking run. */
+export function fetchCodeIndexStatus(workspaceId: string): Promise<CodeIndexWorkspaceStatus> {
+  return json(`/api/workspaces/${workspaceId}/code-index`);
+}
+
+/** Reindexes one project, or every project of the workspace without one. */
+export function reindexCode(workspaceId: string, projectId?: string): Promise<CodeIndexWorkspaceStatus> {
+  return json(`/api/workspaces/${workspaceId}/code-index/reindex`, {
+    method: "POST",
+    body: JSON.stringify(projectId ? { projectId } : {}),
+  });
+}
+
+/** The links the code index found between the workspace's projects. */
+export function fetchCodeLinks(workspaceId: string): Promise<CodeLinksView> {
+  return json(`/api/workspaces/${workspaceId}/code-index/links`);
+}
+
+/** The server's code index: its settings, binary and queue (Admin → Usage & resources). */
+export function fetchServerCodeIndex(): Promise<ServerCodeIndexView> {
+  return json(`/api/server/code-index`);
+}
+
+/** Changes the code index settings; server admins only. */
+export function setServerCodeIndex(patch: ServerCodeIndexSettingsPatch): Promise<ServerCodeIndexView> {
+  return json(`/api/server/code-index`, { method: "PATCH", body: JSON.stringify(patch) });
 }
 
 /** "Resume now" on a session paused for the server's limits. */

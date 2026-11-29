@@ -30,6 +30,7 @@ import { fetchUsageReport } from "@/lib/workspace-api"
 import { AgentHealth, ModelTable, MonthCard, ProjectSpend, SpendChart } from "./usage-cost-cards"
 import { TONE_TEXT, type Tone } from "./usage-parts"
 import { LimitsCard, ServerUsage, StorageCards, useServerResources } from "./usage-server-cards"
+import { CodeIndexCard, CodeIndexCohorts } from "./usage-code-index"
 
 /**
  * Settings → Admin → Usage: what agents cost, whether their turns succeed,
@@ -142,6 +143,8 @@ export function UsageDashboard({
         <AgentHealth report={data} />
       </div>
 
+      <CodeIndexCohorts report={data} />
+
       <ServerUsage resources={resources} />
 
       <div className="flex flex-wrap gap-4">
@@ -149,6 +152,8 @@ export function UsageDashboard({
       </div>
 
       <LimitsCard resources={resources} />
+
+      <CodeIndexCard resources={resources} />
     </div>
   )
 }

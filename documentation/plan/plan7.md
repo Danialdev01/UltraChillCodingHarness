@@ -301,7 +301,7 @@
 - **Branch:** `plan-7-code-index`, with a README section and an `architecture.md` §7 update.
 
 ## Todo
-- [ ] **1. Spike CBM in the container.**
+- [ ] **1. Spike CBM in the container.** *(Half done: read from CBM v0.12.1's source, findings below; the binary has not been run.)*
   - Install the pinned static binary.
   - Index a UCCH project and an API plus mobile pair under a custom `CBM_CACHE_DIR` and `CBM_RUNTIME_DIR`.
   - Record index time, peak RSS and disk size.
@@ -309,77 +309,130 @@
   - Confirm `get_code_snippet` stays inside the project root.
   - Find out whether the `initialize` update check can be turned off, and whether `unshare -n` works in the image.
   - Write the findings into §1 and §5 before coding.
-- [ ] **2. Baseline A/B without the index.**
+- [ ] **2. Baseline A/B without the index.** *(The script is written; the run is open.)*
   - Write `scripts/code-index-ab.ts` with the task set and expected answers.
   - Run it on all four providers, and save the numbers as the baseline.
-- [ ] **3. Packaging.**
+- [x] **3. Packaging.**
   - Dockerfile `CBM_VERSION`/`CBM_SHA256` stage, installing to `/opt/cbm/bin`.
   - The `CODE_INDEX_*` config.
   - `probeCodeIndex()` at boot, logged and exposed in status.
-- [ ] **4. DB and protocol.**
+- [x] **4. DB and protocol.**
   - The `code_index_projects` and `code_index_workspaces` tables and their migration.
   - `packages/protocol/src/code-index.ts` with tool names, zod argument schemas, status and link types.
   - `codeIndex` in `server-settings.ts` and `agent-settings.ts`, with defaults and tests.
-- [ ] **5. `cbm-client.ts`.**
+- [x] **5. `cbm-client.ts`.**
   - The MCP SDK client over stdio with the explicit env.
   - Lazy start, per-call timeout and abort, restart with backoff, and `dispose()` on shutdown.
   - `ensureConfig()` `config set` calls.
   - Tests against the fake MCP server.
-- [ ] **6. `CodeIndexService`.**
+- [x] **6. `CodeIndexService`.**
   - The DrainableWorker queue for index, delete and cross jobs, with async polling.
   - Wiring for all triggers: project create, clone and delete, workspace toggle, boot reconcile, the HEAD-drift interval, debounced cross runs.
   - Retries and the error states.
   - Tests with a fake client.
-- [ ] **7. Resource integration.**
+- [x] **7. Resource integration.**
   - The `code-index` group in `resource-consumers.ts`.
   - The governor holds the queue under pressure.
   - `index_max_*` limits from settings.
   - Tests.
-- [ ] **8. `tools.ts`, the security boundary.**
+- [x] **8. `tools.ts`, the security boundary.**
   - Project resolution scoped to the workspace, and argument building on the server.
   - Path and edge post-filtering, worktree rewrite and the drift layer (changed files plus `rg` merge).
   - Compact rendering, token caps and the not-ready fallback.
   - The isolation unit tests.
-- [ ] **9. Native harness.**
+- [x] **9. Native harness.**
   - `packages/agent/src/tools/code-index.ts`.
   - `RegistryOptions.codeIndex`, the preset key and kept off `minimal`.
   - The `#codeIndex` binding in `agent.ts`.
   - Tests.
-- [ ] **10. Claude and Codex harnesses.**
+- [x] **10. Claude and Codex harnesses.**
   - The bridge tools file, `UCCH_BRIDGE_CODE_INDEX` in bridge `config.ts`/`server.ts`, and `bridgeServer({codeIndex})`.
   - The `collaboration()` route.
   - `OMP_BRIDGE_READ_TOOLS`.
   - `tools-budget.json`.
   - Tests.
-- [ ] **11. OMP harness.**
+- [ ] **11. OMP harness.** *(Wired and unit-tested; the live OMP turn is open.)*
   - `hostToolSchemas` gets `codeIndex`.
   - Verify an OMP turn lists and runs `code_search`.
-- [ ] **12. Turn decision and resume.**
+- [x] **12. Turn decision and resume.**
   - `codeIndexTools` at `agent.ts:3642` from the effective rule or `stored.tools.codeIndex`.
   - Pass it through `#openBridge`, the build and `planSessionPrefix`.
   - Tag `turns.code_index`.
-- [ ] **13. Prompt.**
+- [x] **13. Prompt.**
   - `CODE_INDEX_RULES`, both copies.
   - The workspace project map cached in the session prefix.
   - Budget and snapshot updates.
-- [ ] **14. Routes and UI.**
+- [x] **14. Routes and UI.**
   - The `code-index/routes.ts` status, reindex and links routes.
   - The Workspace settings Code index section.
   - The Project links panel.
   - The session header indicator.
   - The Admin card.
   - A Playwright spec for the settings page and the links panel.
-- [ ] **15. Verification.**
+- [ ] **15. Verification.** *(Unit tests and the settings e2e pass; everything that needs the real binary or live turns is open.)*
   - The integration test with the real binary.
   - The isolation e2e.
   - One e2e per harness.
   - The resource-limit check.
   - The network check.
-- [ ] **16. A/B with the index.**
+- [ ] **16. A/B with the index.** *(Open.)*
   - Run §8.
   - Apply the gate, with per-provider defaults.
   - Write the completion notes with the numbers.
-- [ ] **17. Docs.**
+- [x] **17. Docs.**
   - The README section.
   - `architecture.md` §7 (providers and tools) and the data model.
   - Mark this plan done.
+
+## Completion notes (2026-11-29)
+
+**Status: built and unit-tested; not yet run against the real binary.** Running the CBM binary was not allowed in the session that built this. So the live spike, the integration tests, the per-harness e2e runs, the resource and network checks, and both A/B runs are still open. Everything else landed.
+
+### Spike findings (CBM v0.12.1, from its source; they replace §1 and §5 where they differ)
+- **Async jobs.** `index_repository{async:true}` returns at once. A job is polled with `index_repository{status:true}`, not `index_status`. Its `state` is `queued`, `running`, `cancelling`, `succeeded`, `failed` or `cancelled`. `cross-repo-intelligence` refuses `async` and runs to the end, so `cross` runs synchronously: each project in turn is the source, and the workspace's others are its `target_projects`.
+- **No cancel over MCP, and no total deadline.** The service enforces `maxDurationSec` itself, by restarting the client (which runs `daemon stop`).
+- **Config keys that do not exist:** `ignore_worktrees`, `install_hooks`, `index_max_rss_mb` and `index_max_duration_seconds`. What was done instead:
+  - Worktrees are never indexed, because the server never asks for one.
+  - Memory is `CBM_MEM_BUDGET_MB`, which the daemon reads when it starts, so changing `maxRssMb` restarts it.
+  - `ensureConfig()` sets `auto_index false`, `auto_watch false`, `watcher_enabled false`, `watch_non_git false`, `ui_enabled false` and `index_max_files`.
+- **The watcher only follows the project of an open MCP session,** and the server's session never has one. So freshness does not rely on CBM's watcher (as §4 assumed), and the watcher is off. Instead, a 5-minute HEAD check of each main checkout, plus one on `thread.settled`, queues the reindex directly. A failed reindex leaves the previous index serving: the row is `stale`, with `last_error`.
+- **The update check after `initialize` runs `curl` from `PATH`.** CBM's `PATH` starts with `CODE_INDEX_ROOT/bin`, which holds a `curl` that exits 7, so nothing leaves the machine. No `unshare -n` is needed. This still needs confirming with egress blocked (todo 15).
+- **Index files** are `cache/<name>.db`. `delete_project{project}` removes one.
+- **Packaging.** The pinned `codebase-memory-mcp-linux-amd64-portable.tar.gz` matches the release's `checksums.txt`. It holds `codebase-memory-mcp`, `LICENSE`, `install.sh` and `THIRD_PARTY_NOTICES.md`. Only the binary and the licence are installed.
+
+### Changes from the plan as written
+- **`code_impact` uses `trace_path` (inbound, depth 2, with tests), not `detect_changes`.** `detect_changes` diffs the indexed repo's own working tree, which is the main checkout, never the session's worktree. Without arguments, `code_impact` takes the session's changed files and their symbols from `get_file_outline`.
+- **`code_search` has no semantic half.** It uses `search_graph` plus `search_code`, with the drift `rg` merged in.
+- **`code_links` and the Project links panel read the `CROSS_*` edges with server-side `query_graph`** (`links.ts`). They pair each link's two halves, and the side with a `HANDLES`/`LISTENS_ON` edge is the server. `query_graph` is still not offered to agents.
+- **Prompt.** There is one copy of `CODE_INDEX_RULES`, in `@ucch/protocol`. The native turn adds it to its instructions in `agent.ts`, so `packages/agent/src/prompt.ts` is unchanged.
+- **The admin settings add `providers`** (one switch for each harness). This is the per-provider default that §8's gate needs, and the A/B script uses it to switch arms without deleting indexes.
+- **The workspace setting is offered on the Harness subscription settings page,** beside the OMP bridge.
+- **Read/Grep/Glob counts.** These per-turn counts need a new column, `turns.lookup_calls`, counted in `engine.ts` for the turn's own calls (not its subagents'). It is in migration `0058`, kept separate from `0057` because a running dev server may already have applied that.
+- **`scripts/code-index-ab.ts` drives the server over `/ws`, not `@ucch/providers` directly.** The `code_*` tools are answered by the server, so a provider driven on its own would have none. The fixtures (`ab-small`, `ab-api`, `ab-mobile`) and the 12 tasks are in `scripts/code-index-ab/`.
+  - Each task runs in its own worktree session, which is archived afterwards.
+  - Edits are graded from the session's diff.
+  - Arms are switched with the admin's per-provider setting and restored at the end.
+- **Resource governor.** The queue admits no new index or cross job while the governor holds (`held: () => governor.holding`). Deletes still run.
+
+### Verified
+- All 3,980 unit tests pass (306 files; two are skipped). That includes 51+ new code-index tests:
+  - the isolation of `tools.ts`: a foreign project is refused, outside paths are dropped, foreign cross edges are dropped, paths are rewritten, drift is marked;
+  - the client over a fake stdio CBM: the explicit environment, restarts and backoff, timeouts and aborts;
+  - the job queue and its triggers;
+  - the link pairing;
+  - the routes;
+  - the settings schemas;
+  - the bridge configuration and tool list, registry gating and the preset key, `ALL`'s order, and Claude's `--allowedTools`;
+  - the prompt snapshot and both budgets.
+- `pnpm -r typecheck` is clean.
+- `pnpm --filter @ucch/web e2e code-index` passes against the dev stack. It covers the settings section and the admin card. Without the binary, both report "unavailable", as designed.
+
+### Open (needs permission to run the binary, and live turns)
+- Todo 1's live numbers: index time, peak RSS and disk use on a UCCH project and the API + mobile fixtures.
+- Todo 15: the integration test with the real binary (cross run, then `code_links` returning `GET /users/{id}`, and a kill mid-call); the isolation e2e; one e2e per harness, with a `code_*` call in the event log; the `resource_limit_exceeded` check; and the network check with egress blocked.
+- Todos 2 and 16. Steps:
+  1. `npx tsx scripts/code-index-ab.ts fixtures <dir>`, then import the repos.
+  2. `npx tsx scripts/code-index-ab.ts run --arms off` for the baseline.
+  3. `run`.
+  4. Paste the table here, and apply the gate with the admin's per-provider switches.
+

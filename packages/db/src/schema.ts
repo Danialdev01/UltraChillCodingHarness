@@ -135,6 +135,8 @@ export const users = pgTable("users", {
 export const serverSettings = pgTable("server_settings", {
   id: text("id").primaryKey().default("server"),
   resources: jsonb("resources").notNull().default({}),
+  /** The code index's limits (plan7 §2, `ServerCodeIndexSettings`). */
+  codeIndex: jsonb("code_index").notNull().default({}),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -567,6 +569,17 @@ export const turns = pgTable(
      * context was after each turn. Null on turns from before the column.
      */
     contextReading: jsonb("context_reading").$type<ContextReading>(),
+    /**
+     * The turn was offered the `code_*` tools (plan7 §8): the usage report
+     * compares turns with and without them, per harness.
+     */
+    codeIndex: boolean("code_index").notNull().default(false),
+    /**
+     * Of `toolCalls`, the ones that read or searched files by hand (Read,
+     * Grep, Glob, read_file, grep, ...; `FILE_LOOKUP_TOOLS`): what the code
+     * index is meant to save (plan7 §8).
+     */
+    lookupCalls: integer("lookup_calls").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1463,3 +1476,44 @@ export const agentDeliberations = pgTable("agent_deliberations", {
   index("agent_deliberations_project_idx").on(t.projectId),
   index("agent_deliberations_running_idx").on(t.status).where(sql`status = 'running'`),
 ]);
+
+/**
+ * Each project's code index (plan7 §3): its main checkout, indexed by
+ * codebase-memory-mcp under `cbm_name` (always `ucch_<projectId>`). Session
+ * worktrees are never indexed; a session gets this index plus the files it
+ * changed.
+ *
+ * `state` is `CodeIndexState`. `last_error` keeps CBM's error as it came,
+ * e.g. its `resource_limit_exceeded` object.
+ */
+export const codeIndexProjects = pgTable("code_index_projects", {
+  projectId: uuid("project_id")
+    .primaryKey()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  cbmName: text("cbm_name").notNull(),
+  rootPath: text("root_path").notNull(),
+  state: text("state").notNull().default("none"),
+  indexedSha: text("indexed_sha"),
+  indexedAt: timestamp("indexed_at", { withTimezone: true }),
+  nodes: integer("nodes"),
+  edges: integer("edges"),
+  sizeBytes: bigint("size_bytes", { mode: "number" }),
+  lastError: jsonb("last_error"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * A project workspace's cross-project linking (plan7 §3): the last
+ * `cross-repo-intelligence` run over its projects. `cross_state` is
+ * `CodeIndexCrossState`; `cross_outcome` is CBM's summary of the run.
+ */
+export const codeIndexWorkspaces = pgTable("code_index_workspaces", {
+  workspaceId: uuid("workspace_id")
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+  crossState: text("cross_state").notNull().default("never"),
+  crossRanAt: timestamp("cross_ran_at", { withTimezone: true }),
+  crossEdges: integer("cross_edges"),
+  crossOutcome: jsonb("cross_outcome"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

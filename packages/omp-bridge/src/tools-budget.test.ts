@@ -24,6 +24,8 @@ const FIXTURES: Record<string, NodeJS.ProcessEnv> = {
   subagents: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_SUBAGENTS: "1" },
   coordinated: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_SUBAGENTS: "1", UCCH_BRIDGE_MESSAGING: "1", UCCH_WIDGETS: "1" },
   every_tool: { UCCH_OMP_BIN: FAKE_OMP, UCCH_BRIDGE_SUBAGENTS: "1", UCCH_BRIDGE_MESSAGING: "1", UCCH_WIDGETS: "1" },
+  // The code index's seven tools alone (plan7 §5), deferred behind ToolSearch on Claude Code.
+  code_index: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_CODE_INDEX: "1" },
 };
 
 const clients: Client[] = [];

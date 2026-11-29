@@ -43,6 +43,7 @@ describe("readBridgeConfig", () => {
       widgets: true,
       browser: false,
       knowledge: false,
+      codeIndex: false,
     });
   });
 
@@ -66,6 +67,7 @@ describe("readBridgeConfig", () => {
       widgets: false,
       browser: false,
       knowledge: false,
+      codeIndex: false,
     });
   });
 

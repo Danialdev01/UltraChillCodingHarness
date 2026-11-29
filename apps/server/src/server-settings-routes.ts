@@ -2,7 +2,10 @@ import type { FastifyInstance } from "fastify";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { serverSettings, threads, users, workspaceMembers, type Database } from "@ucch/db";
 import {
+  readServerCodeIndex,
   readServerResources,
+  type ServerCodeIndexSettings,
+  type ServerCodeIndexSettingsPatch,
   ServerResourceSettingsPatch,
   type ServerResourceSettings,
   type ServerConsumer,
@@ -16,15 +19,46 @@ import {
  */
 export class ServerSettingsStore {
   #resources: ServerResourceSettings = readServerResources({});
+  #codeIndex: ServerCodeIndexSettings = readServerCodeIndex({});
   readonly #listeners: ((settings: ServerResourceSettings) => void)[] = [];
+  readonly #codeIndexListeners: ((settings: ServerCodeIndexSettings, before: ServerCodeIndexSettings) => void)[] = [];
 
   constructor(private readonly db: Database) {}
 
   async load(): Promise<ServerResourceSettings> {
-    const [row] = await this.db.select({ resources: serverSettings.resources }).from(serverSettings).where(eq(serverSettings.id, "server")).limit(1);
+    const [row] = await this.db
+      .select({ resources: serverSettings.resources, codeIndex: serverSettings.codeIndex })
+      .from(serverSettings)
+      .where(eq(serverSettings.id, "server"))
+      .limit(1);
     this.#resources = readServerResources(row?.resources);
+    const before = this.#codeIndex;
+    this.#codeIndex = readServerCodeIndex(row?.codeIndex);
     this.#emit();
+    for (const listener of this.#codeIndexListeners) listener(this.#codeIndex, before);
     return this.#resources;
+  }
+
+  /** The code index settings (plan7 §2). */
+  get codeIndex(): ServerCodeIndexSettings {
+    return this.#codeIndex;
+  }
+
+  /** Called with the new and the previous code index settings each time they change. */
+  onCodeIndexChange(listener: (settings: ServerCodeIndexSettings, before: ServerCodeIndexSettings) => void): void {
+    this.#codeIndexListeners.push(listener);
+  }
+
+  async setCodeIndex(patch: ServerCodeIndexSettingsPatch): Promise<ServerCodeIndexSettings> {
+    const before = this.#codeIndex;
+    const next = readServerCodeIndex({ ...before, ...patch, providers: { ...before.providers, ...patch.providers } });
+    await this.db
+      .insert(serverSettings)
+      .values({ id: "server", codeIndex: next })
+      .onConflictDoUpdate({ target: serverSettings.id, set: { codeIndex: next, updatedAt: sql`now()` } });
+    this.#codeIndex = next;
+    for (const listener of this.#codeIndexListeners) listener(next, before);
+    return next;
   }
 
   get resources(): ServerResourceSettings {

@@ -68,6 +68,8 @@ export interface BridgeConfig {
   messaging?: boolean;
   /** The workspace's knowledge tools are offered (`UCCH_BRIDGE_KNOWLEDGE=1`): answered by the server. */
   knowledge?: boolean;
+  /** The code index's `code_*` tools are offered (`UCCH_BRIDGE_CODE_INDEX=1`): answered by the server. */
+  codeIndex?: boolean;
   /**
    * `show_widget` is offered (`UCCH_WIDGETS=1`): the workspace allows
    * interactive widgets. It runs nothing; the chat draws the call's input.
@@ -130,6 +132,7 @@ export function readBridgeConfig(env: NodeJS.ProcessEnv, cwd: string = process.c
     subagents: env.UCCH_BRIDGE_SUBAGENTS === "1",
     messaging: env.UCCH_BRIDGE_MESSAGING === "1",
     knowledge: env.UCCH_BRIDGE_KNOWLEDGE === "1",
+    codeIndex: env.UCCH_BRIDGE_CODE_INDEX === "1",
     widgets: env.UCCH_WIDGETS === "1",
     browser: env.UCCH_BROWSER === "1" || env.UCCH_BROWSER === "full" ? "full" : env.UCCH_BROWSER === "entry" ? "entry" : false,
   };

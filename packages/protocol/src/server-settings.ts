@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ServerCodeIndexLive } from "./code-index.js";
 
 /**
  * The server's CPU and memory limits (plan6 §1), stored whole as
@@ -37,6 +38,72 @@ export function readServerResources(stored: unknown): ServerResourceSettings {
     if (parsed.success && (stored as Record<string, unknown>)[key] !== undefined) out[key] = parsed.data;
   }
   return out as ServerResourceSettings;
+}
+
+/**
+ * The code index (plan7 §2), stored whole as `server_settings.code_index`.
+ * Server-wide: one CBM daemon serves every workspace, so its limits belong
+ * to the machine.
+ *
+ * - `maxRssMb` is the daemon's memory budget (`CBM_MEM_BUDGET_MB`), read
+ *   when the daemon starts: a change restarts it.
+ * - `maxFiles` is CBM's `index_max_files`: a repository with more accepted
+ *   source files fails to index, and its previous index keeps serving.
+ * - `maxDurationSec` bounds one index job; the server stops waiting for it
+ *   and marks the project's index as failed.
+ * - `concurrency` is how many index jobs run at once.
+ * - `providers` is the per-harness default the A/B gate (plan7 §8) sets: a
+ *   harness that does worse with the tools has them off.
+ */
+export const ServerCodeIndexSettings = z.object({
+  enabled: z.boolean().default(true),
+  maxRssMb: z.number().int().min(256).max(65536).default(2048),
+  maxFiles: z.number().int().min(1000).max(10_000_000).default(200_000),
+  maxDurationSec: z.number().int().min(60).max(86_400).default(1800),
+  concurrency: z.number().int().min(1).max(4).default(1),
+  mode: z.enum(["full", "moderate", "fast"]).default("full"),
+  providers: z
+    .object({
+      native: z.boolean().default(true),
+      claude: z.boolean().default(true),
+      codex: z.boolean().default(true),
+      omp: z.boolean().default(true),
+    })
+    .default({}),
+});
+export type ServerCodeIndexSettings = z.infer<typeof ServerCodeIndexSettings>;
+
+/** A PATCH body: any field, and any of the providers -- the others keep their value. */
+export const ServerCodeIndexSettingsPatch = ServerCodeIndexSettings.omit({ providers: true })
+  .partial()
+  .extend({
+    providers: z
+      .object({ native: z.boolean(), claude: z.boolean(), codex: z.boolean(), omp: z.boolean() })
+      .partial()
+      .strict()
+      .optional(),
+  });
+export type ServerCodeIndexSettingsPatch = z.infer<typeof ServerCodeIndexSettingsPatch>;
+
+/** The stored code index settings, field by field, as `readServerResources` reads its own. */
+export function readServerCodeIndex(stored: unknown): ServerCodeIndexSettings {
+  const defaults = ServerCodeIndexSettings.parse({});
+  if (!stored || typeof stored !== "object") return defaults;
+  const out: Record<string, unknown> = { ...defaults };
+  for (const [key, field] of Object.entries(ServerCodeIndexSettings.shape)) {
+    const value = (stored as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    const parsed = field.safeParse(value);
+    if (parsed.success) out[key] = parsed.data;
+  }
+  return out as ServerCodeIndexSettings;
+}
+
+/** What `GET /api/server/code-index` answers with. */
+export interface ServerCodeIndexView {
+  settings: ServerCodeIndexSettings;
+  canEdit: boolean;
+  live: ServerCodeIndexLive;
 }
 
 /** What `GET /api/server/resources` answers with. */

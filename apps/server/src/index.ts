@@ -186,6 +186,12 @@ import { removeCliSessionFiles, removeOrphanCliFiles } from "./cli-session-files
 import { reviveSession } from "./session-revive.js";
 import { ProjectActivityPublisher } from "./project-activity.js";
 import { ResourceSampler } from "./resource-sampler.js";
+import { CbmClient, cbmEnv, cbmPaths, prepareCbmRoot, probeCodeIndex } from "./code-index/cbm-client.js";
+import { CodeIndexService } from "./code-index/service.js";
+import { CodeIndexTools } from "./code-index/tools.js";
+import { registerCodeIndexRoutes } from "./code-index/routes.js";
+import { ensureConfig, memoryChanged } from "./code-index/setup.js";
+import { runGit } from "./git-exec.js";
 import { BrowserManager, findChromium } from "@ucch/browser";
 import { BrowserLive, browserNotifier, browserRefusal, registerBrowserRoutes } from "./browser.js";
 import { openRouterWindows, type SessionQuota, type SessionQuotas } from "./quotas.js";
@@ -310,6 +316,72 @@ for (const thread of dequeued) {
 const auth = new AuthService(db, config);
 const workspaceService = new WorkspaceService(db);
 const access = new ProjectAccess(db);
+
+/**
+ * The code index (plan7): codebase-memory-mcp over one MCP session, every
+ * project's main checkout indexed under the server's own cache root, and
+ * the `code_*` tools every harness is offered. The binary is probed in
+ * the background at boot; until it answers, and if it never does, the
+ * feature is unavailable and nothing else changes.
+ */
+const codeIndexPaths = cbmPaths(config.CODE_INDEX_ROOT);
+let codeIndexProbe: { ok: true; version: string } | { ok: false; reason: string } = { ok: false, reason: "the code index is starting" };
+const cbm = new CbmClient({
+  bin: config.CODE_INDEX_BIN,
+  paths: codeIndexPaths,
+  allowedRoot: config.WORKSPACE_ROOT,
+  workers: config.CODE_INDEX_MAX_WORKERS,
+  memBudgetMb: () => serverSettings.codeIndex.maxRssMb,
+  wrapArgv: wrapChild,
+  log: (message, details) => console.warn(JSON.stringify({ msg: message, ...details })),
+});
+const codeIndex = new CodeIndexService({
+  db,
+  client: cbm,
+  workspaceRoot: config.WORKSPACE_ROOT,
+  cacheDir: codeIndexPaths.cache,
+  root: codeIndexPaths.root,
+  settings: () => serverSettings.codeIndex,
+  probe: () => codeIndexProbe,
+  // Under memory or CPU pressure no new index job starts (plan7 §4).
+  held: () => governor.holding,
+  head: (cwd) => runGit(["rev-parse", "--verify", "-q", "HEAD"], cwd, 10_000, { read: true }).then((out) => out.trim() || null, () => null),
+  log: (message, details) => console.warn(JSON.stringify({ msg: message, ...details })),
+});
+const codeIndexTools = new CodeIndexTools({
+  db,
+  call: (name, args, options) => cbm.call(name, args, options),
+  workspaceRoot: config.WORKSPACE_ROOT,
+  workspaceAllows: (workspaceId, userId, permission) => workspaceService.allows(workspaceId, userId, permission),
+  unavailable: () => codeIndex.unavailable(),
+  rows: (projectIds) => codeIndex.rows(projectIds),
+  links: (workspaceId, serving) => codeIndex.links(workspaceId, serving),
+});
+void (async () => {
+  try {
+    await prepareCbmRoot(codeIndexPaths);
+  } catch (error) {
+    codeIndexProbe = { ok: false, reason: `cannot prepare ${config.CODE_INDEX_ROOT}: ${error instanceof Error ? error.message : String(error)}` };
+    console.warn(JSON.stringify({ msg: "code index unavailable", reason: codeIndexProbe.reason }));
+    return;
+  }
+  codeIndexProbe = await probeCodeIndex(config.CODE_INDEX_BIN, cbmEnv({ paths: codeIndexPaths, allowedRoot: config.WORKSPACE_ROOT }));
+  if (!codeIndexProbe.ok) {
+    console.warn(JSON.stringify({ msg: "code index unavailable", reason: codeIndexProbe.reason }));
+    return;
+  }
+  await ensureConfig(cbm, serverSettings.codeIndex, (message, details) => console.warn(JSON.stringify({ msg: message, ...details })));
+  await codeIndex.start();
+})().catch((error: unknown) => console.error("code index failed to start", error));
+serverSettings.onCodeIndexChange((next, before) => {
+  if (!codeIndexProbe.ok) return;
+  void (async () => {
+    await ensureConfig(cbm, next);
+    // The daemon reads its memory budget once, when it starts.
+    if (memoryChanged(next, before)) await cbm.restart();
+    if (next.enabled && !before.enabled) await codeIndex.start();
+  })().catch((error: unknown) => console.error("could not apply the code index settings", error));
+});
 const composer = new ComposerStore();
 const presence = new PresenceStore();
 
@@ -557,6 +629,11 @@ const agentTurns = new AgentTurnReactor(
     },
     get knowledgeCatalog() {
       return knowledgeCatalog;
+    },
+    codeIndex: {
+      call: (threadId, name, args, signal) => codeIndexTools.call(threadId, name, args, signal),
+      offersTools: (projectId, provider) => codeIndex.offersTools(projectId, provider),
+      workspaceMap: (projectId) => codeIndex.workspaceMap(projectId),
     },
     secretKey: config.SECRET_KEY,
     onKeyUsed: (encrypted) => keyUsage.touchCiphertext("openrouter", encrypted),
@@ -985,6 +1062,9 @@ bus.tap(({ projectId, event }) => {
   }
   // A viewer may have opened the project, or the session, before its folder existed.
   if (event.type === "project.cloned" || event.type === "thread.worktree_ready") fileWatcher.rearm(projectId);
+  // A new checkout to index; a session merged into the base branch moves its HEAD (plan7 §4).
+  if (event.type === "project.cloned") void codeIndex.index(projectId, "cloned").catch((error: unknown) => app.log.warn({ err: error }, "could not queue a code index"));
+  if (event.type === "thread.settled") void codeIndex.settled(projectId).catch((error: unknown) => app.log.warn({ err: error }, "code index HEAD check failed"));
 });
 // Turn edges and new stacks, to the workspace topic every sidebar holds.
 new ProjectActivityPublisher(
@@ -2397,6 +2477,8 @@ async function removeProjectFiles(projectId: string): Promise<boolean> {
   const attempt = (work: Promise<unknown>) => work.catch((error: unknown) => void errors.push(error));
 
   await attempt(terminals.closeProject(projectId));
+  // Its code index goes too (plan7 §4): there is no project.deleted event.
+  await attempt(codeIndex.remove(projectId));
   await attempt(stopProjectProcesses(config.WORKSPACE_ROOT, projectId, runtimes.binDir(projectId)));
   await Promise.all([
     removeProjectFolders(config.WORKSPACE_ROOT, projectId).then((failed) => void errors.push(...failed)),
@@ -3106,7 +3188,10 @@ const sessionLifecycle = new SessionLifecycle({
   },
   onCleanupError: (error, session) =>
     app.log.error({ err: error, threadId: session.id }, "could not remove a session's worktree"),
-  onTreeRemoved: (projectId, treeHash) => terminals.closeSession(projectId, treeHash),
+  onTreeRemoved: (projectId, treeHash) => {
+    codeIndexTools.forgetWorktree(sessionTree(config.WORKSPACE_ROOT, projectId, treeHash));
+    return terminals.closeSession(projectId, treeHash);
+  },
 });
 
 /**
@@ -4187,9 +4272,22 @@ app.get<{ Params: { hash: string; threadId: string } }>("/api/projects/:hash/thr
     .send(markdown);
 });
 
+const workspaceMemberService = new WorkspaceMemberService(db, workspaceService, config.SECRET_KEY);
+// The code index follows the workspace's switches: off frees the disk, on indexes every project.
+workspaceMemberService.onAgentSettingsChange((workspaceId, before, after) => {
+  void codeIndex.workspaceSettingsChanged(workspaceId, before, after).catch((error: unknown) => app.log.warn({ err: error }, "code index settings change failed"));
+});
+registerCodeIndexRoutes(app, {
+  db,
+  service: codeIndex,
+  store: serverSettings,
+  adminEmails: config.SERVER_ADMIN_EMAILS,
+  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+  workspaceAllows: (workspaceId, userId, permission) => workspaceService.allows(workspaceId, userId, permission),
+});
 registerWorkspaceMemberRoutes(app, {
   principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
-  members: new WorkspaceMemberService(db, workspaceService, config.SECRET_KEY),
+  members: workspaceMemberService,
   credentialsChanged: (workspaceId) => providerService.invalidate(workspaceSubject(workspaceId)),
   accessChanged: (userId) => {
     const failed = (error: unknown) => app.log.error({ err: error }, "could not re-check access");
@@ -6041,6 +6139,9 @@ const shutdown = async (signal: string) => {
   sshPool.closeAll();
   await fileWatcher.closeAll();
   await agentTurns.killAll();
+  // After the turns: none of them can ask the code index anything now.
+  await codeIndex.stop();
+  await cbm.dispose().catch((error: unknown) => app.log.error({ err: error }, "could not stop the code index"));
   await bridgeLeases.close();
   browserLive?.close();
   // Saves every session's cookies for the next start.

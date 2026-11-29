@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildWorkspaceMap,
+  CODE_INDEX_RULES,
   DEFAULT_MODE_RULES,
   LONG_TASK_RULES,
   UCCH_AGENT_GUIDE,
@@ -11,7 +13,7 @@ import {
 } from "@ucch/protocol";
 import { ompBridgeGuide } from "@ucch/providers";
 import { COLLABORATION_GUIDE } from "./agent-messaging.js";
-import { assembleCliInstructions, type CliInstructionsInput } from "./cli-instructions.js";
+import { assembleCliInstructions, sessionTools, type CliInstructionsInput } from "./cli-instructions.js";
 
 /** A fixed turn: every test varies one thing from here. */
 const BASE: CliInstructionsInput = {
@@ -146,6 +148,52 @@ describe("each guide only with its tool", () => {
   }
 });
 
+const MAP = buildWorkspaceMap([
+  { name: "api", stack: "laravel", repo: "github.com/acme/api", self: true },
+  { name: "mobile", stack: "expo", repo: null, self: false },
+]);
+
+/**
+ * The code index (plan7 §6): its rules ride with its tools, the workspace
+ * map beside them, and a session whose tools differ keeps a different text.
+ */
+describe("the code index's instructions", () => {
+  it("are handed only with the tools", () => {
+    for (const provider of ["claude", "codex", "omp"] as const) {
+      const without = assemble({ provider, bridge: { omp: false } }).instructions ?? "";
+      expect(without).not.toContain(CODE_INDEX_RULES);
+      expect(without).not.toContain("<workspace_projects>");
+      const withTools = assemble({ provider, bridge: { omp: false }, codeIndexTools: true, codeIndexMap: MAP }).instructions ?? "";
+      expect(withTools).toContain(CODE_INDEX_RULES);
+      expect(withTools).toContain(MAP!);
+    }
+  });
+
+  it("need the bridge on Claude Code and Codex, where the tools are", () => {
+    const text = assemble({ provider: "claude", bridge: null, codeIndexTools: true, codeIndexMap: MAP }).instructions ?? "";
+    expect(text).not.toContain(CODE_INDEX_RULES);
+    expect(text).not.toContain("<workspace_projects>");
+  });
+
+  it("leave the map out for a workspace of one", () => {
+    expect(buildWorkspaceMap([{ name: "api", stack: "laravel", repo: null, self: true }])).toBeNull();
+    const text = assemble({ provider: "claude", bridge: { omp: false }, codeIndexTools: true, codeIndexMap: null }).instructions ?? "";
+    expect(text).toContain(CODE_INDEX_RULES);
+    expect(text).not.toContain("<workspace_projects>");
+  });
+
+  it("keep their rules under 600 bytes", () => {
+    expect(Buffer.byteLength(CODE_INDEX_RULES)).toBeLessThanOrEqual(600);
+  });
+
+  it("mark the session's tools, so a session that gains them starts a new prefix", () => {
+    const base = { omp: false, subagents: false, messaging: false, widgets: false };
+    expect(sessionTools({ ...base, codeIndex: true })).not.toBe(sessionTools(base));
+    // A row stored before the code index existed reads the same as one without it.
+    expect(sessionTools({ ...base, codeIndex: false })).toBe(sessionTools(base));
+  });
+});
+
 /**
  * Plan1 §5.2: the whole assembled text per harness and mode, so a change to
  * any wording shows up in review as a snapshot diff.
@@ -156,6 +204,8 @@ describe("the assembled instructions", () => {
     ["claude plan draft", { planDraft: true }],
     ["claude subagent", { subagent: true }],
     ["claude with every tool", { bridge: { omp: true }, offersSubagents: true, messaging: true, widgets: true }],
+    ["claude with the code index", { bridge: { omp: false }, codeIndexTools: true, codeIndexMap: MAP }],
+    ["omp with the code index", { provider: "omp", model: "openai/gpt-5", codeIndexTools: true, codeIndexMap: MAP }],
     ["codex new session", { provider: "codex", model: "gpt-6", effort: "medium" }],
     ["omp default", { provider: "omp", model: "openai/gpt-5", effort: undefined }],
     ["omp research", { provider: "omp", model: "openai/gpt-5", mode: "research" }],

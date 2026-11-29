@@ -62,6 +62,8 @@ import {
   SHOW_WIDGET_TOOL,
   WIDGET_TURN_NUDGE,
   asksForWidget,
+  CODE_INDEX_RULES,
+  isCodeIndexTool,
   needsApproval,
   readAgentSettings,
   continueMessage,
@@ -139,6 +141,16 @@ export { ompInstructions } from "./cli-instructions.js";
 import { SubagentRunner, type SubagentCall, type SubagentRequest } from "./subagents.js";
 import type { OpenedMemory, SessionMemory } from "./session-memory.js";
 
+/** The code index as the agent turns use it (`code-index/tools.ts`, `code-index/service.ts`). */
+export interface AgentCodeIndex {
+  /** One `code_*` call, bound to the session; never throws for a refusal. */
+  call(threadId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ content: string; isError?: boolean }>;
+  /** Whether a turn of this harness in this project gets the tools. */
+  offersTools(projectId: string, provider: "native" | "claude" | "codex" | "omp"): Promise<boolean>;
+  /** The `<workspace_projects>` block, or null. */
+  workspaceMap(projectId: string): Promise<string | null>;
+}
+
 export interface AgentOptions {
   secretKey: string | undefined;
   /**
@@ -172,6 +184,11 @@ export interface AgentOptions {
   knowledgeTools?: AgentKnowledge;
   /** The one-line-per-item index of each workspace's knowledge, handed to every agent beside the tools. */
   knowledgeCatalog?: KnowledgeCatalog;
+  /**
+   * The code index (plan7): the `code_*` tools on every harness, for a
+   * session whose project has a serving index. Absent, no turn is offered them.
+   */
+  codeIndex?: AgentCodeIndex;
   /**
    * Attachment staging, for `attach_upload`. Optional so a harness can run
    * without it; the tool then says so rather than failing obscurely.
@@ -817,6 +834,13 @@ export class AgentTurnReactor {
   }
 
   async collaboration(holder: { threadId: string }, name: string, args: Record<string, unknown>) {
+    // The code tools too (plan7 §5): the server resolves the session's
+    // project and workspace from the holder alone.
+    if (isCodeIndexTool(name)) {
+      if (!this.options.codeIndex) return { error: "the code index is unavailable; use grep and read" };
+      const outcome = await this.options.codeIndex.call(holder.threadId, name, args);
+      return outcome.isError ? { error: outcome.content } : { text: outcome.content };
+    }
     // The knowledge tools ride the bridge's collaboration request: the same
     // token-bound holder, the same reply.
     if (KNOWLEDGE_TOOL_NAMES.includes(name)) {
@@ -826,6 +850,34 @@ export class AgentTurnReactor {
     }
     if (!this.messaging) return { error: "project messaging is unavailable" };
     return this.messaging.call(holder.threadId, name, args);
+  }
+
+  /** The code tools' callback, bound for the registry; undefined when the server has no code index. */
+  get #codeIndex(): RegistryOptions["codeIndex"] {
+    const index = this.options.codeIndex;
+    return index ? (name, args, ctx) => index.call(ctx.threadId, name, args, ctx.signal) : undefined;
+  }
+
+  /**
+   * Whether this turn gets the code tools (plan7 §2's effective rule), and
+   * the workspace's projects beside them. Never fails a turn: a code index
+   * that cannot answer leaves the turn without the tools.
+   */
+  async #codeIndexFor(projectId: string, provider: "native" | "claude" | "codex" | "omp"): Promise<{ on: boolean; map: string | null }> {
+    const index = this.options.codeIndex;
+    if (!index) return { on: false, map: null };
+    try {
+      if (!(await index.offersTools(projectId, provider))) return { on: false, map: null };
+      return { on: true, map: await index.workspaceMap(projectId) };
+    } catch (error) {
+      this.onError(error);
+      return { on: false, map: null };
+    }
+  }
+
+  /** Marks the turn as one that had the code tools, for the usage report's two cohorts (plan7 §8). */
+  async #tagCodeIndexTurn(turnId: string): Promise<void> {
+    await this.db.update(turns).set({ codeIndex: true }).where(eq(turns.id, turnId)).catch(this.onError);
   }
 
   /** The knowledge tools' callback, bound for the registry; undefined when the server has none. */
@@ -2549,6 +2601,10 @@ export class AgentTurnReactor {
             })
           : null;
 
+      // The code index: not for a sealed (read-only) session.
+      const code = thread.readOnly ? { on: false, map: null } : await this.#codeIndexFor(thread.projectId, "native");
+      if (code.on) await this.#tagCodeIndexTurn(turnId);
+
       await runTurn({
         projectId: thread.projectId,
         threadId,
@@ -2564,6 +2620,7 @@ export class AgentTurnReactor {
         instructions: [
           ...(this.messaging && !thread.readOnly ? [COLLABORATION_GUIDE, !thread.parentThreadId ? UCCH_AGENT_GUIDE : ""] : []),
           ...(this.#knowledge ? [KNOWLEDGE_TOOLS_GUIDE, catalog?.system ?? "", catalog?.note ?? ""] : []),
+          ...(code.on ? [CODE_INDEX_RULES, code.map ?? ""] : []),
           // A subagent's own session reports to its parent (plan1 §2.2).
           ...(thread.parentThreadId ? [UCCH_SUBAGENT_RULES] : []),
           // Plan mode rides in the system prompt here: the history is the log.
@@ -2587,6 +2644,7 @@ export class AgentTurnReactor {
           ...(noWeb ? { web: false } : {}),
           ...(this.messaging && !thread.readOnly ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId } : {}),
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
+          ...(code.on && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
         },
         contextLength,
         supportsImages: canSeeImages,
@@ -3672,6 +3730,18 @@ export class AgentTurnReactor {
               return null;
             })
           : null;
+      // The code index (plan7 §5): on the bridge, or OMP's host tools. A
+      // resumed session keeps the tool list it started with; a new one gets
+      // the tools when its project's index serves.
+      const code = input.sealed
+        ? { on: false, map: null }
+        : stored
+          ? stored.tools.codeIndex === true && this.options.codeIndex
+            ? { on: true, map: await this.options.codeIndex.workspaceMap(input.projectId).catch(() => null) }
+            : { on: false, map: null }
+          : await this.#codeIndexFor(input.projectId, provider);
+      const codeIndexTools = code.on;
+      if (codeIndexTools) await this.#tagCodeIndexTurn(input.turnId);
       // The shared browser, on the bridge: a resumed session keeps the tool
       // list it started with, so one from before the browser stays without.
       const browserTools = provider !== "omp" && !input.sealed && (stored ? stored.tools.browser === true : this.#browserOn(input.agentSettings));
@@ -3680,8 +3750,8 @@ export class AgentTurnReactor {
       // bridge lists the rest once it succeeds. Claude Code already keeps
       // bridge tools behind ToolSearch until asked for, so it gets them all.
       const browserOffer = !browserTools ? false : provider === "codex" ? await this.#browserToolset(input.agentSettings, input.threadId) : "full";
-      if (provider !== "omp" && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools)) {
-        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, browser: browserOffer });
+      if (provider !== "omp" && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools)) {
+        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer });
       }
       // UCCH's rules, the guides for the tools this turn really has, and the
       // runtime info (`cli-instructions.ts`). Logged part by part, as the
@@ -3703,6 +3773,8 @@ export class AgentTurnReactor {
         widgets,
         knowledgeTools,
         workspaceKnowledge,
+        codeIndexTools,
+        codeIndexMap: code.map,
         threadId: input.threadId,
       };
       let instructions: string | null;
@@ -3714,7 +3786,7 @@ export class AgentTurnReactor {
           stored: kept?.sessionPrefix ?? null,
           resumeToken: input.resumeToken,
           build: { ...build, provider: session },
-          tools: { omp: ompTools, subagents: offersSubagents, messaging, widgets, ...(browserTools ? { browser: true } : {}), ...(knowledgeTools ? { knowledge: true } : {}) },
+          tools: { omp: ompTools, subagents: offersSubagents, messaging, widgets, ...(browserTools ? { browser: true } : {}), ...(knowledgeTools ? { knowledge: true } : {}), ...(codeIndexTools ? { codeIndex: true } : {}) },
         });
         instructions = plan.instructions;
         injected = input.compaction ? [] : plan.injected;
@@ -3741,7 +3813,7 @@ export class AgentTurnReactor {
         const providers = this.options.providers;
         const browserOn = !input.sealed && this.#browserOn(input.agentSettings);
         const hostTools = input.sealed ? [] : [
-          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}) }),
+          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}) }),
           ...(offersSubagents ? [UCCH_AGENT_HOST_TOOL] : []),
         ];
         // The session's bank and the ones it may recall, under the subject that pays.
@@ -4050,7 +4122,7 @@ export class AgentTurnReactor {
       trusted?: boolean;
     },
     /** What the bridge carries: OMP's tools (the workspace's bridge), `ucch_agent`, `show_widget`, in any mix. */
-    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; browser?: boolean | "entry" | "full" },
+    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full" },
   ): Promise<(Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp"> & { omp: boolean; dispose(): Promise<void> }) | null> {
     const options = this.options.ompBridge;
     const providers = this.options.providers;
@@ -4114,6 +4186,7 @@ export class AgentTurnReactor {
         subagents: offer.subagents,
         messaging: offer.messaging === true,
         knowledge: offer.knowledge === true,
+        codeIndex: offer.codeIndex === true,
         widgets: offer.widgets === true,
         browser: offer.browser === true ? "full" : (offer.browser ?? false),
         worktree: input.workspace,
@@ -4216,7 +4289,13 @@ export class AgentTurnReactor {
         model,
         searchModel: this.options.searchModel,
         preset: input.preset,
-        registry: { ...this.options.registry, browser: input.browser === true, ...(this.#knowledge ? { knowledge: this.#knowledge } : {}) },
+        registry: {
+          ...this.options.registry,
+          browser: input.browser === true,
+          ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
+          // Only what was advertised runs (checked above), so binding it here offers nothing new.
+          ...(this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
+        },
         ...(input.browser ? { browser: this.#browserFor(input.projectId, input.threadId, input.workspace) } : {}),
         executor: new HostExecutor(input.workspace, {
           heavyJobs: this.options.heavyJobs,

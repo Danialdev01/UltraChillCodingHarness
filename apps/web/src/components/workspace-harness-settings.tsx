@@ -4,6 +4,7 @@ import * as React from "react"
 import { ArrowRightLeftIcon, BotIcon, FoldVerticalIcon, BrainIcon, GitForkIcon, KeyRoundIcon, ListChecksIcon, Loader2Icon, PlugIcon, SparklesIcon, TrashIcon } from "lucide-react"
 import type { CredentialPolicy, CredentialSource, ProviderId } from "@ucch/protocol"
 
+import { CodeIndexSection, ProjectLinksSection } from "@/components/code-index-settings"
 import { ProviderSettings } from "@/components/provider-settings"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
 import { Button } from "@/components/ui/button"
@@ -89,6 +90,14 @@ export function WorkspaceHarnessSettings({
       {settings && (
         <>
           <OmpBridgeSection workspaceId={workspace.id} settings={settings} manages={manages} onChange={setSettings} />
+          <CodeIndexSection
+            workspaceId={workspace.id}
+            settings={settings}
+            manages={manages}
+            canWrite={workspace.permissions.includes("project.write")}
+            onChange={setSettings}
+          />
+          <ProjectLinksSection workspaceId={workspace.id} workspaceHash={workspace.hash} />
           <WidgetsSection workspaceId={workspace.id} settings={settings} manages={manages} onChange={setSettings} />
           <IdleCompactionSection workspaceId={workspace.id} settings={settings} manages={manages} onChange={setSettings} />
         </>
