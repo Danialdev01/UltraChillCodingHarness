@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CheckIcon, Loader2Icon, PencilIcon, PlusIcon, StarIcon, TrashIcon, XIcon } from "lucide-react"
+import { CheckIcon, Loader2Icon, PencilIcon, PlusIcon, StarIcon, TrashIcon, WalletIcon, XIcon } from "lucide-react"
 
 import { OpenRouterMark } from "@/components/brand-marks"
 import { InlineError } from "@/components/layout/inline-error"
@@ -16,8 +16,10 @@ import {
   MAX_NAME_LENGTH,
   MODEL_KEY_KINDS,
   makeDefaultModelKey,
+  removeBalanceKey,
   removeModelKey,
   renameModelKey,
+  setBalanceKey,
   type ModelKeyKind,
   type ModelKeyMeta,
 } from "@/lib/model-keys"
@@ -136,6 +138,9 @@ export function ModelKeySettings({ onChanged }: { onChanged?: () => void } = {})
               others={data.keys.filter((k) => k.id !== key.id)}
               choosable={data.keys.filter((k) => k.kind === "openrouter").length > 1}
               onRenamed={(next) =>
+                setData((was) => (was ? { ...was, keys: was.keys.map((k) => (k.id === next.id ? next : k)) } : was))
+              }
+              onBalanceKey={(next) =>
                 setData((was) => (was ? { ...was, keys: was.keys.map((k) => (k.id === next.id ? next : k)) } : was))
               }
               onDefault={(next) =>
@@ -301,6 +306,7 @@ function KeyRow({
   others,
   choosable,
   onRenamed,
+  onBalanceKey,
   onDefault,
   onRemoved,
 }: {
@@ -310,6 +316,7 @@ function KeyRow({
   /** More than one OpenRouter key, so which is the default is a choice. */
   choosable: boolean
   onRenamed: (next: ModelKeyMeta) => void
+  onBalanceKey: (next: ModelKeyMeta) => void
   onDefault: (next: ModelKeyMeta) => void
   onRemoved: () => void
 }) {
@@ -501,11 +508,151 @@ function KeyRow({
           Threads on this key&apos;s models stop working until another model is picked.
         </p>
       )}
+      {meta.kind === "anonrouter" && !confirming && <BalanceKeyRow meta={meta} onChanged={onBalanceKey} />}
       {error && (
         <p role="alert" className="text-destructive text-xs">
           {error}
         </p>
       )}
     </li>
+  )
+}
+
+/**
+ * An AnonRouter key's balance key: AnonRouter shows the balance only to a
+ * management key (`arm_`), which cannot run a model. Optional; with one,
+ * the session card beside a chat shows the credits left.
+ */
+function BalanceKeyRow({ meta, onChanged }: { meta: ModelKeyMeta; onChanged: (next: ModelKeyMeta) => void }) {
+  const [editing, setEditing] = React.useState(false)
+  const [value, setValue] = React.useState("")
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    if (!value.trim()) {
+      setError("Paste a management key.")
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      onChanged(await setBalanceKey(meta.id, value.trim()))
+      setEditing(false)
+      setValue("")
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save the balance key.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function remove() {
+    setBusy(true)
+    setError(null)
+    try {
+      onChanged(await removeBalanceKey(meta.id))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not remove the balance key.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5 pl-11" data-testid="balance-key">
+      {editing ? (
+        <form onSubmit={save} className="flex flex-wrap items-center gap-1.5" aria-busy={busy}>
+          <PasswordInput
+            bare
+            revealLabel="management key"
+            aria-label="AnonRouter management key"
+            autoFocus
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value)
+              setError(null)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setEditing(false)
+                setValue("")
+                setError(null)
+              }
+            }}
+            placeholder="arm_…"
+            autoComplete="off"
+            spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
+            data-1p-ignore
+            data-lpignore="true"
+            disabled={busy}
+            className={cn(fieldClass, "h-7 flex-1 font-mono")}
+          />
+          <Button type="submit" className="h-7 rounded-md px-2.5 text-xs" disabled={busy}>
+            {busy && <Loader2Icon className="animate-spin" />}
+            {busy ? "Checking…" : "Save"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="h-7 rounded-md px-2.5 text-xs"
+            onClick={() => {
+              setEditing(false)
+              setValue("")
+              setError(null)
+            }}
+            disabled={busy}
+          >
+            Cancel
+          </Button>
+        </form>
+      ) : meta.balanceKeyLast4 ? (
+        <span className="text-muted-foreground flex items-center gap-2 text-xs">
+          <WalletIcon className="size-3.5 shrink-0" aria-hidden />
+          <span>
+            Balance key{" "}
+            <span className="font-mono" aria-label={`ending ${meta.balanceKeyLast4}`}>
+              arm_{MASK.slice(0, 4)}
+              {meta.balanceKeyLast4}
+            </span>
+          </span>
+          <Button variant="ghost" className="h-6 rounded-md px-2 text-xs" onClick={() => setEditing(true)} disabled={busy}>
+            Replace
+          </Button>
+          <Button
+            variant="ghost"
+            className="hover:text-destructive h-6 rounded-md px-2 text-xs"
+            onClick={() => void remove()}
+            disabled={busy}
+          >
+            {busy && <Loader2Icon className="animate-spin" />}
+            Remove
+          </Button>
+        </span>
+      ) : (
+        <span className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+          <WalletIcon className="size-3.5 shrink-0" aria-hidden />
+          <span>Add a management key (<code className="font-mono">arm_</code>) to see the balance beside your chats.</span>
+          <Button variant="outline" className="h-6 rounded-md px-2 text-xs" onClick={() => setEditing(true)}>
+            Add balance key
+          </Button>
+        </span>
+      )}
+      {error && (
+        <p role="alert" className="text-destructive text-xs">
+          {error}
+        </p>
+      )}
+      {editing && (
+        <p className="text-muted-foreground text-xs leading-relaxed">
+          A management key only reads the balance and usage; it cannot run a model. It is checked with AnonRouter before
+          it is saved, and is never shown again.
+        </p>
+      )}
+    </div>
   )
 }

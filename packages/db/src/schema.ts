@@ -1180,6 +1180,13 @@ export const modelKeys = pgTable(
      * added is it until another is chosen.
      */
     isDefault: boolean("is_default").notNull().default(false),
+    /**
+     * AnonRouter only: an optional management key (`arm_`), the one kind
+     * that may read the account's balance. Never runs a model; the session
+     * card reads the credits left with it.
+     */
+    balanceKeyEncrypted: text("balance_key_encrypted"),
+    balanceKeyLast4: text("balance_key_last4"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),

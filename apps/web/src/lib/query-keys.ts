@@ -69,7 +69,7 @@ export const qk = {
     all: ["files"] as const,
     tree: (projectHash: string, session?: string | null) => ["files", "tree", projectHash, session ?? null] as const,
   },
-  quotas: { all: ["quotas"] as const },
+  quotas: { all: ["quotas"] as const, credits: (keyId: string) => ["quotas", "credits", keyId] as const },
   /** A project's command buttons, from `.agent/commands.json`. */
   commands: {
     all: ["commands"] as const,

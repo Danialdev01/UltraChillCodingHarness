@@ -112,7 +112,16 @@ import { DbGitAccounts, GITHUB_URL, checkTokenLive } from "./git-accounts.js";
 import { registerGitAccountRoutes } from "./git-accounts-routes.js";
 import { hostFetch } from "./git-base-url.js";
 import { registerModelKeyRoutes } from "./model-keys-routes.js";
-import { DbModelKeys, accountOpenRouterKey, anonCatalogue, checkModelKeyLive, setModelKeyBase } from "./model-keys.js";
+import {
+  DbModelKeys,
+  accountOpenRouterKey,
+  anonBalance,
+  anonCatalogue,
+  checkBalanceKeyLive,
+  checkModelKeyLive,
+  setModelKeyBase,
+} from "./model-keys.js";
+import { anonRouterCredits, openRouterCredits } from "./key-credits.js";
 import { AgentProfiles, toRef } from "./agent-profiles.js";
 import { registerAgentProfileRoutes } from "./agent-profiles-routes.js";
 import { backfillSessionTitles } from "./session-titles.js";
@@ -3892,6 +3901,21 @@ registerModelKeyRoutes(app, {
   keys: modelKeyStore,
   encryptionAvailable: Boolean(config.SECRET_KEY),
   check: (kind, key) => checkModelKeyLive(kind, key),
+  checkBalanceKey: (key) => checkBalanceKeyLive(key),
+  credits: async (kind, key, keyName) => {
+    const checkedAt = new Date().toISOString();
+    return kind === "openrouter"
+      ? openRouterCredits(await keyQuota(key, AbortSignal.timeout(10_000)), keyName, checkedAt)
+      : anonRouterCredits(await anonBalance(key), keyName, checkedAt);
+  },
+  defaultOpenRouterKey: async (userId) => {
+    const [row] = await db
+      .select({ openrouter: accountOpenRouterKey })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return decryptOrNull(row?.openrouter ?? null);
+  },
   audit: async (entry) => {
     await audit.record({
       projectId: null,

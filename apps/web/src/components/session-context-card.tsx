@@ -29,6 +29,7 @@ import { ContextMeter } from "@/components/context-meter"
 import { useFilesPanel } from "@/components/files-panel"
 import { TasksSheet } from "@/components/on-demand"
 import { HarnessIcon } from "@/components/harness-icon"
+import { HarnessLimit } from "@/components/harness-limit"
 import { formatDuration } from "@/lib/chat-messages"
 import { requestHandover, useContextReading } from "@/lib/context-meter-store"
 import { fetchGitStatus } from "@/lib/git-api"
@@ -300,6 +301,8 @@ function CardBody({
             disabled={context.disabled}
             disabledReason={context.disabledReason}
           />
+          {/* The harness's own limit: a subscription's session window, or a key's credits. */}
+          <HarnessLimit provider={context.provider} modelKeyId={context.modelKeyId} />
         </div>
       )}
 

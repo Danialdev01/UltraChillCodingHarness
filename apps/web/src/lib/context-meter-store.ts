@@ -22,6 +22,10 @@ export interface ContextReading {
   handingOver: boolean
   disabled: boolean
   disabledReason: string | null
+  /** The harness the next turn runs on, for the card's limit row under the context bar. */
+  provider: string
+  /** Custom: the named key the model was picked under, or null for the account's default OpenRouter key. */
+  modelKeyId: string | null
 }
 
 const readings = new Map<string, ContextReading>()

@@ -1909,8 +1909,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // Mid-turn the history is still being written: the brief would leave
       // out what the running turn adds.
       disabled: running || sending || !threadId || !hasRun,
+      provider,
+      modelKeyId: provider === "native" ? modelKeyId : null,
     }),
-    [measuredContext, measuredWindow, windowTokens, compacting, switching, hasRun, running, sending, threadId],
+    [measuredContext, measuredWindow, windowTokens, compacting, switching, hasRun, running, sending, threadId, provider, modelKeyId],
   );
   const handover = useCallback(() => void compactThread("handoff", ""), [compactThread]);
   useEffect(() => {

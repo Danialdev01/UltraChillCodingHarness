@@ -16,6 +16,8 @@ export interface ModelKeyMeta {
   last4: string
   /** The OpenRouter key voice input, research, OMP and the other general uses bill. */
   isDefault: boolean
+  /** AnonRouter: the last four of the management key that reads the balance, or null when none is set. */
+  balanceKeyLast4: string | null
   createdAt: string
   lastUsedAt: string | null
 }
@@ -106,4 +108,46 @@ export async function makeDefaultModelKey(id: string): Promise<ModelKeyMeta> {
 export async function removeModelKey(id: string): Promise<void> {
   const response = await fetch(`/api/account/model-keys/${id}`, { ...NO_STORE, method: "DELETE" })
   if (!response.ok) throw await failure(response)
+}
+
+/** Adds or replaces an AnonRouter key's management key (`arm_`), which reads its balance. */
+export async function setBalanceKey(id: string, key: string): Promise<ModelKeyMeta> {
+  const response = await fetch(`/api/account/model-keys/${id}/balance-key`, {
+    ...NO_STORE,
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key }),
+  })
+  if (!response.ok) throw await failure(response)
+  return ((await response.json()) as { key: ModelKeyMeta }).key
+}
+
+export async function removeBalanceKey(id: string): Promise<ModelKeyMeta> {
+  const response = await fetch(`/api/account/model-keys/${id}/balance-key`, { ...NO_STORE, method: "DELETE" })
+  if (!response.ok) throw await failure(response)
+  return ((await response.json()) as { key: ModelKeyMeta }).key
+}
+
+/**
+ * What a model key has left to spend, as the server's `KeyCredits`.
+ * `remainingUsd` is null when the key has no limit of any kind.
+ */
+export type KeyCredits =
+  | {
+      status: "ok"
+      kind: ModelKeyKind
+      keyName: string | null
+      label: string
+      remainingUsd: number | null
+      totalUsd: number | null
+      checkedAt: string
+    }
+  | { status: "no_key"; kind: ModelKeyKind; keyName: string | null }
+  | { status: "unavailable"; kind: ModelKeyKind; keyName: string | null; error: string }
+
+/** `id` is a key's id, or `default` for the account's default OpenRouter key. */
+export async function fetchKeyCredits(id: string): Promise<KeyCredits> {
+  const response = await fetch(`/api/account/model-keys/${id}/credits`, NO_STORE)
+  if (!response.ok) throw await failure(response)
+  return (await response.json()) as KeyCredits
 }

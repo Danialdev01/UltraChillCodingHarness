@@ -69,6 +69,15 @@ export function checkModelKeyFormat(kind: ModelKeyKind, key: string): string | n
   }
 }
 
+/** Why a pasted AnonRouter balance key cannot be one, or null when it could. */
+export function checkBalanceKeyFormat(key: string): string | null {
+  if (/\s/.test(key)) return "The key contains spaces or line breaks. Paste it again without them.";
+  if (key.startsWith("ar_")) {
+    return "That is an inference key (ar_), which cannot read the balance. Create a management key (arm_) in the AnonRouter dashboard.";
+  }
+  return /^arm_[A-Za-z0-9_-]{8,}$/.test(key) ? null : "That doesn't look like an AnonRouter management key. They start with arm_.";
+}
+
 export type ModelKeyCheck = { ok: true } | { ok: false; error: string };
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -103,6 +112,57 @@ export async function checkModelKeyLive(kind: ModelKeyKind, key: string, fetchIm
   return { ok: true };
 }
 
+/** AnonRouter's balance: management keys (`arm_`) only. */
+const ANONROUTER_BALANCE_URL = "https://control.anonrouter.ai/v1/balance";
+
+/** An AnonRouter account's balance, in USD (one credit is one dollar). */
+export interface AnonBalance {
+  availableUsd: number;
+  /** Held for requests still running. */
+  reservedUsd: number;
+  updatedAt: string | null;
+}
+
+/** Reads the balance with a management key; throws with a status line when AnonRouter says no. */
+export async function anonBalance(key: string, fetchImpl: Fetch = fetch, signal?: AbortSignal): Promise<AnonBalance> {
+  const response = await fetchImpl(ANONROUTER_BALANCE_URL, {
+    headers: { authorization: `Bearer ${key}` },
+    signal: signal ?? AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error(
+      response.status === 401 || response.status === 403
+        ? `AnonRouter rejected the balance key (HTTP ${response.status}).`
+        : `AnonRouter balance lookup failed (HTTP ${response.status}).`,
+    );
+  }
+  const body = (await response.json()) as { available_usd?: unknown; reserved_usd?: unknown; updated_at?: unknown };
+  if (typeof body.available_usd !== "number" || !Number.isFinite(body.available_usd)) {
+    throw new Error("AnonRouter's balance answer had no available_usd.");
+  }
+  return {
+    availableUsd: body.available_usd,
+    reservedUsd: typeof body.reserved_usd === "number" && Number.isFinite(body.reserved_usd) ? body.reserved_usd : 0,
+    updatedAt: typeof body.updated_at === "string" ? body.updated_at : null,
+  };
+}
+
+/** Asks AnonRouter whether a balance key reads the balance, before it is stored. */
+export async function checkBalanceKeyLive(key: string, fetchImpl: Fetch = fetch): Promise<ModelKeyCheck> {
+  try {
+    await anonBalance(key, fetchImpl);
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/HTTP 40[13]/.test(message)) {
+      return { ok: false, error: "AnonRouter rejected this management key. Check it was copied in full and hasn't been revoked." };
+    }
+    if (/HTTP/.test(message)) return { ok: false, error: `${message} Nothing was saved; try again later.` };
+    return { ok: false, error: "Couldn't reach AnonRouter to check the key. Nothing was saved; try again in a moment." };
+  }
+}
+
 /** A model id that names a key: `@<uuid>/<model>`. */
 const KEYED = /^@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(.+)$/i;
 
@@ -123,6 +183,8 @@ export interface ModelKeyMeta {
   last4: string;
   /** The account's OpenRouter key for voice input, research, OMP and the rest. OpenRouter keys only. */
   isDefault: boolean;
+  /** AnonRouter: the last four of the management key that reads the balance, or null when none is set. */
+  balanceKeyLast4: string | null;
   createdAt: string;
   lastUsedAt: string | null;
 }
@@ -137,6 +199,14 @@ export interface ModelKeyStore {
   setDefault(userId: string, id: string): Promise<ModelKeyMeta | null>;
   /** The key in the clear, its kind, and its use recorded; null when it is not this user's. */
   use(userId: string, id: string): Promise<{ kind: ModelKeyKind; key: string; name: string } | null>;
+  /** Sets (or, with null, clears) an AnonRouter key's balance key; null when it is not this user's AnonRouter key. */
+  setBalanceKey(userId: string, id: string, key: string | null): Promise<ModelKeyMeta | null>;
+  /**
+   * What reads a key's credits: the key itself for OpenRouter, the balance
+   * key for AnonRouter (null when none is set). Records no use. Null when
+   * it is not this user's.
+   */
+  creditsKey(userId: string, id: string): Promise<{ kind: ModelKeyKind; name: string; key: string | null } | null>;
 }
 
 /** A second key with a name the account already uses. */
@@ -154,6 +224,7 @@ function toMeta(row: typeof modelKeys.$inferSelect): ModelKeyMeta {
     prefix: row.prefix,
     last4: row.last4,
     isDefault: row.isDefault,
+    balanceKeyLast4: row.balanceKeyEncrypted ? row.balanceKeyLast4 : null,
     createdAt: row.createdAt.toISOString(),
     lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
   };
@@ -276,6 +347,30 @@ export class DbModelKeys implements ModelKeyStore {
       .where(eq(modelKeys.id, id))
       .catch(() => {});
     return { kind: row.kind, key, name: row.name };
+  }
+
+  async setBalanceKey(userId: string, id: string, key: string | null): Promise<ModelKeyMeta | null> {
+    const [row] = await this.db
+      .update(modelKeys)
+      .set({
+        balanceKeyEncrypted: key ? encryptSecret(key, this.secretKey) : null,
+        balanceKeyLast4: key ? keyLast4(key) : null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(modelKeys.id, id), eq(modelKeys.userId, userId), eq(modelKeys.kind, "anonrouter")))
+      .returning();
+    return row ? toMeta(row) : null;
+  }
+
+  async creditsKey(userId: string, id: string) {
+    const [row] = await this.db
+      .select()
+      .from(modelKeys)
+      .where(and(eq(modelKeys.id, id), eq(modelKeys.userId, userId)))
+      .limit(1);
+    if (!row || !isModelKeyKind(row.kind)) return null;
+    const encrypted = row.kind === "anonrouter" ? row.balanceKeyEncrypted : row.keyEncrypted;
+    return { kind: row.kind, name: row.name, key: encrypted ? decryptSecret(encrypted, this.secretKey) : null };
   }
 }
 

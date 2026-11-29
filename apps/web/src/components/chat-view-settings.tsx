@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { SparklesIcon, SquareTerminalIcon } from "lucide-react"
+import { EyeOffIcon, SparklesIcon, SquareTerminalIcon } from "lucide-react"
 
 import {
   DEFAULT_CHAT_VIEW_MODE,
@@ -18,7 +18,9 @@ import {
   writeWidgetPromptMode,
   type WidgetPromptMode,
 } from "@/lib/widget-prompt-mode"
-import { SettingsSection } from "@/components/layout/settings-section"
+import { SettingsRow, SettingsSection } from "@/components/layout/settings-section"
+import { Switch } from "@/components/ui/switch"
+import { readCreditsAutoHidden, watchCreditsAutoHidden, writeCreditsAutoHidden } from "@/lib/credits-visibility"
 
 const CHOICES: { id: ChatViewMode; label: string; hint: string }[] = [
   {
@@ -136,6 +138,45 @@ export function WidgetPromptSettings() {
       </div>
 
       <p className="text-muted-foreground mt-3 text-sm">{PROMPT_CHOICES.find((c) => c.id === choice)?.hint}</p>
+    </SettingsSection>
+  )
+}
+
+/**
+ * Whether the session card starts with an OpenRouter or AnonRouter key's
+ * credits hidden. The eye beside the figure shows it either way. Per browser.
+ */
+export function CreditsVisibilitySettings() {
+  const [hidden, setHidden] = React.useState(false)
+
+  React.useEffect(() => {
+    setHidden(readCreditsAutoHidden())
+    return watchCreditsAutoHidden(setHidden)
+  }, [])
+
+  return (
+    <SettingsSection
+      icon={EyeOffIcon}
+      title="Credits"
+      description={<>The OpenRouter or AnonRouter credits left, shown in the session card beside a chat. Applies to this browser only.</>}
+      bare
+    >
+      <div className="mt-4">
+        <SettingsRow
+          htmlFor="credits-auto-hidden"
+          label="Hide credits automatically"
+          description="Start with the amount hidden. The eye icon beside it still shows it when you want to look."
+        >
+          <Switch
+            id="credits-auto-hidden"
+            checked={hidden}
+            onCheckedChange={(next) => {
+              setHidden(next)
+              writeCreditsAutoHidden(next)
+            }}
+          />
+        </SettingsRow>
+      </div>
     </SettingsSection>
   )
 }

@@ -1,0 +1,181 @@
+"use client"
+
+import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
+import { EyeIcon, EyeOffIcon } from "lucide-react"
+
+import { Skeleton } from "@/components/ui/skeleton"
+import { formatCredits, useCreditsAutoHidden } from "@/lib/credits-visibility"
+import { fetchKeyCredits, KIND_NAMES, type KeyCredits } from "@/lib/model-keys"
+import { qk } from "@/lib/query-keys"
+import { formatPercent, formatResetsIn, quotaTone, type QuotaWindow, type SessionQuotas } from "@/lib/quotas"
+import { settingsPageHref } from "@/lib/sections"
+import { cn } from "@/lib/utils"
+import { TransitionLink } from "@/lib/view-transitions"
+
+/** The server caches both answers for a minute; asking more often hears the same thing. */
+const POLL_MS = 60_000
+
+/**
+ * The harness's own limit, under the context bar in the session card.
+ *
+ * Claude Code and Codex meter a subscription by a rolling session window,
+ * drawn as a bar like the context window's. A Custom turn bills an
+ * OpenRouter or AnonRouter key, which has money left rather than a window,
+ * so it reads as an amount -- hideable, since it is money on a screen that
+ * may be shared, and hidden from the start when Settings -> Preferences says.
+ */
+export function HarnessLimit({ provider, modelKeyId }: { provider: string; modelKeyId: string | null }) {
+  if (provider === "claude" || provider === "codex") return <SubscriptionLimit provider={provider} />
+  // OMP bills the account's default OpenRouter key, as a Custom model picked without a key does.
+  if (provider === "native" || provider === "omp") return <KeyCreditsLimit keyId={modelKeyId ?? "default"} />
+  return null
+}
+
+async function fetchQuotas(): Promise<SessionQuotas> {
+  const response = await fetch("/api/account/quotas", { credentials: "include", cache: "no-store" })
+  if (!response.ok) throw new Error(`Request failed (${response.status}).`)
+  return (await response.json()) as SessionQuotas
+}
+
+function SubscriptionLimit({ provider }: { provider: "claude" | "codex" }) {
+  const { data, isPending } = useQuery({ queryKey: qk.quotas.all, queryFn: fetchQuotas, refetchInterval: POLL_MS })
+  const quota = data?.[provider]
+  const name = provider === "claude" ? "Claude Code" : "Codex"
+  const session = quota?.status === "ok" ? (quota.windows.find((w) => w.id === "session") ?? null) : null
+  const weekly = quota?.status === "ok" ? (quota.windows.find((w) => w.id === "weekly") ?? null) : null
+  const shown: QuotaWindow | null = session ?? weekly
+  const percent = shown?.usedPercent ?? null
+  const tone = quotaTone(percent)
+  const fill = tone === "full" ? "text-destructive" : tone === "warn" ? "text-warning" : "text-ucch-active"
+  const resets = shown ? formatResetsIn(shown.resetsAt) : ""
+  const title = [
+    `${name} ${shown?.label ?? "session"}${percent === null ? "" : `: ${formatPercent(percent)} used`}`,
+    resets,
+    weekly && shown !== weekly ? `Weekly: ${formatPercent(weekly.usedPercent)} used` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
+
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-1.5 px-1.5 py-1.5" title={title} data-testid="harness-limit">
+      <span className="flex w-full items-center gap-2">
+        <span className="text-muted-foreground text-2xs">{shown?.id === "weekly" ? "Weekly limit" : "Session limit"}</span>
+        <span
+          className={cn(
+            "ml-auto font-mono text-2xs tabular-nums",
+            tone === "full" ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {isPending ? (
+            <Skeleton className="h-3 w-12" />
+          ) : percent !== null ? (
+            `${formatPercent(percent)}${resets ? ` · ${resets.replace(/^resets /, "")}` : ""}`
+          ) : quota?.status === "no_auth" ? (
+            "not signed in"
+          ) : (
+            "?"
+          )}
+        </span>
+      </span>
+      <span
+        role="meter"
+        aria-label={`${name} session limit`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuetext={percent === null ? "not measured" : `${formatPercent(percent)} used${resets ? `, ${resets}` : ""}`}
+        {...(percent === null ? {} : { "aria-valuenow": Math.round(percent) })}
+        className={cn("bg-muted relative block h-1.5 w-full overflow-hidden rounded-full", isPending && "motion-safe:animate-pulse")}
+      >
+        <span
+          className={cn("absolute inset-y-0 left-0 rounded-full bg-current transition-[width] duration-500", fill)}
+          style={{ width: `${Math.min(100, percent ?? 0)}%` }}
+        />
+      </span>
+      {quota?.status === "unavailable" && quota.error && (
+        <span className="text-text-subtle text-2xs leading-snug">{quota.error}</span>
+      )}
+    </div>
+  )
+}
+
+function KeyCreditsLimit({ keyId }: { keyId: string }) {
+  const { data, isPending, isError } = useQuery({
+    queryKey: qk.quotas.credits(keyId),
+    queryFn: () => fetchKeyCredits(keyId),
+    refetchInterval: POLL_MS,
+  })
+  const autoHidden = useCreditsAutoHidden()
+  // The eye's choice, until the preference changes; before either is read, hidden.
+  const [revealed, setRevealed] = React.useState<boolean | null>(null)
+  React.useEffect(() => setRevealed(null), [autoHidden])
+  const visible = revealed ?? (autoHidden === null ? false : !autoHidden)
+
+  const credits: KeyCredits | undefined = data
+  const vendor = credits ? KIND_NAMES[credits.kind] : keyId === "default" ? "OpenRouter" : null
+  const label = credits?.status === "ok" && credits.label === "Balance" ? "balance" : "credits"
+  const amount = credits?.status === "ok" ? credits.remainingUsd : null
+
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-1 px-1.5 py-1.5" data-testid="harness-limit">
+      <span className="flex w-full items-center gap-2">
+        <span className="text-muted-foreground min-w-0 truncate text-2xs" title={credits?.keyName ?? undefined}>
+          {vendor ? `${vendor} ${label}` : "Credits"}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          {isPending ? (
+            <Skeleton className="h-3 w-14" />
+          ) : credits?.status === "ok" ? (
+            <>
+              <span
+                className="font-mono text-2xs tabular-nums"
+                title={
+                  credits.totalUsd !== null && visible
+                    ? `${credits.label}: ${formatCredits(amount ?? 0)} left of ${formatCredits(credits.totalUsd)}`
+                    : credits.label
+                }
+                data-testid="credits-amount"
+              >
+                {amount === null ? "no limit" : visible ? `${formatCredits(amount)} left` : "$••••"}
+              </span>
+              {amount !== null && (
+                <button
+                  type="button"
+                  onClick={() => setRevealed(!visible)}
+                  aria-label={visible ? "Hide credits" : "Show credits"}
+                  aria-pressed={visible}
+                  title={visible ? "Hide credits" : "Show credits"}
+                  className="text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring grid size-5 place-items-center rounded outline-none focus-visible:ring-2"
+                >
+                  {visible ? <EyeOffIcon className="size-3" /> : <EyeIcon className="size-3" />}
+                </button>
+              )}
+            </>
+          ) : (
+            <span className="text-muted-foreground font-mono text-2xs">{credits?.status === "no_key" ? "—" : "?"}</span>
+          )}
+        </span>
+      </span>
+      {credits?.status === "no_key" && (
+        <span className="text-text-subtle text-2xs leading-snug">
+          {credits.kind === "anonrouter" ? (
+            <>
+              Add a management key (<code className="font-mono">arm_</code>) to this key in{" "}
+              <TransitionLink href={settingsPageHref("ai-provider")} className="underline underline-offset-2 hover:no-underline">
+                AI Provider
+              </TransitionLink>{" "}
+              to see its balance.
+            </>
+          ) : (
+            "No OpenRouter key to read."
+          )}
+        </span>
+      )}
+      {(isError || credits?.status === "unavailable") && (
+        <span className="text-text-subtle text-2xs leading-snug">
+          {credits?.status === "unavailable" ? credits.error : "Could not read the credits."}
+        </span>
+      )}
+    </div>
+  )
+}

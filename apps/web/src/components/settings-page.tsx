@@ -2,7 +2,7 @@ import { AccountSettings } from "@/components/account-settings"
 import { ActivityFeed } from "@/components/activity/activity-feed"
 import { AgentPermissionSettings } from "@/components/agent-permission-settings"
 import { ApiKeySettings } from "@/components/api-key-settings"
-import { ChatViewSettings, WidgetPromptSettings } from "@/components/chat-view-settings"
+import { ChatViewSettings, CreditsVisibilitySettings, WidgetPromptSettings } from "@/components/chat-view-settings"
 import { DefaultSettings } from "@/components/default-settings"
 import { FontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
 import { KeybindingSettings } from "@/components/keybinding-settings"
@@ -49,6 +49,7 @@ export function SettingsPage({
           <AgentPermissionSettings />
           <ChatViewSettings />
           <WidgetPromptSettings />
+          <CreditsVisibilitySettings />
           <KeybindingSettings />
           <FontSizeSettings />
           <TreeFontSizeSettings />
