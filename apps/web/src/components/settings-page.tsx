@@ -61,7 +61,7 @@ export function SettingsPage({
       return <GitProviderSettings />
     case "usage":
       // Settings → Admin: the workspace's usage, then the server's CPU and
-      // memory -- the same limits as Workspace Settings → Server resources.
+      // memory limits, which live only here.
       return (
         <div className="flex flex-col gap-8">
           <UsageSettings usage={usage} storage={storage} />

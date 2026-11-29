@@ -81,7 +81,7 @@ export async function isServerAdmin(db: Database, adminEmails: readonly string[]
 
 /**
  * `GET` and `PATCH /api/server/resources`. Anyone signed in may read them --
- * they are on every workspace's settings page; changing them takes an admin
+ * they are shown on Settings → Admin → Usage; changing them takes an admin
  * of the server: one of `SERVER_ADMIN_EMAILS`, or, with that unset, an owner
  * or admin of any workspace.
  */

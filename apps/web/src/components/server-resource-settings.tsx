@@ -14,8 +14,8 @@ import { fetchServerResources, setServerResources } from "@/lib/workspace-api"
 const POLL_MS = 5_000
 
 /**
- * The server's CPU and memory limits (plan6 §1), on Workspace Settings →
- * Server resources. They are the server's, not the workspace's: one limit
+ * The server's CPU and memory limits (plan6 §1), on Settings → Admin →
+ * Usage (admins only). They are the server's, not the workspace's: one limit
  * for everything that runs on it.
  *
  * At the limit, agents are paused rather than the server falling over:
