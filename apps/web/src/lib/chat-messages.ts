@@ -57,6 +57,12 @@ export interface ToolPart {
   subagents?: SubagentRun[];
   /** Made for subagents whose call was never seen: it has no result of its own. */
   orphan?: true;
+  /**
+   * How far a long call has got (`agent.tool_progress`), 0 to 1, and what
+   * it is doing: an image or a document being made. Live only.
+   */
+  progress?: number;
+  stage?: string;
 }
 
 /** One subagent, as its events tell it: started, its latest progress, how it ended. */
@@ -815,6 +821,17 @@ export function toMessages(
         };
         (call.subagents ??= []).push(run);
         runs.set(run.id, { run, call, turnId: event.turnId });
+        break;
+      }
+
+      case "agent.tool_progress": {
+        const call =
+          subagentCalls.get(event.toolUseId) ??
+          turn(event.turnId).parts.find((part): part is ToolPart => part.kind === "tool" && part.id === event.toolUseId);
+        // A reading that arrives after the result has nothing left to say.
+        if (!call || call.result !== null) break;
+        call.progress = Math.max(call.progress ?? 0, event.progress);
+        if (event.stage) call.stage = event.stage;
         break;
       }
 

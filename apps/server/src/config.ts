@@ -115,6 +115,14 @@ const Env = z.object({
   TRANSCRIBE_MODEL: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("google/gemini-2.5-flash")),
 
   /**
+   * The model behind every harness's `image_generate`: an OpenRouter model
+   * that outputs images, billed to the session owner's OpenRouter key.
+   * Blank uses the default; "none" turns the tool off. Codex keeps its subscription's own image
+   * generation and is not offered this one.
+   */
+  IMAGE_MODEL: z.preprocess((v) => (typeof v === "string" && v.trim() === "" ? undefined : v), z.string().trim().default("google/gemini-2.5-flash-image")),
+
+  /**
    * The research pipeline behind the composer's Research toggle.
    *
    * Three backends in escalation order. The search model is an OpenRouter

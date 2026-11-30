@@ -335,7 +335,7 @@ Defined in `packages/protocol/src/rpc.ts`, served by `apps/server/src/ws.ts`. Ge
 | Messages and context | `user.message`, `context.injected`, `context.usage` |
 | Scheduling | `agent.queued`, `turn.dequeued`, `turn.started` |
 | Streaming | `agent.thinking_delta`†, `agent.text_delta`† (coalesced) |
-| Agent | `agent.session_started` (resume token), `agent.retry`, `agent.tool_use`, `agent.tool_result`, `agent.permission_requested`, `agent.permission_resolved`, `agent.message`, `agent.turn_completed`, `agent.turn_failed` (`limit?`) |
+| Agent | `agent.session_started` (resume token), `agent.retry`, `agent.tool_use`, `agent.tool_progress`† (an image or document being made: 0–1 and a stage), `agent.tool_result`, `agent.permission_requested`, `agent.permission_resolved`, `agent.message`, `agent.turn_completed`, `agent.turn_failed` (`limit?`) |
 | Subagents | `agent.subagent_started`, `agent.subagent_progress`, `agent.subagent_finished` |
 | Compaction and handoff | `thread.compaction_requested`, `thread.compaction_finished`, `thread.handoff_requested`, `thread.handed_off`, `thread.handoff_failed` |
 | Checkpoints | `checkpoint.captured`, `checkpoint.reverted` (defined, not produced) |

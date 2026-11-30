@@ -299,6 +299,20 @@ describe("CodexNormaliser", () => {
     expect(n.finish({ code: 1, signal: null, interrupted: false, stderrTail: "" })).toEqual([]);
   });
 
+  it("draws Codex's own image generation as a running image_generate call", () => {
+    const n = new CodexNormaliser({ ...ids, workspace: WORKSPACE });
+    const started = feed(n, JSON.stringify({ type: "item.started", item: { id: "ig_1", type: "image_generation", revised_prompt: "A cat smiling" } }));
+    expect(started).toEqual([
+      { type: "agent.tool_use", threadId: ids.threadId, turnId: ids.turnId, toolUseId: "ig_1", name: "image_generate", input: { prompt: "A cat smiling" } },
+    ]);
+    const done = feed(n, JSON.stringify({ type: "item.completed", item: { id: "ig_1", type: "image_generation", status: "completed", saved_path: "/codex/generated_images/x.png" } }));
+    expect(done).toEqual([
+      expect.objectContaining({ type: "agent.tool_result", toolUseId: "ig_1", isError: false, content: expect.stringMatching(/shown with the reply/) }),
+    ]);
+    // The picture itself still comes from the rollout, at the end of the turn.
+    expect(n.imagePaths.has("/codex/generated_images/x.png")).toBe(true);
+  });
+
   it("flags a run that died on a limit, and nothing else", () => {
     const n = new CodexNormaliser({ ...ids, workspace: WORKSPACE });
     expect(n.finish({ code: 1, signal: null, interrupted: false, stderrTail: "Quota exceeded. Check your plan and billing details." })).toEqual([

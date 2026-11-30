@@ -415,6 +415,8 @@ interface Item {
   prompt?: string;
   model?: string;
   agents_states?: Record<string, { status?: string; message?: string | null }>;
+  /** An image generation item: the prompt as the model rewrote it. */
+  revised_prompt?: string;
 }
 
 interface Line {
@@ -675,6 +677,17 @@ export class CodexNormaliser implements Normaliser {
             isError: Boolean(item.error) || item.status === "failed",
           }),
         );
+
+      // Codex's own image generation, where its stream announces it: the
+      // chat draws its loading card while it runs. The picture itself is
+      // imported from the rollout and appended to the reply when the turn
+      // ends (codex-images.ts), so the result names no file.
+      case "image_generation":
+      case "imageGeneration":
+        return this.#tool(phase, id, "image_generate", { prompt: item.revised_prompt ?? item.prompt ?? "" }, () => ({
+          content: item.status === "failed" || item.error ? describe(item.error ?? "image generation failed") : "Image generated. It is shown with the reply.",
+          isError: item.status === "failed" || Boolean(item.error),
+        }));
 
       case "web_search":
         return this.#tool(phase, id, "web_search", { query: item.query ?? "" }, () => ({

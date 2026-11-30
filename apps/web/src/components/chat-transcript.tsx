@@ -22,6 +22,8 @@ import { useHighlighter } from "@/lib/use-highlighter"
 import { cn } from "@/lib/utils"
 import { browserMediaOf } from "@/lib/browser-media"
 import { ToolMedia } from "@/components/chat-image"
+import { GenerationCard } from "@/components/generation-card"
+import { generationKind } from "@/lib/generation"
 
 /** How many lines show before "show all": of output and thought, of a diff, of what was read. */
 const PREVIEW_LINES = 30
@@ -71,7 +73,7 @@ export function TranscriptTurn({
     }
     if (part.kind === "tool") {
       items.push(
-        <TranscriptTool key={part.id} call={part} harness={message.provider} renderCompaction={renderCompaction} depth={depth} />,
+        <TranscriptTool key={part.id} call={part} harness={message.provider} renderCompaction={renderCompaction} depth={depth} turnOpen={message.streaming} />,
       )
       return
     }
@@ -151,12 +153,15 @@ function TranscriptTool({
   harness,
   renderCompaction,
   depth,
+  turnOpen = false,
 }: {
   call: ToolPart
   /** The turn's provider: what a subagent without one of its own runs inside. */
   harness?: string
   renderCompaction: (part: CompactionPart, key: string) => React.ReactNode
   depth: number
+  /** The turn is still running: a call without a result is working, not stopped. */
+  turnOpen?: boolean
 }) {
   // Deltas re-render the whole turn; a settled call's views stay as they were.
   const view = React.useMemo(() => classifyTool(call), [call.name, call.input])
@@ -187,6 +192,15 @@ function TranscriptTool({
                 />
               </Indent>
             ))}
+      </div>
+    )
+  }
+  // A picture or document: the call as written, and what it made beneath it.
+  if (generationKind(call.name)) {
+    return (
+      <div className="flex flex-col gap-2">
+        <GenericCall call={call} />
+        <GenerationCard call={call} turnOpen={turnOpen} />
       </div>
     )
   }

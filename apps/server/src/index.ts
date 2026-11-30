@@ -642,6 +642,7 @@ const agentTurns = new AgentTurnReactor(
     modelKeys: modelKeyStore,
     defaultModel: config.DEFAULT_MODEL,
     searchModel: config.SEARCH_MODEL,
+    ...(config.IMAGE_MODEL !== "none" ? { imageModel: config.IMAGE_MODEL } : {}),
     workspaceRoot: config.WORKSPACE_ROOT,
     maxIterations: config.AGENT_MAX_ITERATIONS,
     ...(config.IDLE_COMPACT_LEAD_MS ? { idleCompactLeadMs: config.IDLE_COMPACT_LEAD_MS } : {}),

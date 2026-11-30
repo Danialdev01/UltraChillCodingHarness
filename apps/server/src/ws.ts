@@ -104,6 +104,7 @@ interface Connection {
 const STREAMS: ReadonlySet<DomainEvent["type"]> = new Set([
   "agent.text_delta",
   "agent.thinking_delta",
+  "agent.tool_progress",
   "terminal.output",
 ]);
 

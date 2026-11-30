@@ -959,6 +959,7 @@ describe("the tool surface", () => {
       "code_architecture",
       "code_impact",
       "code_links",
+      "image_generate",
     ]);
   });
 
@@ -1070,7 +1071,9 @@ describe("the tool surface", () => {
           !n.startsWith("knowledge_") &&
           !n.startsWith("code_") &&
           n !== "note_write" &&
-          n !== "resource_write",
+          n !== "resource_write" &&
+          // Bound by the server (`RegistryOptions.images`), like the code index.
+          n !== "image_generate",
       ),
     );
   });

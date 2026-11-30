@@ -31,6 +31,12 @@ export interface ToolContext {
    * to the session's own workspace, like `knowledge`.
    */
   codeIndex?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
+  /**
+   * Image generation, for `image_generate`. Bound by the server, which holds
+   * the key that pays and knows the session's worktree; `onProgress` reports
+   * how far the one call has got. Absent withholds the tool.
+   */
+  images?: ImageGenerator;
   projectId: string;
   threadId: string;
   turnId: string;
@@ -80,6 +86,22 @@ export interface ToolContext {
    */
   browser?: BrowserProvider;
 }
+
+/** What `image_generate` asks the server for. */
+export interface ImageRequest {
+  prompt: string;
+  /** "1:1", "16:9", ...; null leaves it to the model. */
+  aspectRatio: string | null;
+  /** A picture in the workspace to edit or restyle, relative to its root. */
+  referenceImage: string | null;
+}
+
+export type ImageGenerator = (
+  request: ImageRequest,
+  context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal"> & {
+    onProgress?: (progress: number, stage: string) => void;
+  },
+) => Promise<ToolResult>;
 
 /** A picture a tool produced, shown to a model that can see (`TurnInput.supportsImages`). */
 export type ToolImage = BrowserImage;

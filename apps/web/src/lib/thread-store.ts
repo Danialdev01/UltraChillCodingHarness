@@ -223,6 +223,15 @@ export class ThreadStore {
     ) {
       // Only the latest line is drawn, so a busy subagent keeps one run, not one a second.
       last.row = row;
+    } else if (
+      last &&
+      last.after === after &&
+      event.type === "agent.tool_progress" &&
+      last.row.event.type === event.type &&
+      last.row.event.toolUseId === event.toolUseId
+    ) {
+      // Likewise one reading per call: the newest.
+      last.row = row;
     } else {
       this.#runs.push({ after, turnId: event.turnId, row });
     }
@@ -257,7 +266,7 @@ export type ContextUsageEvent = Extract<DomainEvent, { type: "context.usage" }>;
 
 type LiveEvent = Extract<
   DomainEvent,
-  { type: "agent.text_delta" | "agent.thinking_delta" | "agent.retry" | "agent.subagent_progress" }
+  { type: "agent.text_delta" | "agent.thinking_delta" | "agent.retry" | "agent.subagent_progress" | "agent.tool_progress" }
 >;
 
 /** The unlogged events the chat draws. Composer and presence state are read elsewhere. */
@@ -266,6 +275,7 @@ const LIVE: ReadonlySet<DomainEvent["type"]> = new Set([
   "agent.thinking_delta",
   "agent.retry",
   "agent.subagent_progress",
+  "agent.tool_progress",
 ]);
 
 /** A turn still streaming, as `overlayLive` reads it. */

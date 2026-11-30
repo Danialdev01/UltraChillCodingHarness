@@ -4,6 +4,7 @@ import {
   buildRuntimeInfo,
   CODE_INDEX_RULES,
   DEFAULT_MODE_RULES,
+  IMAGE_TOOL_GUIDE,
   LONG_TASK_RULES,
   PREVIEW_STOPPED_NOTE,
   progressFileFor,
@@ -127,6 +128,8 @@ export interface CliInstructionsInput {
   workspaceKnowledge?: string | null;
   /** The code index tools are on the turn (plan7 §5): on the bridge, or OMP's host tools. */
   codeIndexTools?: boolean;
+  /** `image_generate` is on the turn: on the bridge (Claude Code), or OMP's host tools. */
+  imageTools?: boolean;
   /** The workspace's projects (`<workspace_projects>`, `buildWorkspaceMap`), or null for a workspace of one. */
   codeIndexMap?: string | null;
   /** The thread: names its progress file (plan6 §5). */
@@ -186,6 +189,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.knowledgeTools ? (input.workspaceKnowledge ?? null) : null,
       input.codeIndexTools ? CODE_INDEX_RULES : null,
       input.codeIndexTools ? (input.codeIndexMap ?? null) : null,
+      input.imageTools ? IMAGE_TOOL_GUIDE : null,
       webGuidance,
       widgetRules,
       runtime,
@@ -216,6 +220,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
         input.messaging ? COLLABORATION_GUIDE : null,
         input.knowledgeTools ? KNOWLEDGE_TOOLS_GUIDE : null,
         input.codeIndexTools ? CODE_INDEX_RULES : null,
+        input.imageTools ? IMAGE_TOOL_GUIDE : null,
       ]
         .filter((part): part is string => Boolean(part))
         .join("\n\n") || null

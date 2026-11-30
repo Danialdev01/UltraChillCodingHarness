@@ -22,6 +22,11 @@ export function setOpenRouterBase(url: string): void {
   base = url.replace(/\/+$/, "");
 }
 
+/** The base every OpenRouter call goes to, for a call made outside this module. */
+export function openRouterBase(): string {
+  return base;
+}
+
 export interface ModelChoice {
   id: string;
   name: string;

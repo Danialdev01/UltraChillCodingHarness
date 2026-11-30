@@ -93,6 +93,8 @@ export function callCollaboration(
   args: Record<string, unknown>,
   /** What to say when this process was not started by a UCCH turn. */
   noTurn = "project messaging needs a UCCH turn",
+  /** How long the server may take: most answers are instant, a picture is not. */
+  timeoutMs = 30_000,
 ): Promise<SpawnOutcome> {
   if (!config.schedulerSock || !config.leaseToken) return Promise.resolve({ error: noTurn });
   return new Promise((resolve) => {
@@ -103,7 +105,7 @@ export function callCollaboration(
       if (settled) return;
       settled = true; clearTimeout(timer); socket.destroy(); resolve(result);
     };
-    const timer = setTimeout(() => finish({ error: "collaboration request timed out" }), 30_000);
+    const timer = setTimeout(() => finish({ error: "collaboration request timed out" }), timeoutMs);
     socket.setEncoding("utf8");
     socket.on("connect", () => socket.write(`${JSON.stringify({ type: "collaboration", token: config.leaseToken, name, args })}\n`));
     socket.on("data", (chunk: string) => {

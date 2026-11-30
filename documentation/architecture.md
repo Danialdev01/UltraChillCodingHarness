@@ -168,6 +168,8 @@ Not everything is event-sourced. Organisation data (workspaces, members, invites
 
 Attachments are turned into text once, when they're staged (`extract.ts`: documents, PDFs with OCR fallback, spreadsheets). A link pasted in the chat is fetched by the server (`link-fetch.ts`), and a picture is described in words for a model that can't see (`describe-image.ts`). Voice input goes to an audio-capable OpenRouter model (`transcribe-routes.ts`, `TRANSCRIBE_MODEL`).
 
+Pictures and documents the person asks for are drawn in the chat as cards, not folded into the turn's work (`generation-card.tsx`): a placeholder with a percentage while the call runs, then the picture or the file. Every harness but Codex gets `image_generate`: the native loop and OMP (as a host tool) through the registry, Claude Code through the bridge's collaboration request. All three reach one server path (`image-generation.ts`): an OpenRouter chat completion with image output (`IMAGE_MODEL`, billed to the session owner's OpenRouter key), saved under `.ucch/generated-images/<turn>/` in the session's worktree, the folder Codex's own subscription image generation already uses. Codex keeps its built-in generator; its stream's image items become the same card while they run. `agent.tool_progress` (transient) carries the server's stages. The card eases towards 95% over the usual duration and never shows less than the last reading, because neither an image model nor a renderer reports how far it has got. Documentation mode's `doc_render` gets the same card, ending with Open and Download.
+
 ### 4.4 Other server subsystems
 
 | Subsystem              | Module(s)                                                                                                                     | What it does                                                                                                                    |
@@ -554,6 +556,7 @@ Configuration is validated once at boot by zod (`apps/server/src/config.ts`). A 
 | `BROWSER_MAX_CONTEXTS`, `BROWSER_MAX_TABS_PER_AGENT`, `BROWSER_IDLE_MS` | `8`, `20`, 15 min | browser sessions open at once, tabs per agent, idle sessions saved and closed |
 | `BROWSER_ALLOW_PRIVATE` | `false` | allow private addresses beyond loopback (the dev servers) |
 | `TRANSCRIBE_MODEL` | `google/gemini-2.5-flash` | the audio-capable model voice input goes to |
+| `IMAGE_MODEL` | `google/gemini-2.5-flash-image` | the image-output model behind `image_generate` (native, OMP, Claude Code); `none` turns it off |
 | `RUNTIMES_ROOT`, `RUNTIMES_AUTO_INSTALL` | `runtimes` beside `CREDS_ROOT`, on | toolchain installs; off, only an explicit install downloads |
 | `FRAMEWORK_SCAFFOLD` | on | run framework starters (needs registry access) |
 | `CLAUDE_BIN`, `CODEX_BIN`, `OMP_BIN`                               | `claude`, `codex`, `omp`                                                     | CLI paths                                                                                                                           |

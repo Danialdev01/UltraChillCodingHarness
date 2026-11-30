@@ -84,6 +84,7 @@ import {
   type TokenUsage,
   type WorkspaceAgentSettings,
 } from "@ucch/protocol";
+import { IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX } from "@ucch/protocol/plain";
 import {
   OMP_BRIDGE_READ_TOOLS,
   ompBridgeToolName,
@@ -114,7 +115,8 @@ import { messageText, RETAIN_PROMPT, retainStdin } from "./omp-memory.js";
 import { runReview } from "./omp-review.js";
 import { runGit } from "./git-exec.js";
 import type { EventStore } from "./eventstore.js";
-import { contextLengthFor, streamCompletion, supportsImages } from "./openrouter.js";
+import { contextLengthFor, openRouterBase, streamCompletion, supportsImages } from "./openrouter.js";
+import { describeGenerated, generateImage, ImageGenerationError } from "./image-generation.js";
 import { stagedImageDescriber } from "./describe-image.js";
 import { documentationPrompt } from "./documents.js";
 import type { KnowledgeService } from "./knowledge.js";
@@ -175,6 +177,11 @@ export interface AgentOptions {
   defaultModel: string;
   /** For `web_search` and for compaction. Never the coding model. */
   searchModel: string;
+  /**
+   * The OpenRouter model `image_generate` draws with (`IMAGE_MODEL`). Absent
+   * or empty, no harness is offered the tool.
+   */
+  imageModel?: string;
   /** Host directory the project workspaces live under. */
   workspaceRoot: string;
   maxIterations: number;
@@ -859,7 +866,19 @@ export class AgentTurnReactor {
     return browser.call({ projectId: thread.projectId, agentId: thread.id, worktree }, op, args, signal);
   }
 
-  async collaboration(holder: { threadId: string }, name: string, args: Record<string, unknown>) {
+  async collaboration(holder: { threadId: string; turnId?: string }, name: string, args: Record<string, unknown>) {
+    // A Claude Code turn's picture, from its bridge: the same generator a
+    // native turn's `image_generate` calls.
+    if (name === IMAGE_GENERATE_TOOL) {
+      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+      if (!prompt) return { error: "prompt is empty: describe the picture" };
+      const outcome = await this.#generateImage(holder.threadId, holder.turnId ?? holder.threadId, {
+        prompt: prompt.slice(0, IMAGE_PROMPT_MAX),
+        aspectRatio: typeof args.aspect_ratio === "string" ? args.aspect_ratio : null,
+        referenceImage: typeof args.reference_image === "string" && args.reference_image.trim() ? args.reference_image.trim() : null,
+      });
+      return outcome.isError ? { error: outcome.content } : { text: outcome.content };
+    }
     // The code tools too (plan7 §5): the server resolves the session's
     // project and workspace from the holder alone.
     if (isCodeIndexTool(name)) {
@@ -910,6 +929,61 @@ export class AgentTurnReactor {
   get #knowledge(): RegistryOptions["knowledge"] {
     const tools = this.options.knowledgeTools;
     return tools ? (name, args, ctx) => tools.call(ctx.threadId, name, args) : undefined;
+  }
+
+  /**
+   * `image_generate` for every harness: the native loop and OMP's host
+   * tools through the registry, Claude Code through its bridge
+   * (`collaboration`). The session's owner's OpenRouter key pays -- the same
+   * key that describes pictures for models that cannot see -- and the
+   * picture lands in the session's own worktree.
+   */
+  get #images(): RegistryOptions["images"] {
+    if (!this.options.imageModel) return undefined;
+    return (request, context) => this.#generateImage(context.threadId, context.turnId, request, context.signal, context.onProgress);
+  }
+
+  async #generateImage(
+    threadId: string,
+    turnId: string,
+    request: { prompt: string; aspectRatio: string | null; referenceImage: string | null },
+    signal?: AbortSignal,
+    onProgress?: (progress: number, stage: string) => void,
+  ): Promise<{ content: string; isError?: boolean; display?: { title?: string; path?: string } }> {
+    const model = this.options.imageModel;
+    if (!model) return { content: "Image generation is not configured on this server (IMAGE_MODEL).", isError: true };
+    const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread) return { content: "The session is gone.", isError: true };
+    if (thread.readOnly) return { content: "This session is read-only, so it cannot save a picture.", isError: true };
+    const owner = await this.#owner(thread.projectId, thread);
+    if (!owner) return { content: "The session's project is gone.", isError: true };
+    let apiKey: string;
+    try {
+      apiKey = this.#decryptKey(owner.openrouterKeyEncrypted);
+    } catch {
+      return { content: "Image generation needs an OpenRouter key. Add one in Settings → Keys, then ask again.", isError: true };
+    }
+    try {
+      const image = await generateImage({
+        apiKey,
+        model,
+        baseUrl: openRouterBase(),
+        prompt: request.prompt,
+        aspectRatio: request.aspectRatio,
+        referenceImage: request.referenceImage,
+        worktree: treeFor(this.options.workspaceRoot, thread.projectId, thread),
+        // A bridge call has no turn of its own to name: the folder is per session then.
+        turnId: /^[\w-]+$/.test(turnId) ? turnId : thread.id,
+        ...(signal ? { signal } : {}),
+        ...(onProgress ? { onProgress } : {}),
+      });
+      return { content: describeGenerated(image), display: { title: "Generated image", path: image.path } };
+    } catch (error) {
+      if (signal?.aborted) return { content: "Image generation was cancelled.", isError: true };
+      if (error instanceof ImageGenerationError) return { content: error.message, isError: true };
+      this.onError(error);
+      return { content: `Image generation failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`, isError: true };
+    }
   }
 
   async #coordinate(name: string, args: Record<string, unknown>, context: { threadId: string; turnId: string; toolUseId: string; signal: AbortSignal }) {
@@ -2689,6 +2763,7 @@ export class AgentTurnReactor {
           ...(this.messaging && !thread.readOnly ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId } : {}),
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
           ...(code.on && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
+          ...(this.#images && !thread.readOnly ? { images: this.#images } : {}),
         },
         contextLength,
         supportsImages: canSeeImages,
@@ -3801,8 +3876,11 @@ export class AgentTurnReactor {
         : provider === "codex" && !input.preview
           ? await this.#browserToolset(input.agentSettings, input.threadId)
           : "full";
-      if (provider !== "omp" && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools)) {
-        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer });
+      // Pictures through the bridge for Claude Code alone: Codex draws with
+      // its subscription's own image generation (codex-images.ts).
+      const imageTools = provider === "claude" && Boolean(this.#images) && !input.sealed && !input.readOnly;
+      if (provider !== "omp" && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools)) {
+        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools });
       }
       // UCCH's rules, the guides for the tools this turn really has, and the
       // runtime info (`cli-instructions.ts`). Logged part by part, as the
@@ -3826,6 +3904,8 @@ export class AgentTurnReactor {
         workspaceKnowledge,
         codeIndexTools,
         codeIndexMap: code.map,
+        // OMP has it among its host tools; Claude Code on the bridge.
+        imageTools: provider === "omp" ? Boolean(this.#images) && !input.sealed : imageTools && Boolean(bridge),
         threadId: input.threadId,
         webGuidance: this.options.webGuidance ?? null,
         // OMP has the browser as host tools; Claude Code and Codex on the bridge.
@@ -3872,7 +3952,7 @@ export class AgentTurnReactor {
         const providers = this.options.providers;
         const browserOn = !input.sealed && this.#browserOn(input.agentSettings);
         const hostTools = input.sealed ? [] : [
-          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}) }),
+          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}) }),
           ...(offersSubagents ? [UCCH_AGENT_HOST_TOOL] : []),
         ];
         // The session's bank and the ones it may recall, under the subject that pays.
@@ -4181,7 +4261,7 @@ export class AgentTurnReactor {
       trusted?: boolean;
     },
     /** What the bridge carries: OMP's tools (the workspace's bridge), `ucch_agent`, `show_widget`, in any mix. */
-    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full" },
+    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean },
   ): Promise<(Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp"> & { omp: boolean; dispose(): Promise<void> }) | null> {
     const options = this.options.ompBridge;
     const providers = this.options.providers;
@@ -4196,7 +4276,7 @@ export class AgentTurnReactor {
         openrouterKey = null;
       }
     }
-    if (!openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser) return null;
+    if (!openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images) return null;
     // A bridge for `ucch_agent` alone is offered to every Claude Code and
     // Codex turn, so a server without the bundle must not hand the CLI an
     // MCP server it cannot start.
@@ -4246,6 +4326,7 @@ export class AgentTurnReactor {
         messaging: offer.messaging === true,
         knowledge: offer.knowledge === true,
         codeIndex: offer.codeIndex === true,
+        images: offer.images === true,
         widgets: offer.widgets === true,
         browser: offer.browser === true ? "full" : (offer.browser ?? false),
         worktree: input.workspace,
@@ -4354,6 +4435,7 @@ export class AgentTurnReactor {
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
           // Only what was advertised runs (checked above), so binding it here offers nothing new.
           ...(this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
+          ...(this.#images ? { images: this.#images } : {}),
         },
         ...(input.browser ? { browser: this.#browserFor(input.projectId, input.threadId, input.workspace) } : {}),
         executor: new HostExecutor(input.workspace, {
@@ -4873,6 +4955,8 @@ export function claudePromptNeedsPerson(mode: AgentPermissionMode, toolName: str
   // The shared browser asks as a native turn's browser tools do: by what each one is.
   const browserOp = toolName.startsWith(ompBridgeToolName("browser_")) ? toolName.slice(ompBridgeToolName("").length) : null;
   if (browserOp && isBrowserOp(browserOp)) return needsApproval(mode, { kind: browserSpec(browserOp).permission });
+  // A picture is one new file under .ucch/, as a native turn's image_generate writes it.
+  if (toolName === ompBridgeToolName(IMAGE_GENERATE_TOOL)) return needsApproval(mode, { kind: "write" });
   if (toolName.startsWith(ompBridgeToolName(""))) {
     return mode === "allow_all" ? false : !(mode === "normal" && OMP_BRIDGE_READS.has(toolName));
   }

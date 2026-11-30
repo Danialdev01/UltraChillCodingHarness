@@ -24,6 +24,7 @@ import { browserTools } from "./tools/browser.js";
 import { BROWSER_ENTRY, BROWSER_TOOL_NAMES, type BrowserToolset } from "@ucch/browser/tools";
 import { webFetch, webSearch } from "./tools/web.js";
 import { showWidget } from "./tools/widget.js";
+import { imageGenerate } from "./tools/images.js";
 
 /**
  * Every tool, in the one order that exists.
@@ -83,6 +84,9 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // The code index (plan7 §5). At the end for the reason above; offered
   // only where the server binds it (`RegistryOptions.codeIndex`).
   ...codeIndexTools,
+  // Image generation. At the end for the reason above; offered only where
+  // the server binds it (`RegistryOptions.images`).
+  imageGenerate,
 ]);
 
 /**
@@ -164,7 +168,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.images)}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -215,7 +219,7 @@ const DOCUMENTATION_ONLY: readonly string[] = [
 ];
 
 /** Everything a documentation turn has beside the read tools and its own. */
-const DOCUMENTATION_WRITES: readonly string[] = ["write_file", "edit_file", "delete_file", "attach_upload"];
+const DOCUMENTATION_WRITES: readonly string[] = ["write_file", "edit_file", "delete_file", "attach_upload", "image_generate"];
 
 export interface RegistryOptions {
   coordination?: ToolContext["coordination"];
@@ -260,6 +264,13 @@ export interface RegistryOptions {
    * succeeds, and the server starts a thread that has used it on "full".
    */
   browser?: boolean | BrowserToolset;
+  /**
+   * Image generation, bound by the server when it has an image model and
+   * the session's owner a key to pay for it. Absent withholds
+   * `image_generate`. Offered where the preset writes: `standard`, `ptc`
+   * and `documentation` (a document's illustrations).
+   */
+  images?: ToolContext["images"];
 }
 
 /** `RegistryOptions.browser`, with the old boolean read as "full". */
@@ -296,6 +307,9 @@ export function selectPreset(
         return preset === "standard" || preset === "ptc" || preset === "documentation";
       }
       if (CODE_INDEX_TOOL_NAMES.includes(tool.name)) return Boolean(options.codeIndex) && preset !== "minimal";
+      if (tool.name === imageGenerate.name) {
+        return Boolean(options.images) && (preset === "standard" || preset === "ptc" || preset === "documentation");
+      }
       if (!allowHostShell && HOST_SHELL.includes(tool.name)) return false;
       if (!widgets && WIDGET_TOOLS.includes(tool.name)) return false;
       if (!web && WEB_TOOLS.includes(tool.name)) return false;
@@ -405,6 +419,9 @@ const HOST_TOOLS: readonly string[] = [
   ...KNOWLEDGE_TOOL_NAMES,
   // Nor the server's code index.
   ...CODE_INDEX_TOOL_NAMES,
+  // OMP's own generate_image is denied (omp-overlay.ts): one image path,
+  // one folder, one card in the chat.
+  "image_generate",
 ];
 
 /** What a preset hands OMP to take over: research writes nothing. */

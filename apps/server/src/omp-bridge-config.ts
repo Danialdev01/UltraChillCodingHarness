@@ -40,6 +40,8 @@ export interface BridgeServerInput {
   knowledge?: boolean;
   /** The code index's `code_*` tools (plan7 §5), answered by the server the same way. */
   codeIndex?: boolean;
+  /** `image_generate`, answered by the server the same way (Claude Code only). */
+  images?: boolean;
   /** The worktree the CLI works in; every call runs there. */
   worktree: string;
   /** The server's scheduler socket and this turn's token for it (`BridgeLeases`). */
@@ -76,6 +78,7 @@ export function bridgeServer(input: BridgeServerInput): BridgeServer {
       ...(input.messaging ? { UCCH_BRIDGE_MESSAGING: "1" } : {}),
       ...(input.knowledge ? { UCCH_BRIDGE_KNOWLEDGE: "1" } : {}),
       ...(input.codeIndex ? { UCCH_BRIDGE_CODE_INDEX: "1" } : {}),
+      ...(input.images ? { UCCH_BRIDGE_IMAGES: "1" } : {}),
       ...(input.subagents ? { UCCH_BRIDGE_SUBAGENTS: "1" } : {}),
       UCCH_WORKTREE: input.worktree,
       UCCH_SCHEDULER_SOCK: input.schedulerSock,

@@ -11,6 +11,7 @@ import { ucchAgent } from "./tools/agent.js";
 import { BRIDGE_TOOLS } from "./tools/index.js";
 import { showWidget } from "./tools/widget.js";
 import { registerBrowserTools } from "./tools/browser.js";
+import { imageGenerate } from "./tools/images.js";
 
 /**
  * The bridge as an MCP server: OMP's tools, offered to Claude Code and Codex
@@ -37,6 +38,7 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
     ...(config.widgets ? [showWidget] : []),
     ...(config.knowledge ? knowledgeTools : []),
     ...(config.codeIndex ? codeIndexTools : []),
+    ...(config.images ? [imageGenerate] : []),
   ];
 
   if (config.ompTools) server.registerTool(

@@ -542,6 +542,75 @@
   }
 }
 
+/*
+ * A picture or document being made: soft theme colour drifting under a
+ * frosted sweep, the placeholder the chat holds where the result will land
+ * (generation-card.tsx). Content inside sits above both layers.
+ */
+.ucch-generating {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background-color: var(--muted);
+}
+
+.ucch-generating::before {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  z-index: -1;
+  background:
+    radial-gradient(closest-side at 30% 35%, color-mix(in oklab, var(--primary) 38%, transparent), transparent),
+    radial-gradient(closest-side at 70% 62%, color-mix(in oklab, var(--ucch-active) 30%, transparent), transparent),
+    radial-gradient(closest-side at 42% 82%, color-mix(in oklab, var(--primary) 22%, transparent), transparent);
+  filter: blur(28px);
+  animation: ucch-generating-drift 6s ease-in-out infinite alternate;
+}
+
+.ucch-generating::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(110deg, transparent 30%, color-mix(in oklab, var(--background) 50%, transparent) 50%, transparent 70%);
+  background-size: 250% 100%;
+  animation: ucch-generating-sweep 2.4s linear infinite;
+}
+
+@keyframes ucch-generating-drift {
+  from {
+    transform: translate(-6%, -4%) rotate(0deg) scale(1);
+  }
+  to {
+    transform: translate(6%, 5%) rotate(25deg) scale(1.12);
+  }
+}
+
+@keyframes ucch-generating-sweep {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/* The finished picture settles in where the placeholder was. */
+.ucch-generated-in {
+  animation: ucch-generated-in 420ms ease-out both;
+}
+
+@keyframes ucch-generated-in {
+  from {
+    opacity: 0;
+    filter: blur(12px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
 @keyframes ucch-agent-shake {
   0%,
   100% {
@@ -562,6 +631,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .ucch-generating::before,
+  .ucch-generating::after,
+  .ucch-generated-in {
+    animation: none;
+  }
+
   .ucch-agent-icon[data-status="working"],
   .ucch-status-dot[data-status="working"] {
     animation: none;

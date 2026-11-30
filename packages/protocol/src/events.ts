@@ -1060,6 +1060,22 @@ const AgentSubagentStarted = z.object({
   resumeHandle: SubagentHandle.optional(),
 });
 
+/**
+ * How far a long tool call has got: an image or a document being made.
+ * Transient, like `agent.subagent_progress`: the chat draws the latest
+ * reading on the call's card, and `agent.tool_result` supersedes it.
+ */
+const AgentToolProgress = z.object({
+  type: z.literal("agent.tool_progress"),
+  threadId: z.string().uuid(),
+  turnId: z.string().uuid(),
+  toolUseId: z.string(),
+  /** 0 to 1. */
+  progress: z.number().min(0).max(1),
+  /** What it is doing now, a few words: "Generating", "Saving". */
+  stage: z.string().max(200).optional(),
+});
+
 /** How a running subagent is getting on. Transient, like `agent.text_delta`. */
 const AgentSubagentProgress = z.object({
   type: z.literal("agent.subagent_progress"),
@@ -1790,6 +1806,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   AgentTurnFailed,
   AgentSubagentStarted,
   AgentSubagentProgress,
+  AgentToolProgress,
   AgentSubagentOutput,
   AgentFileDiff,
   AgentTurnDiff,
@@ -1856,6 +1873,7 @@ const TRANSIENT: ReadonlySet<DomainEventType> = new Set([
   "agent.thinking_delta",
   "agent.text_delta",
   "agent.subagent_progress",
+  "agent.tool_progress",
   "agent.retry",
   "agent.rate_limit",
   "context.usage",

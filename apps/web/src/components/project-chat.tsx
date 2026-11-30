@@ -101,6 +101,8 @@ import { HarnessIcon } from "@/components/harness-icon";
 import { InlineError } from "@/components/layout/inline-error";
 import { Markdown, StreamingMarkdown } from "@/components/markdown";
 import { ToolWidget } from "@/components/widget-frame";
+import { GenerationCard } from "@/components/generation-card";
+import { generationKind } from "@/lib/generation";
 import { ChatImageHostProvider, ToolMedia } from "@/components/chat-image";
 import { browserMediaOf } from "@/lib/browser-media";
 import { targetOf } from "@/lib/project-target";
@@ -3594,6 +3596,7 @@ const Message = memo(function Message({
     | { kind: "answer"; key: string; text: string; streaming: boolean }
     | { kind: "compaction"; key: string; part: CompactionPart }
     | { kind: "widget"; key: string; call: ToolPart }
+    | { kind: "generation"; key: string; call: ToolPart }
     | { kind: "steer"; key: string; part: SteerPart }
   )[] = [];
   // Subagents are drawn on the page, not folded into the work: they are
@@ -3605,6 +3608,9 @@ const Message = memo(function Message({
       // A widget is part of the answer, not the work behind it: on the page,
       // where the agent put it.
       if (isShowWidgetTool(part.name)) flow.push({ kind: "widget", key: part.id, call: part });
+      // So is a picture or document being made: the person asked for it,
+      // and watches it arrive where it will land.
+      else if (generationKind(part.name)) flow.push({ kind: "generation", key: part.id, call: part });
       else if (isSubagentCall(part.name) || part.subagents) delegated.push(part);
       else work.push({ kind: "tool", key: part.id, call: part });
       return;
@@ -3661,6 +3667,7 @@ const Message = memo(function Message({
         if (item.kind === "compaction") return <CompactionDivider key={item.key} part={item.part} />;
         if (item.kind === "steer") return <SteerNote key={item.key} part={item.part} turnOpen={message.streaming} />;
         if (item.kind === "widget") return <ToolWidget key={item.key} name={item.call.name} input={item.call.input} />;
+        if (item.kind === "generation") return <GenerationCard key={item.key} call={item.call} turnOpen={message.streaming} />;
         const answer = item;
         const caret = message.streaming && lastIsAnswer && answer.key === answers.at(-1)?.key;
         // Rendered as Markdown, which is what the model writes whether or
