@@ -343,7 +343,7 @@ Index each mention on save like `note_links`, so "every page that mentions this 
 - **Components.** shadcn/ui (`apps/web/components.json`: style `base-nova`, CSS variables, `iconLibrary: lucide`) generated onto `@base-ui/react` primitives in `components/ui/`.
 - **Fonts** via `next/font`: Inter (UI), Source Serif 4 (prose), iA Writer Mono (UI mono, local files in `src/fonts/`), JetBrains Mono (code). They are exposed as `--app-font-*` and mapped to `font-sans`, `font-serif`, `font-mono`, `font-code`.
 - **The shell.** `components/app-shell.tsx` (`AppShell`) is an async server component. One `getBootstrap()` call gets the session, workspaces and projects. The shell wraps the page in `QueryProvider`, `RealtimeProvider`, `SidebarProvider`, `AppSidebar` (a fixed icon rail from `rail-flyout.tsx` plus a `section-panel.tsx`, with the lit section read from the URL via `lib/sections.ts`), `AppHeader`, `RightSidebar`, `RouteWarmup` and `UpdateToast`. It stays mounted across navigations.
-- **Command palette.** `components/quick-menu.tsx` listens for Cmd/Ctrl+K and lazily opens `quick-menu-palette.tsx` (cmdk via `components/ui/command.tsx`).
+- **Command palette.** `components/quick-menu.tsx` listens for Alt+K (⌥K) and lazily opens `quick-menu-palette.tsx` (cmdk via `components/ui/command.tsx`).
 - **Instant navigation** (`apps/web/CLAUDE.md`, enforced by `apps/web/src/app/navigation.test.ts`):
   - every route has a `loading.tsx` whose skeleton matches the real layout (`components/page-skeletons.tsx`);
   - layouts await nothing, and lookups go under `<Suspense>`;

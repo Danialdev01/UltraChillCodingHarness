@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { initials, workspaceTone } from "@/components/workspace-avatar"
 import { logoTone, type LogoTone } from "@/lib/logo-tone"
 import { cn } from "@/lib/utils"
 
@@ -22,17 +23,21 @@ const TILE: Record<LogoTone, string> = {
  * in the header does.
  *
  * An uploaded logo sits on a tile of its own tone (see `TILE`); until that
- * is known, and behind initials, the tile is the accent's.
+ * is known, and behind initials, the tile is the workspace's own colour --
+ * the same as its avatar in the switcher.
  *
  * A green dot at the corner while any of its sessions is running. The dot
  * has a ring in the sidebar's colour, so it looks cut out of the tile.
  */
 export function WorkspaceLogo({
+  id,
   name,
   logo,
   running,
   onClick,
 }: {
+  /** Picks the colour behind the initials. */
+  id: string
   name: string
   /** A data URL from the Manage dialog, or null. */
   logo: string | null
@@ -51,8 +56,8 @@ export function WorkspaceLogo({
     >
       <span
         className={cn(
-          "text-accent-strong grid size-full place-items-center overflow-hidden rounded-[10px] text-xs font-semibold",
-          logo && tone ? TILE[tone] : "bg-accent-soft",
+          "grid size-full place-items-center overflow-hidden rounded-[10px] text-xs font-semibold",
+          logo ? (tone ? TILE[tone] : "bg-muted") : workspaceTone(id),
         )}
       >
         {logo ? (
@@ -91,12 +96,4 @@ function useLogoTone(src: string | null): LogoTone | null {
   }, [src])
   // A tone read for the previous logo says nothing about this one.
   return src && tone?.src === src ? tone.tone : null
-}
-
-/** Up to two initials: "Acme Labs" -> "AL", "ucch" -> "UC". */
-export function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  if (parts.length === 0) return "?"
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase()
-  return (parts[0]![0]! + parts[1]![0]!).toUpperCase()
 }

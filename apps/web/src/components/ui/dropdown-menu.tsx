@@ -27,12 +27,15 @@ function DropdownMenuContent({
   // few pixels of clearance by default, which stops a deliberately
   // edge-aligned menu from actually reaching the edge.
   collisionPadding,
+  // A menu with no trigger of its own (one menu shared by a list's rows)
+  // is placed against whatever element is given here.
+  anchor,
   className,
   ...props
 }: MenuPrimitive.Popup.Props &
   Pick<
     MenuPrimitive.Positioner.Props,
-    "align" | "alignOffset" | "side" | "sideOffset" | "collisionPadding"
+    "align" | "alignOffset" | "side" | "sideOffset" | "collisionPadding" | "anchor"
   >) {
   return (
     <MenuPrimitive.Portal>
@@ -43,6 +46,7 @@ function DropdownMenuContent({
         side={side}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
+        anchor={anchor}
       >
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"
