@@ -1,6 +1,7 @@
 ## non priority
 
 - create function for add function to add android and ios emulators
+- create a shareable code function. i can create a share link that have RBAC and can set the expire time for the link
 
 <!-- - create a option for the user to commit in main everytime or create a branch anytime inside the new project workspace after every change. -->
 
@@ -14,10 +15,13 @@
 
 ## UI UX
 
-- create view for proper git tree managment view. I want the ability for the person to review changes, comment changes, merge changes, review pr and more.
 - inside every empty section create a button to add a new item for the section.
+- inside the select workspace option, display how much session is running.
 
 ## Important
+
+- create view for proper git tree managment view. I want the ability for the person to review changes, comment changes, merge changes, review pr and more.
+- make sure the ai agent still have the context of the ongoing task if the application crash or the ai model reached its token limit.
 
 ## Test
 
@@ -36,5 +40,11 @@
 - ask fable to implement the multiple vps for hosting this application. how is the subcription going to be managed like?
 
 ### Fix
+
+- fix the claude code sub limit sometimes cannot show.
+
+### Integration
+
+- integrate linear to see issues.
 
 <!-- - make sure to ask the user to select model and harness to continue using other ai model if the primary model hit their limit. or set time to run and continue the task using the same subscription. -->
