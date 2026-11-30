@@ -12,7 +12,7 @@ import {
   PRUNE_RATIO,
 } from "./context.js";
 import { buildPrompt, segmentsFor } from "./prompt.js";
-import { browserToolset, namedToolset, schemasFor, type RegistryOptions, type ToolPreset } from "./registry.js";
+import { browserToolset, namedToolset, schemasFor, toolsFor, type RegistryOptions, type ToolPreset } from "./registry.js";
 import type { DocumentsBackends } from "./documents.js";
 import type { ResearchBackends } from "./research.js";
 import { runTool, turnTool, type ToolOutcome } from "./run-tool.js";
@@ -58,6 +58,8 @@ export interface TurnInput {
   stack: string | null;
   preset: ToolPreset;
   registry: RegistryOptions;
+  /** The Modern Web Guidance CLI; the prompt names it when the turn has `bash`. */
+  webGuidance?: string;
   /**
    * The registry's tools by name, in place of `preset`'s (`namedToolset`).
    * For an executor that is not a project's workspace.
@@ -216,6 +218,10 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
         // registry exactly when the rules that teach it are in the prompt.
         widgets: input.registry.widgets ?? true,
         threadId,
+        // Only where the turn has a shell to run it from.
+        ...(input.webGuidance && !input.toolset && toolsFor(input.preset, input.registry).some((tool) => tool.name === "bash")
+          ? { webGuidance: input.webGuidance }
+          : {}),
         signal,
       });
 

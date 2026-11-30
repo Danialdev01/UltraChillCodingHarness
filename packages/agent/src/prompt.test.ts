@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { WEB_GUIDANCE_RULES } from "@ucch/protocol/plain";
 import { HostExecutor } from "./executors/host.js";
 import { DOCUMENTATION_RULES } from "./documents.js";
 import { buildPrompt, HARNESS_RULES, renderKnowledge } from "./prompt.js";
@@ -86,6 +87,18 @@ describe("a documentation turn's prompt", () => {
   it("leaves an ordinary turn's prompt as it was", async () => {
     const { parts } = await build();
     expect(parts.some((part) => part.content === DOCUMENTATION_RULES)).toBe(false);
+  });
+});
+
+describe("Modern Web Guidance", () => {
+  it("is taught, with its CLI, only when the turn is handed one", async () => {
+    const cli = "node /srv/mwg/modern-web.mjs";
+    const { parts } = await buildPrompt({ executor: new HostExecutor(root), stack: null, webGuidance: cli, signal: new AbortController().signal });
+    const part = parts.find((p) => p.content.startsWith(WEB_GUIDANCE_RULES));
+    expect(part?.source).toBe("system_prompt");
+    expect(part?.content).toContain(`<runtime_info>\nModern Web Guidance CLI: ${cli}\n</runtime_info>`);
+    const without = await buildPrompt({ executor: new HostExecutor(root), stack: null, signal: new AbortController().signal });
+    expect(without.parts.some((p) => p.content.includes("Modern Web Guidance"))).toBe(false);
   });
 });
 

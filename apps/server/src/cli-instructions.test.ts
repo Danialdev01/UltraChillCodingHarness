@@ -8,6 +8,7 @@ import {
   UCCH_AGENT_UNAVAILABLE_NOTE,
   UCCH_SUBAGENT_RULES,
   UCCH_WORKING_RULES,
+  WEB_GUIDANCE_RULES,
   WIDGET_PROMPT,
   type CliProviderId,
 } from "@ucch/protocol";
@@ -157,6 +158,29 @@ const MAP = buildWorkspaceMap([
  * The code index (plan7 §6): its rules ride with its tools, the workspace
  * map beside them, and a session whose tools differ keeps a different text.
  */
+describe("Modern Web Guidance", () => {
+  const cli = "node /srv/mwg/skills/modern-web-guidance/modern-web.mjs";
+
+  it("is in every harness's instructions, the CLI in the runtime info after the fixed text", () => {
+    for (const provider of ["claude", "codex", "omp"] as const) {
+      for (const planDraft of [false, true]) {
+        const text = assemble({ provider, planDraft, webGuidance: cli }).instructions ?? "";
+        expect(text, provider).toContain(WEB_GUIDANCE_RULES);
+        expect(text.indexOf(`Modern Web Guidance CLI: ${cli}`), provider).toBeGreaterThan(text.indexOf("<runtime_info>"));
+      }
+    }
+  });
+
+  it("is left out where the CLI is not installed", () => {
+    for (const provider of ["claude", "codex", "omp"] as const) {
+      for (const webGuidance of [undefined, null]) {
+        const text = assemble({ provider, webGuidance }).instructions ?? "";
+        expect(text, provider).not.toContain("Modern Web Guidance");
+      }
+    }
+  });
+});
+
 describe("the code index's instructions", () => {
   it("are handed only with the tools", () => {
     for (const provider of ["claude", "codex", "omp"] as const) {

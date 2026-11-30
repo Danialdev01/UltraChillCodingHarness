@@ -12,6 +12,7 @@ import {
   UCCH_AGENT_UNAVAILABLE_NOTE,
   UCCH_SUBAGENT_RULES,
   UCCH_WORKING_RULES,
+  WEB_GUIDANCE_RULES,
   WIDGET_PROMPT,
   type CliProviderId,
   type MessageMode,
@@ -129,6 +130,8 @@ export interface CliInstructionsInput {
   codeIndexMap?: string | null;
   /** The thread: names its progress file (plan6 §5). */
   threadId?: string;
+  /** The Modern Web Guidance CLI (`web-guidance.ts`), or null when it is not installed. */
+  webGuidance?: string | null;
 }
 
 export interface CliInstructions {
@@ -156,7 +159,10 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
     ...(input.model ? { model: input.model } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
     ...(input.threadId && !input.planDraft ? { progressFile: progressFileFor(input.threadId) } : {}),
+    ...(input.webGuidance ? { webGuidance: input.webGuidance } : {}),
   });
+  // Every CLI has a shell to run it from: only an install without it goes without.
+  const webGuidance = input.webGuidance ? WEB_GUIDANCE_RULES : null;
   // Only with a file to keep: the rule points at the path in the runtime info.
   const longTask = input.planDraft || !input.threadId ? null : LONG_TASK_RULES;
   const widgetRules = input.widgets && input.fresh ? WIDGET_PROMPT : null;
@@ -172,6 +178,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.knowledgeTools ? (input.workspaceKnowledge ?? null) : null,
       input.codeIndexTools ? CODE_INDEX_RULES : null,
       input.codeIndexTools ? (input.codeIndexMap ?? null) : null,
+      webGuidance,
       widgetRules,
       runtime,
     ].filter((part): part is string => Boolean(part));
@@ -191,7 +198,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   }
 
   const knowledge = input.knowledge ? limitSection(input.knowledge.trimEnd(), MAX_CLI_KNOWLEDGE_BYTES) : null;
-  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null]
+  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null, webGuidance]
     .filter((part): part is string => Boolean(part))
     .join("\n\n");
   const guide = bridge

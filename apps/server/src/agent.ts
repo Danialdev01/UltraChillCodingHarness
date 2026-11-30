@@ -206,6 +206,11 @@ export interface AgentOptions {
    */
   documents: DocumentsBackends;
   /**
+   * The Modern Web Guidance CLI (`web-guidance.ts`) every harness is told to
+   * consult before web UI work. Absent, no turn mentions it.
+   */
+  webGuidance?: string | null;
+  /**
    * The workspace's knowledge bases, for a message sent with some picked
    * (`thread.send`'s `knowledge`). Absent, such a message runs as usual.
    */
@@ -2629,6 +2634,7 @@ export class AgentTurnReactor {
           ...(moderator ? [moderator] : []),
         ].filter(Boolean).join("\n\n") || undefined,
         stack: project.stack,
+        ...(this.options.webGuidance ? { webGuidance: this.options.webGuidance } : {}),
         // The preset and the mode travel together: each mode's prompt
         // describes its own tools, and only its preset offers them. A plan
         // draft reads only.
@@ -3776,6 +3782,7 @@ export class AgentTurnReactor {
         codeIndexTools,
         codeIndexMap: code.map,
         threadId: input.threadId,
+        webGuidance: this.options.webGuidance ?? null,
       };
       let instructions: string | null;
       let injected: { source: "system_prompt" | "project_context" | "omp_bridge"; content: string }[];

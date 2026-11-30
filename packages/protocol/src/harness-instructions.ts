@@ -75,6 +75,22 @@ export const CODE_INDEX_RULES = [
   "- The index is of the default branch. Files you changed are marked: trust a read for those. If the index is still building, use grep and read.",
 ].join("\n");
 
+/**
+ * Chrome's Modern Web Guidance (`modern-web-guidance` on npm): current
+ * HTML/CSS/client-side JS practice, searched from a local, pinned CLI the
+ * server ships. Added only to a turn with a shell and only when the CLI is
+ * installed; its command goes in <runtime_info>. The CLI harnesses also get
+ * the full skill in their user-scope skills folder (`web-guidance.ts`).
+ */
+export const WEB_GUIDANCE_RULES = [
+  "## Modern web guidance",
+  "",
+  "Before writing or changing HTML, CSS or client-side JS, look up current practice with the Modern Web Guidance CLI named in <runtime_info> (skill: modern-web-guidance):",
+  '- `<cli> search "<2-5 word capability>"`, e.g. "light dismiss dialog"; one search per feature, no framework names.',
+  '- `<cli> retrieve "<id>[,<id>]"` for the results that match, then follow the guide and its fallbacks.',
+  "Run the CLI as a bare command, with no `cd`, pipe or `&&`. Skip it for backend, infrastructure and tooling work. It is local and needs no network.",
+].join("\n");
+
 /** One project in a workspace's map: `api (this session) · laravel · github.com/acme/api`. */
 export interface WorkspaceMapProject {
   name: string;
@@ -185,6 +201,15 @@ function singleLine(value: string): string {
 }
 
 /**
+ * The runtime-info line naming the Modern Web Guidance CLI. The server's own
+ * path, never the person's input, so not cut at `MAX_RUNTIME_VALUE`: a
+ * truncated command would be a broken one.
+ */
+export function webGuidanceLine(command: string): string {
+  return `Modern Web Guidance CLI: ${command.replace(/[<>`]/g, "").replace(/\s+/g, " ").trim()}`;
+}
+
+/**
  * The turn's runtime facts, for the model to answer "which model are you?"
  * from. Interpolated, so it goes after every fixed block.
  */
@@ -195,6 +220,8 @@ export function buildRuntimeInfo(input: {
   workspace: string;
   /** The session's progress file (`progressFileFor`), relative to the working directory. */
   progressFile?: string | null;
+  /** The Modern Web Guidance CLI (`WEB_GUIDANCE_RULES`), when the turn is told to use it. */
+  webGuidance?: string | null;
 }): string {
   const model = input.model ? singleLine(input.model) : "";
   const named = model && !/^(?:auto|default)$/i.test(model) ? ` as ${model}` : "";
@@ -205,6 +232,7 @@ export function buildRuntimeInfo(input: {
     `In case you're asked: you're running in UCCH through the ${HARNESS_LABELS[input.harness]} harness${named}${effort}. No need to mention this otherwise.`,
     `Working directory: ${singleLine(input.workspace)}`,
     ...(input.progressFile ? [`Progress file for long tasks: ${singleLine(input.progressFile)}`] : []),
+    ...(input.webGuidance ? [webGuidanceLine(input.webGuidance)] : []),
     "</runtime_info>",
   ].join("\n");
 }

@@ -22,6 +22,7 @@ import { SubscriptionQuotaService } from "./quotas.js";
 export { isDefaultProfile, profileKey, type ProfileRef };
 import { terminalEnv } from "./terminals.js";
 import { refreshHostPath } from "./host-path.js";
+import { WEB_GUIDANCE_SKILL, webGuidanceFor } from "./web-guidance.js";
 
 /**
  * Everything the CLI providers need from the server and must not reach for
@@ -156,6 +157,16 @@ export class ProviderService {
   ensureCredsDir(userId: string, id: CliProviderId, profile?: ProfileRef | null): string {
     const dir = this.credsDir(userId, id, profile);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Chrome's Modern Web Guidance as a user-scope skill, which each CLI
+    // loads although it ignores the repository's own (`web-guidance.ts`).
+    // Claude Code's and Codex's `skills/` sit in their config folder, OMP's
+    // in its agent folder.
+    const guidance = webGuidanceFor(this.config);
+    if (guidance) {
+      const skillDir = join(dir, ...(id === "omp" ? ["agent"] : []), "skills", WEB_GUIDANCE_SKILL);
+      mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+      writeIfChanged(join(skillDir, "SKILL.md"), guidance.skill);
+    }
     if (id === "codex") {
       // The default `auto` store tries the OS keyring first, and a server
       // process has none; without this the login succeeds and vanishes.

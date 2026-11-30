@@ -8,6 +8,7 @@ import { FakeProcessHost, stdout } from "@ucch/providers/testing";
 import { loadConfig } from "./config.js";
 import { ProviderService } from "./providers.js";
 import { terminalEnv } from "./terminals.js";
+import { webGuidanceFor } from "./web-guidance.js";
 
 const USER = "11111111-1111-1111-1111-111111111111";
 const SECRET = "ab".repeat(32);
@@ -86,6 +87,18 @@ describe("credential directories", () => {
     expect(await readFile(join(dir, "agent", "config.yml"), "utf8")).toContain("autoResume: false");
     expect(svc.ompGuardHook(USER)).toBe(join(dir, "agent", "ucch-guard.ts"));
     expect(await readFile(svc.ompGuardHook(USER), "utf8")).toBe(ompGuardHookSource());
+  });
+
+  // Chrome's Modern Web Guidance, where each CLI looks for its user's own skills.
+  it("seed the Modern Web Guidance skill into each CLI's user skills folder, pointed at the local CLI", async () => {
+    const svc = service(new FakeProcessHost([]));
+    const guidance = webGuidanceFor({})!;
+    for (const [id, sub] of [["claude", []], ["codex", []], ["omp", ["agent"]]] as const) {
+      const dir = svc.ensureCredsDir(USER, id);
+      const skill = await readFile(join(dir, ...sub, "skills", "modern-web-guidance", "SKILL.md"), "utf8");
+      expect(skill, id).toBe(guidance.skill);
+      expect(skill, id).toContain(`${guidance.command} search`);
+    }
   });
 
   // A server upgrade ships a new hook; the subject's copy must follow it,

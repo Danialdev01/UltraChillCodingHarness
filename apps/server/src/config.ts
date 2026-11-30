@@ -144,6 +144,12 @@ const Env = z.object({
    * `doc_inspect`, billed to the person's own key like search.
    */
   DOC_KIT_DIR: z.string().optional(),
+  /**
+   * Chrome's Modern Web Guidance skill folder (`web-guidance.ts`): found in
+   * the server's own `modern-web-guidance` dependency unless moved. Every
+   * harness is pointed at its CLI; missing, none is.
+   */
+  WEB_GUIDANCE_DIR: z.string().optional(),
   DOC_PYTHON: z.string().default("python3"),
   DOC_VISION_MODEL: z.string().default("google/gemini-2.5-flash"),
   /**

@@ -140,6 +140,12 @@ export function claudeArgv(input: {
   noWeb?: boolean;
   /** Folders outside the working directory it may read (`--add-dir`). */
   readDirs?: readonly string[];
+  /**
+   * Permission rules for tools that only read, allowed unasked under Normal
+   * like the bridge's reads: the Modern Web Guidance CLI and the guide
+   * files it writes (`Bash(<command>:*)`, `Read(//tmp/…)`).
+   */
+  readRules?: readonly string[];
 }): string[] {
   const argv = [
     input.bin,
@@ -176,13 +182,15 @@ export function claudeArgv(input: {
   // -- its hooks, its MCP servers -- is model-visible instruction from
   // whoever wrote the repository, and this is a harness that clones anything.
   if (input.caps.settingSources) argv.push("--setting-sources", "user");
+  // Normal is the default mode (`DEFAULT_AGENT_PERMISSION_MODE`).
+  const normal = (input.permissionMode ?? "normal") === "normal";
+  const allowed: string[] = [];
   if (input.mcpConfigPath && input.caps.mcpConfig) {
     argv.push("--mcp-config", input.mcpConfigPath, "--strict-mcp-config");
-    // Normal is the default mode (`DEFAULT_AGENT_PERMISSION_MODE`).
-    if ((input.permissionMode ?? "normal") === "normal") {
-      argv.push("--allowedTools", ...OMP_BRIDGE_READ_TOOLS.map(ompBridgeToolName));
-    }
+    if (normal) allowed.push(...OMP_BRIDGE_READ_TOOLS.map(ompBridgeToolName));
   }
+  if (normal) allowed.push(...(input.readRules ?? []));
+  if (allowed.length > 0) argv.push("--allowedTools", ...allowed);
   const heldBack = [
     ...(input.readOnly ? CLAUDE_PLAN_HELD_BACK : []),
     ...(input.noWeb ? CLAUDE_WEB_TOOLS : []),
@@ -1369,7 +1377,11 @@ export class ClaudeProvider implements AgentProvider {
   readonly models = CLAUDE_MODELS;
   #caps: ClaudeCapabilities | null = null;
 
-  constructor(private readonly bin: string) {}
+  /** `readRules`: permission rules for tools that only read, allowed unasked under Normal (`claudeArgv`). */
+  constructor(
+    private readonly bin: string,
+    private readonly readRules: readonly string[] = [],
+  ) {}
 
   async probe(ctx: RunContext): Promise<ProviderHealth> {
     const { caps, ...health } = await probeClaude(ctx, this.bin);
@@ -1427,6 +1439,7 @@ export class ClaudeProvider implements AgentProvider {
           ...(input.readOnly ? { readOnly: true } : {}),
           ...(input.noWeb ? { noWeb: true } : {}),
           ...(input.readDirs?.length ? { readDirs: input.readDirs } : {}),
+          ...(this.readRules.length ? { readRules: this.readRules } : {}),
           caps,
         }),
         stdin: `${JSON.stringify(userLine(prompt, input.images))}\n`,

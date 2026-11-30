@@ -34,9 +34,11 @@ export function createProviders(options: {
   isRepo?: (cwd: string) => boolean;
   /** `CODEX_SANDBOX`; defaults to auto. */
   codexSandbox?: CodexSandboxPolicy;
+  /** Permission rules for tools that only read, which Claude Code runs unasked under Normal. */
+  claudeReadRules?: readonly string[];
 }): CliProviders {
   return {
-    claude: new ClaudeProvider(options.claudeBin),
+    claude: new ClaudeProvider(options.claudeBin, options.claudeReadRules),
     codex: new CodexProvider(options.codexBin, options.isRepo, options.codexSandbox),
     ...(options.ompBin ? { omp: new OmpProvider(options.ompBin) } : {}),
   };

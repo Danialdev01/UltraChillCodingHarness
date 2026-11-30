@@ -43,6 +43,7 @@ import { AgentTurnReactor } from "./agent.js";
 import { TurnScheduler } from "./turn-scheduler.js";
 import { BridgeLeases } from "./bridge-leases.js";
 import { documentsBackends } from "./documents.js";
+import { claudeWebGuidanceRules, webGuidanceFor } from "./web-guidance.js";
 import { DeliberationSettings, recoverDeliberations } from "./deliberations.js";
 import { researchBackends } from "./research.js";
 import { DIAGRAM_FILES, diagramAsk, extractMermaid, isDiagramKind, type DiagramKind } from "./diagrams.js";
@@ -437,6 +438,7 @@ const providerService = new ProviderService(
     codexSandbox: config.CODEX_SANDBOX,
     ompBin: config.OMP_BIN,
     isRepo: (cwd) => existsSync(join(cwd, ".git")),
+    claudeReadRules: claudeWebGuidanceRules(webGuidanceFor(config)),
   }),
   (cwd) => runtimes.pathFor(cwd),
   projectEnv,
@@ -646,6 +648,7 @@ const agentTurns = new AgentTurnReactor(
     uploads,
     research: researchBackends(config),
     documents,
+    webGuidance: webGuidanceFor(config)?.command ?? null,
     knowledge,
     heavyJobs: new HeavyJobGate(config.DOC_JOBS_MAX, documents.kitDir),
     wrapArgv: wrapChild,

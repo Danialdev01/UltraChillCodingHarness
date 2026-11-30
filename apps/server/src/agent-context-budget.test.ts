@@ -10,6 +10,8 @@ import {
   UCCH_AGENT_GUIDE,
   UCCH_SUBAGENT_RULES,
   UCCH_WORKING_RULES,
+  WEB_GUIDANCE_RULES,
+  webGuidanceLine,
   WIDGET_PROMPT,
 } from "@ucch/protocol";
 import { COLLABORATION_GUIDE } from "./agent-messaging.js";
@@ -35,6 +37,9 @@ const MAX_BLOCK_BYTES = 1_500;
 
 const bytes = (text: string | null) => (text ? Buffer.byteLength(text, "utf8") : 0);
 
+/** The Modern Web Guidance CLI where the image installs it. */
+const WEB_GUIDANCE_CLI = "node /app/server/node_modules/modern-web-guidance/skills/modern-web-guidance/modern-web.mjs";
+
 /** The project's knowledge is the project's, not UCCH's: none, so the figures are UCCH's alone. */
 const BASE: CliInstructionsInput = {
   provider: "claude",
@@ -50,6 +55,8 @@ const BASE: CliInstructionsInput = {
   offersSubagents: false,
   messaging: false,
   widgets: false,
+  // On every turn of a server with the dependency installed, which is every server.
+  webGuidance: WEB_GUIDANCE_CLI,
 };
 
 /** A project workspace of two (plan7 §6): the workspace map the code tools come with. */
@@ -88,11 +95,12 @@ function measure(): Record<string, number> {
   // instructions the server adds (`agent.ts`, the `runTurn` call).
   // The long-task rule rides with its progress file (plan6 §5).
   const longTask = bytes(LONG_TASK_RULES) + bytes("<runtime_info>\nProgress file for long tasks: .agent/progress/00000000.md\n</runtime_info>");
-  const native = bytes(HARNESS_RULES) + bytes(WIDGET_PROMPT) + longTask;
+  const webGuidance = bytes(`${WEB_GUIDANCE_RULES}\n\n<runtime_info>\n${webGuidanceLine(WEB_GUIDANCE_CLI)}\n</runtime_info>`);
+  const native = bytes(HARNESS_RULES) + bytes(WIDGET_PROMPT) + longTask + webGuidance;
   figures["native.default"] = native;
   figures["native.every_tool"] = native + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_AGENT_GUIDE}\n\n${CODE_INDEX_RULES}\n\n${WORKSPACE_MAP}`);
   figures["native.code_index"] = native + bytes(`${CODE_INDEX_RULES}\n\n${WORKSPACE_MAP}`);
-  figures["native.subagent"] = bytes(HARNESS_RULES) + longTask + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_SUBAGENT_RULES}`);
+  figures["native.subagent"] = bytes(HARNESS_RULES) + longTask + webGuidance + bytes(`${COLLABORATION_GUIDE}\n\n${UCCH_SUBAGENT_RULES}`);
   figures["native.plan_draft"] = native + bytes(PLAN_DRAFT_RULES);
   // Reviewer and Council (plan4 §3.5): fixed text in a child's first message
   // or the moderator's turn, never in anyone's per-turn prefix.
@@ -133,6 +141,7 @@ describe("the instructions each harness is handed", () => {
       UCCH_WORKING_RULES,
       DEFAULT_MODE_RULES,
       UCCH_SUBAGENT_RULES,
+      WEB_GUIDANCE_RULES,
       PEER_REVIEW_BRIEF,
       PEER_REVIEW_FIX_BRIEF,
       COUNCIL_OPENING_BRIEF,
