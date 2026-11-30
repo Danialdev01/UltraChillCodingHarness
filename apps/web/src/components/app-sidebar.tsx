@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { NavUser } from "@/components/nav-user"
 import { RAIL_BUTTON, RailIndicator, RailItem } from "@/components/rail-flyout"
 import { QuickActions } from "@/components/quick-actions"
-import { isAltShortcut, QuickMenu } from "@/components/quick-menu"
+import { QuickMenu } from "@/components/quick-menu"
 import { QuotaRail } from "@/components/quota-rail"
 import { SectionPanel } from "@/components/section-panel"
 import { SkyBackdrop } from "@/components/sidebar/sky-backdrop"
@@ -56,7 +56,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     avatar: me.avatarUrl ?? undefined,
   }
   const queryClient = useQueryClient()
-  const { setOpen, setOpenMobile, isMobile } = useSidebar()
+  const { setOpen, setOpenMobile } = useSidebar()
   const pathname = useShellPathname()
   const active = sectionForPath(pathname)
   const activeProjectHash = projectHashFromPath(pathname) ?? undefined
@@ -67,19 +67,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   const stats = useWorkspaceSessionStats(activeWorkspaceId)
   // Held here so the rail's logo and the header's name open the same list.
   const [switcherOpen, setSwitcherOpen] = React.useState(false)
-  // Alt+W (⌥W) opens it from anywhere; collapsed, the panel opens first, as
-  // the rail's logo does.
-  React.useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (!isAltShortcut(event, "KeyW")) return
-      event.preventDefault()
-      if (isMobile) setOpenMobile(true)
-      else setOpen(true)
-      setSwitcherOpen((open) => !open)
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [setOpen, setOpenMobile, isMobile])
 
   // A project opened straight after creating it can arrive before the list
   // knows it. Asking again once, per project, is what puts its row (and a
@@ -127,7 +114,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           className="border-sidebar-border w-[calc(var(--sidebar-width-icon,3.375rem)+1px)]! items-center border-r py-3"
         >
           <WorkspaceLogo
-            id={activeWorkspace?.id ?? ""}
             name={activeWorkspace?.name ?? "Workspace"}
             logo={activeWorkspace?.logo ?? null}
             running={stats.running}

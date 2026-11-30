@@ -43,7 +43,7 @@ import type { Project, Workspace } from "@/lib/session"
 import type { SidebarSession } from "@/lib/session-sidebar"
 import type { DatabaseConnectionSummary } from "@ucch/protocol"
 import { cn } from "@/lib/utils"
-import { TransitionLink, usePendingPath, useShellPathname, useTransitionRouter } from "@/lib/view-transitions"
+import { TransitionLink, useShellPathname, useTransitionRouter } from "@/lib/view-transitions"
 import { useShell, useWorkspaceHash } from "@/lib/workspace-context"
 
 type Crumb = { label: string; href?: string }
@@ -143,8 +143,7 @@ export function AppHeader() {
   return (
     // A container: what fits is decided by the bar's own width, which an
     // open sidebar narrows, not the window's.
-    <header className="bg-background border-border @container relative flex h-12 shrink-0 items-center gap-2 border-b px-2">
-      <WorkspaceSwitchProgress />
+    <header className="bg-background border-border @container flex h-12 shrink-0 items-center gap-2 border-b px-2">
       <SidebarToggle />
       <Divider className="hidden @xl:block" />
 
@@ -486,22 +485,5 @@ function ConnectionSettingsButton({ connection }: { connection: DatabaseConnecti
       </Hint>
       <ConnectionSettingsDialog connection={connection} open={open} onOpenChange={setOpen} />
     </>
-  )
-}
-
-/**
- * A 2px bar along the header's foot while the shell is on its way to another
- * workspace: the switcher has already drawn the new name, and this says the
- * rest of the page is still coming.
- */
-function WorkspaceSwitchProgress() {
-  const pending = usePendingPath()
-  const pathname = usePathname()
-  const workspaceOf = (path: string) => path.split("/")[1] ?? ""
-  if (!pending || workspaceOf(pending) === workspaceOf(pathname)) return null
-  return (
-    <span role="progressbar" aria-label="Switching workspace" className="pointer-events-none absolute inset-x-0 -bottom-px h-0.5 overflow-hidden">
-      <span className="ucch-switch-sweep bg-ucch-active block h-full w-2/5 rounded-full" />
-    </span>
   )
 }

@@ -595,29 +595,6 @@
   }
 }
 
-/*
- * Under the top bar while the shell switches workspace: a short bar of the
- * active colour that sweeps across, until the new workspace's page arrives.
- */
-@keyframes ucch-switch-sweep {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(250%);
-  }
-}
-.ucch-switch-sweep {
-  animation: ucch-switch-sweep 900ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .ucch-switch-sweep {
-    animation: none;
-    transform: none;
-    width: 100%;
-  }
-}
-
 /* The finished picture settles in where the placeholder was. */
 .ucch-generated-in {
   animation: ucch-generated-in 420ms ease-out both;

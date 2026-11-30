@@ -1,60 +1,49 @@
 "use client";
 
-import * as React from "react";
+import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ChevronsUpDownIcon,
-  LogOutIcon,
-  PaletteIcon,
-  PencilIcon,
+  MoreHorizontalIcon,
   Settings2Icon,
   Trash2Icon,
 } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ManageWorkspaceDialog, NewWorkspaceDialog, WorkspaceList } from "@/components/on-demand";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { WorkspaceAvatar } from "@/components/workspace-avatar";
 import type { Workspace } from "@/lib/session";
+import { RAIL_OVERLAP_PX } from "@/lib/sidebar-metrics";
 import { bootstrapQuery } from "@/lib/queries/bootstrap";
 import { fetchWorkspaceSessions } from "@/lib/queries/workspace-sessions";
-import { readRecentWorkspaces, recordRecentWorkspace } from "@/lib/recent-workspaces";
 import { useToast } from "@/lib/realtime";
-import { workspaceSettingsPageHref } from "@/lib/sections";
 import { useTransitionRouter } from "@/lib/view-transitions";
-import { useMe } from "@/lib/workspace-context";
 import { qk } from "@/lib/query-keys";
 import { useInvalidate } from "@/lib/use-invalidate";
-import { cn } from "@/lib/utils";
-import { deleteWorkspace, removeMember, updateWorkspace } from "@/lib/workspace-api";
+import { deleteWorkspace, updateWorkspace } from "@/lib/workspace-api";
 
 export type { Workspace };
-
-/** Below this width the switcher is a bottom sheet rather than a popover. */
-const SHEET_QUERY = "(max-width: 639px)";
-
-/** The switcher's shortcut, as the search field shows it. */
-export function switcherShortcutLabel(mac: boolean): string {
-  return mac ? "⌥W" : "Alt W";
-}
 
 /**
  * Switches between workspaces and creates new ones.
  *
  * A searchable list rather than a plain menu: most people have more than ten
  * workspaces, and scrolling a menu for the right one is slower than typing
- * the first few letters of its name. Alt+W opens it from anywhere (see
- * `AppSidebar`).
+ * the first few letters of its name.
  *
  * The active workspace is the one in the address, `/{ws}/…`, rather than
  * component state, so the server rendering the page and the switcher can
  * never show two different ones. Switching is going to the workspace's
- * address; the shell draws the new one at once (`useShellPathname`) and
- * falls back by itself if the navigation fails.
+ * address.
  */
 export function WorkspaceSwitcher({
   workspaces,
@@ -65,8 +54,8 @@ export function WorkspaceSwitcher({
   workspaces: Workspace[];
   activeWorkspaceId: string;
   /**
-   * Held by the sidebar, so the workspace logo at the top of the rail and
-   * Alt+W can open this same list -- anchored here, under the name.
+   * Held by the sidebar, so the workspace logo at the top of the rail can
+   * open this same list -- anchored here, under the name.
    */
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -75,35 +64,16 @@ export function WorkspaceSwitcher({
   const queryClient = useQueryClient();
   const invalidate = useInvalidate();
   const toast = useToast();
-  const me = useMe();
-  const sheet = useMediaQuery(SHEET_QUERY);
-  const mac = React.useSyncExternalStore(noSubscribe, isMac, () => true);
-  const inputRef = React.useRef<HTMLInputElement>(null);
-  const [creating, setCreating] = React.useState<{ name?: string } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   /** The workspace whose Manage dialog is open. */
-  const [managing, setManaging] = React.useState<Workspace | null>(null);
-  /** The workspace being deleted or left, awaiting confirmation. */
-  const [confirming, setConfirming] = React.useState<{ workspace: Workspace; action: "delete" | "leave" } | null>(null);
-  const [recentIds, setRecentIds] = React.useState<string[]>([]);
-  const [announcement, setAnnouncement] = React.useState("");
+  const [managing, setManaging] = useState<Workspace | null>(null);
+  /** The empty workspace whose deletion is being confirmed. */
+  const [deleting, setDeleting] = useState<Workspace | null>(null);
 
   const live = workspaces.filter((w) => !w.archived);
   const archived = workspaces.filter((w) => w.archived);
-  const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? live[0] ?? workspaces[0];
-
-  // Recent follows wherever you are, however you got there; a change after
-  // the first is a switch, and is announced.
-  const announced = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    if (!active) return;
-    recordRecentWorkspace(active.id);
-    if (announced.current !== null && announced.current !== active.id) setAnnouncement(`Switched to ${active.name}`);
-    announced.current = active.id;
-  }, [active]);
-
-  React.useEffect(() => {
-    if (open) setRecentIds(readRecentWorkspaces());
-  }, [open]);
+  const active = live.find((w) => w.id === activeWorkspaceId) ?? live[0] ?? workspaces[0];
 
   function select(workspace: { hash: string }) {
     transitionRouter.push(`/${workspace.hash}`);
@@ -141,7 +111,7 @@ export function WorkspaceSwitcher({
       invalidate(qk.bootstrap());
       toast({
         title: archive ? `Archived ${workspace.name}` : `Restored ${workspace.name}`,
-        description: archive ? "Find it under Show archived in the workspace list." : undefined,
+        description: archive ? "Find it under Archived in the workspace list." : undefined,
       });
     } catch (e) {
       toast({
@@ -152,209 +122,147 @@ export function WorkspaceSwitcher({
     }
   }
 
-  /**
-   * A row's ⋯ menu: Rename and Change icon (both in Manage), Workspace
-   * settings, then Archive and Leave or Delete. Null when there is nothing
-   * in it for this person.
-   */
-  function menuItems(workspace: Workspace, close: () => void): React.ReactNode {
+  /** The 3-dot menu on a row: Manage, then Archive -- or Delete when empty. */
+  function rowMenu(workspace: Workspace) {
+    const empty = workspace.projectCount === 0;
+    // Somewhere has to remain to land in.
+    const onlyOne = workspaces.length <= 1;
     const manage = workspace.permissions.includes("workspace.manage");
-    // The server only deletes an empty workspace, and somewhere has to remain to land in.
-    const remove = workspace.permissions.includes("workspace.delete") && workspace.projectCount === 0 && workspaces.length > 1;
-    const canLeave = workspace.shared;
-    const openManage = () => {
-      close();
-      setOpen(false);
-      setManaging(workspace);
-    };
+    const remove = workspace.permissions.includes("workspace.delete");
+    // A member who can change nothing has nothing to open the menu for.
+    if (!manage) return null;
     return (
-      <>
-        {manage && (
-          <>
-            <DropdownMenuItem onClick={openManage}>
-              <PencilIcon className="text-muted-foreground" />
-              <span>Rename</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={openManage}>
-              <PaletteIcon className="text-muted-foreground" />
-              <span>Change icon</span>
-            </DropdownMenuItem>
-          </>
-        )}
-        <DropdownMenuItem
-          onClick={() => {
-            close();
-            setOpen(false);
-            transitionRouter.push(workspaceSettingsPageHref(workspace.hash, "general"));
-          }}
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          // Inside a list item that selects on click: the menu's own clicks
+          // must not reach it, or opening the menu would switch workspace.
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          className="text-muted-foreground hover:bg-background/60 hover:text-foreground aria-expanded:bg-background/60 grid size-6 shrink-0 place-items-center rounded-md opacity-0 transition-opacity group-hover/command-item:opacity-100 group-data-selected/command-item:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
         >
-          <Settings2Icon className="text-muted-foreground" />
-          <span>Workspace settings</span>
-        </DropdownMenuItem>
-        {(manage || canLeave || remove) && <DropdownMenuSeparator />}
-        {manage && workspace.archived && (
+          <MoreHorizontalIcon className="size-4" />
+          <span className="sr-only">More options for {workspace.name}</span>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          className="w-44"
+          side="right"
+          align="start"
+          // Portalled in the DOM but not in React, whose events still bubble
+          // to the row: a click on Manage would select the workspace too,
+          // and Enter would reach the list's own keyboard handling.
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
           <DropdownMenuItem
             onClick={() => {
-              close();
-              void setArchived(workspace, false);
-            }}
-          >
-            <ArchiveRestoreIcon className="text-muted-foreground" />
-            <span>Unarchive</span>
-          </DropdownMenuItem>
-        )}
-        {manage && !workspace.archived && workspace.projectCount > 0 && (
-          <DropdownMenuItem
-            onClick={() => {
-              close();
-              void setArchived(workspace, true);
-            }}
-          >
-            <ArchiveIcon className="text-muted-foreground" />
-            <span>Archive</span>
-          </DropdownMenuItem>
-        )}
-        {canLeave && (
-          <DropdownMenuItem
-            variant="destructive"
-            onClick={() => {
-              close();
               setOpen(false);
-              setConfirming({ workspace, action: "leave" });
+              setManaging(workspace);
             }}
           >
-            <LogOutIcon />
-            <span>Leave workspace</span>
+            <Settings2Icon className="text-muted-foreground" />
+            <span>Manage</span>
           </DropdownMenuItem>
-        )}
-        {remove && !canLeave && (
-          <DropdownMenuItem
-            variant="destructive"
-            onClick={() => {
-              close();
-              setOpen(false);
-              setConfirming({ workspace, action: "delete" });
-            }}
-          >
-            <Trash2Icon />
-            <span>Delete workspace</span>
-          </DropdownMenuItem>
-        )}
-      </>
+          <DropdownMenuSeparator />
+          {workspace.archived && (
+            <DropdownMenuItem onClick={() => void setArchived(workspace, false)}>
+              <ArchiveRestoreIcon className="text-muted-foreground" />
+              <span>Unarchive</span>
+            </DropdownMenuItem>
+          )}
+          {!workspace.archived && !empty && (
+            <DropdownMenuItem onClick={() => void setArchived(workspace, true)}>
+              <ArchiveIcon className="text-muted-foreground" />
+              <span>Archive</span>
+            </DropdownMenuItem>
+          )}
+          {empty && remove && (
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={onlyOne}
+              onClick={() => {
+                setOpen(false);
+                setDeleting(workspace);
+              }}
+            >
+              <Trash2Icon />
+              <span>Delete</span>
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
     );
   }
 
-  const list = (
-    <WorkspaceList
-      live={live}
-      archived={archived}
-      activeId={active?.id}
-      recentIds={recentIds}
-      shortcut={switcherShortcutLabel(mac)}
-      inputRef={inputRef}
-      onSelect={(workspace, { newTab }) => {
-        if (newTab) {
-          window.open(`/${workspace.hash}`, "_blank", "noopener");
-          return;
-        }
-        setOpen(false);
-        if (workspace.id !== active?.id) select(workspace);
-      }}
-      onHighlight={preview}
-      onCreate={(name) => {
-        setOpen(false);
-        setCreating({ name });
-      }}
-      onManage={() => {
-        setOpen(false);
-        if (active) transitionRouter.push(workspaceSettingsPageHref(active.hash, "general"));
-      }}
-      onClose={() => setOpen(false)}
-      menuItems={menuItems}
-    />
-  );
-
-  const triggerClass = cn(
-    "group/ws flex min-h-[52px] w-full min-w-0 items-center gap-3 rounded-xl border px-2.5 py-2 text-left transition-colors duration-150",
-    "bg-sidebar/70 border-border hover:bg-sidebar-hover active:bg-sidebar-accent backdrop-blur-[4px]",
-    "aria-expanded:bg-sidebar-hover aria-expanded:border-border-strong",
-    "focus-visible:ring-ucch-active focus-visible:ring-offset-sidebar outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
-  );
-  const triggerBody = (
-    <>
-      {active && <WorkspaceAvatar id={active.id} name={active.name} logo={active.logo} />}
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-muted-foreground text-[11px] leading-4 font-semibold tracking-[0.06em] uppercase">Workspace</span>
-        <span className="text-sidebar-foreground truncate text-[15px] leading-5 font-semibold">{active?.name ?? "No workspace"}</span>
-      </span>
-      <ChevronsUpDownIcon
-        aria-hidden
-        className="text-muted-foreground group-aria-expanded/ws:text-sidebar-foreground size-4 shrink-0 transition-colors duration-150"
-      />
-    </>
-  );
-  const triggerLabel = `Switch workspace, current: ${active?.name ?? "none"}`;
-
   return (
     <>
-      {sheet ? (
-        <>
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={open}
-            aria-label={triggerLabel}
-            aria-keyshortcuts="Alt+W"
-            onClick={() => setOpen(true)}
-            className={triggerClass}
-          >
-            {triggerBody}
-          </button>
-          <Sheet open={open} onOpenChange={setOpen}>
-            <SheetContent
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          render={
+            // See-through rather than a solid hover, so the sky behind it
+            // stays visible: the chevron brightens, the name stays put.
+            <button
+              type="button"
+              role="combobox"
+              aria-expanded={open}
+              aria-label={`Workspace: ${active?.name ?? "none"}. Switch workspace`}
+              className="group/ws focus-visible:ring-focus-ring -mx-1 flex min-w-0 flex-col items-start rounded-md px-1 text-left transition-colors duration-150 outline-none focus-visible:ring-2"
+            />
+          }
+        >
+          {/* The only uppercase text in the sidebar. */}
+          <span className="text-text-subtle text-[10.5px] leading-4 tracking-[0.08em] uppercase">Workspace</span>
+          <span className="flex min-w-0 max-w-full items-center gap-1.5">
+            <span className="text-sidebar-foreground truncate text-[15px] leading-5 font-semibold">
+              {active?.name ?? "No workspace"}
+            </span>
+            <ChevronsUpDownIcon
+              aria-hidden
+              className="text-text-subtle group-hover/ws:text-sidebar-foreground group-aria-expanded/ws:text-sidebar-foreground size-3.5 shrink-0 transition-colors duration-150"
+            />
+          </span>
+        </PopoverTrigger>
+
+            {/* Overshot left so it clamps flush to the sidebar's edge rather
+                than sitting inset by the header's padding, and widened to the
+                whole sidebar to match. Unlike the dropdown menu, a popover
+                answers alignment overflow by flipping start to end, which
+                would put the overshoot on the right instead -- so it is told
+                to shift, which is what clamps it. The panel is portalled to
+                <body>, so the sidebar's overflow-hidden does not clip it --
+                and for the same reason its width comes from the :root token
+                rather than the provider's inline --sidebar-width, which does
+                not inherit across a portal. */}
+            <PopoverContent
               side="bottom"
-              showCloseButton={false}
-              initialFocus={inputRef}
-              aria-label="Switch workspace"
-              className="max-h-[80vh] gap-0 rounded-t-2xl p-0"
+              align="start"
+              alignOffset={-RAIL_OVERLAP_PX}
+              collisionAvoidance={{ align: "shift" }}
+              collisionPadding={0}
+              sideOffset={4}
+              className="w-(--ucch-sidebar-width) max-w-[100vw] min-w-56 p-0"
             >
-              <SheetTitle className="sr-only">Switch workspace</SheetTitle>
-              <span aria-hidden className="bg-border-strong mx-auto mt-2 h-1 w-9 shrink-0 rounded-full" />
-              {list}
-            </SheetContent>
-          </Sheet>
-        </>
-      ) : (
-        <Popover open={open} onOpenChange={setOpen} modal="trap-focus">
-          <PopoverTrigger
-            render={<button type="button" aria-label={triggerLabel} aria-haspopup="dialog" aria-keyshortcuts="Alt+W" className={triggerClass} />}
-          >
-            {triggerBody}
-          </PopoverTrigger>
-          <PopoverContent
-            side="bottom"
-            align="start"
-            sideOffset={8}
-            collisionPadding={12}
-            initialFocus={inputRef}
-            aria-label="Switch workspace"
-            className="border-border flex max-h-[min(var(--available-height),560px)] w-[340px] max-w-[calc(100vw-24px)] min-w-[300px] flex-col overflow-hidden rounded-[14px] border p-0 shadow-2xl ring-0 data-open:duration-150 motion-reduce:data-open:zoom-in-100 motion-reduce:data-[side=bottom]:slide-in-from-top-0"
-          >
-            {list}
-          </PopoverContent>
-        </Popover>
-      )}
+              <WorkspaceList
+                live={live}
+                archived={archived}
+                activeId={active?.id}
+                showArchived={showArchived}
+                onToggleArchived={() => setShowArchived((v) => !v)}
+                onSelect={(workspace) => {
+                  setOpen(false);
+                  select(workspace);
+                }}
+                onHighlight={preview}
+                onAdd={() => {
+                  setOpen(false);
+                  setCreating(true);
+                }}
+                rowMenu={rowMenu}
+              />
+            </PopoverContent>
+      </Popover>
 
-      <span className="sr-only" aria-live="polite">
-        {announcement}
-      </span>
-
-      <NewWorkspaceDialog
-        open={creating !== null}
-        onOpenChange={(next) => !next && setCreating(null)}
-        initialName={creating?.name}
-        onCreated={select}
-      />
+      <NewWorkspaceDialog open={creating} onOpenChange={setCreating} onCreated={select} />
 
       <ManageWorkspaceDialog
         workspace={managing}
@@ -362,56 +270,21 @@ export function WorkspaceSwitcher({
         onOpenChange={(next) => !next && setManaging(null)}
         onSaved={() => invalidate(qk.bootstrap())}
         onArchive={(workspace, archive) => void setArchived(workspace, archive)}
-        onDelete={(workspace) => setConfirming({ workspace, action: "delete" })}
+        onDelete={setDeleting}
       />
 
       <ConfirmDialog
-        open={confirming !== null}
-        onOpenChange={(next) => !next && setConfirming(null)}
-        title={
-          confirming?.action === "leave"
-            ? `Leave ${confirming.workspace.name}?`
-            : `Delete ${confirming?.workspace.name ?? "workspace"}?`
-        }
-        description={
-          confirming?.action === "leave"
-            ? `You lose access to its projects and sessions until ${confirming.workspace.ownerName} invites you again.`
-            : "It has nothing in it. The workspace itself is removed for good."
-        }
-        confirmLabel={confirming?.action === "leave" ? "Leave" : "Delete"}
+        open={deleting !== null}
+        onOpenChange={(next) => !next && setDeleting(null)}
+        title={`Delete ${deleting?.name ?? "workspace"}?`}
+        description="It has nothing in it. The workspace itself is removed for good."
         onConfirm={async () => {
-          if (!confirming) return;
-          const { workspace, action } = confirming;
-          if (action === "leave") {
-            if (!me) return;
-            await removeMember(workspace.id, me.userId);
-          } else {
-            await deleteWorkspace(workspace.id);
-          }
-          leave(workspace);
+          if (!deleting) return;
+          await deleteWorkspace(deleting.id);
+          leave(deleting);
           invalidate(qk.bootstrap());
         }}
       />
     </>
   );
-}
-
-function useMediaQuery(query: string): boolean {
-  return React.useSyncExternalStore(
-    (onChange) => {
-      const list = window.matchMedia(query);
-      list.addEventListener("change", onChange);
-      return () => list.removeEventListener("change", onChange);
-    },
-    () => window.matchMedia(query).matches,
-    () => false,
-  );
-}
-
-function noSubscribe() {
-  return () => undefined;
-}
-
-function isMac() {
-  return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 }

@@ -31,14 +31,11 @@ export function NewWorkspaceDialog({
   open,
   onOpenChange,
   onCreated,
-  initialName,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Receives the new workspace, so the caller can go to it. */
   onCreated: (workspace: { id: string; hash: string }) => void;
-  /** The name to start from: what was typed into the switcher's search. */
-  initialName?: string;
 }) {
   const [name, setName] = React.useState("");
   const [kind, setKind] = React.useState<WorkspaceKind>("project");
@@ -47,14 +44,11 @@ export function NewWorkspaceDialog({
 
   // A fresh dialog every time, as New Project does.
   React.useEffect(() => {
-    if (open) {
-      if (initialName) setName(initialName);
-      return;
-    }
+    if (open) return;
     setName("");
     setKind("project");
     setError(null);
-  }, [open, initialName]);
+  }, [open]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
