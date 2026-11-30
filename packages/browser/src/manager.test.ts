@@ -3,7 +3,9 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { findChromium } from "./executable.js";
+import { findFfmpeg } from "./recorder.js";
 import { addressOf, BrowserManager, type BrowserScope } from "./manager.js";
 
 /**
@@ -11,6 +13,7 @@ import { addressOf, BrowserManager, type BrowserScope } from "./manager.js";
  * installed; the image has one (`apt chromium`).
  */
 const executable = await findChromium(process.env.BROWSER_EXECUTABLE ?? null);
+const ffmpeg = await findFfmpeg();
 
 const PAGE = `<!doctype html><html lang="en"><head><title>Fixture</title>
 <meta name="description" content="A test page">
@@ -361,6 +364,38 @@ describe.skipIf(!executable)("BrowserManager", () => {
       expect(scrolled.isError).toBeFalsy();
       expect(scrolled.text.match(/^\d\. y=/gm)).toHaveLength(5);
       expect(scrolled.text).toMatch(/div#reveal: (transform|opacity)/);
+    } finally {
+      await m.close();
+    }
+  }, 60_000);
+
+  it.skipIf(!ffmpeg)("records a scrolling clip, and a start/stop across a viewport change, as WebM", async () => {
+    const m = manager();
+    try {
+      await m.call(a(), "browser_open", { session: null, url: `${base}/motion`, new_tab: null, viewport: "mobile" });
+      const clip = await m.call(a(), "browser_record", { session: null, tab: null, action: "clip", seconds: 2, scroll: true, name: "scroll" });
+      expect(clip.isError, clip.text).toBeFalsy();
+      expect(clip.text).toContain("Saved .agent/browser/videos/scroll.webm");
+      expect(clip.text).toContain("![recording](.agent/browser/videos/scroll.webm)");
+      const probe = (file: string) =>
+        execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,width,height:format=duration", "-of", "json", join(worktree, file)]).toString();
+      const info = JSON.parse(probe(".agent/browser/videos/scroll.webm"));
+      expect(info.streams[0].codec_name).toBe("vp9");
+      expect(info.streams[0].width).toBe(390);
+      expect(Number(info.format.duration)).toBeGreaterThan(1.2);
+
+      const started = await m.call(a(), "browser_record", { session: null, tab: null, action: "start", seconds: null, scroll: null, name: "flow" });
+      expect(started.isError, started.text).toBeFalsy();
+      const again = await m.call(a(), "browser_record", { session: null, tab: null, action: "clip", seconds: 1, scroll: null, name: null });
+      expect(again.text).toContain("already being recorded");
+      await m.call(a(), "browser_screenshot", { session: null, tab: null, ref: null, selector: null, full_page: null, viewport: "desktop", name: null });
+      await new Promise((r) => setTimeout(r, 800));
+      const stopped = await m.call(a(), "browser_record", { session: null, tab: null, action: "stop", seconds: null, scroll: null, name: null });
+      expect(stopped.isError, stopped.text).toBeFalsy();
+      expect(JSON.parse(probe(".agent/browser/videos/flow.webm")).streams[0].width).toBe(390);
+
+      const none = await m.call(a(), "browser_record", { session: null, tab: null, action: "stop", seconds: null, scroll: null, name: null });
+      expect(none.text).toContain("is not being recorded");
     } finally {
       await m.close();
     }

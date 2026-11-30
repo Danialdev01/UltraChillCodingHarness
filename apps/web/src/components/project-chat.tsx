@@ -101,7 +101,8 @@ import { HarnessIcon } from "@/components/harness-icon";
 import { InlineError } from "@/components/layout/inline-error";
 import { Markdown, StreamingMarkdown } from "@/components/markdown";
 import { ToolWidget } from "@/components/widget-frame";
-import { ChatImageHostProvider } from "@/components/chat-image";
+import { ChatImageHostProvider, ToolMedia } from "@/components/chat-image";
+import { browserMediaOf } from "@/lib/browser-media";
 import { targetOf } from "@/lib/project-target";
 import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";
 import { fetchHarnessSettings, resumeSessionNow } from "@/lib/workspace-api";
@@ -4122,8 +4123,10 @@ function ToolRow({ call }: { call: ToolPart }) {
   const running = call.result === null;
   const duration = formatDuration(call.durationMs);
   const summary = summariseInput(call.input);
+  const media = browserMediaOf(call.name, call.result, call.isError);
 
   return (
+    <>
     <details
       id={toolAnchor(call.id)}
       className={`group/tool rounded-md border text-xs ${call.isError ? "border-destructive/40" : ""}`}
@@ -4155,6 +4158,9 @@ function ToolRow({ call }: { call: ToolPart }) {
         )}
       </div>
     </details>
+    {/* Outside the collapsed row: what the agent saw is worth seeing without opening it. */}
+    {media.length > 0 && <ToolMedia media={media} />}
+    </>
   );
 }
 

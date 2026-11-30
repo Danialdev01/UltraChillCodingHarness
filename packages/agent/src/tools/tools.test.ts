@@ -946,6 +946,7 @@ describe("the tool surface", () => {
       "browser_logs",
       "browser_close",
       "browser_motion",
+      "browser_record",
       "knowledge_list",
       "knowledge_search",
       "knowledge_read",
@@ -1007,7 +1008,7 @@ describe("the tool surface", () => {
       expect(toolsFor(preset).some((t) => t.name.startsWith("browser_"))).toBe(false);
     }
     const on = { browser: true };
-    expect(toolsFor("standard", on).filter((t) => t.name.startsWith("browser_")).map((t) => t.name)).toHaveLength(13);
+    expect(toolsFor("standard", on).filter((t) => t.name.startsWith("browser_")).map((t) => t.name)).toHaveLength(14);
     expect(toolsFor("standard", { browser: "full" })).toBe(toolsFor("standard", on));
     expect(toolsFor("minimal", on).some((t) => t.name.startsWith("browser_"))).toBe(false);
     const readonly = toolsFor("readonly", on).map((t) => t.name);

@@ -205,6 +205,12 @@ export interface SessionPrefix {
    * (plan2 §2.5): the next turn hands them over again, once.
    */
   resend?: boolean;
+  /**
+   * The dev-server preview note the session was last told (`previewNote`),
+   * or null when it was told nothing or that it stopped. A change goes in
+   * the next message, never in `text`.
+   */
+  preview?: string | null;
 }
 
 // -- Prompt cache ------------------------------------------------------------

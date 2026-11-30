@@ -470,12 +470,12 @@ function renamed(file: File, name: string): File {
 /**
  * How an attachment can be shown, or null when it can only be downloaded.
  *
- * "text" is this app's own addition to the two kinds `previewKindFor` knows
+ * "text" is this app's own addition to the kinds `previewKindFor` knows
  * about: the server will not serve a text file inline -- that would be a
  * document on this origin -- so text is fetched as a string and put into an
  * element instead, which is a different mechanism and so a different kind.
  */
-export type PreviewKind = "image" | "pdf" | "text";
+export type PreviewKind = "image" | "pdf" | "video" | "text";
 
 /**
  * Which preview an attachment gets.

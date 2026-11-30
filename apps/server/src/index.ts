@@ -649,6 +649,7 @@ const agentTurns = new AgentTurnReactor(
     research: researchBackends(config),
     documents,
     webGuidance: webGuidanceFor(config)?.command ?? null,
+    previewUrl: (hash, port) => projectUrl(hash, port, config.ROOT_DOMAIN, config.PUBLIC_SCHEME, config.PUBLIC_PREVIEW_PORT),
     knowledge,
     heavyJobs: new HeavyJobGate(config.DOC_JOBS_MAX, documents.kitDir),
     wrapArgv: wrapChild,

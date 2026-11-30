@@ -90,3 +90,72 @@ export function ChatImage({ src, alt }: { src: string; alt: string }) {
     </span>
   )
 }
+
+/** The project the chat is showing, for components that resolve workspace files. */
+export function useChatMediaTarget(): ProjectTarget | undefined {
+  return React.useContext(Context).target
+}
+
+/**
+ * A recording in the chat: the agent's `browser_record` WebM, or any local
+ * video a reply embeds as `![…](path.webm)`. A `<video>` runs nothing, so it
+ * goes through the same authenticated route as a picture. A remote one is a
+ * link: the chat does not stream video from arbitrary hosts.
+ */
+export function ChatVideo({ src, alt }: { src: string; alt: string }) {
+  const host = React.useContext(Context)
+  const source = chatImageSource(src, host.target)
+  const [failed, setFailed] = React.useState(false)
+  React.useEffect(() => setFailed(false), [source.src])
+  const buttonClass = "hover:bg-muted inline-flex items-center gap-1 rounded px-2 py-1 text-xs"
+
+  if (!source.path) {
+    return source.src ? <a href={source.src} target="_blank" rel="noreferrer noopener" className="underline">{alt || source.src}</a> : null
+  }
+  return (
+    <span className="my-2 inline-flex w-full max-w-xl flex-col gap-2 rounded-lg border p-2" data-testid="chat-video">
+      {failed ? (
+        <span role="alert" className="text-muted-foreground p-3 text-sm">This recording could not be loaded.</span>
+      ) : (
+        <video src={source.src} controls playsInline preload="metadata" aria-label={alt || "Recording"} onError={() => setFailed(true)} className="bg-muted max-h-[36rem] w-full rounded" />
+      )}
+      <span className="flex flex-wrap items-center gap-1">
+        <a href={source.src} download={source.path.split("/").at(-1)} className={buttonClass}><DownloadIcon className="size-3.5" />Download</a>
+        {alt && <span className="text-muted-foreground truncate text-xs">{alt}</span>}
+      </span>
+    </span>
+  )
+}
+
+/**
+ * What a browser tool saved, under its call: screenshots as thumbnails that
+ * open full size, recordings as players. Nothing outside a project view,
+ * where there is no file route to read them through.
+ */
+export function ToolMedia({ media }: { media: readonly { path: string; kind: "image" | "video" }[] }) {
+  const target = useChatMediaTarget()
+  if (!target || media.length === 0) return null
+  return (
+    <span className="flex flex-wrap gap-2" data-testid="tool-media">
+      {media.map((item) =>
+        item.kind === "video" ? (
+          <ChatVideo key={item.path} src={item.path} alt={item.path.split("/").at(-1) ?? ""} />
+        ) : (
+          <ToolThumbnail key={item.path} path={item.path} target={target} />
+        ),
+      )}
+    </span>
+  )
+}
+
+function ToolThumbnail({ path, target }: { path: string; target: ProjectTarget }) {
+  const source = chatImageSource(path, target)
+  const [failed, setFailed] = React.useState(false)
+  if (!source.path || failed) return null
+  return (
+    <a href={source.src} target="_blank" rel="noreferrer noopener" title={path} className="hover:border-foreground/40 block overflow-hidden rounded border">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={source.src} alt={path.split("/").at(-1) ?? "Screenshot"} loading="lazy" onError={() => setFailed(true)} className="bg-muted/40 max-h-48 max-w-[16rem] object-contain object-top" />
+    </a>
+  )
+}

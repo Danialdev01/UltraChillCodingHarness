@@ -32,6 +32,7 @@ Everything runs on the server's own headless Chromium through `playwright-core`.
 | `browser_logs` | Returns console messages, page errors, and failed or erroring requests after a cursor |
 | `browser_close` | Closes a tab, or all of your tabs in a session |
 | `browser_motion` | Studies motion: `inspect` lists CSS animations, transitions and Web Animations (keyframes, timing, easing, scroll/view timelines) and JS-driven motion (inline-style churn, rAF rate, GSAP/Lenis/Framer/Lottie/three.js, canvases, videos); `frames` makes a contact sheet over time; `scroll` steps the scroll position and reports what changed at each step. Optional hover/focus/reload trigger and reduced-motion emulation. |
+| `browser_record` | Records a tab as a VP9 WebM under `.agent/browser/videos/`. `clip` records `seconds` (≤30) now, optionally scrolling the page top to bottom; `start` returns at once and keeps recording while the agent drives the tab with the other tools, until `stop` (or its own `seconds` limit, ≤120). Needs ffmpeg (in the image; `BROWSER_FFMPEG` names another). |
 
 `viewport` takes a preset or an exact `{ width, height }` (240–3840 by 240–2400), for checking a layout at a breakpoint's edge.
 
@@ -55,7 +56,26 @@ The server decides per turn: a thread with any `browser_*` tool use in its log, 
 - **scroll** scrolls with the mouse wheel, not `scrollTo`, so smooth-scroll libraries and scroll listeners react. It settles longer when Lenis or Locomotive is present. With a ref or selector, the range is where that element crosses the viewport.
 - Each capture is saved as numbered PNGs plus `sheet.png` under `.agent/browser/motion/<host>-<mode>-<time>/`. The sheet is the image the model sees, as a JPEG when the PNG is over 3 MB.
 
-Screenshots and captures are saved under the agent's worktree in `.agent/browser/shots/`, `.agent/browser/designs/` and `.agent/browser/motion/`, so an agent can commit them or put them in a PR.
+Screenshots and captures are saved under the agent's worktree in `.agent/browser/shots/`, `.agent/browser/designs/`, `.agent/browser/motion/` and `.agent/browser/videos/`, so an agent can commit them or put them in a PR.
+
+## Recording
+
+`browser_record` subscribes to the same CDP screencast the Browser view watches (`recorder.ts`). The screencast sends a frame only when the page changes, so the latest frame is written to ffmpeg at a fixed 12 fps: a still page stays still for as long as it really was. The first frame's size (at most 1280 wide) is the video's; a later viewport change is letterboxed into it. A recording keeps its tab "watched", so the idle sweep leaves it open, and it stops when its tab closes. At most four record at once per server.
+
+## In the chat
+
+Every browser call that saves a picture or a recording names it in its result. The chat finds those paths (`apps/web/src/lib/browser-media.ts`) and shows them under the call: screenshots as thumbnails that open full size, recordings as players, through the authenticated `/file/raw` route (which serves `.webm` and `.mp4` as video). Results also tell the agent to embed the path as `![…](path)` in its reply, where Markdown renders it the same way.
+
+## The live preview in the agent's context
+
+When the project has a preview port and something answers on it, every turn is told (`preview-context.ts`, `previewNote`): the agent's own browser address, `http://localhost:<port>` (loopback needs no preview ticket), and the public preview URL the person opens. It is also told to screenshot its UI changes at mobile, tablet and desktop widths before calling the work done. A turn with a live preview is offered every browser tool from the start, not just `browser_open`.
+
+The note changes from turn to turn, so it never goes in a cached prefix:
+- The native loop puts it last, after the file tree, with no cache mark.
+- OMP puts it in its `<runtime_info>`.
+- Claude Code and Codex get it in the message on a session's first turn, and again only when it starts, moves or stops (`SessionPrefix.preview`).
+
+Static-site previews are left out: the gateway serves them behind the person's cookie, where the agent's browser cannot follow.
 
 A model that can see (`supportsImages`) gets each picture in a user message that follows the tool results. Only the two most recent of those messages keep their images; older ones are replaced by their captions. A model that cannot see is told the image was saved and pointed at `browser_snapshot` and `browser_design`.
 

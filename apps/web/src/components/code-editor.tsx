@@ -224,7 +224,7 @@ export function CodeEditor() {
                 read as something being broken. */}
             {isPreviewable(activeTab) ? (
               <span className="ml-auto shrink-0 text-xs">
-                {previewKindFor(activeTab) === "pdf" ? "PDF" : "Image"} preview
+                {({ pdf: "PDF", video: "Video", image: "Image" } as const)[previewKindFor(activeTab) ?? "image"]} preview
               </span>
             ) : live.has(activeTab) ? (
               <span

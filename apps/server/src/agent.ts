@@ -67,6 +67,8 @@ import {
   needsApproval,
   readAgentSettings,
   continueMessage,
+  previewNote,
+  type PreviewContext,
   type InterruptedCall,
   REMOTE_CHAT_PROJECT_ID,
   isModelImageType,
@@ -95,6 +97,7 @@ import {
   type ProviderRunInput,
 } from "@ucch/providers";
 import { detectStack } from "./clone.js";
+import { previewContextFor } from "./preview-context.js";
 import { decryptSecret } from "./crypto.js";
 import { ensureProjectInfo, readProjectKnowledge } from "./dev-database.js";
 import { workspaceSubject, type ProviderService } from "./providers.js";
@@ -210,6 +213,14 @@ export interface AgentOptions {
    * consult before web UI work. Absent, no turn mentions it.
    */
   webGuidance?: string | null;
+  /**
+   * The public address of a project's preview (`projectUrl`), for the
+   * person: a turn whose dev server is up is told it beside the loopback
+   * address its own browser opens (`preview-context.ts`).
+   */
+  previewUrl?: (hash: string, port: number) => string | null;
+  /** How a turn finds its project's dev server; tests replace the loopback probe. */
+  previewProbe?: (port: number) => Promise<string | null>;
   /**
    * The workspace's knowledge bases, for a message sent with some picked
    * (`thread.send`'s `knowledge`). Absent, such a message runs as usual.
@@ -812,6 +823,16 @@ export class AgentTurnReactor {
     if (!used) return "entry";
     this.#browserUsed.add(threadId);
     return "full";
+  }
+
+  /** The project's dev server, when it is serving now; null otherwise, or when anything goes wrong finding out. */
+  async #livePreview(project: { hash?: string; previewPort?: number | null; previewStaticDir?: string | null } | undefined): Promise<PreviewContext | null> {
+    if (!project?.hash || !project.previewPort) return null;
+    return previewContextFor(
+      { hash: project.hash, previewPort: project.previewPort, previewStaticDir: project.previewStaticDir ?? null },
+      this.options.previewUrl,
+      this.options.previewProbe,
+    ).catch(() => null);
   }
 
   /** The browser bound to one agent session: its private session, its worktree for files. */
@@ -2063,13 +2084,23 @@ export class AgentTurnReactor {
         .then(() => {}, this.onError);
     };
 
-    let project: { stack: string | null; agent?: unknown; ompTrusted?: boolean; workspaceId?: string } | undefined;
+    let project:
+      | { stack: string | null; agent?: unknown; ompTrusted?: boolean; workspaceId?: string; hash?: string; previewPort?: number | null; previewStaticDir?: string | null }
+      | undefined;
     let owner: TurnOwner | null;
     try {
       // With the workspace's agent settings, which an OMP turn's overlay
       // reads, and the project's trust, which decides its LSP and debugger.
       [project] = await this.db
-        .select({ stack: projects.stack, agent: workspaces.agentSettings, ompTrusted: projects.ompTrusted, workspaceId: projects.workspaceId })
+        .select({
+          stack: projects.stack,
+          agent: workspaces.agentSettings,
+          ompTrusted: projects.ompTrusted,
+          workspaceId: projects.workspaceId,
+          hash: projects.hash,
+          previewPort: projects.previewPort,
+          previewStaticDir: projects.previewStaticDir,
+        })
         .from(projects)
         .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
         .where(eq(projects.id, thread.projectId))
@@ -2567,6 +2598,7 @@ export class AgentTurnReactor {
           ...(turnKnowledge?.dirs.length ? { readDirs: turnKnowledge.dirs } : {}),
           ...(researched ? { researched } : {}),
           ...(pictures.length ? { images: pictures } : {}),
+          ...(thread.readOnly ? {} : { preview: await this.#livePreview(project) }),
           session,
         });
         // A plan's usage limit (Claude Code, Codex) or the OpenRouter key's (OMP).
@@ -2591,6 +2623,11 @@ export class AgentTurnReactor {
       await this.#prepareWorkspace(workspace);
 
       const history = await this.store.threadHistory(threadId);
+      // The dev server, when one is up: named last in the prompt, and reason
+      // enough to offer every browser tool from the start.
+      const live = thread.readOnly ? null : await this.#livePreview(project);
+      const offered = thread.readOnly ? false : await this.#browserToolset(readAgentSettings(project.agent), threadId, history);
+      const nativeBrowser = offered === "entry" && live ? ("full" as const) : offered;
 
       // Looked up per turn rather than held: the model can change between
       // turns, and the catalogue behind this is cached anyway.
@@ -2635,6 +2672,7 @@ export class AgentTurnReactor {
         ].filter(Boolean).join("\n\n") || undefined,
         stack: project.stack,
         ...(this.options.webGuidance ? { webGuidance: this.options.webGuidance } : {}),
+        ...(live ? { preview: previewNote(live, nativeBrowser !== false) } : {}),
         // The preset and the mode travel together: each mode's prompt
         // describes its own tools, and only its preset offers them. A plan
         // draft reads only.
@@ -2645,7 +2683,7 @@ export class AgentTurnReactor {
         // and `show_widget` together.
         registry: {
           ...this.options.registry,
-          browser: thread.readOnly ? false : await this.#browserToolset(readAgentSettings(project.agent), threadId, history),
+          browser: nativeBrowser,
           widgets: widgetsOn(readAgentSettings(project.agent)) && !thread.parentThreadId,
           ...(noWeb ? { web: false } : {}),
           ...(this.messaging && !thread.readOnly ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId } : {}),
@@ -3668,6 +3706,8 @@ export class AgentTurnReactor {
       images?: readonly ProviderImage[];
       /** A subagent's own session: it is not offered `ucch_agent`. */
       subagent?: boolean;
+      /** The project's dev server, when one is serving (`#livePreview`). Absent: the turn is told nothing of it. */
+      preview?: PreviewContext | null;
       /**
        * A `/compact` of the session (`#compactSession`): the session's own
        * prefix and tools, and nothing of a turn's -- no knowledge update in
@@ -3755,7 +3795,12 @@ export class AgentTurnReactor {
       // that has not used the browser is handed `browser_open` alone; the
       // bridge lists the rest once it succeeds. Claude Code already keeps
       // bridge tools behind ToolSearch until asked for, so it gets them all.
-      const browserOffer = !browserTools ? false : provider === "codex" ? await this.#browserToolset(input.agentSettings, input.threadId) : "full";
+      // A dev server to check is reason enough to have them all from the start.
+      const browserOffer = !browserTools
+        ? false
+        : provider === "codex" && !input.preview
+          ? await this.#browserToolset(input.agentSettings, input.threadId)
+          : "full";
       if (provider !== "omp" && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools)) {
         bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer });
       }
@@ -3783,6 +3828,10 @@ export class AgentTurnReactor {
         codeIndexMap: code.map,
         threadId: input.threadId,
         webGuidance: this.options.webGuidance ?? null,
+        // OMP has the browser as host tools; Claude Code and Codex on the bridge.
+        preview: input.preview
+          ? previewNote(input.preview, !input.sealed && (provider === "omp" ? this.#browserOn(input.agentSettings) : Boolean(browserTools && bridge)))
+          : null,
       };
       let instructions: string | null;
       let injected: { source: "system_prompt" | "project_context" | "omp_bridge"; content: string }[];
@@ -3799,7 +3848,10 @@ export class AgentTurnReactor {
         injected = input.compaction ? [] : plan.injected;
         if (plan.messagePrefix && !input.compaction) text = `${plan.messagePrefix}\n\n${input.text}`;
         // A compaction tells the session nothing new: the notes it last saw stay the ones to diff from.
-        prefix = input.compaction && stored ? { ...plan.prefix, knowledge: stored.knowledge, knowledgeSha256: stored.knowledgeSha256, workspaceKnowledge: stored.workspaceKnowledge ?? null } : plan.prefix;
+        prefix =
+          input.compaction && stored
+            ? { ...plan.prefix, knowledge: stored.knowledge, knowledgeSha256: stored.knowledgeSha256, workspaceKnowledge: stored.workspaceKnowledge ?? null, preview: stored.preview ?? null }
+            : plan.prefix;
       } else {
         ({ instructions, injected } = assembleCliInstructions({ ...build, provider, fresh: true }));
       }

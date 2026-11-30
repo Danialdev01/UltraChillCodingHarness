@@ -9,6 +9,8 @@ export type ContextSource = "system_prompt" | "project_context" | "agents_md" | 
 export interface PromptPart {
   source: ContextSource;
   content: string;
+  /** Changes between turns (the live preview): after every cache mark, never moving one. */
+  volatile?: boolean;
 }
 
 export interface PromptInput {
@@ -30,6 +32,11 @@ export interface PromptInput {
    * tools include `bash` to run it. Absent: no rule.
    */
   webGuidance?: string;
+  /**
+   * The live preview note (`previewNote`), when the project's dev server is
+   * serving. Volatile: it goes last, after the file tree, with no cache mark.
+   */
+  preview?: string | null;
   signal: AbortSignal;
 }
 
@@ -141,6 +148,8 @@ export async function buildPrompt(input: PromptInput): Promise<{
   const tree = await readTree(input.executor, input.signal);
   if (tree) parts.push({ source: "file_tree", content: tree });
 
+  if (input.preview) parts.push({ source: "project_context", content: `<runtime_info>\n${input.preview}\n</runtime_info>`, volatile: true });
+
   return { segments: segmentsFor(parts), parts };
 }
 
@@ -166,7 +175,7 @@ export function segmentsFor(parts: readonly PromptPart[]): TextPart[] {
   // The last part that is not the tree: the project-context boundary.
   let boundary = -1;
   parts.forEach((part, i) => {
-    if (part.source !== "file_tree") boundary = i;
+    if (part.source !== "file_tree" && !part.volatile) boundary = i;
   });
 
   return parts.map((part, i) => ({

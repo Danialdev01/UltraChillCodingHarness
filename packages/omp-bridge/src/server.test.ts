@@ -210,7 +210,7 @@ describe("the shared browser on the bridge", () => {
     expect((await without.listTools()).tools.some((tool) => tool.name.startsWith("browser_"))).toBe(false);
     const client = await connect({ UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BROWSER: "1" });
     const tools = (await client.listTools()).tools.filter((tool) => tool.name.startsWith("browser_"));
-    expect(tools.map((tool) => tool.name)).toHaveLength(13);
+    expect(tools.map((tool) => tool.name)).toHaveLength(14);
     const act = tools.find((tool) => tool.name === "browser_act")!;
     expect(act.inputSchema.properties).toHaveProperty("ref");
     expect(act.annotations?.readOnlyHint).toBe(false);
@@ -243,7 +243,7 @@ describe("the shared browser on the bridge", () => {
       fail = false;
       const opened = await client.callTool({ name: "browser_open", arguments: args });
       expect(JSON.stringify(opened)).toContain("The other browser tools are now available.");
-      expect(await names()).toHaveLength(13);
+      expect(await names()).toHaveLength(14);
       expect(changed).toBeGreaterThan(0);
     } finally {
       server.close();

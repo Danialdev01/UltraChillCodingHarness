@@ -91,6 +91,40 @@ export const WEB_GUIDANCE_RULES = [
   "Run the CLI as a bare command, with no `cd`, pipe or `&&`. Skip it for backend, infrastructure and tooling work. It is local and needs no network.",
 ].join("\n");
 
+/**
+ * The project's running dev server, as a turn sees it:
+ * `localUrl` is what the agent's own browser opens (loopback, which the
+ * browser policy allows and which needs no preview ticket), `publicUrl`
+ * what the person opens. Null when nothing is serving.
+ */
+export interface PreviewContext {
+  localUrl: string;
+  publicUrl: string | null;
+}
+
+/**
+ * What a turn is told about the live preview. Interpolated, so it never
+ * goes in a cached prefix: the native loop and OMP put it in
+ * <runtime_info>; Claude Code and Codex get it in the message when it
+ * changes (`planSessionPrefix`). `browser` is false when the turn has no
+ * browser tools: it is then only told the address.
+ */
+export function previewNote(preview: PreviewContext, browser: boolean): string {
+  const local = singleLine(preview.localUrl);
+  const shown = preview.publicUrl ? ` (the person sees it at ${singleLine(preview.publicUrl)})` : "";
+  return [
+    "<preview>",
+    `The project's dev server is running at ${local}${shown}.`,
+    browser
+      ? `After changing anything visible, open ${local} with the browser tools, take a browser_screenshot at mobile, tablet and desktop viewports, and fix layout or responsive problems you see before calling the work done. To show the person a screenshot or recording, embed its saved path in your reply as Markdown: ![what it shows](path).`
+      : `Fetch ${local} to check what you changed.`,
+    "</preview>",
+  ].join("\n");
+}
+
+/** What a Claude Code or Codex session is told when the preview it was told about stops. */
+export const PREVIEW_STOPPED_NOTE = "<preview>\nThe project's dev server is no longer running; the preview address you were given does not answer now.\n</preview>";
+
 /** One project in a workspace's map: `api (this session) · laravel · github.com/acme/api`. */
 export interface WorkspaceMapProject {
   name: string;
@@ -222,6 +256,8 @@ export function buildRuntimeInfo(input: {
   progressFile?: string | null;
   /** The Modern Web Guidance CLI (`WEB_GUIDANCE_RULES`), when the turn is told to use it. */
   webGuidance?: string | null;
+  /** The live preview (`previewNote`), for a harness whose prompt is rebuilt every turn. */
+  preview?: string | null;
 }): string {
   const model = input.model ? singleLine(input.model) : "";
   const named = model && !/^(?:auto|default)$/i.test(model) ? ` as ${model}` : "";
@@ -233,6 +269,7 @@ export function buildRuntimeInfo(input: {
     `Working directory: ${singleLine(input.workspace)}`,
     ...(input.progressFile ? [`Progress file for long tasks: ${singleLine(input.progressFile)}`] : []),
     ...(input.webGuidance ? [webGuidanceLine(input.webGuidance)] : []),
+    ...(input.preview ? [input.preview] : []),
     "</runtime_info>",
   ].join("\n");
 }

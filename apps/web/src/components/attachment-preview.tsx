@@ -166,6 +166,16 @@ function PreviewBody({
 
       {state === "failed" ? (
         <Gone kind={kind} />
+      ) : kind === "video" ? (
+        <video
+          src={source}
+          controls
+          playsInline
+          preload="metadata"
+          onLoadedMetadata={() => setState("ready")}
+          onError={() => setState("failed")}
+          className="h-full w-full object-contain"
+        />
       ) : kind === "image" ? (
         <ImageViewer
           src={source}
@@ -251,14 +261,14 @@ function TextPreview({ hash, uploadId }: { hash: string; uploadId: string }) {
  * copy -- so an attachment from an old conversation having gone is ordinary,
  * and worth saying plainly rather than leaving as a broken image.
  */
-function Gone({ kind }: { kind: "image" | "pdf" }) {
+function Gone({ kind }: { kind: "image" | "pdf" | "video" }) {
   return (
     <div className="text-muted-foreground flex flex-col items-center gap-2 p-8 text-center text-sm">
       <AlertCircleIcon className="text-destructive size-5" />
       <p>This attachment could not be shown.</p>
       <p className="text-xs">
         It may no longer be staged — attachments expire, and placing one in the project moves it —
-        or it may not be a valid {kind === "pdf" ? "PDF" : "image"}.
+        or it may not be a valid {kind === "pdf" ? "PDF" : kind === "video" ? "video" : "image"}.
       </p>
     </div>
   );

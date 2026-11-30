@@ -1087,7 +1087,7 @@ describe("tool images", () => {
     await runTurn(input);
     const offered = (i: number) => script.requests[i]!.tools!.map((t) => t.function.name).filter((n) => n.startsWith("browser_"));
     expect(offered(0)).toEqual(["browser_open"]);
-    expect(offered(1)).toHaveLength(13);
+    expect(offered(1)).toHaveLength(14);
     expect(offered(1)).toContain("browser_motion");
     expect(appended.find((e) => e.type === "agent.tool_result")).toMatchObject({ content: expect.stringContaining("The other browser tools are now available.") });
   });

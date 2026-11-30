@@ -6,7 +6,8 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markd
 import remarkBreaks from "remark-breaks"
 import remarkGfm from "remark-gfm"
 
-import { ChatImage } from "@/components/chat-image"
+import { ChatImage, ChatVideo } from "@/components/chat-image"
+import { isVideoPath } from "@/lib/browser-media"
 import { FileTypeIcon } from "@/components/file-type-icon"
 import { WidgetFrame, WidgetPlaceholder } from "@/components/widget-frame"
 import { copyText } from "@/lib/clipboard"
@@ -162,7 +163,10 @@ const COMPONENTS: Components = {
       <input type="checkbox" checked={checked} readOnly className="mr-1.5 align-middle" />
     ) : null,
 
-  img: ({ src, alt }) => <ChatImage src={typeof src === "string" ? src : ""} alt={alt ?? ""} />,
+  img: ({ src, alt }) => {
+    const source = typeof src === "string" ? src : ""
+    return isVideoPath(source) ? <ChatVideo src={source} alt={alt ?? ""} /> : <ChatImage src={source} alt={alt ?? ""} />
+  },
 }
 
 /**

@@ -5,6 +5,7 @@ import {
   CODE_INDEX_RULES,
   DEFAULT_MODE_RULES,
   LONG_TASK_RULES,
+  PREVIEW_STOPPED_NOTE,
   progressFileFor,
   limitSection,
   MAX_CLI_KNOWLEDGE_BYTES,
@@ -132,6 +133,12 @@ export interface CliInstructionsInput {
   threadId?: string;
   /** The Modern Web Guidance CLI (`web-guidance.ts`), or null when it is not installed. */
   webGuidance?: string | null;
+  /**
+   * The live preview note (`previewNote`), or null when nothing serves.
+   * OMP gets it in its runtime info, rebuilt every turn; Claude Code and
+   * Codex in the message, when it changed (`planSessionPrefix`).
+   */
+  preview?: string | null;
 }
 
 export interface CliInstructions {
@@ -160,6 +167,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
     ...(input.effort ? { effort: input.effort } : {}),
     ...(input.threadId && !input.planDraft ? { progressFile: progressFileFor(input.threadId) } : {}),
     ...(input.webGuidance ? { webGuidance: input.webGuidance } : {}),
+    ...(input.provider === "omp" && input.preview ? { preview: input.preview } : {}),
   });
   // Every CLI has a shell to run it from: only an install without it goes without.
   const webGuidance = input.webGuidance ? WEB_GUIDANCE_RULES : null;
@@ -333,7 +341,7 @@ export interface SessionPrefixPlan {
   instructions: string | null;
   /** What the thread's log records of it. */
   injected: CliInstructions["injected"];
-  /** Goes in front of the message: the `.agent/` notes that changed, as a diff. */
+  /** Goes in front of the message: the `.agent/` notes that changed, as a diff, and the preview when it changed. */
   messagePrefix: string | null;
   /** What the thread keeps after this turn. */
   prefix: SessionPrefix;
@@ -379,12 +387,17 @@ export function planSessionPrefix(input: SessionPrefixInput): SessionPrefixPlan 
   // Codex's instructions are in its history, not a system prompt: a new
   // model does not change what it already read.
   const sameRun = provider === "codex" || (stored?.model === model && stored?.effort === effort);
+  // The live preview never goes in the fixed text: told in the message, and
+  // again only when it starts, moves or stops.
+  const preview = build.preview ?? null;
 
   if (stored && sameSession && sameShape && sameRun) {
     const changed = stored.knowledgeSha256 !== knowledgeSha256;
     const catalogNow = build.knowledgeTools && build.bridge ? (build.workspaceKnowledge ?? null) : null;
     const catalogNote = input.tools.knowledge ? catalogDiff(stored.workspaceKnowledge ?? "", catalogNow ?? "") : null;
-    const messagePrefix = [changed ? knowledgeUpdate(stored.knowledge, knowledge) : null, catalogNote].filter(Boolean).join("\n\n") || null;
+    const previewChanged = preview !== (stored.preview ?? null);
+    const previewNote = previewChanged ? (preview ?? PREVIEW_STOPPED_NOTE) : null;
+    const messagePrefix = [changed ? knowledgeUpdate(stored.knowledge, knowledge) : null, catalogNote, previewNote].filter(Boolean).join("\n\n") || null;
     const resend = provider === "codex" && stored.resend === true;
     const instructions = provider === "claude" || resend ? stored.text : null;
     const injected: CliInstructions["injected"] = [
@@ -407,6 +420,7 @@ export function planSessionPrefix(input: SessionPrefixInput): SessionPrefixPlan 
         ...(input.tools.knowledge ? { workspaceKnowledge: catalogNow } : {}),
         ...(provider === "codex" ? { model, effort } : {}),
         resend: false,
+        preview,
       },
       reused: true,
     };
@@ -427,6 +441,7 @@ export function planSessionPrefix(input: SessionPrefixInput): SessionPrefixPlan 
     tools: input.tools,
     bridge,
     resend: false,
+    preview,
     ...(input.tools.knowledge ? { workspaceKnowledge: build.knowledgeTools && build.bridge ? (build.workspaceKnowledge ?? null) : null } : {}),
   };
   // A resumed Codex session read its instructions on its first turn: the
@@ -434,16 +449,23 @@ export function planSessionPrefix(input: SessionPrefixInput): SessionPrefixPlan 
   if (provider === "codex" && resumeToken) {
     return {
       instructions: null,
-      injected: [{ source: "system_prompt", content: `Session prefix sha256 ${hash}, kept for after a compaction.` }],
-      messagePrefix: null,
+      injected: [
+        { source: "system_prompt", content: `Session prefix sha256 ${hash}, kept for after a compaction.` },
+        ...(preview ? [{ source: "project_context" as const, content: preview }] : []),
+      ],
+      messagePrefix: preview,
       prefix,
       reused: false,
     };
   }
   return {
     instructions: built.instructions,
-    injected: [...built.injected, { source: "system_prompt", content: `Session prefix sha256 ${hash}, new.` }],
-    messagePrefix: null,
+    injected: [
+      ...built.injected,
+      { source: "system_prompt", content: `Session prefix sha256 ${hash}, new.` },
+      ...(preview ? [{ source: "project_context" as const, content: preview }] : []),
+    ],
+    messagePrefix: preview,
     prefix,
     reused: false,
   };

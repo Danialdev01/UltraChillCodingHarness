@@ -102,6 +102,18 @@ describe("Modern Web Guidance", () => {
   });
 });
 
+describe("the live preview", () => {
+  it("goes last, uncached, and moves no cache mark", async () => {
+    const note = "<preview>\nThe project's dev server is running at http://localhost:5173.\n</preview>";
+    const signal = new AbortController().signal;
+    const without = await buildPrompt({ executor: new HostExecutor(root), stack: "vite", signal });
+    const { parts, segments } = await buildPrompt({ executor: new HostExecutor(root), stack: "vite", preview: note, signal });
+    expect(parts.at(-1)?.content).toBe(`<runtime_info>\n${note}\n</runtime_info>`);
+    expect(segments.at(-1)?.cacheable).toBeUndefined();
+    expect(segments.slice(0, -1)).toEqual(without.segments);
+  });
+});
+
 describe("the harness rules", () => {
   it("come first, and teach UCCH's citation format and honest failure reports", async () => {
     const { parts } = await buildPrompt({ executor: new HostExecutor(root), stack: null, signal: new AbortController().signal });

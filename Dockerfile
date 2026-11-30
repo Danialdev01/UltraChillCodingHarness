@@ -130,6 +130,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 #   tesseract-ocr           -- OCR for PDF pages with no text layer (scans),
 #                              so a model that cannot see still reads them
 #   graphviz, chromium + mermaid-cli -- diagrams
+#   ffmpeg                  -- the agents' browser recordings (browser_record, WebM)
 #   fonts-*                 -- the families templates/base.typ asks for (IBM
 #                              Plex, its fallback, is not packaged for bookworm)
 FROM base AS toolchain
@@ -152,7 +153,7 @@ RUN apt-get update \
     postgresql-client default-mysql-client \
     php-cli php-mbstring php-xml php-curl php-zip php-sqlite3 php-pgsql php-mysql php-bcmath php-intl php-gd unzip \
     python3 python3-venv poppler-utils libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
-    tesseract-ocr tesseract-ocr-eng graphviz chromium \
+    tesseract-ocr tesseract-ocr-eng graphviz chromium ffmpeg \
     fonts-inter fonts-jetbrains-mono fonts-noto-core fonts-dejavu-core \
     build-essential pkg-config libssl-dev libicu72 clang lld \
     $([ "$WITH_MOLD" = 1 ] && echo mold) $([ "$WITH_SCCACHE" = 1 ] && echo sccache) \

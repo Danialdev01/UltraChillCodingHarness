@@ -15,7 +15,7 @@
  */
 
 /** How a previewable file is displayed. */
-export type PreviewKind = "image" | "pdf";
+export type PreviewKind = "image" | "pdf" | "video";
 
 /**
  * Extension to media type, for the formats worth previewing.
@@ -37,6 +37,10 @@ const PREVIEWABLE: ReadonlyMap<string, { type: string; kind: PreviewKind }> = ne
   ["ico", { type: "image/x-icon", kind: "image" }],
   ["svg", { type: "image/svg+xml", kind: "image" }],
   ["pdf", { type: "application/pdf", kind: "pdf" }],
+  // Played in a `<video>`, which runs nothing: the agent's browser
+  // recordings (`browser_record`) are WebM.
+  ["webm", { type: "video/webm", kind: "video" }],
+  ["mp4", { type: "video/mp4", kind: "video" }],
 ] as const);
 
 /** The extension in lowercase, without the dot. Empty when there is none. */

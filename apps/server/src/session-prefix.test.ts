@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionPrefix } from "@ucch/protocol";
+import { PREVIEW_STOPPED_NOTE, type SessionPrefix } from "@ucch/protocol";
 import { assembleCliInstructions, lineDiff, planSessionPrefix, sha256, type SessionPrefixInput } from "./cli-instructions.js";
 
 /** A turn's build: every test varies one thing from here. */
@@ -90,5 +90,39 @@ describe("lineDiff", () => {
     const before = ["a", "b", "c", "d", "e", "f", "g"].join("\n");
     const after = ["a", "b", "c", "D", "e", "f", "g"].join("\n");
     expect(lineDiff(before, after, 1)).toBe(["  … 2 unchanged lines", "  c", "- d", "+ D", "  e", "  … 2 unchanged lines"].join("\n"));
+  });
+});
+
+describe("the live preview in a session's messages", () => {
+  const live = "<preview>\nThe project's dev server is running at http://localhost:5173.\n</preview>";
+
+  it("tells a new session in its first message, never in the fixed text", () => {
+    const first = planSessionPrefix({ stored: null, resumeToken: null, build: { ...BUILD, preview: live }, tools: TOOLS });
+    expect(first.instructions).toBe(assembleCliInstructions({ ...BUILD, fresh: true }).instructions);
+    expect(first.messagePrefix).toBe(live);
+    expect(first.prefix.preview).toBe(live);
+  });
+
+  it("says it again only when it starts, moves or stops", () => {
+    const stored = { ...planSessionPrefix({ stored: null, resumeToken: null, build: { ...BUILD, preview: live }, tools: TOOLS }).prefix, sessionId: "s1" };
+    const same = planSessionPrefix({ stored, resumeToken: "s1", build: { ...BUILD, preview: live }, tools: TOOLS });
+    expect(same.messagePrefix).toBeNull();
+    expect(same.instructions).toBe(stored.text);
+
+    const stopped = planSessionPrefix({ stored: same.prefix, resumeToken: "s1", build: { ...BUILD, preview: null }, tools: TOOLS });
+    expect(stopped.messagePrefix).toBe(PREVIEW_STOPPED_NOTE);
+    expect(stopped.instructions).toBe(stored.text);
+
+    const quiet = planSessionPrefix({ stored: stopped.prefix, resumeToken: "s1", build: BUILD, tools: TOOLS });
+    expect(quiet.messagePrefix).toBeNull();
+
+    const back = planSessionPrefix({ stored: quiet.prefix, resumeToken: "s1", build: { ...BUILD, preview: live }, tools: TOOLS });
+    expect(back.messagePrefix).toBe(live);
+  });
+
+  it("says nothing to a session stored before previews, when none is serving", () => {
+    const { preview: _drop, ...old } = started();
+    const next = planSessionPrefix({ stored: old, resumeToken: "s1", build: BUILD, tools: TOOLS });
+    expect(next.messagePrefix).toBeNull();
   });
 });

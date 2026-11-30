@@ -48,8 +48,20 @@ export function FilePreview({ hash, path }: { hash: ProjectTarget; path: string 
           <AlertCircleIcon className="text-destructive size-5" />
           <p>{basename(path)} could not be displayed.</p>
           <p className="text-xs">
-            It may be too large to preview, or not a valid {kind === "pdf" ? "PDF" : "image"}.
+            It may be too large to preview, or not a valid {kind === "pdf" ? "PDF" : kind === "video" ? "video" : "image"}.
           </p>
+        </div>
+      ) : kind === "video" ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+          <video
+            src={source}
+            controls
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={() => setState("ready")}
+            onError={() => setState("failed")}
+            className="max-h-full max-w-full rounded"
+          />
         </div>
       ) : kind === "image" ? (
         <ImageViewer

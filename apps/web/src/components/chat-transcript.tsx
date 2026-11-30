@@ -20,6 +20,8 @@ import type { Token } from "@/lib/highlight-lines"
 import { classifyTool, fileViews, inputViews, parseShellResult, type FileView } from "@/lib/tool-transcript"
 import { useHighlighter } from "@/lib/use-highlighter"
 import { cn } from "@/lib/utils"
+import { browserMediaOf } from "@/lib/browser-media"
+import { ToolMedia } from "@/components/chat-image"
 
 /** How many lines show before "show all": of output and thought, of a diff, of what was read. */
 const PREVIEW_LINES = 30
@@ -244,6 +246,7 @@ function TranscriptTool({
 /** A call with no drawing of its own: an MCP tool, say. Its input and its result. */
 function GenericCall({ call }: { call: ToolPart }) {
   const input = React.useMemo(() => describeInput(call.input), [call.input])
+  const media = React.useMemo(() => browserMediaOf(call.name, call.result, call.isError), [call.name, call.result, call.isError])
   const inline = input.length <= 100 && !input.includes("\n")
   return (
     <div className="flex flex-col gap-1">
@@ -252,6 +255,7 @@ function GenericCall({ call }: { call: ToolPart }) {
         <div className="flex flex-col gap-1 empty:hidden">
           {!inline && <Output text={input} />}
           {call.result && <Output text={call.result} error={call.isError} />}
+          {media.length > 0 && <ToolMedia media={media} />}
         </div>
       </Indent>
     </div>

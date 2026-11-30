@@ -271,6 +271,35 @@ export const browserMotion = {
   }),
 } satisfies BrowserToolSpec;
 
+export const browserRecord = {
+  name: "browser_record",
+  description:
+    "Record a tab as a video (WebM) to show the person how a page behaves: a flow you click through, a scroll, an " +
+    "animation, a responsive layout. clip: records `seconds` now, scrolling the page top to bottom if `scroll` is " +
+    "true, and returns the file. start: begins recording and returns at once; then drive the tab with browser_act, " +
+    "browser_navigate and the rest, and call stop to get the file (it stops by itself after `seconds`). Saved under " +
+    ".agent/browser/videos/; the chat plays it under this call, and you can embed it in your reply as " +
+    "![what it shows](path). Set the viewport first (browser_screenshot or browser_open) to record at phone width.",
+  permission: "read",
+  schema: z.strictObject({
+    session,
+    tab,
+    action: z.enum(["clip", "start", "stop"]),
+    seconds: z
+      .number()
+      .min(1)
+      .max(120)
+      .nullable()
+      .describe("clip: how long to record (default 6, at most 30). start: the most it records before stopping by itself (default 60)."),
+    scroll: z.boolean().nullable().describe("clip: scroll smoothly from the top to the bottom of the page while recording."),
+    name: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)
+      .nullable()
+      .describe("File name without extension. Default: a timestamp."),
+  }),
+} satisfies BrowserToolSpec;
+
 /** In this order everywhere: the native tool block is a cached prefix. */
 export const BROWSER_TOOLS = [
   browserOpen,
@@ -286,6 +315,7 @@ export const BROWSER_TOOLS = [
   browserLogs,
   browserClose,
   browserMotion,
+  browserRecord,
 ] as const;
 
 export type BrowserOp =
@@ -301,7 +331,8 @@ export type BrowserOp =
   | "browser_tabs"
   | "browser_logs"
   | "browser_close"
-  | "browser_motion";
+  | "browser_motion"
+  | "browser_record";
 
 export const BROWSER_TOOL_NAMES: readonly BrowserOp[] = BROWSER_TOOLS.map((spec) => spec.name);
 
@@ -309,7 +340,7 @@ export const BROWSER_TOOL_NAMES: readonly BrowserOp[] = BROWSER_TOOLS.map((spec)
  * The one browser tool offered before a thread has used the browser. Its
  * description says when a browser is the right tool; its first successful
  * call unlocks the rest (`BrowserToolset`), so a turn that never needs a
- * browser does not carry thirteen tool schemas.
+ * browser does not carry fourteen tool schemas.
  */
 export const BROWSER_ENTRY: BrowserOp = "browser_open";
 

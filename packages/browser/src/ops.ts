@@ -23,6 +23,7 @@ import {
   type MotionReport,
 } from "./page-scripts.js";
 import type { BrowserImage, BrowserInput, BrowserOp, BrowserResult } from "./tools.js";
+import { findFfmpeg, MAX_RECORDINGS, Recording, type RecordingResult } from "./recorder.js";
 
 const VIEWPORTS = {
   mobile: { width: 390, height: 844 },
@@ -65,6 +66,8 @@ export async function runOp(manager: BrowserManager, scope: BrowserScope, op: Br
       return close(manager, scope, args);
     case "browser_motion":
       return motion(manager, scope, args);
+    case "browser_record":
+      return record(manager, scope, args);
   }
 }
 
@@ -316,7 +319,7 @@ async function screenshot(manager: BrowserManager, scope: BrowserScope, args: Br
     await writeFile(file.full, png);
     const size = tab.page.viewportSize();
     return {
-      text: `${header(session, tab)}\nSaved ${file.rel}${sized}${size ? `, viewport ${size.width}x${size.height}` : ""}${args.full_page ? ", full page" : ""}.`,
+      text: `${header(session, tab)}\nSaved ${file.rel}${sized}${size ? `, viewport ${size.width}x${size.height}` : ""}${args.full_page ? ", full page" : ""}. To show the person, embed it in your reply: ![screenshot](${file.rel})`,
       images: [await image(tab, png, file.rel, args.full_page ?? false, el)],
     };
   });
@@ -809,4 +812,103 @@ async function motion(manager: BrowserManager, scope: BrowserScope, args: Browse
       if (args.reduced_motion) await page.emulateMedia({ reducedMotion: null }).catch(() => {});
     }
   });
+}
+
+// ---- recording -----------------------------------------------------------------
+
+/** Each tab's recording while it runs, and after, until it is collected by `stop`. */
+const recordings = new WeakMap<Tab, Recording>();
+let recordingsActive = 0;
+const CLIP_DEFAULT_S = 6;
+const CLIP_MAX_S = 30;
+const START_DEFAULT_S = 60;
+
+async function record(manager: BrowserManager, scope: BrowserScope, args: BrowserInput<"browser_record">): Promise<BrowserResult> {
+  const session = await manager.open(scope, args.session);
+  const tab = manager.tab(session, scope.agentId, args.tab ?? null);
+  if (!tab) throw new BrowserError(`No tab is open in ${session.name}. Use browser_open first.`);
+
+  if (args.action === "stop") {
+    const running = recordings.get(tab);
+    if (!running) throw new BrowserError(`Tab ${tab.id} is not being recorded. Use action "start" or "clip" first.`);
+    recordings.delete(tab);
+    return recorded(session, tab, await running.stop("request"));
+  }
+
+  if (recordings.get(tab) && !recordings.get(tab)!.stopped) {
+    throw new BrowserError(`Tab ${tab.id} is already being recorded. Call browser_record with action "stop" first.`);
+  }
+  const ffmpeg = await findFfmpeg();
+  if (!ffmpeg) throw new BrowserError("Recording needs ffmpeg, which is not installed on this server. Use browser_screenshot or browser_motion instead.");
+  if (recordingsActive >= MAX_RECORDINGS) throw new BrowserError(`${MAX_RECORDINGS} recordings are already running on this server; try again shortly.`);
+
+  const seconds =
+    args.action === "clip" ? Math.min(args.seconds ?? CLIP_DEFAULT_S, CLIP_MAX_S) : Math.min(args.seconds ?? START_DEFAULT_S, 120);
+  const file = await artifact(scope, "videos", `${args.name ?? stamp()}.webm`);
+  recordingsActive++;
+  let released = false;
+  const recording = new Recording(file, ffmpeg, seconds + (args.action === "clip" ? 5 : 0), () => {
+    if (!released) recordingsActive--;
+    released = true;
+  });
+  recordings.set(tab, recording);
+  try {
+    recording.attach(
+      await manager.watch(session.projectId, session.name, tab.id, (frame) => recording.frame(frame), () => void recording.stop("tab closed")),
+    );
+  } catch (error) {
+    recordings.delete(tab);
+    await recording.stop("request");
+    throw error;
+  }
+
+  if (args.action === "start") {
+    return {
+      text: `${header(session, tab)}\nRecording ${file.rel}; it stops by itself after ${seconds} s. Drive the tab now, then call browser_record with action "stop".`,
+    };
+  }
+
+  // A clip: holds the tab for its length, so nothing else moves it meanwhile.
+  return manager.withTab(session, tab, scope.agentId, true, async () => {
+    try {
+      if (args.scroll) await smoothScroll(tab.page, seconds * 1000);
+      else await tab.page.waitForTimeout(seconds * 1000);
+    } finally {
+      recordings.delete(tab);
+    }
+    return recorded(session, tab, await recording.stop("request"));
+  });
+}
+
+/** Scrolls the page from the top to the bottom over `ms`, eased, then holds a moment at the end. */
+async function smoothScroll(page: Page, ms: number): Promise<void> {
+  await page.evaluate(
+    `(async (ms) => {
+      const root = document.scrollingElement || document.documentElement;
+      root.scrollTo({ top: 0, behavior: "instant" });
+      await new Promise((r) => setTimeout(r, Math.min(600, ms * 0.1)));
+      const span = Math.max(0, root.scrollHeight - innerHeight);
+      const run = ms * 0.8;
+      const start = performance.now();
+      await new Promise((done) => {
+        const step = (now) => {
+          const t = Math.min(1, (now - start) / run);
+          const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+          root.scrollTo({ top: span * eased, behavior: "instant" });
+          if (t < 1) requestAnimationFrame(step); else done();
+        };
+        requestAnimationFrame(step);
+      });
+      await new Promise((r) => setTimeout(r, ms * 0.1));
+    })(${Math.round(ms)})`,
+  );
+}
+
+function recorded(session: Session, tab: Tab, result: RecordingResult): BrowserResult {
+  if (result.error) return { text: `${header(session, tab)}\nThe recording failed: ${result.error}`, isError: true };
+  const why = result.stoppedBy === "limit" ? " (stopped at its time limit)" : result.stoppedBy === "tab closed" ? " (the tab closed)" : "";
+  const size = result.bytes > 1024 * 1024 ? `${(result.bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(result.bytes / 1024))} KB`;
+  return {
+    text: `${header(session, tab)}\nSaved ${result.rel}, ${result.seconds} s, ${size}${why}. To show the person, embed it in your reply: ![recording](${result.rel})`,
+  };
 }

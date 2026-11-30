@@ -52,9 +52,15 @@ describe("what it refuses to serve inline", () => {
   });
 
   it("refuses a type it does not know rather than guessing one", () => {
-    for (const name of ["clip.mp4", "archive.zip", "font.woff2", "binary", "a.exe"]) {
+    for (const name of ["clip.mkv", "archive.zip", "font.woff2", "binary", "a.exe"]) {
       expect(mediaTypeFor(name), name).toBeNull();
     }
+  });
+
+  it("plays the browser's recordings as video", () => {
+    expect(mediaTypeFor(".agent/browser/videos/flow.webm")).toBe("video/webm");
+    expect(mediaTypeFor("demo.MP4")).toBe("video/mp4");
+    expect(previewKindFor("flow.webm")).toBe("video");
   });
 
   it("decides from the extension alone, so a rename cannot change the type", () => {
