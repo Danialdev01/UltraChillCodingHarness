@@ -1,4 +1,4 @@
-import type { AssignableRole, CodeIndexWorkspaceStatus, CodeLinksView, CredentialPolicy, ServerCodeIndexSettingsPatch, ServerCodeIndexView, ServerResourceSettings, ServerResourcesView, UsageBilling, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
+import type { AssignableRole, CodeIndexWorkspaceStatus, CodeLinksView, CredentialPolicy, ServerCodeIndexSettingsPatch, ServerCodeIndexView, ServerIntegrationSettingsPatch, ServerIntegrationsView, ServerResourceSettings, ServerResourcesView, UsageBilling, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
 
 /**
  * The workspace writes the switcher and its Manage dialog make. REST rather
@@ -273,6 +273,16 @@ export function fetchServerCodeIndex(): Promise<ServerCodeIndexView> {
 /** Changes the code index settings; server admins only. */
 export function setServerCodeIndex(patch: ServerCodeIndexSettingsPatch): Promise<ServerCodeIndexView> {
   return json(`/api/server/code-index`, { method: "PATCH", body: JSON.stringify(patch) });
+}
+
+/** The server's integrations, such as its draw.io server (Admin → Integrations). */
+export function fetchServerIntegrations(): Promise<ServerIntegrationsView> {
+  return json(`/api/server/integrations`);
+}
+
+/** Changes the integrations; server admins only. */
+export function setServerIntegrations(patch: ServerIntegrationSettingsPatch): Promise<ServerIntegrationsView> {
+  return json(`/api/server/integrations`, { method: "PATCH", body: JSON.stringify(patch) });
 }
 
 /** "Resume now" on a session paused for the server's limits. */

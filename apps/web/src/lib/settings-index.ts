@@ -70,6 +70,7 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
         id: "usage",
         keywords: "usage tokens cost storage quota server resources cpu ram memory limit pause agents admin",
       },
+      { scope: "account", id: "integrations", keywords: "integrations drawio draw.io diagrams.net diagram server url admin" },
     ],
   },
 ];

@@ -9,12 +9,14 @@ import { useTheme } from "@/components/theme-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import {
-  DRAWIO_ORIGIN,
   drawioEmbedUrl,
   drawioExportMessage,
   drawioLoadMessage,
+  drawioOrigin,
+  drawioServer,
   parseDrawioMessage,
 } from "@/lib/drawio-protocol"
+import { useDrawioServer } from "@/lib/drawio-server"
 import { cn } from "@/lib/utils"
 
 declare module "@tiptap/core" {
@@ -146,17 +148,20 @@ function DrawioDialog({
 }) {
   const frame = React.useRef<HTMLIFrameElement>(null)
   const dark = useTheme().resolvedMode === "dark"
+  // The admin's draw.io server (Settings → Admin → Integrations), or the public one.
+  const server = drawioServer(useDrawioServer().server)
+  const origin = drawioOrigin(server)
   const latestXml = React.useRef(xml)
   const closeAfterExport = React.useRef(false)
   const [ready, setReady] = React.useState(false)
 
   React.useEffect(() => {
     const post = (message: string) =>
-      frame.current?.contentWindow?.postMessage(message, DRAWIO_ORIGIN)
+      frame.current?.contentWindow?.postMessage(message, origin)
 
     const onMessage = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return
-      const message = parseDrawioMessage(event.data, event.origin)
+      const message = parseDrawioMessage(event.data, event.origin, origin)
       if (!message) return
       switch (message.event) {
         case "init":
@@ -186,7 +191,7 @@ function DrawioDialog({
     }
     window.addEventListener("message", onMessage)
     return () => window.removeEventListener("message", onMessage)
-  }, [onClose, onSave])
+  }, [onClose, onSave, origin])
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
@@ -200,7 +205,7 @@ function DrawioDialog({
         <iframe
           ref={frame}
           title="draw.io"
-          src={drawioEmbedUrl(dark)}
+          src={drawioEmbedUrl(dark, server)}
           className="min-h-0 flex-1 rounded-b-lg"
         />
       </DialogContent>

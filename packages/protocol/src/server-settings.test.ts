@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { continueMessage, describeCall, progressFileFor, progressOf } from "./harness-instructions.js";
-import { readServerResources, ServerResourceSettingsPatch } from "./server-settings.js";
+import { readServerIntegrations, readServerResources, ServerIntegrationSettingsPatch, ServerResourceSettingsPatch } from "./server-settings.js";
 
 describe("readServerResources", () => {
   it("reads nothing as the defaults: off, 85 % each", () => {
@@ -52,5 +52,25 @@ describe("the progress file", () => {
     expect(describeCall({ tool: "Read", input: { file_path: "a.ts" } })).toBe("Read `a.ts`");
     expect(describeCall({ tool: "Bash", input: { command: "x".repeat(300) } }).length).toBeLessThan(220);
     expect(describeCall({ tool: "TaskStop" })).toBe("TaskStop");
+  });
+});
+
+describe("server integrations", () => {
+  it("defaults to no draw.io server", () => {
+    expect(readServerIntegrations(undefined)).toEqual({ drawioUrl: "" });
+    expect(readServerIntegrations({ drawioUrl: 42 })).toEqual({ drawioUrl: "" });
+  });
+
+  it("keeps an http(s) URL, trimmed and without a trailing slash", () => {
+    expect(ServerIntegrationSettingsPatch.parse({ drawioUrl: " https://drawio.example.com/ " })).toEqual({
+      drawioUrl: "https://drawio.example.com",
+    });
+    expect(ServerIntegrationSettingsPatch.parse({ drawioUrl: "" })).toEqual({ drawioUrl: "" });
+  });
+
+  it("refuses anything that is not a plain web URL", () => {
+    for (const drawioUrl of ["javascript:alert(1)", "ftp://x", "nope", "https://user:pw@x.example"]) {
+      expect(ServerIntegrationSettingsPatch.safeParse({ drawioUrl }).success, drawioUrl).toBe(false);
+    }
   });
 });

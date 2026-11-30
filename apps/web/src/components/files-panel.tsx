@@ -148,7 +148,12 @@ export interface FilesPanelContextValue {
   loadingFiles: ReadonlySet<string>
   /** Whatever went wrong for a file: too large, not text, gone. */
   fileErrors: Readonly<Record<string, string>>
-  save: (path: string) => Promise<void>
+  /**
+   * Writes a file's buffer to disk. With `text`, that text becomes the buffer
+   * first: an editor that is not CodeMirror (a draw.io diagram) hands over
+   * what it has rather than waiting for the buffer to catch up.
+   */
+  save: (path: string, text?: string) => Promise<void>
   saving: ReadonlySet<string>
 
   /**
@@ -627,7 +632,11 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       loadingFiles,
       fileErrors,
       saving: savingFiles,
-      save: async (path) => {
+      save: async (path, given) => {
+        if (given !== undefined) {
+          buffersRef.current = { ...buffersRef.current, [path]: given }
+          setBuffers((current) => ({ ...current, [path]: given }))
+        }
         const text = buffersRef.current[path]
         // A live file is written back by the collab service as it is typed.
         if (!target || text === undefined || liveRef.current.has(path)) return

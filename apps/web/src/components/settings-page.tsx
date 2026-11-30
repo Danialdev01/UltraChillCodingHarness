@@ -7,6 +7,7 @@ import { DefaultSettings } from "@/components/default-settings"
 import { FontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
 import { KeybindingSettings } from "@/components/keybinding-settings"
 import { GitProviderSettings } from "@/components/git-provider-settings"
+import { IntegrationSettings } from "@/components/integration-settings"
 import { ProviderSettings } from "@/components/provider-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
@@ -72,6 +73,8 @@ export function SettingsPage({
       ) : (
         <p className="text-muted-foreground text-sm">There is no workspace to report on yet.</p>
       )
+    case "integrations":
+      return <IntegrationSettings />
     case "activity":
       // Framed like the project's Activity tab: the feed's toolbar is a
       // full-bleed bar, which needs an edge to sit against.

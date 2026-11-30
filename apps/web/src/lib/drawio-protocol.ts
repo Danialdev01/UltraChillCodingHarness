@@ -9,19 +9,45 @@
 
 export const DRAWIO_ORIGIN = "https://embed.diagrams.net";
 
-/** The frame's URL: JSON protocol, minimal chrome, and the app's theme. */
-export function drawioEmbedUrl(dark: boolean): string {
+/**
+ * The draw.io server to embed: the one an admin set under Settings → Admin →
+ * Integrations (`drawioUrl`), or the public one. A base URL, which may carry
+ * a path (`https://example.com/drawio`), without a trailing slash.
+ */
+export function drawioServer(configured: string | null | undefined): string {
+  const value = configured?.trim().replace(/\/+$/, "");
+  if (!value) return DRAWIO_ORIGIN;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? value : DRAWIO_ORIGIN;
+  } catch {
+    return DRAWIO_ORIGIN;
+  }
+}
+
+/** The origin messages from a server's frame arrive from, and are posted to. */
+export function drawioOrigin(server: string = DRAWIO_ORIGIN): string {
+  return new URL(server).origin;
+}
+
+/**
+ * The frame's URL: JSON protocol, minimal chrome, and the app's theme.
+ *
+ * `file` is for a `.drawio` file open in the file view: it stays open, so
+ * there is no Exit, and Save writes the file rather than closing a dialog.
+ */
+export function drawioEmbedUrl(dark: boolean, server: string = DRAWIO_ORIGIN, mode: "dialog" | "file" = "dialog"): string {
   const query = new URLSearchParams({
     embed: "1",
     proto: "json",
     spin: "1",
     ui: dark ? "dark" : "kennedy",
     libraries: "1",
-    saveAndExit: "1",
+    saveAndExit: mode === "dialog" ? "1" : "0",
     noSaveBtn: "0",
-    noExitBtn: "0",
+    noExitBtn: mode === "dialog" ? "0" : "1",
   });
-  return `${DRAWIO_ORIGIN}/?${query}`;
+  return `${server}/?${query}`;
 }
 
 export type DrawioEvent =
@@ -46,8 +72,12 @@ export type DrawioEvent =
  * Null for a wrong origin above all: any page can `postMessage` anything at
  * a window, and only the diagram editor gets to say a diagram was saved.
  */
-export function parseDrawioMessage(data: unknown, origin: string): DrawioEvent | null {
-  if (origin !== DRAWIO_ORIGIN || typeof data !== "string") return null;
+export function parseDrawioMessage(
+  data: unknown,
+  origin: string,
+  expected: string = DRAWIO_ORIGIN,
+): DrawioEvent | null {
+  if (origin !== expected || typeof data !== "string") return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(data);
@@ -83,6 +113,13 @@ export function parseDrawioMessage(data: unknown, origin: string): DrawioEvent |
 /** Puts a diagram into the editor. Empty xml opens a blank one. */
 export function drawioLoadMessage(xml: string): string {
   return JSON.stringify({ action: "load", xml, autosave: 1 });
+}
+
+/**
+ * Marks the diagram as saved, so the editor stops showing it as modified.
+ */
+export function drawioSavedMessage(): string {
+  return JSON.stringify({ action: "status", modified: false });
 }
 
 /**
