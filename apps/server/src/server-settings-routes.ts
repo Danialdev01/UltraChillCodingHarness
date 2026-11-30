@@ -3,6 +3,10 @@ import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { serverSettings, threads, users, workspaceMembers, type Database } from "@ucch/db";
 import {
   readServerCodeIndex,
+  readServerIntegrations,
+  ServerIntegrationSettingsPatch,
+  type ServerIntegrationSettings,
+  type ServerIntegrationsView,
   readServerResources,
   type ServerCodeIndexSettings,
   type ServerCodeIndexSettingsPatch,
@@ -20,6 +24,7 @@ import {
 export class ServerSettingsStore {
   #resources: ServerResourceSettings = readServerResources({});
   #codeIndex: ServerCodeIndexSettings = readServerCodeIndex({});
+  #integrations: ServerIntegrationSettings = readServerIntegrations({});
   readonly #listeners: ((settings: ServerResourceSettings) => void)[] = [];
   readonly #codeIndexListeners: ((settings: ServerCodeIndexSettings, before: ServerCodeIndexSettings) => void)[] = [];
 
@@ -27,11 +32,16 @@ export class ServerSettingsStore {
 
   async load(): Promise<ServerResourceSettings> {
     const [row] = await this.db
-      .select({ resources: serverSettings.resources, codeIndex: serverSettings.codeIndex })
+      .select({
+        resources: serverSettings.resources,
+        codeIndex: serverSettings.codeIndex,
+        integrations: serverSettings.integrations,
+      })
       .from(serverSettings)
       .where(eq(serverSettings.id, "server"))
       .limit(1);
     this.#resources = readServerResources(row?.resources);
+    this.#integrations = readServerIntegrations(row?.integrations);
     const before = this.#codeIndex;
     this.#codeIndex = readServerCodeIndex(row?.codeIndex);
     this.#emit();
@@ -58,6 +68,21 @@ export class ServerSettingsStore {
       .onConflictDoUpdate({ target: serverSettings.id, set: { codeIndex: next, updatedAt: sql`now()` } });
     this.#codeIndex = next;
     for (const listener of this.#codeIndexListeners) listener(next, before);
+    return next;
+  }
+
+  /** Outside services, such as the draw.io server. */
+  get integrations(): ServerIntegrationSettings {
+    return this.#integrations;
+  }
+
+  async setIntegrations(patch: ServerIntegrationSettingsPatch): Promise<ServerIntegrationSettings> {
+    const next = readServerIntegrations({ ...this.#integrations, ...patch });
+    await this.db
+      .insert(serverSettings)
+      .values({ id: "server", integrations: next })
+      .onConflictDoUpdate({ target: serverSettings.id, set: { integrations: next, updatedAt: sql`now()` } });
+    this.#integrations = next;
     return next;
   }
 
@@ -160,5 +185,33 @@ export function registerServerSettingsRoutes(app: FastifyInstance, deps: ServerS
     if (!(await canEdit(principal.userId))) return reply.code(403).send({ error: "only a server admin can change the server's limits" });
     await deps.store.setResources(parsed.data);
     return view(principal.userId);
+  });
+
+  /*
+   * `GET` and `PATCH /api/server/integrations`. Anyone signed in may read
+   * them: the file view needs the draw.io server to open a diagram. Changing
+   * them takes an admin of the server, as the limits above do.
+   */
+  const integrations = async (userId: string): Promise<ServerIntegrationsView> => ({
+    settings: deps.store.integrations,
+    canEdit: await canEdit(userId),
+  });
+
+  app.get("/api/server/integrations", async (request, reply) => {
+    const principal = await deps.principalFor(request.cookies);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    return integrations(principal.userId);
+  });
+
+  app.patch("/api/server/integrations", async (request, reply) => {
+    const principal = await deps.principalFor(request.cookies);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const parsed = ServerIntegrationSettingsPatch.strict().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid settings" });
+    if (!(await canEdit(principal.userId))) {
+      return reply.code(403).send({ error: "only a server admin can change the integrations" });
+    }
+    await deps.store.setIntegrations(parsed.data);
+    return integrations(principal.userId);
   });
 }

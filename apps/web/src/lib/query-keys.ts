@@ -10,6 +10,8 @@
 export const qk = {
   bootstrap: (ws?: string | null) => ["bootstrap", ws ?? null] as const,
   workspaces: { all: ["workspaces"] as const },
+  /** The server's integrations (Admin → Integrations): the draw.io server. */
+  serverIntegrations: ["server-integrations"] as const,
   projects: {
     all: ["projects"] as const,
     list: (workspaceId: string) => ["projects", "list", workspaceId] as const,

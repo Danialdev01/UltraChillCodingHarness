@@ -158,3 +158,57 @@ export interface ServerConsumer {
   project: { name: string; hash: string; workspaceHash: string; workspaceKind: "project" | "session" } | null;
   threadHash: string | null;
 }
+
+/**
+ * Outside services the application hands work to, stored whole as
+ * `server_settings.integrations`. Server-wide: set once by an admin, used by
+ * everyone.
+ *
+ * - `drawioUrl` is a draw.io (diagrams.net) server, such as a self-hosted
+ *   `jgraph/drawio` container. With it set, a `.drawio` file in the file view
+ *   opens in that server's editor, embedded, instead of as XML. Empty: the
+ *   file opens as text.
+ */
+export const ServerIntegrationSettings = z.object({
+  drawioUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .refine((value) => value === "" || isHttpUrl(value), "The draw.io server must be an http(s) URL.")
+    .transform((value) => value.replace(/\/+$/, ""))
+    .default(""),
+});
+export type ServerIntegrationSettings = z.infer<typeof ServerIntegrationSettings>;
+
+export const ServerIntegrationSettingsPatch = ServerIntegrationSettings.partial();
+export type ServerIntegrationSettingsPatch = z.infer<typeof ServerIntegrationSettingsPatch>;
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/** The stored integrations, field by field, as `readServerResources` reads its own. */
+export function readServerIntegrations(stored: unknown): ServerIntegrationSettings {
+  const defaults = ServerIntegrationSettings.parse({});
+  if (!stored || typeof stored !== "object") return defaults;
+  const out: Record<string, unknown> = { ...defaults };
+  for (const [key, field] of Object.entries(ServerIntegrationSettings.shape)) {
+    const value = (stored as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    const parsed = field.safeParse(value);
+    if (parsed.success) out[key] = parsed.data;
+  }
+  return out as ServerIntegrationSettings;
+}
+
+/** What `GET /api/server/integrations` answers with. */
+export interface ServerIntegrationsView {
+  settings: ServerIntegrationSettings;
+  /** Whether the caller may change them. */
+  canEdit: boolean;
+}

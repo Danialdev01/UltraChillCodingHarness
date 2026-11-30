@@ -5,11 +5,14 @@ import dynamic from "next/dynamic"
 import { FileIcon, Loader2Icon, RadioIcon, SaveIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Segmented } from "@/components/ui/segmented"
 import { useFileBuffers, useFilesPanel } from "@/components/files-panel"
 import { FilePreview } from "@/components/file-preview"
 import { FileTypeIcon } from "@/components/file-type-icon"
 import { LeaderPicker, type PickerItem } from "@/components/leader-picker"
 import { CodeLinesSkeleton } from "@/components/page-skeletons"
+import { DrawioFile } from "@/components/drawio-file"
+import { useDrawioServer } from "@/lib/drawio-server"
 import type { VimEditor as VimEditorType } from "@/components/vim-editor"
 import { FILE_FIELD, fileDocumentName, useCollabDocument, useCollabUser } from "@/lib/collab"
 import { flattenTree } from "@/lib/file-tree"
@@ -75,6 +78,14 @@ export function CodeEditor() {
   const dirty = activeTab !== null && dirtyFiles.has(activeTab)
   usePresenceLocation(project?.id, activeTab ? `file:${activeTab}` : "code", dirty)
   const strip = React.useRef<HTMLDivElement>(null)
+
+  // A `.drawio` file opens as a diagram when the admin has set a draw.io
+  // server, and as its XML otherwise -- or when its tab is switched to XML.
+  const drawio = useDrawioServer()
+  const [drawioAsXml, setDrawioAsXml] = React.useState<ReadonlySet<string>>(new Set())
+  const isDrawio = activeTab !== null && /\.drawio$/i.test(activeTab)
+  const drawioPending = isDrawio && !drawio.loaded
+  const showDiagram = isDrawio && drawio.server !== null && !drawioAsXml.has(activeTab!)
 
   /**
    * The leader menu that is open, if one is: `SPC s s` lists this file's
@@ -222,7 +233,15 @@ export function CodeEditor() {
             {/* Nothing to save on a preview: the file is shown, not
                 edited, and a permanently disabled Save button would only
                 read as something being broken. */}
-            {isPreviewable(activeTab) ? (
+            {showDiagram ? (
+              <span
+                className="ml-auto flex shrink-0 items-center gap-1 text-xs"
+                title="Saved to the workspace as you draw"
+              >
+                {saving.has(activeTab) ? <Loader2Icon className="size-3.5 animate-spin" /> : <SaveIcon className="size-3.5" />}
+                {saving.has(activeTab) ? "Saving" : "Autosave"}
+              </span>
+            ) : isPreviewable(activeTab) ? (
               <span className="ml-auto shrink-0 text-xs">
                 {({ pdf: "PDF", video: "Video", image: "Image" } as const)[previewKindFor(activeTab) ?? "image"]} preview
               </span>
@@ -254,11 +273,31 @@ export function CodeEditor() {
                 Save
               </Button>
             )}
+            {isDrawio && drawio.server && (
+              <Segmented
+                size="sm"
+                aria-label="Show the file as"
+                className="shrink-0"
+                value={showDiagram ? "diagram" : "xml"}
+                onChange={(view) =>
+                  setDrawioAsXml((current) => {
+                    const next = new Set(current)
+                    if (view === "xml") next.add(activeTab)
+                    else next.delete(activeTab)
+                    return next
+                  })
+                }
+                options={[
+                  { value: "diagram", label: "Diagram" },
+                  { value: "xml", label: "XML" },
+                ]}
+              />
+            )}
           </div>
 
           {isPreviewable(activeTab) ? (
             project && <FilePreview hash={targetOf(project)} path={activeTab} />
-          ) : loadingFiles.has(activeTab) && buffers[activeTab] === undefined ? (
+          ) : drawioPending || (loadingFiles.has(activeTab) && buffers[activeTab] === undefined) ? (
             <div className="min-h-0 flex-1">
               <CodeLinesSkeleton />
             </div>
@@ -268,6 +307,13 @@ export function CodeEditor() {
             <div className="text-muted-foreground flex min-h-0 flex-1 items-center justify-center p-8 text-sm">
               {fileErrors[activeTab] ?? "This file could not be opened."}
             </div>
+          ) : showDiagram ? (
+            <DrawioFile
+              key={activeTab}
+              server={drawio.server!}
+              text={buffers[activeTab]!}
+              onSave={(xml) => save(activeTab, xml)}
+            />
           ) : (
             <LiveFile
               key={activeTab}

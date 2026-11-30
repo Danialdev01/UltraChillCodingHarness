@@ -137,6 +137,8 @@ export const serverSettings = pgTable("server_settings", {
   resources: jsonb("resources").notNull().default({}),
   /** The code index's limits (plan7 §2, `ServerCodeIndexSettings`). */
   codeIndex: jsonb("code_index").notNull().default({}),
+  /** Outside services, such as the draw.io server (`ServerIntegrationSettings`). */
+  integrations: jsonb("integrations").notNull().default({}),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
