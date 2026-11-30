@@ -2,6 +2,8 @@
 
 - create function for add function to add android and ios emulators
 - create a shareable code function. i can create a share link that have RBAC and can set the expire time for the link
+- shortcut comands
+  - add shortcut for creating files and folders
 
 <!-- - create a option for the user to commit in main everytime or create a branch anytime inside the new project workspace after every change. -->
 
