@@ -1,0 +1,25 @@
+{
+  "commands": [
+    {
+      "id": "dev",
+      "label": "Run dev (port 4001)",
+      "command": "pnpm dev:nested",
+      "cwd": ".",
+      "icon": "play"
+    },
+    {
+      "id": "test",
+      "label": "Run tests",
+      "command": "pnpm test",
+      "cwd": ".",
+      "icon": "check"
+    },
+    {
+      "id": "typecheck",
+      "label": "Typecheck",
+      "command": "pnpm typecheck",
+      "cwd": ".",
+      "icon": "check"
+    }
+  ]
+}

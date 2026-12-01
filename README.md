@@ -168,6 +168,8 @@ corepack enable && pnpm dev:up
 
 Open **http://localhost:3000**. Ctrl-C stops the app; `pnpm dev:down` stops the database too.
 
+**Inside a UCCH project container** (no Docker, the host owns 3000/3002/3100, and the shell inherits the host's production settings), use `pnpm dev:nested` instead ([`scripts/dev-nested.sh`](scripts/dev-nested.sh)): it drops the inherited variables, loads `.env`, and runs the server on :4001 serving the UI from `next dev` on :4000, with collab on :4002. Preview port 4001.
+
 The defaults in `.env.development.example` are for local work; `.env.example` is the production file for Dokploy. To run the two services in separate terminals instead, use `pnpm --filter @ucch/server dev` and `pnpm --filter @ucch/web dev`.
 
 ### Signing in

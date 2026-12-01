@@ -55,6 +55,12 @@ export async function logoDataUrl(file: File): Promise<string> {
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not read the image.");
     context.imageSmoothingQuality = "high";
+    // A white base under the image: a transparent logo (a PNG with an alpha
+    // channel, an SVG) would otherwise show the switcher's own background
+    // through it, and a dark mark disappears on the dark theme. Opaque images
+    // cover it entirely, so they are unchanged.
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, LOGO_SIZE, LOGO_SIZE);
     context.drawImage(
       image,
       (width - side) / 2,
@@ -66,8 +72,8 @@ export async function logoDataUrl(file: File): Promise<string> {
       LOGO_SIZE,
       LOGO_SIZE,
     );
-    // WebP keeps transparency at a fraction of PNG's size; a browser
-    // without a WebP encoder hands back PNG instead, which the server takes.
+    // WebP at a fraction of PNG's size; a browser without a WebP encoder
+    // hands back PNG instead, which the server takes.
     const dataUrl = canvas.toDataURL("image/webp", 0.9);
     if (dataUrl.length > 64 * 1024) throw new Error("That image is too detailed for a logo.");
     return dataUrl;

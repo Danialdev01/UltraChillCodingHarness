@@ -1,0 +1,58 @@
+# UltraChillCodingHarness
+
+Project settings recorded by UltraChillCodingHarness when the project was created.
+Edit freely, people and agents alike: it is written once, and afterwards the harness only
+refreshes the file list at the end.
+
+## About
+
+A cloud coding harness. Clone a GitHub repository into a container, run it, point an AI agent at it, watch the diff, commit, and publish a shareable live preview — all from the browser.
+
+## Project
+
+- Mode: Development
+- Source: cloned from https://github.com/Danialdev01/UltraChillCodingHarness.git (branch `main`)
+- Stack: node
+
+## Development database
+
+PostgreSQL database `ucch_harness_dev` on the shared dev server (127.0.0.1:5432, role `dev`),
+set as `DATABASE_URL` in the root `.env` (gitignored). Migrations apply on server boot.
+
+## Running in development (inside this container)
+
+`pnpm dev:nested` ([scripts/dev-nested.sh](../scripts/dev-nested.sh)), also the "Run dev" button.
+`pnpm dev:up` does not work here: it needs Docker and ports 3000/3001, and the host UCCH
+already owns 3000, 3002 and 3100. The shell also inherits the host's own config
+(NODE_ENV=production, WORKSPACE_ROOT=/data/workspaces, MIGRATIONS_DIR, ...), so a bare
+`pnpm dev` would touch the host's data. The script unsets those, loads `.env`, and runs:
+
+- server :4001: API, /ws, and the UI streamed from next dev (`WEB_UPSTREAM`). **Preview this port.**
+- web :4000: next dev. collab :4002.
+- data in `.dev-data/` (gitignored).
+
+Sign in with `danialirfan@danialirfan.dev` / `danialdev` (DEV_AUTH_BYPASS is also on).
+Set `PUBLIC_WEB_ORIGIN` in `.env` to the preview's origin (`https://p4001-<hash>.<domain>`),
+or the API rejects POSTs (sign-in included) from it with 403.
+
+## The .agent folder
+
+Documentation in `notes/` is editable and synchronized with the app. Each page has YAML frontmatter with a `ucch` JSON object (id, title, parentId, icon, cover, position). Preserve IDs; edit the title in frontmatter. New Markdown files without metadata become pages. Rich editor blocks use fenced `ucch-node` JSON; preserve their full content. Ordinary text uses Markdown. Do not edit `cache/`. Conflicts are reported in the documentation editor; preserve both versions before resolving them.
+
+When asked to create run buttons, inspect project scripts, then edit `.agent/commands.json`: {"commands":[{"id":"dev","label":"Run dev","command":"pnpm dev","cwd":".","icon":"play"}]}. Keep existing unrelated commands. IDs must be unique lowercase letters, digits, dashes or underscores (max 40 characters); cwd is relative to the project. Buttons refresh automatically. To run a saved command when asked, read the current file and execute its command in its cwd using your shell tool. Editing the file does not run it.
+
+`.agent/` is where this project keeps its application settings, context and knowledge
+for AI agents and the people working with them. Every agent the harness runs --
+whichever provider -- reads this file at the start of every turn.
+
+Read whatever here is relevant before working, refer to it, and keep it current when
+the project changes, the About section above included. The list below is kept up to
+date by the harness.
+
+## Files in .agent
+
+<!-- agent:files:start -->
+- `commands.json`: the project's command buttons (label, shell command, working directory), run from the app's header in a terminal tab
+- `env.val`: the project's environment variables, values encrypted with the project key; managed from the app's Environment Variables section -- do not edit or try to decrypt it
+- `index.md`: this file: what the project is and what is in this folder
+<!-- agent:files:end -->
