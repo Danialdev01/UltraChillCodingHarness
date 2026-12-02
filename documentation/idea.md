@@ -2,8 +2,11 @@
 
 - create function for add function to add android and ios emulators
 - create a shareable code function. i can create a share link that have RBAC and can set the expire time for the link
-- shortcut comands
-  - add shortcut for creating files and folders
+- add shortcut for creating files and folders inside the file tree section. - shift + f = folder, shift + f + n = file.
+- add inbox section for all of the tasks(like linear) then it will run the tasks on the timing based on the token limit.
+- when i click the files inside the resource section, it will open the file view like when i open any item inside the file tree.
+- change the shortcut for command pallet to alt + k.
+- add shortcut command to create new task like in linear: alt + tOF
 
 <!-- - create a option for the user to commit in main everytime or create a branch anytime inside the new project workspace after every change. -->
 
@@ -44,6 +47,7 @@
 ### Fix
 
 - fix the claude code sub limit sometimes cannot show.
+- fix when user drag file inside the resource workspace section it doesnt upload it inside the workspace.
 
 ### Integration
 
