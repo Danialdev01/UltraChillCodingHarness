@@ -422,13 +422,17 @@ const Env = z.object({
     .transform((v) => v === "true" || v === "1"),
 
   /**
-   * The largest single file the composer may attach.
-   *
-   * Bounded because an upload is held in memory before it reaches staging,
-   * and because an attachment is context for a question rather than a way to
-   * move a disk image into a repository.
+   * The largest single file that may be uploaded (attachments, resources,
+   * note images, SSH uploads). `0`, the default, means no limit. An upload is
+   * held in memory before it is written, so a very large file needs that much
+   * free memory on the server.
    */
-  UPLOAD_MAX_BYTES: z.coerce.number().int().positive().default(25 * 1024 * 1024),
+  UPLOAD_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .default(0)
+    .transform((v) => (v === 0 ? Number.MAX_SAFE_INTEGER : v)),
 
   /**
    * How long an attachment nobody placed stays staged. Attachments are

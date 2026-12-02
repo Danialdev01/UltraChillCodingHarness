@@ -1346,8 +1346,11 @@ const app = Fastify({
   // are logged below, and /metrics counts every one.
   disableRequestLogging: true,
   trustProxy: config.TRUSTED_PROXIES,
+  // Fastify does not apply its own timeouts to a server it did not create, so
+  // Node's default 5-minute request timeout would cut off a large upload on a
+  // slow link. Uploads have no size limit, so they have no time limit either.
   serverFactory: (handler) =>
-    createServer((req, res) => {
+    createServer({ requestTimeout: 0 }, (req, res) => {
       if (preview.handleRequest(req, res)) return;
       if (web?.handleRequest(req, res)) return;
       handler(req, res);
@@ -5077,7 +5080,7 @@ app.post<{ Params: { hash: string } }>(
 
     let link;
     try {
-      link = await fetchLink(parsed.data.url, { maxBytes: config.UPLOAD_MAX_BYTES });
+      link = await fetchLink(parsed.data.url, { maxBytes: Math.min(config.UPLOAD_MAX_BYTES, 25 * 1024 * 1024) });
     } catch (error) {
       if (error instanceof LinkError) return reply.code(422).send({ error: `Could not read the link: ${error.message}` });
       throw error;
