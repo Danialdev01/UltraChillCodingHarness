@@ -463,6 +463,13 @@
       "when": 1796306265021,
       "tag": "0065_user_access",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796306879446,
+      "tag": "0066_credential_policy_either",
+      "breakpoints": true
     }
   ]
 }

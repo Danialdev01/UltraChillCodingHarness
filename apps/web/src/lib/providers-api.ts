@@ -256,3 +256,15 @@ export function accountStatus(account: Pick<AgentAccount, "authStatus" | "limite
   if (account.authStatus === "signed_out") return { label: "Signed out", tone: "warn" }
   return { label: "Not checked", tone: "muted" }
 }
+
+/**
+ * Why a message in this session would be refused for want of credentials --
+ * it runs on its starter's own subscription and they have none set up -- or
+ * null when it could run.
+ */
+export async function fetchRunCheck(threadId: string): Promise<string | null> {
+  const body = await check<{ refusal: string | null }>(
+    await fetch(`/api/threads/${encodeURIComponent(threadId)}/run-check`, { credentials: "include" }),
+  );
+  return body.refusal;
+}

@@ -210,7 +210,7 @@ import { createComposerSync, type ComposerSync } from "@/lib/composer-sync";
 import { isOwnChange, othersAt, usePresence, usePresenceLocation, useProjectEvents, useRealtime } from "@/lib/realtime";
 import { isTaskThreadTitle } from "@/lib/tasks-api";
 import { keepSession, removeWhenLeft } from "@/lib/project-sessions";
-import { projectHref } from "@/lib/sections";
+import { projectHref, settingsPageHref } from "@/lib/sections";
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions";
 import { usePathname, useSearchParams } from "next/navigation";
 import { qk } from "@/lib/query-keys";
@@ -218,6 +218,7 @@ import { useInvalidate } from "@/lib/use-invalidate";
 import { afterNextPaint, reportVital } from "@/lib/vitals";
 import { useViewerFirstName } from "@/components/viewer";
 import { useAccountAccess } from "@/lib/account-access";
+import { useRunCheck } from "@/lib/use-run-check";
 
 /** Which menu the composer has open, and the word it was opened by. */
 type ComposerMenuState = { kind: "mention"; mention: Mention } | { kind: "slash"; slash: Slash } | { kind: "agent"; args: AgentArgs };
@@ -789,6 +790,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // A server admin can take an account's chat away (Settings → Admin → Users):
   // it still reads the session, but has no box to write in.
   const chatAllowed = useAccountAccess().chat;
+  // A session on its starter's own subscription cannot run while they have none set up.
+  const credentialRefusal = useRunCheck(threadId);
   const othersHere = threadId ? othersAt(viewers, `thread:${threadId}`) : [];
   const [remoteTypingAt, setRemoteTypingAt] = useState(0);
   const [, tick] = useState(0);
@@ -2678,6 +2681,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             >
               Your account may not send messages or start sessions. Ask the server&apos;s admin for chat access.
             </p>
+          ) : credentialRefusal ? (
+            <div
+              className="border-border flex flex-col items-center gap-2 rounded-2xl border border-dashed px-4 py-3 text-center text-sm"
+              data-testid="chat-no-credentials"
+            >
+              <p className="text-muted-foreground">{credentialRefusal}</p>
+              <Button size="sm" variant="outline" render={<TransitionLink href={settingsPageHref("ai-provider")} />}>
+                Set up an AI provider
+              </Button>
+            </div>
           ) : (
           <form
             className={cn(

@@ -589,6 +589,27 @@ describe("OrchestrationEngine", () => {
     expect(asked).toEqual([USER, USER]);
     await engine.worker.drain();
   });
+
+  it("refuses a message its session's own subscription cannot run, before reopening it", async () => {
+    const asked: string[] = [];
+    const engine = new OrchestrationEngine({} as Database, {} as EventStore, { react: () => {} }, () => {}, {
+      checkCredentials: async (_principal, threadId) => {
+        asked.push(threadId);
+        return "no subscription";
+      },
+      beforeSend: async () => {
+        throw new Error("a refused message must not reopen the session");
+      },
+    });
+    const person = { userId: USER, sessionId: "s", scopes: ["read", "write", "exec", "admin"] };
+    expect(await engine.dispatch(person as never, { type: "thread.send", threadId: THREAD, text: "hi" } as never)).toMatchObject({
+      ok: false,
+      code: "forbidden",
+      message: "no subscription",
+    });
+    expect(asked).toEqual([THREAD]);
+    await engine.worker.drain();
+  });
 });
 
 describe("reviews", () => {

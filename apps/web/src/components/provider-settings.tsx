@@ -149,6 +149,7 @@ export function ProviderSettings({
   projects,
   workspaceId,
   readOnly = false,
+  workspaceCustom,
 }: {
   projects: { id: string; name: string }[]
   /**
@@ -159,6 +160,11 @@ export function ProviderSettings({
   workspaceId?: string
   /** Shown, but nothing can be changed: a member looking at the workspace's subscription. */
   readOnly?: boolean
+  /**
+   * The workspace's Custom card's body: its own OpenRouter key, in place of
+   * the account's named keys. Given a reload to call when the key changes.
+   */
+  workspaceCustom?: (onChanged: () => void) => React.ReactNode
 }) {
   const [data, setData] = React.useState<ProvidersResponse | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -200,8 +206,8 @@ export function ProviderSettings({
   }
 
   const cards = data?.providers ?? null
-  // The workspace's subscription has no Custom loop: that one is billed to an account's own key.
-  const order: ListedId[] = workspaceId ? ["claude", "codex"] : ["claude", "codex", "native"]
+  // The workspace's Custom card is listed when the page can show its key (`workspaceCustom`).
+  const order: ListedId[] = workspaceId && !workspaceCustom ? ["claude", "codex"] : ["claude", "codex", "native"]
   const defaultProvider = workspaceId ? null : (data?.defaultProvider ?? null)
   const listedDefault = order.find((id) => id === defaultProvider) ?? null
   const current: ListedId = selected ?? listedDefault ?? order[0]!
@@ -273,7 +279,9 @@ export function ProviderSettings({
           }
           renderDetail={(id, compact) => {
             const card = cards?.[id] ?? null
-            if (id === "native") return <NativeRows onChanged={() => void load(true)} />
+            if (id === "native") {
+              return workspaceCustom ? workspaceCustom(() => void load(true)) : <NativeRows onChanged={() => void load(true)} />
+            }
             const list = accounts?.filter((a) => a.provider === id) ?? null
             const props = {
               card,

@@ -92,6 +92,12 @@ export interface EngineOptions {
    * for `CHAT_COMMANDS` from a person, never the server itself.
    */
   checkChat?: (principal: Principal) => Promise<string | null>;
+  /**
+   * Why a message cannot run: the session is billed to a person's own
+   * subscription and they have none set up (`AgentTurnReactor.credentialRefusal`)
+   * -- or null. Asked for `thread.send` from a person.
+   */
+  checkCredentials?: (principal: Principal, threadId: string) => Promise<string | null>;
 }
 
 /**
@@ -212,6 +218,11 @@ export class OrchestrationEngine {
     }
     if (!hasScope(principal.scopes, required)) {
       return { ok: false, code: "forbidden", message: `requires ${required} scope` };
+    }
+
+    if (command.type === "thread.send" && !principal.internal && this.options.checkCredentials) {
+      const refusal = await this.options.checkCredentials(principal, command.threadId);
+      if (refusal) return { ok: false, code: "forbidden", message: refusal };
     }
 
     // Before `beforeSend`, which would reopen a settled session for a message that is then refused.

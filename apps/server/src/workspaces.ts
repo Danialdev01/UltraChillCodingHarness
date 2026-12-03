@@ -199,7 +199,7 @@ export function toMembership(row: {
 
 export function toPolicy(value: string): CredentialPolicy {
   const parsed = CredentialPolicy.safeParse(value);
-  return parsed.success ? parsed.data : "member";
+  return parsed.success ? parsed.data : "either";
 }
 
 /**

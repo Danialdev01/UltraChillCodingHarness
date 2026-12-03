@@ -28,7 +28,8 @@ const POLICIES: { id: CredentialPolicy; title: string; blurb: string }[] = [
   {
     id: "member",
     title: "Each member's own subscription",
-    blurb: "Turns run on the Claude Code, Codex or OpenRouter login of whoever started the session.",
+    blurb:
+      "Turns run on the Claude Code, Codex or OpenRouter login of whoever started the session. A member with none set up cannot send messages.",
   },
   {
     id: "workspace",
@@ -38,7 +39,7 @@ const POLICIES: { id: CredentialPolicy; title: string; blurb: string }[] = [
   {
     id: "either",
     title: "Let members choose",
-    blurb: "Whoever starts a session picks their own subscription or the workspace's.",
+    blurb: "Whoever starts a session picks their own subscription or the workspace's. The default.",
   },
 ]
 
@@ -103,10 +104,37 @@ export function WorkspaceHarnessSettings({
         </>
       )}
       {settings && settings.credentialPolicy !== "member" && (
-        <>
-          <OpenRouterSection workspaceId={workspace.id} settings={settings} manages={manages} onChange={setSettings} />
-          <ProviderSettings projects={projects} workspaceId={workspace.id} readOnly={!manages} />
-        </>
+        <SettingsSection
+          icon={BotIcon}
+          title="AI provider"
+          description={
+            <>
+              The workspace&apos;s own subscription: the Claude Code and Codex logins and the OpenRouter key that
+              {settings.credentialPolicy === "workspace" ? " every" : " a"} session on the workspace&apos;s
+              subscription runs on. Set up like your own under Settings → AI Provider, but billed to the workspace.
+            </>
+          }
+          bare
+        >
+          <div className="mt-4">
+            <ProviderSettings
+              projects={projects}
+              workspaceId={workspace.id}
+              readOnly={!manages}
+              workspaceCustom={(reload) => (
+                <WorkspaceKeyRows
+                  workspaceId={workspace.id}
+                  settings={settings}
+                  manages={manages}
+                  onChange={(next) => {
+                    setSettings(next)
+                    reload()
+                  }}
+                />
+              )}
+            />
+          </div>
+        </SettingsSection>
       )}
     </div>
   )
@@ -174,7 +202,12 @@ function PolicySection({
   )
 }
 
-function OpenRouterSection({
+/**
+ * The workspace's Custom card: its one OpenRouter key, which Custom turns on
+ * the workspace's subscription bill. Laid out like the account's API keys
+ * card (`NativeRows`), with a single key in place of named ones.
+ */
+function WorkspaceKeyRows({
   workspaceId,
   settings,
   manages,
@@ -190,55 +223,66 @@ function OpenRouterSection({
   const configured = settings.credentials.openrouter
 
   return (
-    <SettingsSection icon={KeyRoundIcon} title="Workspace OpenRouter key" description={<>Used by the built-in loop for turns on the workspace&apos;s subscription. Stored encrypted and
-        never shown again. {configured ? "A key is stored." : "No key is stored."}</>} bare>
-      {manages && (
-        <form
-          className="mt-4 flex max-w-xl flex-wrap items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void run(async () => {
-              onChange(await setWorkspaceCredential(workspaceId, "openrouter", draft.trim()))
-              setDraft("")
-              return "Saved."
-            })
-          }}
-        >
-          <PasswordInput
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder={configured ? "A key is stored; paste to replace" : "sk-or-…"}
-            autoComplete="off"
-            spellCheck={false}
-            aria-label="Workspace OpenRouter key"
-            revealLabel="key"
-            wrapperClassName="min-w-64 flex-1"
-            className="font-mono text-sm"
-          />
-          <Button type="submit" variant="outline" disabled={busy || !draft.trim()}>
-            {busy && <Loader2Icon className="animate-spin" />}
-            {configured ? "Replace key" : "Save key"}
-          </Button>
-          {configured && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  onChange(await setWorkspaceCredential(workspaceId, "openrouter", null))
-                  return "Removed."
-                })
-              }
-            >
-              <TrashIcon />
-              Remove
+    <>
+      <h3 className="flex items-center gap-2 border-t px-5 pt-5 pb-1 text-sm font-semibold">
+        <KeyRoundIcon className="text-muted-foreground size-4" aria-hidden />
+        Workspace OpenRouter key
+      </h3>
+      <p className="text-muted-foreground max-w-[560px] px-5 pt-1 text-xs leading-relaxed">
+        Billed for Custom turns on the workspace&apos;s subscription. Encrypted at rest and never shown again.{" "}
+        {configured ? "A key is stored." : "No key is stored."}
+      </p>
+      <div className="flex flex-col gap-2 px-5 pt-4 pb-5">
+        {manages ? (
+          <form
+            className="flex max-w-xl flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void run(async () => {
+                onChange(await setWorkspaceCredential(workspaceId, "openrouter", draft.trim()))
+                setDraft("")
+                return "Saved."
+              })
+            }}
+          >
+            <PasswordInput
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={configured ? "A key is stored; paste to replace" : "sk-or-…"}
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="Workspace OpenRouter key"
+              revealLabel="key"
+              wrapperClassName="min-w-64 flex-1"
+              className="font-mono text-sm"
+            />
+            <Button type="submit" variant="outline" disabled={busy || !draft.trim()}>
+              {busy && <Loader2Icon className="animate-spin" />}
+              {configured ? "Replace key" : "Save key"}
             </Button>
-          )}
-        </form>
-      )}
-      <Outcome error={error} done={done} />
-    </SettingsSection>
+            {configured && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    onChange(await setWorkspaceCredential(workspaceId, "openrouter", null))
+                    return "Removed."
+                  })
+                }
+              >
+                <TrashIcon />
+                Remove
+              </Button>
+            )}
+          </form>
+        ) : (
+          <p className="text-muted-foreground text-xs">Only an owner or admin can change this.</p>
+        )}
+        <Outcome error={error} done={done} />
+      </div>
+    </>
   )
 }
 

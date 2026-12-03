@@ -1042,6 +1042,7 @@ const engine = new OrchestrationEngine(
     checkModels: (principal, command) => agentTurns.checkModels(principal, command),
     beforeSend: (principal, threadId) => reviveSession({ db, store, projectGit }, principal, threadId),
     checkChat: (principal) => accountAccess.chatRefusal(principal.userId),
+    checkCredentials: (principal, threadId) => agentTurns.credentialRefusal(principal, threadId),
     checkQuota: async (command) => {
       if (command.type === "project.create") return storageQuota.refusalForWorkspace(command.workspaceId);
       const projectId = "projectId" in command ? command.projectId : await access.projectOfThread(command.threadId);
@@ -1957,6 +1958,19 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
   reply.header("etag", etag).header("cache-control", "private, no-cache");
   if (request.headers["if-none-match"] === etag) return reply.code(304).send();
   return reply.type("application/json").send(json);
+});
+
+/**
+ * Whether a message in this session could run now, for the composer: a
+ * session billed to its starter's own subscription is refused while they
+ * have none set up. The same check `thread.send` makes.
+ */
+app.get<{ Params: { id: string } }>("/api/threads/:id/run-check", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  if (!z.string().uuid().safeParse(request.params.id).success) return reply.code(404).send({ error: "session not found" });
+  if (!(await access.threadProject(principal.userId, request.params.id))) return reply.code(404).send({ error: "session not found" });
+  return { refusal: await agentTurns.credentialRefusal(principal, request.params.id) };
 });
 
 app.get("/api/me", async (request, reply) => {
@@ -4177,6 +4191,19 @@ registerSessionRoutes(app, {
   db,
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   canView: (workspaceId, userId) => workspaceService.canView(workspaceId, userId),
+});
+
+/**
+ * A key added or removed on the account changes whether its Custom card is
+ * ready -- and so whether a session on that person's own subscription may
+ * send (`credentialRefusal`): forget the cached card rather than refuse for
+ * the rest of its TTL.
+ */
+app.addHook("onResponse", async (request, reply) => {
+  if (READ_METHODS.has(request.method) || reply.statusCode >= 400) return;
+  if (!request.routeOptions.url?.startsWith("/api/account/")) return;
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (principal) providerService.invalidate(principal.userId);
 });
 
 registerModelKeyRoutes(app, {

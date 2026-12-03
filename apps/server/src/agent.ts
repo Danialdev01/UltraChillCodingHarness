@@ -758,6 +758,30 @@ export class AgentTurnReactor {
     return outcome.kind === "cancelled" ? null : { ...options, turnId, moderator: outcome.text };
   }
 
+  /**
+   * Why a session cannot run an AI turn on a person's own subscription, or
+   * null when it can. A session billed to its starter (`member`, or `either`
+   * started on their own) needs that person to have signed in to Claude Code
+   * or Codex, or to have an OpenRouter key: with none, a message would only
+   * fail once the turn started. A session on the workspace's dedicated
+   * subscription is never refused here -- its credentials are the admins'.
+   */
+  async credentialRefusal(principal: Pick<Principal, "userId">, threadId: string): Promise<string | null> {
+    if (!this.options.providers) return null;
+    const [thread] = await this.db
+      .select({ projectId: threads.projectId, createdByUserId: threads.createdByUserId, credentialSource: threads.credentialSource })
+      .from(threads)
+      .where(eq(threads.id, threadId))
+      .limit(1);
+    if (!thread) return null; // `decide` says so.
+    const owner = await this.#owner(thread.projectId, thread);
+    if (!owner || owner.id !== owner.personId) return null;
+    if ((await this.#harnesses(owner.id)).some((harness) => harness.usable)) return null;
+    return owner.personId === principal.userId
+      ? "This session runs on your own AI subscription, and you have none set up. Sign in to Claude Code or Codex, or add an OpenRouter key, under Settings → AI Provider."
+      : "This session runs on the AI subscription of the member who started it, and they have none set up.";
+  }
+
   /** What runs OpenRouter models: OMP with `OMP_ENABLED`, else the native loop. */
   #customProvider(): "omp" | "native" {
     return this.options.ompEnabled && this.options.cliEnabled ? "omp" : "native";

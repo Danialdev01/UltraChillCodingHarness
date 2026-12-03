@@ -202,9 +202,9 @@ export const workspaces = pgTable(
     /**
      * Whose harness subscription the workspace's turns run on: `member` (each
      * person's own), `workspace` (the credentials below, for everyone) or
-     * `either` (chosen per session). See `CredentialPolicy`.
+     * `either` (chosen per session, the default). See `CredentialPolicy`.
      */
-    credentialPolicy: text("credential_policy").notNull().default("member"),
+    credentialPolicy: text("credential_policy").notNull().default("either"),
     /**
      * The workspace's dedicated OpenRouter key, encrypted at rest the way
      * the per-user columns are and never returned to a client. CLI logins

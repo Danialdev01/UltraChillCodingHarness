@@ -2323,3 +2323,41 @@ describe("latestProposedPlan", () => {
     expect(latestProposedPlan(events)).toBe("1. second");
   });
 });
+
+describe("credentialRefusal", () => {
+  const card = (id: string, authenticated: boolean) => ({ id, label: id, installed: true, authenticated, authMode: authenticated ? "oauth" : "none", enabled: true, models: [] });
+  const cards = (signedIn: { claude?: boolean; codex?: boolean; native?: boolean }) => ({
+    claude: card("claude", signedIn.claude ?? false),
+    codex: card("codex", signedIn.codex ?? false),
+    native: card("native", signedIn.native ?? false),
+    omp: { ...card("omp", false), enabled: false },
+  });
+  const withCards = (value: ReturnType<typeof cards>, policy: string, credentialSource: string | null = null) =>
+    reactorWith(
+      { cliEnabled: true, providers: { health: async () => value } } as unknown as Partial<AgentOptions>,
+      [{ ...thread, credentialSource }],
+      [{ ...owner, policy }],
+      [person],
+    ).agent;
+
+  it("refuses a session on the sender's own subscription when they have none set up", async () => {
+    expect(await withCards(cards({}), "member").credentialRefusal({ userId: USER }, THREAD)).toMatch(/your own AI subscription/);
+  });
+
+  it("names the starter when someone else's session cannot run", async () => {
+    expect(await withCards(cards({}), "member").credentialRefusal({ userId: "someone-else" }, THREAD)).toMatch(/member who started it/);
+  });
+
+  it("lets it run with any one of a Claude Code or Codex login, or an OpenRouter key", async () => {
+    for (const signedIn of [{ claude: true }, { codex: true }, { native: true }]) {
+      expect(await withCards(cards(signedIn), "member").credentialRefusal({ userId: USER }, THREAD)).toBeNull();
+    }
+  });
+
+  it("never refuses a session on the workspace's subscription, however members are set up", async () => {
+    expect(await withCards(cards({}), "workspace").credentialRefusal({ userId: USER }, THREAD)).toBeNull();
+    expect(await withCards(cards({}), "either", "workspace").credentialRefusal({ userId: USER }, THREAD)).toBeNull();
+    // Under `either`, a session started without a choice is the member's own.
+    expect(await withCards(cards({}), "either").credentialRefusal({ userId: USER }, THREAD)).not.toBeNull();
+  });
+});
