@@ -173,6 +173,11 @@ export function downloadUrl(target: ProjectTarget, path: string): string {
   return projectApiUrl(target, "file/raw", { path, download: "1" });
 }
 
+/** A folder as a .zip, walked the way the tree is (no `.git`, no `node_modules` contents). */
+export function folderZipUrl(target: ProjectTarget, path: string): string {
+  return projectApiUrl(target, "folder/zip", { path });
+}
+
 /** "app/page.tsx" -> "page.tsx" */
 export function basename(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);

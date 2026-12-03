@@ -191,6 +191,48 @@ export class WorkspaceFiles {
     return (await this.#isSecret(projectId, path)) ? { kind: "missing" } : this.readBytes(projectId, path);
   }
 
+  /**
+   * The files inside a folder, as workspace paths, walked the way the tree
+   * is: no `.git`, generated folders (`node_modules`) not entered, symlinks
+   * listed but never followed. Null when the path is not a folder. With
+   * `hideSecrets`, a secret is left out, for someone it must not be shown to.
+   */
+  async filesUnder(
+    projectId: TreeTarget,
+    folder: string,
+    { hideSecrets = false }: { hideSecrets?: boolean } = {},
+  ): Promise<{ folder: string; paths: string[]; truncated: boolean } | null> {
+    const absolute = this.resolve(projectId, folder);
+    const normalized = normalizeWorkspacePath(folder)!;
+    let info;
+    try {
+      info = await stat(absolute);
+    } catch {
+      return null;
+    }
+    if (!info.isDirectory()) return null;
+    await this.#refuseEscapingSymlink(projectId, absolute);
+
+    const budget = { left: MAX_ENTRIES };
+    const paths: string[] = [];
+    const flatten = (nodes: readonly FileNode[], parent: string) => {
+      for (const node of nodes) {
+        const path = `${parent}/${node.name}`;
+        if (node.children) flatten(node.children, path);
+        else if (!hideSecrets || !isSecretPath(path)) paths.push(path);
+      }
+    };
+    flatten(await walk(absolute, budget), normalized);
+    if (hideSecrets) {
+      // A link named innocently can still point at a secret.
+      const checked = await Promise.all(
+        paths.map(async (p) => ((await this.#isSecret(projectId, p).catch(() => true)) ? null : p)),
+      );
+      return { folder: normalized, paths: checked.filter((p): p is string => p !== null), truncated: budget.left <= 0 };
+    }
+    return { folder: normalized, paths, truncated: budget.left <= 0 };
+  }
+
   /** Whether a path names a secret, by its own name or as a link to one. */
   async #isSecret(projectId: TreeTarget, path: string): Promise<boolean> {
     if (isSecretPath(path)) return true;

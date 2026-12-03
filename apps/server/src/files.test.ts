@@ -361,3 +361,29 @@ describe("remove", () => {
     await rm(outside, { recursive: true, force: true });
   });
 });
+
+describe("filesUnder", () => {
+  it("lists a folder's files from the workspace root down, skipping what the tree skips", async () => {
+    await mkdir(join(dir, "docs/guide"), { recursive: true });
+    await mkdir(join(dir, "docs/node_modules/pkg"), { recursive: true });
+    await writeFile(join(dir, "docs/intro.md"), "# Intro\n");
+    await writeFile(join(dir, "docs/guide/setup.md"), "setup\n");
+    await writeFile(join(dir, "docs/node_modules/pkg/index.js"), "x");
+    await writeFile(join(dir, "docs/.env"), "SECRET=1");
+    await writeFile(join(dir, "outside.md"), "no");
+
+    const all = await files.filesUnder(PROJECT, "./docs/");
+    expect(all?.folder).toBe("docs");
+    expect(all?.paths.sort()).toEqual(["docs/.env", "docs/guide/setup.md", "docs/intro.md"]);
+
+    const shown = await files.filesUnder(PROJECT, "docs", { hideSecrets: true });
+    expect(shown?.paths.sort()).toEqual(["docs/guide/setup.md", "docs/intro.md"]);
+  });
+
+  it("is null for a file or a missing path, and refuses one out of the workspace", async () => {
+    await writeFile(join(dir, "a.txt"), "a");
+    expect(await files.filesUnder(PROJECT, "a.txt")).toBeNull();
+    expect(await files.filesUnder(PROJECT, "nope")).toBeNull();
+    await expect(files.filesUnder(PROJECT, "../x")).rejects.toThrow(PathError);
+  });
+});

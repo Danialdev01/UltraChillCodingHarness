@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { mediaTypeFor } from "@ucch/protocol";
+import { mediaTypeFor, normalizeWorkspacePath } from "@ucch/protocol";
 import { EmailBody, NEW_PASSWORD_MIN, SignInBody, type EmailSignIn } from "./email-sign-in.js";
 import {
   SHARE_MAX_PATHS,
@@ -21,7 +21,7 @@ export interface FileShareRouteDeps {
   findProject(hash: string, userId: string): Promise<{ id: string; workspaceId: string } | null>;
   /** The address an account signs in with, or null. */
   emailOf(userId: string): Promise<string | null>;
-  files: Pick<WorkspaceFiles, "readPublic" | "readBytesPublic" | "write">;
+  files: Pick<WorkspaceFiles, "readPublic" | "readBytesPublic" | "write" | "filesUnder">;
   emailSignIn: EmailSignIn;
   /** A visitor saved a shared file: the project's open editors and tree hear of it. */
   changed(projectId: string, path: string, change: "added" | "modified", userId: string | null): Promise<void>;
@@ -155,9 +155,17 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
     return { share, access, userId: principal!.userId, email };
   }
 
-  /** The path asked for, when the link names it; null having answered 404. */
+  /**
+   * The path asked for, when the link names it or a folder it names holds
+   * it; null having answered 404. A path inside a folder must already be in
+   * its plain form, so `folder/../secret` cannot pass as inside `folder`.
+   */
   function sharedPath(share: LiveShare, path: string | undefined, reply: FastifyReply): string | null {
-    if (!path || !share.paths.includes(path)) {
+    const covered =
+      !!path &&
+      (share.paths.includes(path) ||
+        (normalizeWorkspacePath(path) === path && share.paths.some((p) => path.startsWith(`${p}/`))));
+    if (!covered) {
       void reply.code(404).send({ error: "that file is not part of this link" });
       return null;
     }
@@ -167,9 +175,17 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
   app.get<{ Params: Token }>("/api/shares/:token", async (request, reply) => {
     const seen = await visit(request, reply);
     if (!seen) return reply;
+    // A shared folder is shared as it is now: its files are listed afresh on
+    // every visit, so one added since the link was made is in it too.
+    const paths: string[] = [];
+    for (const path of seen.share.paths) {
+      const inside = await files.filesUnder(seen.share.projectId, path, { hideSecrets: true }).catch(() => null);
+      if (inside) paths.push(...inside.paths);
+      else paths.push(path);
+    }
     return {
       projectName: seen.share.projectName,
-      paths: seen.share.paths,
+      paths: [...new Set(paths)],
       access: seen.access,
       audience: seen.share.audience,
       signedInAs: seen.email,

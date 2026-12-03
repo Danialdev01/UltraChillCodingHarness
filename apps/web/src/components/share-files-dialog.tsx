@@ -46,6 +46,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
  */
 export function ShareFilesDialog({
   paths,
+  folder = false,
   create,
   edit,
   manageHref,
@@ -53,6 +54,8 @@ export function ShareFilesDialog({
   onSaved,
 }: {
   paths: readonly string[]
+  /** `paths` is one folder: the link opens every file in it, as it is when visited. */
+  folder?: boolean
   /** Making a new link to `paths` in this project. */
   create?: { target: ProjectTarget }
   /** Changing an existing link. */
@@ -96,7 +99,7 @@ export function ShareFilesDialog({
         title={title}
         description={
           audience === "public"
-            ? `Anyone with this link ${publicAccess === "edit" ? "can view and edit" : "can view"} ${paths.length === 1 ? "the file" : "these files"}, without signing in.`
+            ? `Anyone with this link ${publicAccess === "edit" ? "can view and edit" : "can view"} ${folder ? "the folder and every file in it" : paths.length === 1 ? "the file" : "these files"}, without signing in.`
             : "Only the people you added can open it. The first time, each sets a password for their address."
         }
         onSubmit={(e) => {
@@ -174,7 +177,9 @@ export function ShareFilesDialog({
             helper={
               <span className="flex items-center gap-1.5">
                 <GlobeIcon className="size-3 shrink-0" />
-                No sign-in: whoever has the link {publicAccess === "edit" ? "can change the file" : "can read and download it"}.
+                No sign-in: whoever has the link {publicAccess === "edit"
+                  ? folder ? "can change the files in it" : "can change the file"
+                  : "can read and download it"}.
               </span>
             }
           >

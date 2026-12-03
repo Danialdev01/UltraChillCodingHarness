@@ -27,6 +27,7 @@ import {
   deleteEntry,
   downloadUrl,
   FileConflictError,
+  folderZipUrl,
   fetchFileVersion,
   fetchTree,
   isFolder,
@@ -235,7 +236,7 @@ export interface FilesPanelContextValue {
   copyToClipboard: (paths: readonly string[]) => void
   /** Copies what is on the clipboard into `folder`; a taken name becomes `name (1)`. */
   paste: (folder: string) => Promise<void>
-  /** Saves each file to the computer, one download apiece. */
+  /** Saves each file to the computer, one download apiece; a folder comes as a .zip. */
   download: (paths: readonly string[]) => void
   /**
    * Copies a file or folder from the workspace's Resources into `folder`
@@ -963,8 +964,9 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
         paths.forEach((path, i) => {
           setTimeout(() => {
             const a = document.createElement("a")
-            a.href = downloadUrl(target, path)
-            a.download = basename(path)
+            const zipped = isFolder(tree, path)
+            a.href = zipped ? folderZipUrl(target, path) : downloadUrl(target, path)
+            a.download = zipped ? `${basename(path)}.zip` : basename(path)
             document.body.appendChild(a)
             a.click()
             a.remove()

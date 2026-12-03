@@ -19,6 +19,10 @@ const SHARES: Record<string, LiveShare & { recipients: Record<string, ShareAcces
     id: "s2", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["a.txt"],
     audience: "public", publicAccess: "edit", recipients: {},
   },
+  publicfolder0000000000: {
+    id: "s4", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["docs"],
+    audience: "public", publicAccess: "view", recipients: {},
+  },
   people0000000000000000: {
     id: "s3", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["a.txt", "b.png"],
     audience: "users", publicAccess: "view", recipients: { "alice@example.com": "edit", "bob@example.com": "view" },
@@ -26,7 +30,12 @@ const SHARES: Record<string, LiveShare & { recipients: Record<string, ShareAcces
 };
 
 async function build() {
-  const disk = new Map<string, string>([["a.txt", "hello\n"], [".env", "SECRET=1"]]);
+  const disk = new Map<string, string>([
+    ["a.txt", "hello\n"],
+    [".env", "SECRET=1"],
+    ["docs/intro.md", "# Intro\n"],
+    ["docs/guide/setup.md", "setup\n"],
+  ]);
   const signIns: string[] = [];
   const deps: FileShareRouteDeps = {
     principalFor: async (cookies) => (cookies.ucch_session ? { userId: cookies.ucch_session } : null),
@@ -50,6 +59,10 @@ async function build() {
         return content === undefined ? { kind: "missing" } : { kind: "text", content, version: contentVersion(content) };
       },
       async readBytesPublic() { return { kind: "missing" }; },
+      async filesUnder(_tree, folder) {
+        const paths = [...disk.keys()].filter((p) => p.startsWith(`${folder}/`));
+        return paths.length > 0 ? { folder, paths, truncated: false } : null;
+      },
       async write(_tree, path, content) {
         disk.set(path, content);
         return "modified";
@@ -87,6 +100,22 @@ describe("share links, as a visitor", () => {
       payload: { path: "a.txt", content: "nope" },
     });
     expect(write.statusCode).toBe(403);
+  });
+
+  it("a shared folder lists and reads the files inside it, and nothing outside", async () => {
+    const { app, disk } = await build();
+    const open = await app.inject({ method: "GET", url: "/api/shares/publicfolder0000000000" });
+    expect(open.json().paths).toEqual(["docs/intro.md", "docs/guide/setup.md"]);
+    // Added after the link was made: in it all the same.
+    disk.set("docs/later.md", "later\n");
+    const again = await app.inject({ method: "GET", url: "/api/shares/publicfolder0000000000" });
+    expect(again.json().paths).toContain("docs/later.md");
+    const read = await app.inject({ method: "GET", url: "/api/shares/publicfolder0000000000/file?path=docs/guide/setup.md" });
+    expect(read.json()).toMatchObject({ content: "setup\n" });
+    for (const path of ["a.txt", "docs/../a.txt", "docs/./intro.md", "docsx/intro.md"]) {
+      const res = await app.inject({ method: "GET", url: `/api/shares/publicfolder0000000000/file?path=${encodeURIComponent(path)}` });
+      expect(res.statusCode, path).toBe(404);
+    }
   });
 
   it("a public edit link saves without signing in", async () => {

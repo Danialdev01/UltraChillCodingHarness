@@ -498,60 +498,75 @@ function FileRow({ name, full }: { name: string; full: string }) {
 
   return (
     <SidebarMenuItem style={depthStyle(treeDepth(full))}>
-      {/* A plain click opens the file; with a modifier held it only changes
-          the selection, so building a set to delete does not open each one. */}
-      <SidebarMenuButton
-        isActive={selectedPaths.has(full)}
-        {...dragHandlers(full, panel)}
-        onClick={(e) => {
-          if (e.shiftKey || e.ctrlKey || e.metaKey) {
-            selectRow(full, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey })
-            return
-          }
-          openFile(full)
-        }}
-      >
-        {/* No chevron, but its column: the icon lines up with its sibling
-            folders' icons rather than with their chevrons. */}
-        <ChevronColumn />
-        {/* The Material icon for the type, which is also what says an image
-            or a PDF will open into a preview rather than the editor. */}
-        <FileTypeIcon name={name} />
-        <span className="truncate">{name}</span>
-        {loadingFiles.has(full) && <Loader2Icon className="ml-auto size-3 animate-spin" />}
-        {mark && !loadingFiles.has(full) && (
-          <span
-            // In flow at the end of the row rather than absolutely placed,
-            // so a long filename truncates before it instead of running
-            // underneath it.
-            className={cn(
-              "ml-auto shrink-0 pr-4 font-mono text-[10px] font-medium group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0",
-              edited ? "text-ucch-active" : "text-warning",
-            )}
-          >
-            {mark}
-            <span className="sr-only">
-              {edited ? " modified by you" : " modified by the agent"}
+      <RowHover>
+        {/* A plain click opens the file; with a modifier held it only changes
+            the selection, so building a set to delete does not open each one. */}
+        <SidebarMenuButton
+          isActive={selectedPaths.has(full)}
+          {...dragHandlers(full, panel)}
+          onClick={(e) => {
+            if (e.shiftKey || e.ctrlKey || e.metaKey) {
+              selectRow(full, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey })
+              return
+            }
+            openFile(full)
+          }}
+        >
+          {/* No chevron, but its column: the icon lines up with its sibling
+              folders' icons rather than with their chevrons. */}
+          <ChevronColumn />
+          {/* The Material icon for the type, which is also what says an image
+              or a PDF will open into a preview rather than the editor. */}
+          <FileTypeIcon name={name} />
+          <span className="truncate">{name}</span>
+          {loadingFiles.has(full) && <Loader2Icon className="ml-auto size-3 animate-spin" />}
+          {mark && !loadingFiles.has(full) && (
+            <span
+              // In flow at the end of the row rather than absolutely placed,
+              // so a long filename truncates before it instead of running
+              // underneath it.
+              className={cn(
+                "ml-auto shrink-0 pr-4 font-mono text-[10px] font-medium group-hover/row:opacity-0 group-focus-within/row:opacity-0",
+                edited ? "text-ucch-active" : "text-warning",
+              )}
+            >
+              {mark}
+              <span className="sr-only">
+                {edited ? " modified by you" : " modified by the agent"}
+              </span>
             </span>
-          </span>
-        )}
-      </SidebarMenuButton>
-      <FileRowMenu full={full} />
+          )}
+        </SidebarMenuButton>
+        <RowMenu full={full} kind="file" />
+      </RowHover>
     </SidebarMenuItem>
   )
 }
 
 /**
- * The ⋯ on a file row, shown on hover: what can be done to it -- or, when
- * it is part of a selection, to every file selected. Rename needs one file;
- * the rest take many. Folders in a selection are deleted with it but are
- * not downloaded, copied or shared, which work on files.
+ * One row and its ⋯, as a hover group of their own.
+ *
+ * Not the menu item's `group/menu-item`: a folder's item holds its children
+ * too, and a group-hover matches any hovered ancestor, so hovering a row
+ * inside an open folder would light up the folder's ⋯ -- and hovering the
+ * folder, every ⋯ inside it.
  */
-function FileRowMenu({ full }: { full: string }) {
+function RowHover({ children }: { children: React.ReactNode }) {
+  return <div className="group/row relative">{children}</div>
+}
+
+/**
+ * The ⋯ on a row, shown on hover: what can be done to it -- or, when it is
+ * part of a selection, to everything selected. Rename needs one row; the
+ * rest take many. A folder downloads as a .zip and shares as a link to every
+ * file in it; Copy works on files, so folders in a selection are left out of
+ * it. A folder's Paste lands inside it, a file's beside it.
+ */
+function RowMenu({ full, kind }: { full: string; kind: "file" | "folder" }) {
   const { project, tree, selectedPaths, askDelete, rename, download, copyToClipboard, clipboard, paste } =
     useFilesPanel()
   const [dialog, setDialog] = React.useState<"rename" | "share" | null>(null)
-  // Fixed when the menu opens, so the dialog it opens keeps its files even
+  // Fixed when the menu opens, so the dialog it opens keeps its paths even
   // if the selection changes behind it.
   const [targets, setTargets] = React.useState<string[]>([full])
   const files = targets.filter((p) => !isFolder(tree, p))
@@ -569,8 +584,10 @@ function FileRowMenu({ full }: { full: string }) {
         <DropdownMenuTrigger
           render={
             <SidebarMenuAction
-              showOnHover
-              className="top-1/2 right-1 size-(--tree-row-height) -translate-y-1/2 data-[popup-open]:opacity-100 [&>svg]:size-3.5"
+              className={cn(
+                "top-1/2 right-1 size-(--tree-row-height) -translate-y-1/2 [&>svg]:size-3.5",
+                "group-focus-within/row:opacity-100 group-hover/row:opacity-100 data-[popup-open]:opacity-100 md:opacity-0",
+              )}
               aria-label={`${name} actions`}
             />
           }
@@ -586,18 +603,20 @@ function FileRowMenu({ full }: { full: string }) {
               <PencilIcon /> Rename…
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem disabled={files.length === 0} onClick={() => download(files)}>
-            <DownloadIcon /> Download
+          <DropdownMenuItem onClick={() => download(targets)}>
+            <DownloadIcon /> {single && kind === "folder" ? "Download as .zip" : "Download"}
           </DropdownMenuItem>
-          <DropdownMenuItem disabled={files.length === 0} onClick={() => copyToClipboard(files)}>
-            <CopyIcon /> Copy
-          </DropdownMenuItem>
-          {clipboard.length > 0 && (
-            <DropdownMenuItem onClick={() => void paste(dirname(full))}>
-              <ClipboardPasteIcon /> Paste here
+          {kind === "file" && (
+            <DropdownMenuItem disabled={files.length === 0} onClick={() => copyToClipboard(files)}>
+              <CopyIcon /> Copy
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem disabled={files.length === 0} onClick={() => setDialog("share")}>
+          {clipboard.length > 0 && (
+            <DropdownMenuItem onClick={() => void paste(kind === "folder" ? full : dirname(full))}>
+              <ClipboardPasteIcon /> Paste {kind === "folder" ? "into folder" : "here"}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onClick={() => setDialog("share")}>
             <Share2Icon /> Share…
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -622,7 +641,8 @@ function FileRowMenu({ full }: { full: string }) {
       )}
       {dialog === "share" && project && (
         <ShareFilesDialog
-          paths={files}
+          paths={targets}
+          folder={single && kind === "folder"}
           create={{ target: project.hash }}
           manageHref={manageHref}
           onClose={() => setDialog(null)}
@@ -678,7 +698,7 @@ function FolderRow({
   return (
     <SidebarMenuItem style={depthStyle(treeDepth(full))}>
       <Collapsible
-        className="group/collapsible [&[data-open]>button>[data-tree-chevron]>svg]:rotate-90"
+        className="group/collapsible [&[data-open]>div>button>[data-tree-chevron]>svg]:rotate-90"
         open={open}
         onOpenChange={setOpen}
       >
@@ -687,38 +707,41 @@ function FolderRow({
             to be settable without opening anything. With a modifier held it
             only joins the selection: toggling too would shift every row below
             it while a range is being picked. */}
-        <CollapsibleTrigger
-          render={
-            <SidebarMenuButton
-              isActive={selectedPaths.has(full)}
-              className={cn(
-                dropTarget === full && "ring-ucch-active bg-ucch-active-bg/60 ring-1 ring-inset",
-              )}
-              {...dragHandlers(full, panel)}
-              {...dropHandlers({
-                ...panel,
-                folder: full,
-                onHover: () => {
-                  if (!open && !expandTimer.current) {
-                    expandTimer.current = setTimeout(() => setExpanded(full, true), 600)
-                  }
-                },
-                onLeave: clearExpand,
-              })}
-              onClick={(e) => {
-                const modified = e.shiftKey || e.ctrlKey || e.metaKey
-                if (modified) preventToggle(e)
-                selectRow(full, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey })
-              }}
-            />
-          }
-        >
-          <ChevronColumn>
-            <ChevronRightIcon className="transition-transform" />
-          </ChevronColumn>
-          <FileTypeIcon name={name} kind={open ? "folder-open" : "folder"} />
-          <span className="truncate">{name}</span>
-        </CollapsibleTrigger>
+        <RowHover>
+          <CollapsibleTrigger
+            render={
+              <SidebarMenuButton
+                isActive={selectedPaths.has(full)}
+                className={cn(
+                  dropTarget === full && "ring-ucch-active bg-ucch-active-bg/60 ring-1 ring-inset",
+                )}
+                {...dragHandlers(full, panel)}
+                {...dropHandlers({
+                  ...panel,
+                  folder: full,
+                  onHover: () => {
+                    if (!open && !expandTimer.current) {
+                      expandTimer.current = setTimeout(() => setExpanded(full, true), 600)
+                    }
+                  },
+                  onLeave: clearExpand,
+                })}
+                onClick={(e) => {
+                  const modified = e.shiftKey || e.ctrlKey || e.metaKey
+                  if (modified) preventToggle(e)
+                  selectRow(full, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey })
+                }}
+              />
+            }
+          >
+            <ChevronColumn>
+              <ChevronRightIcon className="transition-transform" />
+            </ChevronColumn>
+            <FileTypeIcon name={name} kind={open ? "folder-open" : "folder"} />
+            <span className="truncate">{name}</span>
+          </CollapsibleTrigger>
+          <RowMenu full={full} kind="folder" />
+        </RowHover>
         <CollapsibleContent>
           <SidebarMenuSub>
             {isTarget && creating && <NameInput kind={creating} depth={treeDepth(full) + 1} />}

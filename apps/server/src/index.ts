@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { mkdir, readFile, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { buffer as streamBuffer } from "node:stream/consumers";
 import compress from "@fastify/compress";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
@@ -79,6 +81,7 @@ import {
   contentDisposition,
   type StagedUpload,
 } from "./uploads.js";
+import { zipStream } from "./zip.js";
 import { fetchLink, LinkError } from "./link-fetch.js";
 import { TerminalReactor } from "./terminals.js";
 import { TerminalBridge, terminalBridgeFacts } from "./terminal-bridge.js";
@@ -4798,6 +4801,55 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string; download?: str
     }
   },
 );
+
+/**
+ * A folder as a .zip, for the tree's Download on a folder.
+ *
+ * Walked the way the tree is -- `.git` left out and `node_modules` and the
+ * like not entered -- and streamed one file at a time, so a large folder is
+ * never one buffer. A file that cannot be read (gone since the walk, a link
+ * out of the tree, over the preview cap) is left out rather than failing
+ * the whole archive.
+ */
+app.get<{ Params: { hash: string }; Querystring: { path?: string } }>(
+  "/api/projects/:hash/folder/zip",
+  async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    const tree = await sessionTarget(request, project);
+    if (!tree) return reply.code(404).send({ error: "session not found" });
+    const folder = request.query.path;
+    if (!folder) return reply.code(400).send({ error: "a path is required" });
+
+    try {
+      const listed = await workspaceFiles.filesUnder(tree, folder);
+      if (!listed) return reply.code(404).send({ error: "folder not found" });
+      const name = basenameOf(listed.folder);
+      const prefix = listed.folder.slice(0, listed.folder.length - name.length);
+      const entries = listed.paths.map((path) => ({
+        // Named from the folder down, so it unpacks as the folder itself.
+        name: path.slice(prefix.length),
+        read: async () => {
+          const result = await workspaceFiles.readBytes(tree, path);
+          return result.kind === "file" ? streamBuffer(result.stream) : null;
+        },
+      }));
+      return reply
+        .header("content-type", "application/zip")
+        .header("x-content-type-options", "nosniff")
+        .header("content-disposition", contentDisposition(`${name}.zip`))
+        .header("cache-control", "private, no-store")
+        .send(Readable.from(zipStream(entries)));
+    } catch (error) {
+      return fileFailure(error, reply);
+    }
+  },
+);
+
+function basenameOf(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed.slice(trimmed.lastIndexOf("/") + 1) || "folder";
+}
 
 const FileWrite = z.object({
   path: z.string().min(1).max(1024),
