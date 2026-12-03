@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   DatabaseZapIcon,
@@ -15,6 +15,7 @@ import type { TaskDialogState } from "@/components/tasks/task-dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Project, Workspace } from "@/lib/session";
 import { createTask, type TaskInput } from "@/lib/tasks-api";
+import { useIsMac } from "@/lib/use-is-mac";
 import { useNewSession } from "@/lib/use-new-session";
 import { cn } from "@/lib/utils";
 import { projectHashFromPath, projectPageHref } from "@/lib/sections";
@@ -56,6 +57,30 @@ export function QuickActions({
   const router = useTransitionRouter();
   const ws = useWorkspaceHash();
   const openProjectHash = projectHashFromPath(usePathname());
+  const mac = useIsMac();
+
+  const taskUnavailable = !canWrite
+    ? "Your role in this workspace is read-only"
+    : projects.length > 0
+      ? undefined
+      : sessionWorkspace
+        ? "Start a session to add a task"
+        : "Create a project to add a task";
+
+  // Alt+T (⌥T) opens "New task" from anywhere, as in Linear, except inside a
+  // text field. Matched by physical key: on a Mac, Option+T types "†".
+  useEffect(() => {
+    if (taskUnavailable) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.code !== "KeyT" || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable) return;
+      event.preventDefault();
+      setTaskDialog((open) => open ?? { mode: "create" });
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [taskUnavailable]);
 
   async function saveTask(input: TaskInput, projectHash: string) {
     setSaving(true);
@@ -79,16 +104,9 @@ export function QuickActions({
         <Action
           icon={ListChecksIcon}
           label="New task"
+          shortcut={mac ? "⌥T" : "Alt T"}
           onClick={() => setTaskDialog({ mode: "create" })}
-          unavailable={
-            !canWrite
-              ? "Your role in this workspace is read-only"
-              : projects.length > 0
-                ? undefined
-                : sessionWorkspace
-                  ? "Start a session to add a task"
-                  : "Create a project to add a task"
-          }
+          unavailable={taskUnavailable}
         />
         {sessionWorkspace ? (
           <Action
@@ -155,11 +173,14 @@ export function QuickActions({
 function Action({
   icon: Icon,
   label,
+  shortcut,
   onClick,
   unavailable,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
+  /** Shown beside the label in the tooltip. */
+  shortcut?: string;
   onClick?: () => void;
   unavailable?: string;
 }) {
@@ -185,7 +206,14 @@ function Action({
       >
         <Icon className="size-4" />
       </TooltipTrigger>
-      <TooltipContent side="bottom">{unavailable ?? label}</TooltipContent>
+      <TooltipContent side="bottom">
+        {unavailable ?? (
+          <>
+            {label}
+            {shortcut && <kbd className="ml-1 font-mono text-[10.5px]">{shortcut}</kbd>}
+          </>
+        )}
+      </TooltipContent>
     </Tooltip>
   );
 }

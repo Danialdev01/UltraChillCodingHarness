@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { SearchIcon } from "lucide-react";
 
 import { NewDatabaseDialog, NewProjectDialog, NewWorkspaceDialog, QuickMenuPalette } from "@/components/on-demand";
 import type { Project } from "@/lib/session";
 import type { Workspace } from "@/components/workspace-switcher";
+import { useIsMac } from "@/lib/use-is-mac";
 import { useNewSession } from "@/lib/use-new-session";
 import { SETTINGS, workspaceSettingsPageHref } from "@/lib/sections";
 import { useTransitionRouter } from "@/lib/view-transitions";
@@ -31,7 +32,7 @@ export function QuickMenu({
   activeWorkspaceId: string;
 }) {
   const router = useTransitionRouter();
-  const mac = useSyncExternalStore(noSubscribe, isMac, () => true);
+  const mac = useIsMac();
   const [open, setOpen] = useState(false);
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -44,7 +45,7 @@ export function QuickMenu({
   // Archived workspaces are restored from the switcher, not jumped to.
   const switchable = workspaces.filter((w) => !w.archived);
 
-  // The palette shortcut, Alt+K (⌥K). Registered on the window so it works
+  // The palette shortcut, Alt+K (⌥K; Alt+T, a new task, is the quick actions'). Registered on the window so it works
   // wherever focus happens to be, except inside a text field.
   //
   // Beside it, the app's other global shortcuts: ⌘, opens Settings, and
@@ -142,11 +143,4 @@ export function QuickMenu({
       />
     </>
   );
-}
-
-const noSubscribe = () => () => {};
-
-/** Whether to show ⌥ rather than Alt. The server renders ⌥, and the client corrects it. */
-function isMac(): boolean {
-  return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 }
