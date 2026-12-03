@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
@@ -73,6 +73,12 @@ export function WorkspaceSwitcher({
   const [managing, setManaging] = useState<Workspace | null>(null);
   /** The empty workspace whose deletion is being confirmed. */
   const [deleting, setDeleting] = useState<Workspace | null>(null);
+
+  // Each row's running-sessions tag comes from the bootstrap read, which
+  // may be minutes old: read it again whenever the list opens.
+  useEffect(() => {
+    if (open) invalidate(qk.bootstrap());
+  }, [open, invalidate]);
 
   const live = workspaces.filter((w) => !w.archived);
   const archived = workspaces.filter((w) => w.archived);

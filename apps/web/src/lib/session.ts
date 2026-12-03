@@ -97,6 +97,8 @@ export interface Workspace {
   kind: WorkspaceKind;
   archived: boolean;
   projectCount: number;
+  /** Top-level sessions with a turn under way right now. */
+  runningCount: number;
   /** A small `data:image/...` URL set in Manage workspace, or null. */
   logo: string | null;
   /** The caller's role here, and everything it lets them do. */

@@ -157,6 +157,11 @@ export interface WorkspaceSummary {
   kind: WorkspaceKind;
   archived: boolean;
   projectCount: number;
+  /**
+   * Top-level sessions with a turn under way right now (running, queued or
+   * cancelling, and not paused for the server's limits), for the switcher.
+   */
+  runningCount: number;
   /** A `data:image/...` URL, or null for the default icon. */
   logo: string | null;
   /** The caller's role here, and what it lets them do. */
@@ -223,6 +228,19 @@ export class WorkspaceService {
         canCreateSession: workspaceMembers.canCreateSession,
         ownerName: sql<string>`coalesce(${users.name}, ${users.login})`,
         projectCount: sql<number>`(select count(*)::int from ${projects} where ${projects.workspaceId} = ${workspaces.id})`,
+        // Qualified by hand: Drizzle can render columns bare inside `sql`,
+        // which would bind them to the subquery's own tables.
+        // Mirrors `statusOf` in the web app's session-sidebar.ts.
+        runningCount: sql<number>`(
+          select count(*)::int from "threads" t
+          join "projects" p on p."id" = t."project_id"
+          where p."workspace_id" = "workspaces"."id"
+            and t."parent_thread_id" is null
+            and t."archived_at" is null
+            and t."settle_state" is distinct from 'settled'
+            and t."status" in ('running', 'queued', 'cancelling')
+            and coalesce(t."scheduled_resume" ->> 'reason', '') not in ('memory', 'cpu', 'restart')
+        )`,
       })
       .from(workspaceMembers)
       .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))

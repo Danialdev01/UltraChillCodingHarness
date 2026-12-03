@@ -74,6 +74,7 @@ export function WorkspaceList({
                   {workspace.shared && ` · shared by ${workspace.ownerName} · ${workspace.role}`}
                 </span>
               </div>
+              <RunningTag count={workspace.runningCount} />
               {rowMenu(workspace)}
             </CommandItem>
           ))}
@@ -141,5 +142,20 @@ export function WorkspaceList({
         )}
       </CommandList>
     </Command>
+  );
+}
+
+/** A small pill with how many sessions are running there; nothing when none are. */
+function RunningTag({ count }: { count: number | undefined }) {
+  if (!count) return null;
+  return (
+    <span
+      className="bg-ucch-active-bg text-ucch-active inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-1.5 text-[10.5px] leading-none font-medium tabular-nums"
+      title={`${count} session${count === 1 ? "" : "s"} running`}
+    >
+      <span aria-hidden className="bg-ucch-active size-1.5 rounded-full" />
+      {count}
+      <span className="sr-only"> running</span>
+    </span>
   );
 }
