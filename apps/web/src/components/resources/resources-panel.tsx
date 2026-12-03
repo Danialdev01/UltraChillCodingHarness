@@ -19,6 +19,7 @@ import { WORKSPACE_STORE_ID } from "@ucch/protocol/plain"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { FileTypeIcon } from "@/components/file-type-icon"
+import { useOptionalFilesPanel } from "@/components/files-panel"
 import { NameDialog, S3StoreDialog } from "@/components/on-demand"
 import { TreeRowsSkeleton } from "@/components/page-skeletons"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -43,6 +44,7 @@ import {
   uploadResource,
   writeResourceDrag,
 } from "@/lib/resources-api"
+import { resourceTabPath } from "@/lib/resource-tabs"
 import { cn } from "@/lib/utils"
 
 /** What a dialog in the panel is about. One at a time, so one piece of state. */
@@ -142,6 +144,14 @@ export function ResourcesPanel({
 
   const close = (open: boolean) => !open && setPending(null)
 
+  // A file that is renamed or deleted here takes its editor tab with it,
+  // rather than leaving one that saves to a name that is gone.
+  const files = useOptionalFilesPanel()
+  const closeTabOf = (store: ResourceStoreSummary, entry: ResourceEntry) => {
+    const path = resourceTabPath({ workspaceId, storeId: store.id, key: entry.key })
+    if (entry.kind === "file" && files?.tabs.includes(path)) files.closeTab(path)
+  }
+
   return (
     <PanelContext.Provider value={value}>
       <div className="flex min-h-0 flex-1 flex-col">
@@ -173,7 +183,7 @@ export function ResourcesPanel({
             </div>
           )}
           <p className="text-muted-foreground px-2 pt-3 text-[11px] leading-snug">
-            Drag a file into the chat to attach it, or onto a folder in the file tree to copy it into the project.
+            Click a file to open it in the file view. Drag it into the chat to attach it, or onto a folder in the file tree to copy it into the project.
           </p>
         </div>
       </div>
@@ -201,6 +211,7 @@ export function ResourcesPanel({
           onSubmit={async (name) => {
             const parent = parentOf(pending.entry.key)
             await moveResource(workspaceId, pending.store.id, pending.entry.key, joinKey(parent, name))
+            closeTabOf(pending.store, pending.entry)
             refresh(pending.store.id, parent)
           }}
         />
@@ -217,6 +228,7 @@ export function ResourcesPanel({
           }
           onConfirm={async () => {
             await deleteResource(workspaceId, pending.store.id, pending.entry.key)
+            closeTabOf(pending.store, pending.entry)
             refresh(pending.store.id, parentOf(pending.entry.key))
           }}
         />
@@ -386,25 +398,42 @@ function formatSize(bytes: number): string {
 /** A file or folder. Draggable into the chat and the file tree; a folder opens in place. */
 function EntryRow({ store, entry, depth }: { store: ResourceStoreSummary; entry: ResourceEntry; depth: number }) {
   const { workspaceId, canWrite, ask, upload } = usePanel()
+  const files = useOptionalFilesPanel()
+  const toast = useToast()
   const [open, setOpen] = React.useState(false)
   const [dropping, setDropping] = React.useState(false)
   const picker = React.useRef<HTMLInputElement>(null)
   const folder = entry.kind === "folder"
   const download = folder ? null : resourceContentUrl(workspaceId, store.id, entry.key, { download: true })
+  const tab = folder ? null : resourceTabPath({ workspaceId, storeId: store.id, key: entry.key })
+  const active = tab !== null && files?.onProjectPage === true && files.mode === "file" && files.activeTab === tab
+
+  /** Opens the file in the file view, beside the project's own files, the way a tree row does. */
+  const openInEditor = () => {
+    if (!tab) return
+    if (!files?.onProjectPage) {
+      toast({ title: "Open a project to view this file", description: "Files open in a project's file view." })
+      return
+    }
+    files.openFile(tab)
+  }
+  const activate = folder ? () => setOpen((o) => !o) : openInEditor
 
   const row = (
     <div
-      role={folder ? "button" : undefined}
+      role="button"
       tabIndex={0}
+      aria-current={active ? "true" : undefined}
       draggable
       onDragStart={(e) => {
         writeResourceDrag(e.dataTransfer, { workspaceId, storeId: store.id, key: entry.key, name: entry.name, kind: entry.kind })
       }}
-      onClick={folder ? () => setOpen((o) => !o) : undefined}
+      onClick={activate}
       onKeyDown={(e) => {
-        if (folder && (e.key === "Enter" || e.key === " ")) {
+        if (e.target !== e.currentTarget) return
+        if (e.key === "Enter" || e.key === " ") {
           e.preventDefault()
-          setOpen((o) => !o)
+          activate()
         }
       }}
       onDragOver={(e) => {
@@ -429,6 +458,7 @@ function EntryRow({ store, entry, depth }: { store: ResourceStoreSummary; entry:
       className={cn(
         "group/row hover:bg-sidebar-accent focus-visible:ring-sidebar-ring relative flex h-7 cursor-default items-center gap-1.5 rounded-md pr-8 text-[13px] outline-none select-none focus-visible:ring-2 active:cursor-grabbing",
         dropping && "ring-primary bg-primary/5 ring-1",
+        active && "bg-sidebar-accent text-sidebar-accent-foreground font-medium",
       )}
       style={{ paddingLeft: indent(depth) }}
     >
@@ -450,7 +480,7 @@ function EntryRow({ store, entry, depth }: { store: ResourceStoreSummary; entry:
         >
           <MoreHorizontalIcon className="size-4" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-44">
+        <DropdownMenuContent align="end" className="min-w-44" onClick={(e) => e.stopPropagation()}>
           {download && (
             <DropdownMenuItem render={<a href={download} download={entry.name} />}>
               <DownloadIcon /> Download

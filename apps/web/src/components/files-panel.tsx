@@ -1,6 +1,13 @@
 "use client"
 
-import { copyResourceIntoProject, type ResourceDragPayload } from "@/lib/resources-api"
+import {
+  copyResourceIntoProject,
+  fetchResourceText,
+  resourceKeys,
+  saveResourceText,
+  type ResourceDragPayload,
+} from "@/lib/resources-api"
+import { parseResourceTab } from "@/lib/resource-tabs"
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
@@ -76,6 +83,12 @@ export interface FilesPanelContextValue {
   setCurrentProject: (project: Project) => void
   /** A newer copy of the project already named (a rename, a preview port), changing nothing else. */
   updateCurrentProject: (project: Project) => void
+  /**
+   * Whether a project's page is on screen, so the file view can be shown.
+   * `project` alone does not say: it outlives the page, for the tabs.
+   */
+  onProjectPage: boolean
+  setOnProjectPage: (on: boolean) => void
 
   mode: ViewMode
   setMode: (mode: ViewMode) => void
@@ -282,6 +295,7 @@ export function useFilesPanel() {
  */
 export function FilesPanelProvider({ children }: { children: React.ReactNode }) {
   const [project, setProject] = React.useState<Project | null>(null)
+  const [onProjectPage, setOnProjectPage] = React.useState(false)
   const [sidebar, setSidebar] = React.useState<Sidebar | null>(null)
   const [reveal, setReveal] = React.useState<FilesPanelContextValue["reveal"]>(null)
   const [mode, setMode] = React.useState<ViewMode>("chat")
@@ -441,9 +455,18 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
 
   const readFile = React.useCallback(
     (path: string) => {
-      if (!target) return
+      // A file from the workspace's Resources reads from its store, and has
+      // no version to save over: the store keeps none.
+      const resource = parseResourceTab(path)
+      if (!target && !resource) return
       setLoadingFiles((current) => new Set(current).add(path))
-      void fetchFileVersion(target, path)
+      const read = resource
+        ? fetchResourceText(resource.workspaceId, resource.storeId, resource.key).then((content) => ({
+            content,
+            version: null,
+          }))
+        : fetchFileVersion(target!, path)
+      void read
         .then(({ content, version }) => {
           versions.current[path] = version
           setBuffers((current) => ({ ...current, [path]: content }))
@@ -551,6 +574,8 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
         // left over from the last project would open on nothing.
         setMode("chat")
       },
+      onProjectPage,
+      setOnProjectPage,
       updateCurrentProject: (next) =>
         setProject((current) =>
           current?.id === next.id && current.sessionHash === next.sessionHash ? next : current,
@@ -638,6 +663,29 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
           setBuffers((current) => ({ ...current, [path]: given }))
         }
         const text = buffersRef.current[path]
+        const resource = parseResourceTab(path)
+        if (resource) {
+          if (text === undefined) return
+          setSavingFiles((current) => new Set(current).add(path))
+          try {
+            await saveResourceText(resource.workspaceId, resource.storeId, resource.key, text)
+            setSaved((current) => ({ ...current, [path]: text }))
+            // Its size in the Resources list has changed.
+            void queryClient.invalidateQueries({ queryKey: resourceKeys.store(resource.workspaceId, resource.storeId) })
+          } catch (error) {
+            setFileErrors((current) => ({
+              ...current,
+              [path]: error instanceof Error ? error.message : String(error),
+            }))
+          } finally {
+            setSavingFiles((current) => {
+              const next = new Set(current)
+              next.delete(path)
+              return next
+            })
+          }
+          return
+        }
         // A live file is written back by the collab service as it is typed.
         if (!target || text === undefined || liveRef.current.has(path)) return
         setSavingFiles((current) => new Set(current).add(path))
@@ -876,6 +924,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     }
   }, [
     project,
+    onProjectPage,
     sidebar,
     reveal,
     mode,
@@ -909,6 +958,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     readFile,
     refreshTree,
     toast,
+    queryClient,
   ])
 
   // Files changed from another window: the same path as the agent's writes,
@@ -976,17 +1026,19 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
  * it writes state a parent owns.
  */
 export function useCurrentProject(project: Project) {
-  const { setCurrentProject, updateCurrentProject, closeFiles, closeSearch } = useFilesPanel()
+  const { setCurrentProject, updateCurrentProject, setOnProjectPage, closeFiles, closeSearch } = useFilesPanel()
   // The same project, read again: the header's menus name it as it is now.
   React.useEffect(() => updateCurrentProject(project), [project, updateCurrentProject])
   React.useEffect(() => {
     setCurrentProject(project)
+    setOnProjectPage(true)
     // Leaving the project's page -- for another project, its notes, the
     // dashboard -- folds the tree away: it was opened for this page, and a
     // column of files beside a page that cannot open them is only lost width.
     // "Open Files" from the project list is untouched, since it never
     // mounts this page.
     return () => {
+      setOnProjectPage(false)
       closeFiles()
       closeSearch()
     }

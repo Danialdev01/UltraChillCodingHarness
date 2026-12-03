@@ -26,9 +26,11 @@ import type { ProjectTarget } from "@/lib/project-target"
  * page through one -- through `PdfViewer`, which says why that cannot be a
  * plain sandboxed `<iframe>` on this URL.
  */
-export function FilePreview({ hash, path }: { hash: ProjectTarget; path: string }) {
+export function FilePreview({ hash, path, src }: { hash: ProjectTarget; path: string; src?: string }) {
   const kind = previewKindFor(path)
-  const source = rawFileUrl(hash, path)
+  // `src` for a file that is not the project's: a Resources file, served from
+  // its store under the same sandboxing.
+  const source = src ?? rawFileUrl(hash, path)
 
   // Reset per file: switching tabs reuses this component, and a spinner or an
   // error left over from the previous file would describe the wrong one.

@@ -18,6 +18,8 @@ import { FILE_FIELD, fileDocumentName, useCollabDocument, useCollabUser } from "
 import { flattenTree } from "@/lib/file-tree"
 import { basename } from "@/lib/files-api"
 import { targetOf } from "@/lib/project-target"
+import { displayPath, isResourceTab, parseResourceTab } from "@/lib/resource-tabs"
+import { resourceContentUrl } from "@/lib/resources-api"
 import type { LeaderCommand } from "@/lib/leader-keymap"
 import { matchLines } from "@/lib/line-search"
 import { cn } from "@/lib/utils"
@@ -192,7 +194,7 @@ export function CodeEditor() {
               aria-selected={path === activeTab}
               onClick={() => selectTab(path)}
               className="max-w-48 truncate outline-hidden"
-              title={path}
+              title={displayPath(path)}
             >
               {basename(path)}
             </button>
@@ -224,7 +226,7 @@ export function CodeEditor() {
         <>
           <div className="text-muted-foreground flex h-8 shrink-0 items-center gap-1.5 border-b px-4 text-xs">
             <FileIcon className="size-3.5" />
-            <span className="truncate">{activeTab}</span>
+            <span className="truncate">{displayPath(activeTab)}</span>
             {fileErrors[activeTab] && (
               <span role="alert" className="text-destructive truncate">
                 {fileErrors[activeTab]}
@@ -245,6 +247,22 @@ export function CodeEditor() {
               <span className="ml-auto shrink-0 text-xs">
                 {({ pdf: "PDF", video: "Video", image: "Image" } as const)[previewKindFor(activeTab) ?? "image"]} preview
               </span>
+            ) : isResourceTab(activeTab) ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-auto h-6 px-2 text-xs"
+                disabled={
+                  buffers[activeTab] === undefined ||
+                  buffers[activeTab] === saved[activeTab] ||
+                  saving.has(activeTab)
+                }
+                onClick={() => void save(activeTab)}
+                title="Save to Resources (ctrl-S, or :w)"
+              >
+                {saving.has(activeTab) ? <Loader2Icon className="animate-spin" /> : <SaveIcon />}
+                Save
+              </Button>
             ) : live.has(activeTab) ? (
               <span
                 className="ml-auto flex shrink-0 items-center gap-1 text-xs"
@@ -296,7 +314,7 @@ export function CodeEditor() {
           </div>
 
           {isPreviewable(activeTab) ? (
-            project && <FilePreview hash={targetOf(project)} path={activeTab} />
+            project && <FilePreview hash={targetOf(project)} path={activeTab} src={resourcePreviewUrl(activeTab)} />
           ) : drawioPending || (loadingFiles.has(activeTab) && buffers[activeTab] === undefined) ? (
             <div className="min-h-0 flex-1">
               <CodeLinesSkeleton />
@@ -384,7 +402,10 @@ function LiveFile({
   ...props
 }: React.ComponentProps<typeof VimEditorType>) {
   const { project, setLive } = useFilesPanel()
-  const name = project ? fileDocumentName(project.id, project.sessionHash, path) : null
+  // A resource file is not in the project's workspace, so there is no shared
+  // document for it: it is edited the old way, saved with `:w`.
+  const resource = isResourceTab(path)
+  const name = project && !resource ? fileDocumentName(project.id, project.sessionHash, path) : null
   const { shown, failed } = useCollabDocument(name, { fresh: true, giveUpAfterMs: 5000 })
   const user = useCollabUser()
   const isLive = shown !== null
@@ -398,6 +419,7 @@ function LiveFile({
     shown?.provider.setAwarenessField("user", user)
   }, [shown?.provider, user])
 
+  if (resource) return <VimEditor key="resource" path={path} {...props} />
   if (!shown) return <VimEditor key="read" path={path} {...props} readOnly={!failed} />
   return (
     <VimEditor
@@ -479,4 +501,10 @@ function fileItems(paths: readonly string[], hint?: (path: string) => string | u
       ),
     }
   })
+}
+
+/** A resource image, PDF or video's bytes, from its store rather than the project. */
+function resourcePreviewUrl(path: string): string | undefined {
+  const resource = parseResourceTab(path)
+  return resource ? resourceContentUrl(resource.workspaceId, resource.storeId, resource.key) : undefined
 }

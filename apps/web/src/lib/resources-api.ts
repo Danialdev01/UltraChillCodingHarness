@@ -127,6 +127,46 @@ export async function uploadResource(workspaceId: string, storeId: string, key: 
   if (!response.ok) await fail(response, `Could not upload ${file.name}.`)
 }
 
+/** The most a resource file can be and still open in the editor: the same as a project file. */
+const MAX_TEXT_BYTES = 1024 * 1024
+
+/**
+ * A resource file's text, for the editor. Read as a download, since the
+ * inline route serves only the types it can preview; refused here when it is
+ * too large or not UTF-8 text, the way a project file is refused by the server.
+ */
+export async function fetchResourceText(workspaceId: string, storeId: string, key: string): Promise<string> {
+  const response = await fetch(resourceContentUrl(workspaceId, storeId, key, { download: true }), {
+    credentials: "include",
+  })
+  if (!response.ok) await fail(response, "Could not open the file.")
+  if (Number(response.headers.get("content-length") ?? 0) > MAX_TEXT_BYTES) {
+    void response.body?.cancel()
+    throw new Error("This file is too large to open.")
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (bytes.byteLength > MAX_TEXT_BYTES) throw new Error("This file is too large to open.")
+  if (bytes.includes(0)) throw new Error("This file is not text.")
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  } catch {
+    throw new Error("This file is not text.")
+  }
+}
+
+/** Writes an edited resource file back over itself. */
+export async function saveResourceText(workspaceId: string, storeId: string, key: string, text: string): Promise<void> {
+  const type = mediaTypeFor(key) ?? "text/plain"
+  const query = new URLSearchParams({ key, type, overwrite: "1" })
+  const response = await fetch(`${files(workspaceId, storeId)}?${query}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/octet-stream" },
+    body: new Blob([text]),
+  })
+  if (!response.ok) await fail(response, "Could not save the file.")
+}
+
 export async function createResourceFolder(workspaceId: string, storeId: string, key: string): Promise<void> {
   await call<void>(
     `${files(workspaceId, storeId)}/folder`,
