@@ -19,7 +19,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceHash
   const projects = active && page === "harness" ? await listProjects(active.id) : [];
 
   return (
-    <PageContainer width="prose">
+    <PageContainer width={page === "members" ? "wide" : "prose"}>
         {active ? (
           <WorkspaceSettingsPage
             page={page}

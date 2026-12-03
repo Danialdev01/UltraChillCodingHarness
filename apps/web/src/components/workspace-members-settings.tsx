@@ -8,6 +8,8 @@ import {
   Loader2Icon,
   LogOutIcon,
   MailIcon,
+  SearchIcon,
+  ShieldIcon,
   TrashIcon,
   UserPlusIcon,
   UsersRoundIcon,
@@ -37,6 +39,7 @@ import {
 } from "@/lib/workspace-api"
 import { useTransitionRouter } from "@/lib/view-transitions"
 import { useCachedState } from "@/lib/queries/cached-state"
+import { cn } from "@/lib/utils"
 import { qk } from "@/lib/query-keys"
 import { SettingsSection } from "@/components/layout/settings-section"
 
@@ -131,23 +134,20 @@ export function WorkspaceMembersSettings({
       )}
 
       <SettingsSection icon={UsersRoundIcon} title={<>Members of {workspace.name}</>} description={<>Each person has a role. Project and session creation can also be allowed or refused per
-          person, whatever their role says.</>} bare>
+          person, whatever their role says.</>} plain>
 
-        {loadError && <p className="text-destructive mt-4 text-sm">{loadError}</p>}
-        {!members && !loadError && <ListRowsSkeleton rows={3} className="mt-4 flex flex-col gap-2" />}
+        {loadError && <p className="text-destructive text-sm">{loadError}</p>}
+        {!members && !loadError && (
+          <ListRowsSkeleton rows={3} className="bg-card flex flex-col gap-2 rounded-xl border p-4" />
+        )}
         {members && (
-          <ul className="mt-4 flex flex-col divide-y">
-            {members.map((member) => (
-              <MemberRow
-                key={member.userId}
-                workspace={workspace}
-                member={member}
-                actor={actor}
-                self={member.userId === currentUserId}
-                onChanged={load}
-              />
-            ))}
-          </ul>
+          <MembersTable
+            workspace={workspace}
+            members={members}
+            actor={actor}
+            currentUserId={currentUserId}
+            onChanged={load}
+          />
         )}
       </SettingsSection>
 
@@ -315,25 +315,191 @@ function PendingInviteRow({
   )
 }
 
-/** "Role default" / "Allowed" / "Not allowed", stored as null / true / false. */
-function overrideValue(value: boolean | null): string {
-  return value === null ? "default" : value ? "allow" : "deny"
+type RoleFilter = "all" | AssignableRole
+
+const ROLE_FILTERS: { value: RoleFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "admin", label: "Admin" },
+  { value: "member", label: "Member" },
+  { value: "viewer", label: "Viewer" },
+]
+
+/** Member · Role · Create projects · Create sessions · Actions. */
+const COLUMNS = "grid grid-cols-[minmax(0,1.5fr)_150px_230px_230px_44px] items-center gap-4"
+
+/** Indigo, green, orange, by the member's place in the list. */
+const AVATAR_TINTS = [
+  "bg-accent-soft text-accent-strong",
+  "bg-success-soft text-success",
+  "bg-warning-soft text-warning",
+]
+
+/** Up to two letters: the first of the first two words, or of the login. */
+function initials(display: string): string {
+  const words = display.trim().split(/[\s._-]+/).filter(Boolean)
+  return words
+    .slice(0, 2)
+    .map((word) => word[0]!)
+    .join("")
+    .toUpperCase()
 }
 
-function parseOverride(value: string): boolean | null {
-  return value === "default" ? null : value === "allow"
+/**
+ * Everyone in the workspace, searchable by name or email and narrowed by
+ * role, with each person's role and their two creation overrides.
+ */
+function MembersTable({
+  workspace,
+  members,
+  actor,
+  currentUserId,
+  onChanged,
+}: {
+  workspace: Workspace
+  members: WorkspaceMember[]
+  actor: Membership
+  currentUserId: string
+  onChanged: () => Promise<void>
+}) {
+  const [query, setQuery] = React.useState("")
+  const [role, setRole] = React.useState<RoleFilter>("all")
+
+  const needle = query.trim().toLowerCase()
+  const shown = members
+    .map((member, index) => ({ member, tint: AVATAR_TINTS[index % AVATAR_TINTS.length]! }))
+    .filter(({ member }) => {
+      if (role !== "all" && member.role !== role) return false
+      if (!needle) return true
+      return [member.name, member.login, member.email].some((field) => field?.toLowerCase().includes(needle))
+    })
+
+  return (
+    <div className="bg-card overflow-hidden rounded-xl border">
+      <div className="flex flex-wrap items-center gap-3 border-b p-3">
+        <div className="relative min-w-48 flex-1">
+          <label htmlFor="members-search" className="sr-only">
+            Search by name or email
+          </label>
+          <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+          <Input
+            id="members-search"
+            type="search"
+            placeholder="Search by name or email"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            className="pl-8"
+          />
+        </div>
+        <SegmentGroup
+          label="Filter by role"
+          options={ROLE_FILTERS}
+          value={role}
+          onChange={setRole}
+        />
+      </div>
+
+      <div className="overflow-x-auto">
+        <div className="min-w-[880px]">
+          <div
+            className={cn(
+              COLUMNS,
+              "text-muted-foreground border-b px-4 py-2.5 text-xs font-medium tracking-[0.04em] uppercase",
+            )}
+          >
+            <span>Member</span>
+            <span>Role</span>
+            <span>Create projects</span>
+            <span>Create sessions</span>
+            <span className="sr-only">Actions</span>
+          </div>
+          {shown.length === 0 ? (
+            <p className="text-muted-foreground px-4 py-10 text-center text-sm">No members match your search.</p>
+          ) : (
+            <ul className="divide-y">
+              {shown.map(({ member, tint }) => (
+                <MemberRow
+                  key={member.userId}
+                  workspace={workspace}
+                  member={member}
+                  actor={actor}
+                  tint={tint}
+                  self={member.userId === currentUserId}
+                  onChanged={onChanged}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      <p className="text-muted-foreground border-t px-4 py-2.5 text-[13px]">
+        Showing {shown.length} of {members.length} {members.length === 1 ? "member" : "members"}
+      </p>
+    </div>
+  )
+}
+
+/**
+ * A row of buttons where one is chosen: real buttons in a labelled group,
+ * the chosen one raised and marked `aria-pressed`.
+ */
+function SegmentGroup<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+  disabled,
+  activeClass,
+}: {
+  label: string
+  options: readonly { value: T; label: string }[]
+  value: T
+  onChange: (value: T) => void
+  disabled?: boolean
+  /** The chosen segment's text colour, per value; the foreground otherwise. */
+  activeClass?: (value: T) => string
+}) {
+  return (
+    <div role="group" aria-label={label} className="bg-sunken inline-flex items-center gap-0.5 rounded-lg border p-0.5">
+      {options.map((option) => {
+        const active = option.value === value
+        return (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={active}
+            disabled={disabled}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              "h-7 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none",
+              "focus-visible:ring-ring focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50",
+              active
+                ? cn("bg-muted", activeClass?.(option.value) ?? "text-foreground")
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {option.label}
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 function MemberRow({
   workspace,
   member,
   actor,
+  tint,
   self,
   onChanged,
 }: {
   workspace: Workspace
   member: WorkspaceMember
   actor: Membership
+  tint: string
   self: boolean
   onChanged: () => Promise<void>
 }) {
@@ -341,6 +507,7 @@ function MemberRow({
   const transitionRouter = useTransitionRouter()
   const { busy, error, run } = useOutcome()
   const [confirming, setConfirming] = React.useState(false)
+  const owner = member.role === "owner"
   const editable = !self && canManageMember(actor, member)
   const display = member.name || member.login
 
@@ -352,71 +519,99 @@ function MemberRow({
     })
 
   return (
-    <li className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0">
-      <div className="flex items-center gap-3">
-        <Avatar className="size-8">
-          {member.avatarUrl && <AvatarImage src={member.avatarUrl} alt="" />}
-          <AvatarFallback>{display.slice(0, 2).toUpperCase()}</AvatarFallback>
-        </Avatar>
-        <div className="grid min-w-0 flex-1 leading-tight">
-          <span className="truncate text-sm font-medium">
-            {display}
-            {self && <span className="text-muted-foreground font-normal"> (you)</span>}
-          </span>
-          <span className="text-muted-foreground truncate text-xs">{member.email ?? `@${member.login}`}</span>
-        </div>
-        {editable ? (
-          <div className="w-32">
-            <NativeSelect
-              id={`role-${member.userId}`}
-              value={member.role}
-              disabled={busy}
-              onChange={(v) => patch({ role: v as AssignableRole })}
-            >
-              {ASSIGNABLE.filter((r) => r === member.role || canAssignRole(actor, r)).map((r) => (
-                <option key={r} value={r}>
-                  {ROLE_LABELS[r]}
-                </option>
-              ))}
-            </NativeSelect>
+    <li className="hover:bg-muted/40 px-4 py-3.5 transition-colors">
+      <div className={COLUMNS}>
+        <div className="flex min-w-0 items-center gap-3">
+          <Avatar className="size-9">
+            {member.avatarUrl && <AvatarImage src={member.avatarUrl} alt="" />}
+            <AvatarFallback className={cn("text-xs font-medium", tint)}>{initials(display)}</AvatarFallback>
+          </Avatar>
+          <div className="grid min-w-0 leading-tight">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-sm font-medium">{display}</span>
+              {self && (
+                <span className="bg-muted text-muted-foreground shrink-0 rounded-full px-1.5 py-px text-[11px] font-medium">
+                  You
+                </span>
+              )}
+            </span>
+            <span className="text-muted-foreground truncate text-[13px]">{member.email ?? `@${member.login}`}</span>
           </div>
-        ) : (
-          <span className="text-muted-foreground text-sm">{ROLE_LABELS[member.role]}</span>
-        )}
-        {editable && (
-          <Button variant="ghost" size="icon" aria-label={`Remove ${display}`} onClick={() => setConfirming(true)}>
-            <TrashIcon />
-          </Button>
-        )}
-        {self && member.role !== "owner" && (
-          <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
-            <LogOutIcon />
-            Leave
-          </Button>
-        )}
-      </div>
-
-      {member.role !== "owner" && (
-        <div className="flex flex-wrap gap-4 pl-11 text-xs">
-          <Override
-            id={`project-${member.userId}`}
-            label="Create projects"
-            value={member.canCreateProject}
-            roleDefault={ROLE_PERMISSIONS[member.role].includes("project.create")}
-            disabled={!editable || busy}
-            onChange={(v) => patch({ canCreateProject: v })}
-          />
-          <Override
-            id={`session-${member.userId}`}
-            label="Create sessions"
-            value={member.canCreateSession}
-            roleDefault={ROLE_PERMISSIONS[member.role].includes("session.create")}
-            disabled={!editable || busy}
-            onChange={(v) => patch({ canCreateSession: v })}
-          />
         </div>
-      )}
-      {error && <p className="text-destructive pl-11 text-sm">{error}</p>}
+
+        <div>
+          {owner ? (
+            <span className="bg-accent-soft text-accent-strong inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium">
+              <ShieldIcon className="size-3.5" />
+              Owner
+            </span>
+          ) : (
+            <>
+              <label htmlFor={`role-${member.userId}`} className="sr-only">
+                Role of {display}
+              </label>
+              <NativeSelect
+                id={`role-${member.userId}`}
+                value={member.role}
+                disabled={!editable || busy}
+                onChange={(v) => patch({ role: v as AssignableRole })}
+              >
+                {ASSIGNABLE.filter((r) => r === member.role || canAssignRole(actor, r)).map((r) => (
+                  <option key={r} value={r}>
+                    {ROLE_LABELS[r]}
+                  </option>
+                ))}
+              </NativeSelect>
+            </>
+          )}
+        </div>
+
+        <Override
+          label={`Create projects for ${display}`}
+          owner={owner}
+          role={member.role}
+          value={member.canCreateProject}
+          roleDefault={ROLE_PERMISSIONS[member.role].includes("project.create")}
+          disabled={!editable || busy}
+          onChange={(v) => patch({ canCreateProject: v })}
+        />
+        <Override
+          label={`Create sessions for ${display}`}
+          owner={owner}
+          role={member.role}
+          value={member.canCreateSession}
+          roleDefault={ROLE_PERMISSIONS[member.role].includes("session.create")}
+          disabled={!editable || busy}
+          onChange={(v) => patch({ canCreateSession: v })}
+        />
+
+        <div className="flex justify-end">
+          {editable && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground hover:bg-muted hover:text-danger size-9"
+              aria-label={`Remove ${display}`}
+              onClick={() => setConfirming(true)}
+            >
+              <TrashIcon />
+            </Button>
+          )}
+          {self && !owner && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground hover:bg-muted hover:text-danger size-9"
+              aria-label={`Leave ${workspace.name}`}
+              title={`Leave ${workspace.name}`}
+              onClick={() => setConfirming(true)}
+            >
+              <LogOutIcon />
+            </Button>
+          )}
+        </div>
+      </div>
+      {error && <p className="text-destructive mt-2 pl-12 text-sm">{error}</p>}
 
       <ConfirmDialog
         open={confirming}
@@ -444,31 +639,67 @@ function MemberRow({
   )
 }
 
+type OverrideChoice = "default" | "allow" | "block"
+
+const OVERRIDE_OPTIONS: { value: OverrideChoice; label: string }[] = [
+  { value: "default", label: "Role default" },
+  { value: "allow", label: "Allow" },
+  { value: "block", label: "Block" },
+]
+
+/** Role default / Allow / Block, stored as null / true / false. */
+function toChoice(value: boolean | null): OverrideChoice {
+  return value === null ? "default" : value ? "allow" : "block"
+}
+
+function fromChoice(choice: OverrideChoice): boolean | null {
+  return choice === "default" ? null : choice === "allow"
+}
+
+/** One creation permission: the three-way switch, and what applies under it. */
 function Override({
-  id,
   label,
+  owner,
+  role,
   value,
   roleDefault,
   disabled,
   onChange,
 }: {
-  id: string
   label: string
+  owner: boolean
+  role: WorkspaceRole
   value: boolean | null
   roleDefault: boolean
   disabled: boolean
   onChange: (value: boolean | null) => void
 }) {
+  // The owner's overrides are ignored: they can never be locked out.
+  if (owner) return <span className="text-muted-foreground text-sm">Always allowed</span>
+
+  const choice = toChoice(value)
   return (
-    <label htmlFor={id} className="text-muted-foreground flex items-center gap-2">
-      {label}
-      <div className="w-40">
-        <NativeSelect id={id} value={overrideValue(value)} disabled={disabled} onChange={(v) => onChange(parseOverride(v))}>
-          <option value="default">Role default ({roleDefault ? "yes" : "no"})</option>
-          <option value="allow">Allowed</option>
-          <option value="deny">Not allowed</option>
-        </NativeSelect>
-      </div>
-    </label>
+    <div className="flex flex-col items-start gap-1">
+      <SegmentGroup
+        label={label}
+        options={OVERRIDE_OPTIONS}
+        value={choice}
+        onChange={(next) => onChange(fromChoice(next))}
+        disabled={disabled}
+        activeClass={(v) => (v === "allow" ? "text-success" : v === "block" ? "text-danger" : "text-foreground")}
+      />
+      <span
+        className={cn(
+          "text-xs",
+          choice === "allow" ? "text-success" : choice === "block" ? "text-danger" : "text-muted-foreground",
+        )}
+      >
+        {choice === "allow"
+          ? "Override: always allowed"
+          : choice === "block"
+            ? "Override: blocked"
+            : `Inherits ${roleDefault ? "allowed" : "blocked"} from ${ROLE_LABELS[role]}`}
+      </span>
+    </div>
   )
 }
