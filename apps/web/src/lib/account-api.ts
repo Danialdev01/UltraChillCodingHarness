@@ -73,3 +73,38 @@ export async function updateAvatar(image: string | null): Promise<void> {
   });
   if (!response.ok) await fail(response, "Could not save your picture.");
 }
+
+/** One browser signed in to this account (`GET /api/account/devices`). */
+export interface Device {
+  id: string;
+  userAgent: string | null;
+  ip: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+  /** The browser making this request. */
+  current: boolean;
+}
+
+export async function fetchDevices(): Promise<Device[]> {
+  const response = await fetch("/api/account/devices", { credentials: "include" });
+  if (!response.ok) await fail(response, "Could not load your devices.");
+  return ((await response.json()) as { devices: Device[] }).devices;
+}
+
+export async function signOutDevice(id: string): Promise<void> {
+  const response = await fetch(`/api/account/devices/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!response.ok) await fail(response, "Could not sign that device out.");
+}
+
+/** Returns how many devices were signed out. */
+export async function signOutOtherDevices(): Promise<number> {
+  const response = await fetch("/api/account/devices/sign-out-others", {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!response.ok) await fail(response, "Could not sign the other devices out.");
+  return ((await response.json()) as { signedOut: number }).signedOut;
+}

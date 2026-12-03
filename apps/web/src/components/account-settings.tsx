@@ -5,12 +5,18 @@ import { InlineError } from "@/components/layout/inline-error"
 import {
   KeyRoundIcon,
   Loader2Icon,
+  LogOutIcon,
   MailIcon,
+  MonitorIcon,
+  MonitorSmartphoneIcon,
+  SmartphoneIcon,
+  TabletIcon,
   TrashIcon,
   UserRoundIcon,
 } from "lucide-react"
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { PasswordInput } from "@/components/ui/password-input"
@@ -18,12 +24,18 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   fetchAccount,
+  fetchDevices,
+  signOutDevice,
+  signOutOtherDevices,
   updateAvatar,
   updateEmail,
   updateName,
   updatePassword,
   type Account,
+  type Device,
 } from "@/lib/account-api"
+import { relativeTime } from "@/lib/stats-format"
+import { describeUserAgent, type DeviceKind } from "@/lib/user-agent"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
 import { fileToAvatar } from "@/lib/avatar-image"
 import { qk } from "@/lib/query-keys"
@@ -69,6 +81,7 @@ export function AccountSettings() {
       <UsernameSection account={account} onSaved={refresh} />
       <EmailSection account={account} onSaved={refresh} />
       <PasswordSection account={account} onSaved={refresh} />
+      <DevicesSection />
     </>
   )
 }
@@ -388,6 +401,142 @@ function PasswordSection({ account, onSaved }: { account: Account; onSaved: () =
       </form>
 
       <Outcome error={error} done={done} />
+    </SettingsSection>
+  )
+}
+
+const DEVICE_ICONS: Record<DeviceKind, React.ComponentType<{ className?: string }>> = {
+  desktop: MonitorIcon,
+  mobile: SmartphoneIcon,
+  tablet: TabletIcon,
+  unknown: MonitorSmartphoneIcon,
+}
+
+/**
+ * Every browser signed in to this account, and a way to sign any of them
+ * out. Loads on its own so the forms above are not held up by it.
+ */
+function DevicesSection() {
+  const { busy, error, done, run } = useOutcome()
+  const [devices, setDevices] = React.useState<Device[] | null>(null)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
+  /** The row whose sign-out is in flight, for its own spinner. */
+  const [pending, setPending] = React.useState<string | null>(null)
+
+  const load = React.useCallback(() => {
+    return fetchDevices()
+      .then((list) => {
+        setDevices(list)
+        setLoadError(null)
+      })
+      .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : String(e)))
+  }, [])
+  React.useEffect(() => void load(), [load])
+
+  const others = devices?.filter((device) => !device.current).length ?? 0
+
+  return (
+    <SettingsSection
+      icon={MonitorSmartphoneIcon}
+      title="Devices"
+      description="Every browser signed in to this account. Signing one out ends its session at once; it has to sign in again to come back."
+      action={
+        others > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                setPending("others")
+                try {
+                  const count = await signOutOtherDevices()
+                  await load()
+                  return count === 1 ? "Signed out 1 other device." : `Signed out ${count} other devices.`
+                } finally {
+                  setPending(null)
+                }
+              })
+            }
+          >
+            {pending === "others" ? <Loader2Icon className="animate-spin" /> : <LogOutIcon />}
+            Sign out all others
+          </Button>
+        )
+      }
+    >
+      {loadError ? (
+        <div className="p-4">
+          <InlineError>{loadError}</InlineError>
+        </div>
+      ) : !devices ? (
+        [0, 1].map((i) => (
+          <div key={i} className="flex items-center gap-3 px-4 py-3">
+            <Skeleton className="size-8 rounded-md" />
+            <div className="flex-1">
+              <Skeleton className="h-3.5 w-40" />
+              <Skeleton className="mt-1.5 h-3 w-56" />
+            </div>
+          </div>
+        ))
+      ) : devices.length === 0 ? (
+        <p className="text-muted-foreground px-4 py-3 text-sm">No signed-in devices.</p>
+      ) : (
+        devices.map((device) => {
+          const described = describeUserAgent(device.userAgent)
+          const Icon = DEVICE_ICONS[described.kind]
+          return (
+            <div key={device.id} className="flex items-center gap-3 px-4 py-3">
+              <div className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-md">
+                <Icon className="size-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <span className="truncate">{described.label}</span>
+                  {device.current && <Badge tone="active">This device</Badge>}
+                </div>
+                <p className="text-muted-foreground truncate text-xs">
+                  {[
+                    device.ip,
+                    device.current ? "Active now" : `Active ${relativeTime(device.lastSeenAt)}`,
+                    `signed in ${new Date(device.createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+              {!device.current && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  aria-label={`Sign out ${described.label}`}
+                  onClick={() =>
+                    void run(async () => {
+                      setPending(device.id)
+                      try {
+                        await signOutDevice(device.id)
+                        await load()
+                        return `Signed out ${described.label}.`
+                      } finally {
+                        setPending(null)
+                      }
+                    })
+                  }
+                >
+                  {pending === device.id ? <Loader2Icon className="animate-spin" /> : <LogOutIcon />}
+                  Sign out
+                </Button>
+              )}
+            </div>
+          )
+        })
+      )}
+      {(error || done) && (
+        <div className="px-4 pb-3">
+          <Outcome error={error} done={done} />
+        </div>
+      )}
     </SettingsSection>
   )
 }

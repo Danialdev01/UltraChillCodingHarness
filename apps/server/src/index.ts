@@ -1960,6 +1960,41 @@ app.put("/api/account/avatar", async (request, reply) => {
   return { avatarUrl: parsed.data.image };
 });
 
+// -- Devices -----------------------------------------------------------------
+
+/** The browser and address a sign-in came from, for the Devices list. */
+function deviceOf(request: { headers: Record<string, string | string[] | undefined>; ip: string }) {
+  const agent = request.headers["user-agent"];
+  return { userAgent: typeof agent === "string" ? agent : null, ip: request.ip || null };
+}
+
+app.get("/api/account/devices", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  return { devices: await auth.listDevices(principal.userId, principal.sessionId) };
+});
+
+/** Signs out every other device; this one stays signed in. */
+app.post("/api/account/devices/sign-out-others", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  return { signedOut: await auth.revokeOtherDevices(principal.userId, principal.sessionId) };
+});
+
+app.delete<{ Params: { id: string } }>("/api/account/devices/:id", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+
+  const ended = await auth.revokeDevice(principal.userId, request.params.id);
+  if (!ended) return reply.code(404).send({ error: "that device is already signed out" });
+  // Signing out the device in hand is a plain sign-out: drop its cookie too.
+  if (!(await auth.sessionActive(principal.sessionId))) {
+    reply.clearCookie(SESSION_COOKIE, { path: "/" });
+    return { ok: true, signedOutHere: true };
+  }
+  return { ok: true, signedOutHere: false };
+});
+
 /**
  * Exchanges the session cookie for a short-lived single-use ticket. A browser
  * cannot set headers on a WebSocket handshake, and a long-lived token in the
@@ -5922,7 +5957,7 @@ app.post("/api/auth/login", {
   }
 
   loginThrottle.succeeded(parsed.data.email, request.ip);
-  const session = await auth.createSession(userId, ["read", "write", "exec", "admin"]);
+  const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
   reply.setCookie(SESSION_COOKIE, session, {
     httpOnly: true,
     sameSite: "lax",
@@ -6049,7 +6084,7 @@ app.get<{ Querystring: { code?: string; state?: string } }>(
 
     await workspaceService.ensureDefault(userId);
 
-    const session = await auth.createSession(userId, ["read", "write", "exec", "admin"]);
+    const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
     reply.setCookie(SESSION_COOKIE, session, {
       httpOnly: true,
       sameSite: "lax",

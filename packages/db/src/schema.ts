@@ -1319,6 +1319,15 @@ export const sessions = pgTable(
      * another.
      */
     stepUpAt: timestamp("step_up_at", { withTimezone: true }),
+    /**
+     * What the browser said it was when it signed in, and from where: shown
+     * on Settings -> Account -> Devices so a person can tell their sessions
+     * apart. Null for sessions older than the column.
+     */
+    userAgent: text("user_agent"),
+    ip: text("ip"),
+    /** Refreshed at most every few minutes as the session is used. */
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

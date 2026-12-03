@@ -421,6 +421,13 @@
       "when": 1796045002117,
       "tag": "0059_server_integrations",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796261065989,
+      "tag": "0060_session_devices",
+      "breakpoints": true
     }
   ]
 }

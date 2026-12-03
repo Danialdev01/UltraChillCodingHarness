@@ -9,6 +9,18 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const TICKET_TTL_MS = 5 * 60 * 1000; //             5 minutes
 const SESSION_CACHE_MS = 15 * 1000; //             15 seconds
 const SESSION_CACHE_MAX = 10_000;
+const LAST_SEEN_EVERY_MS = 5 * 60 * 1000; //       5 minutes
+
+/** One signed-in browser, as Settings -> Account -> Devices shows it. */
+export interface DeviceSession {
+  /** Derived from the session's stored id, never the id itself. */
+  id: string;
+  userAgent: string | null;
+  ip: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+  current: boolean;
+}
 
 export interface Principal {
   userId: string;
@@ -60,15 +72,78 @@ export class AuthService {
     setInterval(() => this.#sweep(), 60_000).unref();
   }
 
-  async createSession(userId: string, scopes: Scope[]): Promise<string> {
+  async createSession(
+    userId: string,
+    scopes: Scope[],
+    device: { userAgent?: string | null; ip?: string | null } = {},
+  ): Promise<string> {
     const id = randomBytes(32).toString("base64url");
     await this.db.insert(sessions).values({
       id: hashToken(id),
       userId,
       scopes,
       expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+      userAgent: device.userAgent?.slice(0, 512) || null,
+      ip: device.ip?.slice(0, 64) || null,
     });
     return id;
+  }
+
+  /** Every live session of one account, most recently used first. */
+  async listDevices(userId: string, currentSessionId: string): Promise<DeviceSession[]> {
+    const rows = await this.db
+      .select({
+        id: sessions.id,
+        userAgent: sessions.userAgent,
+        ip: sessions.ip,
+        createdAt: sessions.createdAt,
+        lastSeenAt: sessions.lastSeenAt,
+        expiresAt: sessions.expiresAt,
+      })
+      .from(sessions)
+      .where(eq(sessions.userId, userId));
+    const now = Date.now();
+    return rows
+      .filter((row) => row.expiresAt.getTime() > now)
+      .map((row) => ({
+        id: deviceId(row.id),
+        userAgent: row.userAgent,
+        ip: row.ip,
+        createdAt: row.createdAt.toISOString(),
+        // The session in hand is being used right now, whatever the column says.
+        lastSeenAt: (row.id === currentSessionId ? new Date(now) : row.lastSeenAt).toISOString(),
+        current: row.id === currentSessionId,
+      }))
+      .sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt.localeCompare(a.lastSeenAt));
+  }
+
+  /**
+   * Signs one of the account's own sessions out, by the id `listDevices`
+   * gave it. Scoped to the user, so a guessed id of someone else's session
+   * matches nothing. Returns whether one was ended.
+   */
+  async revokeDevice(userId: string, device: string): Promise<boolean> {
+    const rows = await this.db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(eq(sessions.userId, userId));
+    const match = rows.find((row) => deviceId(row.id) === device);
+    if (!match) return false;
+    await this.db
+      .delete(sessions)
+      .where(and(eq(sessions.userId, userId), eq(sessions.id, match.id)));
+    this.#end([match.id]);
+    return true;
+  }
+
+  /** Signs out every session of the account but `keepSessionId`; returns how many. */
+  async revokeOtherDevices(userId: string, keepSessionId: string): Promise<number> {
+    const removed = await this.db
+      .delete(sessions)
+      .where(and(eq(sessions.userId, userId), ne(sessions.id, keepSessionId)))
+      .returning({ id: sessions.id });
+    this.#end(removed.map((row) => row.id));
+    return removed.length;
   }
 
   async resolveSession(token: string | undefined): Promise<Principal | null> {
@@ -110,6 +185,15 @@ export class AuthService {
       return null;
     }
     if (this.#ended.has(id)) return null;
+    // At most once per few minutes per session, and never awaited: "last
+    // active" is a hint for the Devices list, not something a request waits on.
+    if (row.lastSeenAt && now - row.lastSeenAt.getTime() > LAST_SEEN_EVERY_MS) {
+      this.db
+        .update(sessions)
+        .set({ lastSeenAt: new Date(now) })
+        .where(eq(sessions.id, id))
+        .catch(() => {});
+    }
     const principal = { userId: row.userId, sessionId: row.id, scopes: row.scopes as Scope[] };
     if (this.#sessionCache.size >= SESSION_CACHE_MAX) this.#sessionCache.clear();
     this.#sessionCache.set(id, { principal, expiresAt: row.expiresAt.getTime(), cachedUntil: now + SESSION_CACHE_MS });
@@ -515,4 +599,12 @@ export const DEV_USER_ID = "00000000-0000-4000-8000-000000000001";
  */
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
+}
+
+/**
+ * What the Devices list calls a session. Not its stored id: that id is what
+ * tickets and preview cookies are checked against, so it stays server-side.
+ */
+function deviceId(sessionId: string): string {
+  return createHash("sha256").update(`device:${sessionId}`).digest("base64url").slice(0, 22);
 }
