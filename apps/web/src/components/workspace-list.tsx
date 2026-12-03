@@ -39,7 +39,8 @@ export function WorkspaceList({
   onSelect: (workspace: Workspace) => void;
   /** A row became the highlighted one, by pointer or keyboard. */
   onHighlight: (workspace: Workspace) => void;
-  onAdd: () => void;
+  /** Absent for an account that cannot create workspaces: no Add row. */
+  onAdd?: () => void;
   /** The 3-dot menu at the end of a row, or null when there is nothing in it. */
   rowMenu: (workspace: Workspace) => ReactNode;
 }) {
@@ -120,20 +121,24 @@ export function WorkspaceList({
           </>
         )}
 
-        <CommandSeparator />
+        {onAdd && (
+          <>
+            <CommandSeparator />
 
-        <CommandGroup>
-          <CommandItem
-            value="__add-workspace"
-            // Always shown, whatever was typed: creating one is the
-            // answer when the search finds nothing.
-            forceMount
-            onSelect={onAdd}
-          >
-            <PlusIcon />
-            Add workspace
-          </CommandItem>
-        </CommandGroup>
+            <CommandGroup>
+              <CommandItem
+                value="__add-workspace"
+                // Always shown, whatever was typed: creating one is the
+                // answer when the search finds nothing.
+                forceMount
+                onSelect={onAdd}
+              >
+                <PlusIcon />
+                Add workspace
+              </CommandItem>
+            </CommandGroup>
+          </>
+        )}
       </CommandList>
     </Command>
   );

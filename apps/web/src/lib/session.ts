@@ -45,6 +45,8 @@ export interface Bootstrap {
     hasPassword: boolean;
     /** An admin of the application (`SERVER_ADMIN_EMAILS`, else any workspace owner/admin): sees Settings → Admin. */
     isServerAdmin?: boolean;
+    /** False for an account invited in by a join or share link: it cannot make workspaces. */
+    canCreateWorkspaces?: boolean;
   };
   workspaces: Workspace[];
   activeWorkspaceId: string | null;

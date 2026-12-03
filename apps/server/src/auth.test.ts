@@ -185,6 +185,33 @@ describe("the profile the settings page reads back", () => {
   });
 });
 
+describe("accounts invited in by a link", () => {
+  it("are made unable to create workspaces", async () => {
+    const inserted: Record<string, unknown>[] = [];
+    const db = {
+      insert: () => ({
+        values: (v: Record<string, unknown>) => {
+          inserted.push(v);
+          return { onConflictDoNothing: () => ({ returning: async () => [{ id: "u1" }] }) };
+        },
+      }),
+    } as never;
+    const auth = new AuthService(db, config);
+
+    expect(await auth.createPasswordAccount("Guest@Example.com", "long-enough-pw")).toBe("u1");
+    expect(inserted[0]).toMatchObject({ email: "guest@example.com", canCreateWorkspaces: false });
+  });
+
+  it("answer whether an account may create workspaces from its row", async () => {
+    const dbWith = (rows: unknown[]) =>
+      ({ select: () => ({ from: () => ({ where: () => ({ limit: async () => rows }) }) }) }) as never;
+
+    expect(await new AuthService(dbWith([{ can: false }]), config).canCreateWorkspaces("u1")).toBe(false);
+    expect(await new AuthService(dbWith([{ can: true }]), config).canCreateWorkspaces("u1")).toBe(true);
+    expect(await new AuthService(dbWith([]), config).canCreateWorkspaces("u1")).toBe(false);
+  });
+});
+
 describe("the session cache", () => {
   const row = {
     id: "",

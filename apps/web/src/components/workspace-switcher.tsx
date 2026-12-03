@@ -27,6 +27,7 @@ import { bootstrapQuery } from "@/lib/queries/bootstrap";
 import { fetchWorkspaceSessions } from "@/lib/queries/workspace-sessions";
 import { useToast } from "@/lib/realtime";
 import { useTransitionRouter } from "@/lib/view-transitions";
+import { useMe } from "@/lib/workspace-context";
 import { qk } from "@/lib/query-keys";
 import { useInvalidate } from "@/lib/use-invalidate";
 import { deleteWorkspace, updateWorkspace } from "@/lib/workspace-api";
@@ -65,6 +66,8 @@ export function WorkspaceSwitcher({
   const invalidate = useInvalidate();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
+  // An account invited in by a link works only in what was shared with it.
+  const canCreate = useMe()?.canCreateWorkspaces !== false;
   const [showArchived, setShowArchived] = useState(false);
   /** The workspace whose Manage dialog is open. */
   const [managing, setManaging] = useState<Workspace | null>(null);
@@ -253,16 +256,20 @@ export function WorkspaceSwitcher({
                   select(workspace);
                 }}
                 onHighlight={preview}
-                onAdd={() => {
-                  setOpen(false);
-                  setCreating(true);
-                }}
+                onAdd={
+                  canCreate
+                    ? () => {
+                        setOpen(false);
+                        setCreating(true);
+                      }
+                    : undefined
+                }
                 rowMenu={rowMenu}
               />
             </PopoverContent>
       </Popover>
 
-      <NewWorkspaceDialog open={creating} onOpenChange={setCreating} onCreated={select} />
+      {canCreate && <NewWorkspaceDialog open={creating} onOpenChange={setCreating} onCreated={select} />}
 
       <ManageWorkspaceDialog
         workspace={managing}

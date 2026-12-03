@@ -281,6 +281,7 @@ export class AuthService {
     email: string | null;
     avatarUrl: string | null;
     hasPassword: boolean;
+    canCreateWorkspaces: boolean;
   } | null> {
     const [row] = await this.db
       .select({
@@ -289,6 +290,7 @@ export class AuthService {
         email: users.email,
         avatarUrl: users.avatarUrl,
         hasPassword: sql<boolean>`coalesce(${users.passwordHash}, '') <> ''`,
+        canCreateWorkspaces: users.canCreateWorkspaces,
       })
       .from(users)
       .where(eq(users.id, userId))
@@ -301,7 +303,7 @@ export class AuthService {
     // then vanished: the row changed and the response did not.
     if (row) return row;
     if (this.config.DEV_AUTH_BYPASS && userId === DEV_USER_ID) {
-      return { login: "dev", name: "Local Developer", email: null, avatarUrl: null, hasPassword: false };
+      return { login: "dev", name: "Local Developer", email: null, avatarUrl: null, hasPassword: false, canCreateWorkspaces: true };
     }
     return null;
   }
@@ -525,9 +527,24 @@ export class AuthService {
   }
 
   /**
+   * Whether an account may make workspaces of its own. Not one made on a
+   * join or share link: it was invited in, and works in what was shared.
+   */
+  async canCreateWorkspaces(userId: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ can: users.canCreateWorkspaces })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    // The bypass user may be missing its row; it is the operator.
+    return row?.can ?? (this.config.DEV_AUTH_BYPASS && userId === DEV_USER_ID);
+  }
+
+  /**
    * A new password account for an address that has none -- the first visit
    * to a link shared with it. Null when the address was taken meanwhile:
    * never a way to set the password of an account that already exists.
+   * It is an invited account: it cannot create workspaces.
    */
   async createPasswordAccount(email: string, password: string): Promise<string | null> {
     const normalized = normalizeEmail(email);
@@ -537,6 +554,7 @@ export class AuthService {
         email: normalized,
         passwordHash: await hashPassword(password),
         login: normalized.split("@")[0]!.slice(0, 64) || "user",
+        canCreateWorkspaces: false,
       })
       .onConflictDoNothing({ target: users.email })
       .returning({ id: users.id });

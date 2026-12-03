@@ -1784,9 +1784,12 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
     workspaceService.list(principal.userId),
     isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId),
   ]);
-  // Read again only when there was nothing to land in and one was made.
-  const landing = await workspaceService.ensureDefault(principal.userId, undefined, listed);
-  const workspaces = listed.some((w) => w.id === landing.id) ? listed : await workspaceService.list(principal.userId);
+  // Read again only when there was nothing to land in and one was made. An
+  // invited account gets none: it lands in what was shared with it, if anything.
+  const landing = profile?.canCreateWorkspaces === false
+    ? null
+    : await workspaceService.ensureDefault(principal.userId, undefined, listed);
+  const workspaces = !landing || listed.some((w) => w.id === landing.id) ? listed : await workspaceService.list(principal.userId);
   const live = workspaces.filter((w) => !w.archived);
   const active =
     (request.query.ws ? workspaces.find((w) => w.hash === request.query.ws) : undefined) ??
@@ -1812,6 +1815,7 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
       avatarUrl: profile?.avatarUrl ?? null,
       hasPassword: profile?.hasPassword ?? false,
       isServerAdmin: serverAdmin,
+      canCreateWorkspaces: profile?.canCreateWorkspaces ?? false,
     },
     workspaces,
     activeWorkspaceId: active?.id ?? null,
@@ -2018,8 +2022,9 @@ app.get("/api/workspaces", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
 
-  // Every account gets one, so the switcher is never empty on first load.
-  await workspaceService.ensureDefault(principal.userId);
+  // Every account gets one, so the switcher is never empty on first load --
+  // except an invited one, which sees only what was shared with it.
+  if (await auth.canCreateWorkspaces(principal.userId)) await workspaceService.ensureDefault(principal.userId);
   return { workspaces: await workspaceService.list(principal.userId) };
 });
 
@@ -2035,6 +2040,9 @@ app.post("/api/workspaces", async (request, reply) => {
     .safeParse(request.body);
   if (!parsed.success) {
     return reply.code(400).send({ error: "a workspace name of 1-60 characters is required" });
+  }
+  if (!(await auth.canCreateWorkspaces(principal.userId))) {
+    return reply.code(403).send({ error: "your account was invited in, so it cannot create workspaces" });
   }
 
   const created = await workspaceService.create(

@@ -65,7 +65,8 @@ export function QuickMenuPalette({
   onNewSession: () => void;
   onNewProject: () => void;
   onNewDatabase: () => void;
-  onNewWorkspace: () => void;
+  /** Absent for an account that cannot create workspaces. */
+  onNewWorkspace?: () => void;
   onGo: (href: string) => void;
 }) {
   const sessionWorkspace = activeWorkspace?.kind === "session";
@@ -106,10 +107,12 @@ export function QuickMenuPalette({
               <CommandShortcut>MySQL or PostgreSQL</CommandShortcut>
             </CommandItem>
           )}
-          <CommandItem onSelect={onNewWorkspace}>
-            <LayersIcon />
-            New workspace
-          </CommandItem>
+          {onNewWorkspace && (
+            <CommandItem onSelect={onNewWorkspace}>
+              <LayersIcon />
+              New workspace
+            </CommandItem>
+          )}
           {UNBUILT.map((item) => (
             <CommandItem key={item.label} disabled>
               <item.icon />

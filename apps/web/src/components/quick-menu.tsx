@@ -10,6 +10,7 @@ import { useIsMac } from "@/lib/use-is-mac";
 import { useNewSession } from "@/lib/use-new-session";
 import { SETTINGS, workspaceSettingsPageHref } from "@/lib/sections";
 import { useTransitionRouter } from "@/lib/view-transitions";
+import { useMe } from "@/lib/workspace-context";
 
 /**
  * The search field and the command palette behind it.
@@ -35,6 +36,8 @@ export function QuickMenu({
   const mac = useIsMac();
   const [open, setOpen] = useState(false);
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+  // An account invited in by a link works only in what was shared with it.
+  const canCreateWorkspace = useMe()?.canCreateWorkspaces !== false;
   const [creatingProject, setCreatingProject] = useState(false);
   const [connectingDatabase, setConnectingDatabase] = useState(false);
   const session = useNewSession(activeWorkspaceId);
@@ -120,7 +123,7 @@ export function QuickMenu({
         onNewSession={() => run(session.start)}
         onNewProject={() => run(() => setCreatingProject(true))}
         onNewDatabase={() => run(() => setConnectingDatabase(true))}
-        onNewWorkspace={() => run(() => setCreatingWorkspace(true))}
+        onNewWorkspace={canCreateWorkspace ? () => run(() => setCreatingWorkspace(true)) : undefined}
         onGo={(href) => run(() => router.push(href))}
       />
 

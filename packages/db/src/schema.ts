@@ -54,6 +54,12 @@ export const users = pgTable("users", {
   /** scrypt, encoded as `scrypt$N$r$p$salt$hash`. Never returned to clients. */
   passwordHash: text("password_hash"),
   /**
+   * False for an account made on a join or share link -- someone invited
+   * in, who works only in the workspaces shared with them: they get no
+   * Personal workspace and cannot create one.
+   */
+  canCreateWorkspaces: boolean("can_create_workspaces").notNull().default(true),
+  /**
    * When a GitHub-only account added its first password. Adding one needs
    * nothing but a session, so for an hour afterwards that password cannot
    * unlock a stored key (`account-keys-routes.ts`): a stolen session must not
