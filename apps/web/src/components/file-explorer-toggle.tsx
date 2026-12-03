@@ -66,7 +66,7 @@ export function BrowserButton() {
 
 /**
  * Search across the project's files, in the same column. The workspace-wide
- * palette (⌘K) is the sidebar's command bar, a hand's width to the left.
+ * palette (⌥K) is the sidebar's command bar, a hand's width to the left.
  */
 export function SearchButton() {
   const { project, searchOpen, openSearch, closeSearch } = useFilesPanel()

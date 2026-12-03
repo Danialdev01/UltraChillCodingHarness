@@ -159,7 +159,7 @@ export function SessionSidebar({
   )
 
   // ⇧⌘O starts a session (a session workspace's is handled by the quick
-  // menu, which owned the shortcut first). ⌘K is the command palette's.
+  // menu, which owned the shortcut first). ⌥K is the command palette's.
   React.useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "o") {

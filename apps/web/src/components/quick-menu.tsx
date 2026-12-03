@@ -44,7 +44,7 @@ export function QuickMenu({
   // Archived workspaces are restored from the switcher, not jumped to.
   const switchable = workspaces.filter((w) => !w.archived);
 
-  // The conventional palette shortcut. Registered on the window so it works
+  // The palette shortcut, Alt+K (⌥K). Registered on the window so it works
   // wherever focus happens to be, except inside a text field.
   //
   // Beside it, the app's other global shortcuts: ⌘, opens Settings, and
@@ -70,7 +70,8 @@ export function QuickMenu({
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "k" || !(event.metaKey || event.ctrlKey)) return;
+      // By physical key: on a Mac, Option+K types "˚", so event.key never says "k".
+      if (event.code !== "KeyK" || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
       const target = event.target as HTMLElement | null;
       const typing =
         target?.tagName === "INPUT" ||
@@ -96,13 +97,13 @@ export function QuickMenu({
       <button
         type="button"
         onClick={() => setOpen(true)}
-        aria-keyshortcuts={mac ? "Meta+K" : "Control+K"}
+        aria-keyshortcuts="Alt+K"
         className="text-text-subtle hover:text-muted-foreground focus-visible:ring-focus-ring flex w-full items-center gap-2 px-2.5 py-2 text-left text-[13px] transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset"
       >
         <SearchIcon className="size-4 shrink-0" aria-hidden />
         <span className="min-w-0 flex-1 truncate">Search or run a command</span>
         <kbd className="text-text-subtle border-border pointer-events-none shrink-0 rounded-[4px] border px-1.5 font-mono text-[10.5px] leading-4">
-          {mac ? "⌘K" : "Ctrl K"}
+          {mac ? "⌥K" : "Alt K"}
         </kbd>
       </button>
 
@@ -145,7 +146,7 @@ export function QuickMenu({
 
 const noSubscribe = () => () => {};
 
-/** Whether to show ⌘ rather than Ctrl. The server renders ⌘, and the client corrects it. */
+/** Whether to show ⌥ rather than Alt. The server renders ⌥, and the client corrects it. */
 function isMac(): boolean {
   return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 }
