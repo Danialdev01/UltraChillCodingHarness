@@ -86,7 +86,32 @@ export interface EngineOptions {
    * only for `QUOTA_COMMANDS` from a person, never the server itself.
    */
   checkQuota?: (command: QuotaCommand) => Promise<string | null>;
+  /**
+   * Why a person may not start a session or write in one -- a server admin
+   * took away their chat access (`account-access.ts`) -- or null. Asked only
+   * for `CHAT_COMMANDS` from a person, never the server itself.
+   */
+  checkChat?: (principal: Principal) => Promise<string | null>;
 }
+
+/**
+ * Everything that starts a session or puts words in front of its agent.
+ * Starting and sending are one permission: stopping a turn, answering
+ * nothing and reading stay open.
+ */
+const CHAT_COMMANDS: ReadonlySet<string> = new Set<Command["type"]>([
+  "thread.create",
+  "thread.fork",
+  "thread.send",
+  "thread.steer",
+  "thread.aside",
+  "thread.choice_reply",
+  "thread.permission_reply",
+  "thread.peer_review",
+  "thread.peer_review_fix",
+  "thread.handoff",
+  "thread.handoff_to",
+]);
 
 /** The commands a storage limit stops: each one starts something that writes to disk. */
 const QUOTA_COMMANDS = new Set(["project.create", "thread.create", "thread.send", "thread.fork", "file.write"] as const);
@@ -187,6 +212,12 @@ export class OrchestrationEngine {
     }
     if (!hasScope(principal.scopes, required)) {
       return { ok: false, code: "forbidden", message: `requires ${required} scope` };
+    }
+
+    // Before `beforeSend`, which would reopen a settled session for a message that is then refused.
+    if (!principal.internal && this.options.checkChat && CHAT_COMMANDS.has(command.type)) {
+      const refusal = await this.options.checkChat(principal);
+      if (refusal) return { ok: false, code: "forbidden", message: refusal };
     }
 
     if (command.type === "thread.send" && this.options.beforeSend) {

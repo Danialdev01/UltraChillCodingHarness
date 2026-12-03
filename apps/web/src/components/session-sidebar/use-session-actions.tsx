@@ -26,6 +26,7 @@ import { useInvalidate } from "@/lib/use-invalidate"
 import { useNewSession } from "@/lib/use-new-session"
 import { useTransitionRouter } from "@/lib/view-transitions"
 import { useWorkspaceHash } from "@/lib/workspace-context"
+import { useAccountAccess } from "@/lib/account-access"
 
 /**
  * What can be done to a session -- rename, pin, duplicate, archive, settle,
@@ -56,7 +57,9 @@ export function useSessionActions({
 
   const permissions = workspace.permissions
   const canWrite = permissions.includes("project.write")
-  const canStart = permissions.includes("session.create") && (!sessionWorkspace || permissions.includes("project.create"))
+  // Chat access (Settings → Admin → Users) covers starting sessions as well as writing in them.
+  const chat = useAccountAccess().chat
+  const canStart = chat && permissions.includes("session.create") && (!sessionWorkspace || permissions.includes("project.create"))
 
   const [renameTarget, setRenameTarget] = React.useState<SidebarSession | null>(null)
   const [settleTarget, setSettleTarget] = React.useState<SidebarSession | null>(null)

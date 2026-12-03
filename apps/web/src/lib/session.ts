@@ -3,6 +3,7 @@ import { cookies, headers } from "next/headers";
 import { WORKSPACE_COOKIE_NAME } from "./workspace-cookie";
 import { WORKSPACE_HEADER } from "./workspace-header";
 import { apiFetch } from "./api-agent";
+import type { AccountAccess } from "@ucch/protocol";
 import type {
   CredentialPolicy,
   DatabaseConnectionSummary,
@@ -43,8 +44,14 @@ export interface Bootstrap {
   buildId: string;
   me: Session & {
     hasPassword: boolean;
-    /** An admin of the application (`SERVER_ADMIN_EMAILS`, else any workspace owner/admin): sees Settings → Admin. */
+    /**
+     * An admin of the application -- marked so on Settings → Admin → Users,
+     * or named in `SERVER_ADMIN_EMAILS`: sees Settings → Admin and Workspace
+     * settings, and reaches everything.
+     */
     isServerAdmin?: boolean;
+    /** What a server admin let this account reach; read through `useAccountAccess`. */
+    access?: AccountAccess;
     /** False for an account invited in by a join or share link: it cannot make workspaces. */
     canCreateWorkspaces?: boolean;
   };

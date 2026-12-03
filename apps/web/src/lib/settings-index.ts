@@ -74,7 +74,7 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
       {
         scope: "account",
         id: "users",
-        keywords: "users accounts people add create delete suspend password reset storage quota limit access admin",
+        keywords: "users accounts people add create delete suspend password reset storage quota limit access admin rbac permissions role terminal database connections knowledge resources chat sessions",
       },
       {
         scope: "account",
@@ -85,9 +85,11 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
   },
 ];
 
+// A server admin's: anyone else is not shown workspace settings at all.
 const WORKSPACE_GROUPS: readonly SettingsGroup[] = [
   {
     label: "Workspace",
+    adminOnly: true,
     entries: [
       {
         scope: "workspace",
@@ -100,6 +102,7 @@ const WORKSPACE_GROUPS: readonly SettingsGroup[] = [
   },
   {
     label: "Agents",
+    adminOnly: true,
     entries: [
       { scope: "workspace", id: "harness", keywords: "harness subscription claude codex shared login widgets interactive visual chart diagram" },
     ],

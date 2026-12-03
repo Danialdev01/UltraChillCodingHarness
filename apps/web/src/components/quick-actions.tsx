@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { projectHashFromPath, projectPageHref } from "@/lib/sections";
 import { useTransitionRouter } from "@/lib/view-transitions";
 import { useWorkspaceHash } from "@/lib/workspace-context";
+import { useAccountAccess } from "@/lib/account-access";
 
 /**
  * One-tap creation for the things you add most often.
@@ -46,7 +47,9 @@ export function QuickActions({
 }) {
   // A session is a project with a thread in it, so starting one needs both.
   const canCreateProject = permissions.includes("project.create");
-  const canStartSession = canCreateProject && permissions.includes("session.create");
+  // Chat access (Settings → Admin → Users) covers starting sessions as well as writing in them.
+  const chat = useAccountAccess().chat;
+  const canStartSession = canCreateProject && permissions.includes("session.create") && chat;
   const canWrite = permissions.includes("project.write");
   const session = useNewSession(workspaceId);
   const [creating, setCreating] = useState(false);

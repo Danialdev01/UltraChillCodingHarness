@@ -71,6 +71,18 @@ export const users = pgTable("users", {
    */
   storageQuotaBytes: bigint("storage_quota_bytes", { mode: "number" }),
   /**
+   * An admin of the whole server (Settings -> Admin), beside anyone named in
+   * `SERVER_ADMIN_EMAILS`. Set on the default and bypass accounts at boot,
+   * and by another admin on Settings -> Admin -> Users.
+   */
+  isServerAdmin: boolean("is_server_admin").notNull().default(false),
+  /**
+   * What a server admin let this account reach, as `AccountAccess` with
+   * anything left out meaning full (`normalizeAccountAccess`). Ignored for
+   * server admins, who always reach everything.
+   */
+  access: jsonb("access").notNull().default({}),
+  /**
    * When a GitHub-only account added its first password. Adding one needs
    * nothing but a session, so for an hour afterwards that password cannot
    * unlock a stored key (`account-keys-routes.ts`): a stolen session must not

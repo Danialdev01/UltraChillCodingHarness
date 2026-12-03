@@ -180,6 +180,72 @@ export function canAssignRole(actor: Membership | null | undefined, role: Worksp
   return actor.role === "owner" || role !== "admin";
 }
 
+// --- Account access ----------------------------------------------------------
+
+/**
+ * The parts of a workspace a server admin can close off per account
+ * (Settings -> Admin -> Users), across every workspace the account is in:
+ * the Terminal section's SSH servers and their credentials, saved database
+ * connections, the knowledge base (shared notes and document bases), and
+ * resource files.
+ */
+export const ACCOUNT_AREAS = ["terminal", "database", "knowledge", "resources"] as const;
+export type AccountArea = (typeof ACCOUNT_AREAS)[number];
+
+/**
+ * How far an account reaches into an area. `full` leaves the workspace role
+ * to decide; `view` caps it at reading; `none` hides the area. A cap, never
+ * a grant: a viewer with `full` is still a viewer.
+ */
+export const ACCOUNT_AREA_LEVELS = ["none", "view", "full"] as const;
+export type AccountAreaLevel = (typeof ACCOUNT_AREA_LEVELS)[number];
+
+export interface AccountAccess {
+  terminal: AccountAreaLevel;
+  database: AccountAreaLevel;
+  knowledge: AccountAreaLevel;
+  resources: AccountAreaLevel;
+  /**
+   * Starting a session and sending messages in one: an account that may not
+   * talk to the agent has no use for a new session, and one that may start
+   * sessions but not write in them would make empty ones.
+   */
+  chat: boolean;
+}
+
+export const FULL_ACCOUNT_ACCESS: AccountAccess = {
+  terminal: "full",
+  database: "full",
+  knowledge: "full",
+  resources: "full",
+  chat: true,
+};
+
+/**
+ * Reads `users.access` as stored: a partial object, where anything missing
+ * or unrecognised is `full`, so an account nobody restricted -- and every
+ * account from before access existed -- keeps everything.
+ */
+export function normalizeAccountAccess(raw: unknown): AccountAccess {
+  const source = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const level = (value: unknown): AccountAreaLevel =>
+    (ACCOUNT_AREA_LEVELS as readonly unknown[]).includes(value) ? (value as AccountAreaLevel) : "full";
+  return {
+    terminal: level(source.terminal),
+    database: level(source.database),
+    knowledge: level(source.knowledge),
+    resources: level(source.resources),
+    chat: source.chat !== false,
+  };
+}
+
+/** Whether an area's level lets an account read (`view`) or also change (`full`). */
+export function accountAreaAllows(access: AccountAccess, area: AccountArea, need: "view" | "full"): boolean {
+  const level = access[area];
+  if (level === "full") return true;
+  return level === "view" && need === "view";
+}
+
 // --- Resources (see resources.ts) ---
 
 /** The id of the store every workspace has: its own disk storage on the server. */

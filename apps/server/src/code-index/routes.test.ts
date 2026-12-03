@@ -30,7 +30,7 @@ function fakeDb(rows: () => unknown[]) {
 }
 
 function app(options: { role: WorkspaceRole | null; admin?: boolean; rows?: () => unknown[] }) {
-  const { db, writes } = fakeDb(options.rows ?? (() => (options.admin ? [{ role: "owner", agentSettings: {}, id: P1 }] : [{ agentSettings: {}, id: P1 }])));
+  const { db, writes } = fakeDb(options.rows ?? (() => (options.admin ? [{ role: "owner", flagged: true, agentSettings: {}, id: P1 }] : [{ agentSettings: {}, id: P1 }])));
   const store = new ServerSettingsStore(db);
   const indexed: string[] = [];
   const service = {

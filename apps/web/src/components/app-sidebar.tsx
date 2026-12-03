@@ -28,6 +28,7 @@ import { useWorkspaceSessionStats } from "@/lib/queries/workspace-sessions"
 import { useResourcesPanel } from "@/lib/resources-panel"
 import { ResourcesPanel } from "@/components/resources/resources-panel"
 import { FolderIcon } from "lucide-react"
+import { sectionVisible, useAccountAccess } from "@/lib/account-access"
 
 /**
  * Two columns: a fixed icon rail topped by the workspace's own logo, with
@@ -65,6 +66,8 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   // Resources replaces the panel, not the page: while it is open the rail
   // lights its folder rather than the URL's section.
   const resources = useResourcesPanel()
+  // A server admin can close sections off per account; workspace settings are theirs alone.
+  const access = useAccountAccess()
   const stats = useWorkspaceSessionStats(activeWorkspaceId)
   // Held here so the rail's logo and the header's name open the same list.
   const [switcherOpen, setSwitcherOpen] = React.useState(false)
@@ -132,15 +135,17 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             className="min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none]"
           >
             <SidebarMenu className="gap-1.5">
-              {SECTIONS.map((section) => railItem(section))}
-              <ResourcesRailItem
-                active={resources.open}
-                onToggle={() => {
-                  resources.toggle()
-                  setOpen(true)
-                }}
-              />
-              {railItem(WORKSPACE_SETTINGS, "Workspace settings")}
+              {SECTIONS.filter((section) => sectionVisible(access, section.id)).map((section) => railItem(section))}
+              {access.resources !== "none" && (
+                <ResourcesRailItem
+                  active={resources.open}
+                  onToggle={() => {
+                    resources.toggle()
+                    setOpen(true)
+                  }}
+                />
+              )}
+              {me.isServerAdmin && railItem(WORKSPACE_SETTINGS, "Workspace settings")}
             </SidebarMenu>
           </nav>
           <div className="mt-auto flex w-full shrink-0 flex-col items-center pt-1.5">

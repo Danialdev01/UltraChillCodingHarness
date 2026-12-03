@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { serverSettings, threads, users, workspaceMembers, type Database } from "@ucch/db";
+import { eq, isNotNull, sql } from "drizzle-orm";
+import { serverSettings, threads, users, type Database } from "@ucch/db";
 import {
   readServerCodeIndex,
   readServerIntegrations,
@@ -126,21 +126,30 @@ export interface ServerSettingsRouteDeps {
 
 /**
  * Whether an account is an admin of the server (of the application, not of
- * one workspace): one of `SERVER_ADMIN_EMAILS`, or, with that unset, an owner
- * or admin of any workspace. Admins see Settings → Admin and may change the
- * server's limits.
+ * one workspace): one marked so (`users.is_server_admin`: the default and
+ * bypass accounts, and whoever another admin made one on Settings → Admin →
+ * Users), or one of `SERVER_ADMIN_EMAILS`. Admins see Settings → Admin and
+ * may change the server's limits.
+ *
+ * Owning a workspace does not make anyone an admin: anyone allowed to may
+ * make a workspace, and would then have run the server. Only when nobody is
+ * an admin at all -- a fresh GitHub-only install -- does the first account
+ * stand in, so the server can never be left without one.
  */
 export async function isServerAdmin(db: Database, adminEmails: readonly string[], userId: string): Promise<boolean> {
-  if (adminEmails.length > 0) {
-    const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
-    return Boolean(user?.email && adminEmails.includes(user.email.toLowerCase()));
-  }
-  const [membership] = await db
-    .select({ role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(and(eq(workspaceMembers.userId, userId), inArray(workspaceMembers.role, ["owner", "admin"])))
+  const [user] = await db
+    .select({ email: users.email, flagged: users.isServerAdmin })
+    .from(users)
+    .where(eq(users.id, userId))
     .limit(1);
-  return Boolean(membership);
+  if (!user) return false;
+  if (user.flagged) return true;
+  if (user.email && adminEmails.includes(user.email.toLowerCase())) return true;
+  if (adminEmails.length > 0) return false;
+  const [anyAdmin] = await db.select({ id: users.id }).from(users).where(eq(users.isServerAdmin, true)).limit(1);
+  if (anyAdmin) return false;
+  const [first] = await db.select({ id: users.id }).from(users).orderBy(users.createdAt).limit(1);
+  return first?.id === userId;
 }
 
 /**

@@ -97,6 +97,7 @@ import { OrchestrationEngine, applyProjection, type Reactors } from "./engine.js
 import { recoverInterruptedTurns } from "./restart-recovery.js";
 import { ResourceGovernor } from "./resource-governor.js";
 import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
+import { AccountAccessService, areaOfRoute, areaRefusal } from "./account-access.js";
 import { usageReport } from "./usage-report.js";
 import { ResourceHistory } from "./resource-history.js";
 import { listConsumers } from "./resource-consumers.js";
@@ -354,6 +355,10 @@ const clientIpOf = (request: RequestLike): string => clientIp(request, connect.t
 const viaTunnel = (request: RequestLike): boolean => isConnectRequest(request, connect.tunnelHost);
 const workspaceService = new WorkspaceService(db);
 const access = new ProjectAccess(db);
+/** An admin of the whole server (see `isServerAdmin`): sees Settings -> Admin and is never capped. */
+const serverAdminCheck = (userId: string): Promise<boolean> => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId);
+/** What each account may reach, as a server admin set it on Settings -> Admin -> Users. */
+const accountAccess = new AccountAccessService(db, serverAdminCheck);
 
 /**
  * The code index (plan7): codebase-memory-mcp over one MCP session, every
@@ -1036,6 +1041,7 @@ const engine = new OrchestrationEngine(
     // A message into an archived or settled session makes it active again.
     checkModels: (principal, command) => agentTurns.checkModels(principal, command),
     beforeSend: (principal, threadId) => reviveSession({ db, store, projectGit }, principal, threadId),
+    checkChat: (principal) => accountAccess.chatRefusal(principal.userId),
     checkQuota: async (command) => {
       if (command.type === "project.create") return storageQuota.refusalForWorkspace(command.workspaceId);
       const projectId = "projectId" in command ? command.projectId : await access.projectOfThread(command.threadId);
@@ -1443,6 +1449,28 @@ app.addHook("preHandler", async (request, reply) => {
   const project = await workspaceService.findByHash(hash, principal.userId);
   if (project && !can(project.membership, "project.write")) {
     return reply.code(403).send({ error: "your role in this workspace is read-only" });
+  }
+});
+
+/**
+ * What a server admin closed off for an account (Settings -> Admin -> Users):
+ * the Terminal section's servers, database connections, the knowledge base
+ * and resource files, gated by route pattern (`areaOfRoute`) so every route
+ * of an area -- and any added to it later -- is covered here. The agent
+ * beside a server's shell is a chat as well, so it also needs chat access.
+ */
+app.addHook("preHandler", async (request, reply) => {
+  const url = request.routeOptions.url;
+  const gate = areaOfRoute(request.method, url);
+  if (!gate) return;
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return;
+  if (!(await accountAccess.allows(principal.userId, gate.area, gate.need))) {
+    return reply.code(403).send({ error: areaRefusal(gate.area, gate.need) });
+  }
+  if (request.method === "POST" && url === "/api/ssh-hosts/:id/chat") {
+    const refusal = await accountAccess.chatRefusal(principal.userId);
+    if (refusal) return reply.code(403).send({ error: refusal });
   }
 });
 
@@ -1876,10 +1904,11 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
 
-  const [profile, listed, serverAdmin] = await Promise.all([
+  const [profile, listed, serverAdmin, accountAccessOf] = await Promise.all([
     auth.getProfile(principal.userId),
     workspaceService.list(principal.userId),
-    isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId),
+    serverAdminCheck(principal.userId),
+    accountAccess.of(principal.userId),
   ]);
   // Read again only when there was nothing to land in and one was made. Only
   // an operator of the server is given a Personal workspace: anyone else
@@ -1899,7 +1928,7 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
     ? await Promise.all([
         // Listed for this user, so a member: no need to ask again.
         workspaceService.listProjects(active.id, principal.userId, true),
-        active.permissions.includes("workspace.view") ? databaseConnections.list(active.id) : [],
+        active.permissions.includes("workspace.view") && accountAccessOf.database !== "none" ? databaseConnections.list(active.id) : [],
       ])
     : [[], []];
 
@@ -1915,6 +1944,8 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
       hasPassword: profile?.hasPassword ?? false,
       isServerAdmin: serverAdmin,
       canCreateWorkspaces: profile?.canCreateWorkspaces ?? false,
+      // What a server admin let this account reach: the app hides what it may not.
+      access: accountAccessOf,
     },
     workspaces,
     activeWorkspaceId: active?.id ?? null,
@@ -1932,9 +1963,10 @@ app.get("/api/me", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
 
-  const [profile, serverAdmin] = await Promise.all([
+  const [profile, serverAdmin, accountAccessOf] = await Promise.all([
     auth.getProfile(principal.userId),
-    isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId),
+    serverAdminCheck(principal.userId),
+    accountAccess.of(principal.userId),
   ]);
   return {
     userId: principal.userId,
@@ -1949,6 +1981,7 @@ app.get("/api/me", async (request, reply) => {
     hasPassword: profile?.hasPassword ?? false,
     // An admin of the application: sees Settings → Admin.
     isServerAdmin: serverAdmin,
+    access: accountAccessOf,
   };
 });
 
@@ -2286,7 +2319,7 @@ app.get<{ Params: { id: string }; Querystring: { range?: string; tz?: string; bi
     if (!range.success) return reply.code(400).send({ error: "unknown range" });
     const billing = UsageBilling.safeParse(request.query.billing ?? "all");
     if (!billing.success) return reply.code(400).send({ error: "unknown billing" });
-    if (!(await isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId))) {
+    if (!(await serverAdminCheck(principal.userId))) {
       return reply.code(403).send({ error: "only an admin of the server can see this" });
     }
     if (!(await workspaceService.canView(request.params.id, principal.userId))) {
@@ -3969,6 +4002,7 @@ agentKnowledge = new AgentKnowledge({
   resources: resourceIndexer,
   stores: resourceStores,
   workspaceAllows: (workspaceId, userId, permission) => workspaceService.allows(workspaceId, userId, permission),
+  accountAllows: (userId, area, need) => accountAccess.allows(userId, area, need),
   workspaceName: async (workspaceId) => {
     const [row] = await db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
     return row?.name ?? null;
@@ -4338,7 +4372,8 @@ registerAdminUserRoutes(app, {
   quota: storageQuota,
   adminEmails: config.SERVER_ADMIN_EMAILS,
   principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
-  isServerAdmin: (userId) => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId),
+  isServerAdmin: serverAdminCheck,
+  accessChanged: (userId) => accountAccess.forget(userId),
   deleteProject: async (hash, ownerId) => {
     const result = await workspaceService.deleteProject(hash, ownerId);
     if ("error" in result) return result.error !== "busy";
@@ -6475,7 +6510,7 @@ registerConnectRoutes(app, {
   connect,
   pairings,
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
-  isAdmin: (userId) => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId),
+  isAdmin: serverAdminCheck,
   auth: {
     createSession: (userId, scopes, device, options) => auth.createSession(userId, scopes, device, options),
     sessionIdOf: (token) => auth.sessionIdOf(token),
@@ -6543,8 +6578,8 @@ function publicOrigin(): string {
 if (config.DEV_AUTH_BYPASS) {
   await db
     .insert(users)
-    .values({ id: DEV_USER_ID, githubId: "dev", login: "dev", name: "Local Developer" })
-    .onConflictDoNothing();
+    .values({ id: DEV_USER_ID, githubId: "dev", login: "dev", name: "Local Developer", isServerAdmin: true })
+    .onConflictDoUpdate({ target: users.id, set: { isServerAdmin: true } });
   app.log.warn("DEV_AUTH_BYPASS is enabled: every connection is authenticated as the local dev user");
 }
 
@@ -6561,6 +6596,8 @@ if (config.DEFAULT_USER_EMAIL && config.DEFAULT_USER_PASSWORD) {
     name: "Danial Irfan",
   });
   await workspaceService.ensureDefault(id);
+  // The operator's account runs the server, whatever else changes.
+  await db.update(users).set({ isServerAdmin: true }).where(eq(users.id, id));
   if (created) {
     app.log.warn(
       { email: config.DEFAULT_USER_EMAIL },

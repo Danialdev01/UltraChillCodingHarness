@@ -563,6 +563,32 @@ describe("OrchestrationEngine", () => {
     });
     expect(await engine.keyOf({ type: "thread.cancel", threadId: THREAD })).toBe(`t:${THREAD}`);
   });
+
+  it("refuses starting or writing in a session to an account without chat access, before anything is read", async () => {
+    const asked: string[] = [];
+    const engine = new OrchestrationEngine({} as Database, {} as EventStore, { react: () => {} }, () => {}, {
+      checkChat: async (principal) => {
+        asked.push(principal.userId);
+        return "no chat";
+      },
+      beforeSend: async () => {
+        throw new Error("a refused message must not reopen the session");
+      },
+    });
+    const person = { userId: USER, sessionId: "s", scopes: ["read", "write", "exec", "admin"] } as const;
+    for (const command of [
+      { type: "thread.send", threadId: THREAD, text: "hi" },
+      { type: "thread.create", projectId: PROJECT },
+    ] as const) {
+      expect(await engine.dispatch({ ...person, scopes: [...person.scopes] }, command as never)).toMatchObject({
+        ok: false,
+        code: "forbidden",
+        message: "no chat",
+      });
+    }
+    expect(asked).toEqual([USER, USER]);
+    await engine.worker.drain();
+  });
 });
 
 describe("reviews", () => {

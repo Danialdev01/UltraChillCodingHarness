@@ -45,6 +45,11 @@ export interface AgentKnowledgeDeps {
   resources: Pick<ResourceIndexer, "list" | "get" | "text" | "search">;
   stores: Pick<ResourceStoreService, "list" | "backend">;
   workspaceAllows(workspaceId: string, userId: string, permission: WorkspacePermission): Promise<boolean>;
+  /**
+   * The cap a server admin set on the session's person (`account-access.ts`):
+   * an agent reaches no further into knowledge or resources than they may.
+   */
+  accountAllows?(userId: string, area: "knowledge" | "resources", need: "view" | "full"): Promise<boolean>;
   /** The root page's title for a workspace that has no notes yet. */
   workspaceName(workspaceId: string): Promise<string | null>;
   /** Replaces a body through the collab service, so open editors see it live. */
@@ -91,6 +96,14 @@ export class AgentKnowledge {
       const permission: WorkspacePermission = write ? "project.write" : "workspace.view";
       if (!(await this.deps.workspaceAllows(source.workspaceId, source.userId, permission))) {
         throw new Refusal(write ? "This session's person may not change this workspace's knowledge." : "This session's person cannot see this workspace's knowledge.");
+      }
+      const area = name === "resource_write" ? "resources" : "knowledge";
+      if (this.deps.accountAllows && !(await this.deps.accountAllows(source.userId, area, write ? "full" : "view"))) {
+        throw new Refusal(
+          write
+            ? `This session's person may not change the ${area === "resources" ? "resource files" : "knowledge base"}: a server admin limited their account.`
+            : "This session's person has no access to the knowledge base: a server admin limited their account.",
+        );
       }
       const content = await this.#dispatch(source, name, args);
       return { content, isError: false };

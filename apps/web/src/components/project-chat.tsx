@@ -217,6 +217,7 @@ import { qk } from "@/lib/query-keys";
 import { useInvalidate } from "@/lib/use-invalidate";
 import { afterNextPaint, reportVital } from "@/lib/vitals";
 import { useViewerFirstName } from "@/components/viewer";
+import { useAccountAccess } from "@/lib/account-access";
 
 /** Which menu the composer has open, and the word it was opened by. */
 type ComposerMenuState = { kind: "mention"; mention: Mention } | { kind: "slash"; slash: Slash } | { kind: "agent"; args: AgentArgs };
@@ -785,6 +786,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // Where this window is, and whether anyone else is typing into the same box.
   usePresenceLocation(project.id, threadId ? `thread:${threadId}` : null);
   const viewers = usePresence(project.id);
+  // A server admin can take an account's chat away (Settings → Admin → Users):
+  // it still reads the session, but has no box to write in.
+  const chatAllowed = useAccountAccess().chat;
   const othersHere = threadId ? othersAt(viewers, `thread:${threadId}`) : [];
   const [remoteTypingAt, setRemoteTypingAt] = useState(0);
   const [, tick] = useState(0);
@@ -2667,6 +2671,14 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               ))}
             </div>
           )}
+          {!chatAllowed ? (
+            <p
+              className="text-muted-foreground border-border rounded-2xl border border-dashed px-4 py-3 text-center text-sm"
+              data-testid="chat-closed"
+            >
+              Your account may not send messages or start sessions. Ask the server&apos;s admin for chat access.
+            </p>
+          ) : (
           <form
             className={cn(
               "border-border relative bg-background focus-within:ring-ring/50 flex flex-col rounded-2xl border shadow-sm focus-within:ring-2",
@@ -3139,6 +3151,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               </div>
             </div>
           </form>
+          )}
           {/* What the server would refuse the send for, from the same parser. */}
           {directiveError && (
             <p role="alert" className="text-danger px-1 pt-1 text-xs" data-testid="directive-error">

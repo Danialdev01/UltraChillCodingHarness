@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { ACCOUNT_AREA_LEVELS, normalizeAccountAccess, type AccountAccess } from "@ucch/protocol";
 import { z } from "zod";
-import { projects, sessions, threads, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
+import { projects, sessions, threads, users, workspaces, type Database } from "@ucch/db";
 import type { AuthService } from "./auth.js";
 import { NEW_PASSWORD_MIN } from "./email-sign-in.js";
 import type { StorageQuota } from "./storage-quota.js";
@@ -21,8 +22,15 @@ export interface AdminUser {
   hasGithub: boolean;
   canCreateWorkspaces: boolean;
   suspended: boolean;
-  /** An admin of this server (see `isServerAdmin`). */
+  /** An admin of this server (see `isServerAdmin`): Settings -> Admin, and no cap on access. */
   isServerAdmin: boolean;
+  /**
+   * Named in `SERVER_ADMIN_EMAILS`: an admin whatever the flag says, so the
+   * page cannot take it away.
+   */
+  adminByConfig: boolean;
+  /** What the account may reach, as set here; a server admin reaches everything regardless. */
+  access: AccountAccess;
   /** The caller: they cannot suspend or delete themselves. */
   isSelf: boolean;
   ownedWorkspaces: number;
@@ -37,6 +45,8 @@ export interface AdminUserRouteDeps {
   adminEmails: readonly string[];
   principalFor(cookies: Record<string, string | undefined>): Promise<{ userId: string } | null>;
   isServerAdmin(userId: string): Promise<boolean>;
+  /** An account's access or admin flag changed: drop what was read of it. */
+  accessChanged?(userId: string): void;
   /**
    * Deletes one project and its files, as Delete project does. False when
    * a turn is still running in it.
@@ -48,16 +58,25 @@ const Password = z.string().min(NEW_PASSWORD_MIN, `the password must be at least
 /** Bytes, or null for no limit. At least a megabyte: anything less is a typo. */
 const Quota = z.number().int().min(1024 * 1024, "a storage limit is at least 1 MB").max(Number.MAX_SAFE_INTEGER).nullable();
 
+const Level = z.enum(ACCOUNT_AREA_LEVELS);
+const Access = z
+  .object({ terminal: Level, database: Level, knowledge: Level, resources: Level, chat: z.boolean() })
+  .partial()
+  .strict();
+
 const UserCreate = z.object({
   email: z.string().trim().email("that is not an email address").max(320),
   password: Password,
   name: z.string().trim().max(100).optional(),
   canCreateWorkspaces: z.boolean().optional(),
   storageQuotaBytes: Quota.optional(),
+  access: Access.optional(),
 });
 
 const UserPatch = z
   .object({
+    isServerAdmin: z.boolean(),
+    access: Access,
     name: z.string().trim().max(100).nullable(),
     email: z.string().trim().email("that is not an email address").max(320),
     canCreateWorkspaces: z.boolean(),
@@ -108,6 +127,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
         canCreateWorkspaces: users.canCreateWorkspaces,
         suspendedAt: users.suspendedAt,
         storageQuotaBytes: users.storageQuotaBytes,
+        access: users.access,
       })
       .from(users)
       .where(only ? eq(users.id, only) : undefined)
@@ -130,18 +150,13 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
         .from(workspaces)
         .where(inArray(workspaces.ownerUserId, ids))
         .groupBy(workspaces.ownerUserId),
-      // `isServerAdmin`'s fallback when no admin addresses are configured.
-      deps.adminEmails.length > 0
-        ? Promise.resolve([])
-        : deps.db
-            .selectDistinct({ userId: workspaceMembers.userId })
-            .from(workspaceMembers)
-            .where(and(inArray(workspaceMembers.userId, ids), inArray(workspaceMembers.role, ["owner", "admin"]))),
+      // The same rule every other admin check uses: a flag, an address, or the first-account fallback.
+      Promise.all(ids.map(async (id) => ((await deps.isServerAdmin(id)) ? id : null))),
       deps.quota.usedBy(ids),
     ]);
     const sessionsOf = new Map(signedIn.map((row) => [row.userId, row]));
     const ownedOf = new Map(owned.map((row) => [row.userId, row.n]));
-    const roleAdmins = new Set(adminRoles.map((row) => row.userId));
+    const admins = new Set(adminRoles.filter((id): id is string => id !== null));
 
     return rows.map((row) => {
       const seen = sessionsOf.get(row.id);
@@ -159,10 +174,9 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
         hasGithub: Boolean(row.hasGithub),
         canCreateWorkspaces: row.canCreateWorkspaces,
         suspended: row.suspendedAt !== null,
-        isServerAdmin:
-          deps.adminEmails.length > 0
-            ? Boolean(row.email && deps.adminEmails.includes(row.email.toLowerCase()))
-            : roleAdmins.has(row.id),
+        isServerAdmin: admins.has(row.id),
+        adminByConfig: Boolean(row.email && deps.adminEmails.includes(row.email.toLowerCase())),
+        access: normalizeAccountAccess(row.access),
         isSelf: row.id === callerId,
         ownedWorkspaces: ownedOf.get(row.id) ?? 0,
         storageBytes: used.get(row.id) ?? 0,
@@ -194,11 +208,20 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
     if (!z.string().uuid().safeParse(request.params.id).success) return reply.code(404).send({ error: "user not found" });
     const parsed = UserPatch.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid change" });
-    const { suspended, email, ...rest } = parsed.data;
+    const { suspended, email, access, ...rest } = parsed.data;
     const id = request.params.id;
     if (suspended && id === callerId) return reply.code(400).send({ error: "you cannot suspend your own account" });
+    if (rest.isServerAdmin === false && id === callerId) {
+      return reply.code(400).send({ error: "you cannot take away your own admin role" });
+    }
 
     const set: Partial<typeof users.$inferInsert> = { ...rest };
+    if (access !== undefined) {
+      // Laid over what is stored, so a change to one area leaves the others.
+      const [current] = await deps.db.select({ access: users.access }).from(users).where(eq(users.id, id)).limit(1);
+      if (!current) return reply.code(404).send({ error: "user not found" });
+      set.access = { ...normalizeAccountAccess(current.access), ...access };
+    }
     if (rest.name !== undefined) set.name = rest.name || null;
     if (email !== undefined) set.email = email.toLowerCase();
     if (Object.keys(set).length > 0) {
@@ -213,6 +236,13 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
     if (suspended !== undefined && !(await deps.auth.setSuspended(id, suspended))) {
       return reply.code(404).send({ error: "user not found" });
     }
+    if (rest.isServerAdmin === true && id !== callerId) {
+      // The caller may be an admin only as the first account (`isServerAdmin`'s
+      // fallback), which naming anyone else ends: keep them one by flag too.
+      await deps.db.update(users).set({ isServerAdmin: true }).where(eq(users.id, callerId));
+      deps.accessChanged?.(callerId);
+    }
+    if (access !== undefined || rest.isServerAdmin !== undefined) deps.accessChanged?.(id);
     const [user] = await list(callerId, id);
     if (!user) return reply.code(404).send({ error: "user not found" });
     return { user };

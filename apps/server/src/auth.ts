@@ -341,6 +341,7 @@ export class AuthService {
     name?: string | null;
     canCreateWorkspaces?: boolean;
     storageQuotaBytes?: number | null;
+    access?: Record<string, unknown>;
   }): Promise<string | null> {
     const normalized = normalizeEmail(profile.email);
     const [row] = await this.db
@@ -352,6 +353,7 @@ export class AuthService {
         name: profile.name?.trim() || null,
         canCreateWorkspaces: profile.canCreateWorkspaces ?? true,
         storageQuotaBytes: profile.storageQuotaBytes ?? null,
+        access: profile.access ?? {},
       })
       .onConflictDoNothing({ target: users.email })
       .returning({ id: users.id });

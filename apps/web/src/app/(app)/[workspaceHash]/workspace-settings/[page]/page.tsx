@@ -4,7 +4,7 @@ import { EmptyState } from "@/components/layout/empty-state";
 import { PageContainer } from "@/components/layout/page-container";
 import { WorkspaceSettingsPage } from "@/components/workspace-settings-page";
 import { isWorkspaceSettingsPageId, settingsPageHref } from "@/lib/sections";
-import { getSession, listProjects } from "@/lib/session";
+import { getBootstrap, getSession, listProjects } from "@/lib/session";
 import { requireWorkspace } from "@/lib/workspace-route";
 
 /** One page of Workspace Settings, at /{ws}/workspace-settings/{page}. */
@@ -14,7 +14,9 @@ export default async function Page({ params }: { params: Promise<{ workspaceHash
   if (page === "resources") redirect(settingsPageHref("usage"));
   if (!isWorkspaceSettingsPageId(page)) notFound();
 
-  const [active, session] = await Promise.all([requireWorkspace(workspaceHash), getSession()]);
+  const [active, session, bootstrap] = await Promise.all([requireWorkspace(workspaceHash), getSession(), getBootstrap()]);
+  // Workspace settings are a server admin's: anyone else is not shown them.
+  if (!bootstrap?.me.isServerAdmin) notFound();
   // Only the Harness page signs in from a terminal, which needs a project to publish on.
   const projects = active && page === "harness" ? await listProjects(active.id) : [];
 

@@ -1,5 +1,7 @@
 /** Settings → Admin → Users: every account on the server (`/api/admin/users`). */
 
+import type { AccountAccess } from "@ucch/protocol/plain"
+
 export interface AdminUser {
   id: string
   email: string | null
@@ -14,6 +16,10 @@ export interface AdminUser {
   canCreateWorkspaces: boolean
   suspended: boolean
   isServerAdmin: boolean
+  /** Named in `SERVER_ADMIN_EMAILS`: an admin the page cannot change. */
+  adminByConfig: boolean
+  /** What the account may reach; a server admin reaches everything regardless. */
+  access: AccountAccess
   isSelf: boolean
   ownedWorkspaces: number
   storageBytes: number
@@ -30,6 +36,8 @@ export interface AdminUserCreate {
 }
 
 export type AdminUserPatch = Partial<{
+  isServerAdmin: boolean
+  access: Partial<AccountAccess>
   name: string | null
   email: string
   canCreateWorkspaces: boolean

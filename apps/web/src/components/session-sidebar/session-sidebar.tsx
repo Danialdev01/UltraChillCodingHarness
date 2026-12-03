@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils"
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useWorkspaceHash } from "@/lib/workspace-context"
 import { useMe } from "@/lib/workspace-context"
+import { useAccountAccess } from "@/lib/account-access"
 
 /** Past this many cards the list lets the browser skip laying out what is off screen. */
 const VIRTUALIZE_AFTER = 100
@@ -96,7 +97,9 @@ export function SessionSidebar({
   const live = useLiveTurns()
 
   const permissions = workspace.permissions
-  const canStart = permissions.includes("session.create") && (!sessionWorkspace || permissions.includes("project.create"))
+  // Chat access (Settings → Admin → Users) covers starting sessions as well as writing in them.
+  const chat = useAccountAccess().chat
+  const canStart = chat && permissions.includes("session.create") && (!sessionWorkspace || permissions.includes("project.create"))
   const canCreateProject = permissions.includes("project.create")
   const newQuickSession = useNewSession(workspace.id)
 
