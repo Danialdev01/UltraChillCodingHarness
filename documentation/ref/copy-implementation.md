@@ -45,26 +45,26 @@ The shape is the same as UCCH (architecture §1). The parts that only exist for 
 
 ## 1. Stack to copy
 
-| Layer | UCCH uses | For the second brain |
-| --- | --- | --- |
-| Runtime | Node.js ≥ 22, `node:22-bookworm-slim` | keep |
-| Package manager | pnpm 10 workspaces (`packageManager` pinned in `package.json`) | keep |
-| Language | TypeScript 7, type-checked with tsc-rs, `tsc` as the backup | keep (§3) |
-| API | Fastify 5, `ws` 8, zod 3 | keep |
-| Database | PostgreSQL 16, Drizzle ORM + drizzle-kit, migrations on boot | keep |
-| Co-editing | Yjs + Hocuspocus 4 | keep for knowledge pages, meeting notes, shared lists |
-| Web | Next.js 16 (App Router, `--webpack`), React 19 | keep |
-| Styling | Tailwind v4, shadcn/ui (`base-nova`) on `@base-ui/react`, lucide icons | keep (§11) |
-| Data fetching | TanStack Query 5, persisted to IndexedDB | keep |
-| Rich text | Tiptap 3 + `@tiptap/markdown`, `marked` on the server | keep (§10) |
-| Code editor | CodeMirror 6 | optional (a secrets/env editor, raw Markdown) |
-| Whiteboard, diagrams | tldraw, Mermaid | optional |
-| Command palette | cmdk | keep |
-| PWA | Serwist | keep: a second brain is used from a phone |
-| Bundling | esbuild for the server bundles | keep |
-| Tests | vitest 4, Playwright | keep |
-| Supervision | s6-overlay | keep |
-| Drop | node-pty, ssh2, `@parcel/watcher`, playwright-core browser, codebase-memory-mcp, OMP, pandoc/Typst/LibreOffice | not needed unless a feature asks for them |
+| Layer                | UCCH uses                                                                                                        | For the second brain                                  |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Runtime              | Node.js ≥ 22, `node:22-bookworm-slim`                                                                         | keep                                                  |
+| Package manager      | pnpm 10 workspaces (`packageManager` pinned in `package.json`)                                               | keep                                                  |
+| Language             | TypeScript 7, type-checked with tsc-rs, `tsc` as the backup                                                    | keep (§3)                                            |
+| API                  | Fastify 5, `ws` 8, zod 3                                                                                       | keep                                                  |
+| Database             | PostgreSQL 16, Drizzle ORM + drizzle-kit, migrations on boot                                                     | keep                                                  |
+| Co-editing           | Yjs + Hocuspocus 4                                                                                               | keep for knowledge pages, meeting notes, shared lists |
+| Web                  | Next.js 16 (App Router, `--webpack`), React 19                                                                 | keep                                                  |
+| Styling              | Tailwind v4, shadcn/ui (`base-nova`) on `@base-ui/react`, lucide icons                                       | keep (§11)                                           |
+| Data fetching        | TanStack Query 5, persisted to IndexedDB                                                                         | keep                                                  |
+| Rich text            | Tiptap 3 + `@tiptap/markdown`, `marked` on the server                                                        | keep (§10)                                           |
+| Code editor          | CodeMirror 6                                                                                                     | optional (a secrets/env editor, raw Markdown)         |
+| Whiteboard, diagrams | tldraw, Mermaid                                                                                                  | optional                                              |
+| Command palette      | cmdk                                                                                                             | keep                                                  |
+| PWA                  | Serwist                                                                                                          | keep: a second brain is used from a phone             |
+| Bundling             | esbuild for the server bundles                                                                                   | keep                                                  |
+| Tests                | vitest 4, Playwright                                                                                             | keep                                                  |
+| Supervision          | s6-overlay                                                                                                       | keep                                                  |
+| Drop                 | node-pty, ssh2, `@parcel/watcher`, playwright-core browser, codebase-memory-mcp, OMP, pandoc/Typst/LibreOffice | not needed unless a feature asks for them             |
 
 ---
 
@@ -125,14 +125,14 @@ Each package has:
 
 **What UCCH does.** One image, one container, one public port (3000), one volume (`/data`). The `Dockerfile` stages are:
 
-| Stage | What it does |
-| --- | --- |
-| `base` | `node:22-bookworm-slim`, `corepack enable`, `PNPM_STORE_DIR` |
-| `deps` | copies **only** `package.json` / lockfile / every workspace `package.json`, so a code change doesn't invalidate the dependency layer |
-| `web-build` | `pnpm install --filter @ucch/web...` with a BuildKit cache mount for the store; `next build --webpack`; stamps a build id into `/app/build-id`; `scripts/precompress.mjs` writes `.br`/`.gz` copies of `.next/static`; fails the build if a file the standalone trace needs is missing |
-| `server-build` | `pnpm install --filter @ucch/server...`; `node build.mjs` (esbuild); `pnpm --prod deploy --legacy` so only production dependencies ship; copies migrations beside the bundle |
-| `toolchain` | apt packages and pinned downloads, each **checksum-verified** (`sha256sum -c`) and **version-asserted** (`test "$(tool --version)" = …`) |
-| `app` | s6-overlay, PostgreSQL 16 from PGDG (`create_main_cluster = false`, so the package never creates a database), the built web and server, `deploy/s6/` → `/etc/s6-overlay/`, `HEALTHCHECK` on `/health` |
+| Stage            | What it does                                                                                                                                                                                                                                                                                         |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base`         | `node:22-bookworm-slim`, `corepack enable`, `PNPM_STORE_DIR`                                                                                                                                                                                                                                   |
+| `deps`         | copies **only** `package.json` / lockfile / every workspace `package.json`, so a code change doesn't invalidate the dependency layer                                                                                                                                                       |
+| `web-build`    | `pnpm install --filter @ucch/web...` with a BuildKit cache mount for the store; `next build --webpack`; stamps a build id into `/app/build-id`; `scripts/precompress.mjs` writes `.br`/`.gz` copies of `.next/static`; fails the build if a file the standalone trace needs is missing |
+| `server-build` | `pnpm install --filter @ucch/server...`; `node build.mjs` (esbuild); `pnpm --prod deploy --legacy` so only production dependencies ship; copies migrations beside the bundle                                                                                                                   |
+| `toolchain`    | apt packages and pinned downloads, each **checksum-verified** (`sha256sum -c`) and **version-asserted** (`test "$(tool --version)" = …`)                                                                                                                                            |
+| `app`          | s6-overlay, PostgreSQL 16 from PGDG (`create_main_cluster = false`, so the package never creates a database), the built web and server, `deploy/s6/` → `/etc/s6-overlay/`, `HEALTHCHECK` on `/health`                                                                                     |
 
 Debian is used in every stage rather than Alpine, because `node_modules` are copied between stages and native prebuilt binaries have to agree on libc.
 
@@ -140,14 +140,14 @@ There is deliberately **no `VOLUME /data`**. With no mount configured it would g
 
 The s6 service tree (`deploy/s6/s6-rc.d/`):
 
-| Service | Type | Depends on | Notes |
-| --- | --- | --- | --- |
-| `init-dirs` | oneshot | – | checks the mount, creates `/data/*`, sets owners and modes |
-| `init-secrets` | oneshot | init-dirs | creates any missing `secret_key`, database passwords, default user password in `/data/secrets` (root-only, mode 400); an env var of the same name wins |
-| `postgres` | longrun | init-secrets | `127.0.0.1:5432`, tuned by `PG_*`; skipped when `DATABASE_URL` is set |
-| `web` | longrun | init-dirs | Next standalone on `127.0.0.1:3100` |
-| `server` | longrun | postgres, web | `0.0.0.0:3000` |
-| `collab` | longrun | postgres, init-secrets | Hocuspocus on `127.0.0.1:3002` |
+| Service          | Type    | Depends on             | Notes                                                                                                                                                      |
+| ---------------- | ------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init-dirs`    | oneshot | –                     | checks the mount, creates `/data/*`, sets owners and modes                                                                                               |
+| `init-secrets` | oneshot | init-dirs              | creates any missing `secret_key`, database passwords, default user password in `/data/secrets` (root-only, mode 400); an env var of the same name wins |
+| `postgres`     | longrun | init-secrets           | `127.0.0.1:5432`, tuned by `PG_*`; skipped when `DATABASE_URL` is set                                                                                |
+| `web`          | longrun | init-dirs              | Next standalone on `127.0.0.1:3100`                                                                                                                      |
+| `server`       | longrun | postgres, web          | `0.0.0.0:3000`                                                                                                                                           |
+| `collab`       | longrun | postgres, init-secrets | Hocuspocus on `127.0.0.1:3002`                                                                                                                           |
 
 Each `run` script reads its secrets from files as root, builds `DATABASE_URL`, then drops to the unprivileged `node` user with `setpriv`. It passes the heap limit as a `node --max-old-space-size=…` flag, not `NODE_OPTIONS`, so the limit doesn't leak into child processes. `S6_KILL_GRACETIME` / `S6_SERVICES_GRACETIME` give the server a minute to drain on shutdown.
 
@@ -294,18 +294,18 @@ Keep `decide` pure and keep projections in the append transaction. Those two rul
 - **Lazy loading.** `apps/web/src/components/notes/note-editor.tsx` (`NoteEditor`) is a `dynamic(..., { ssr: false, loading: <NotePageSkeleton/> })` around `note-editor-impl.tsx`. Tiptap is never in the first-load bundle.
 - **The schema in one place.** `components/notes/extensions/index.ts` exports `buildExtensions(slash, blockHandle, collab?, wikiLinks?)`. It uses StarterKit (history off when collaborating, because Yjs owns undo), CodeBlockLowlight, Placeholder, TaskList/TaskItem, TableKit, Highlight, `Markdown` from `@tiptap/markdown`, Collaboration and CollaborationCaret, plus the custom extensions:
 
-| File in `components/notes/extensions/` | Adds |
-| --- | --- |
-| `wiki-link.tsx` | inline `[[link]]` with a picker; stores target id and title |
-| `page-link.tsx` | a Notion-style page block whose title and icon come from the tree |
-| `tag-highlight.ts` | `#tag` as a decoration; the text stays plain |
-| `slash-command.tsx` | the `/` menu, on `@tiptap/suggestion` |
-| `block-handle.tsx`, `block-selection.ts` | a gutter `+` and drag handle, block selection |
-| `bubble-menu.tsx` | the selection toolbar |
-| `callout.tsx`, `details.tsx`, `columns.tsx` | layout blocks |
-| `note-image.tsx`, `embed.tsx` | images, iframes for pasted links |
-| `mermaid.tsx`, `drawio.tsx`, `tldraw.tsx` | diagrams and a whiteboard (tldraw is a second dynamic import) |
-| `text-color.tsx` | a text colour mark that uses theme tokens |
+| File in `components/notes/extensions/`          | Adds                                                              |
+| ------------------------------------------------- | ----------------------------------------------------------------- |
+| `wiki-link.tsx`                                 | inline `[[link]]` with a picker; stores target id and title     |
+| `page-link.tsx`                                 | a Notion-style page block whose title and icon come from the tree |
+| `tag-highlight.ts`                              | `#tag` as a decoration; the text stays plain                    |
+| `slash-command.tsx`                             | the `/` menu, on `@tiptap/suggestion`                         |
+| `block-handle.tsx`, `block-selection.ts`      | a gutter `+` and drag handle, block selection                   |
+| `bubble-menu.tsx`                               | the selection toolbar                                             |
+| `callout.tsx`, `details.tsx`, `columns.tsx` | layout blocks                                                     |
+| `note-image.tsx`, `embed.tsx`                 | images, iframes for pasted links                                  |
+| `mermaid.tsx`, `drawio.tsx`, `tldraw.tsx`   | diagrams and a whiteboard (tldraw is a second dynamic import)     |
+| `text-color.tsx`                                | a text colour mark that uses theme tokens                         |
 
 - **The Yjs binding.** `Collaboration.configure({ document: provider.document, field: "default" })`. The server writes back through its own ProseMirror ↔ Yjs converter (§9), so the database row always has readable JSON for search and export.
 - **Markdown both ways.** The client uses `editor.getMarkdown()` and Markdown paste/import. The server uses `apps/server/src/note-markdown.ts` (with `marked`) to keep `.agent/notes/` in sync both ways (`agent-notes.ts`), which is how agents read and write the same pages people edit.
@@ -333,6 +333,7 @@ Index each mention on save like `note_links`, so "every page that mentions this 
 - **A colour engine.** `apps/web/src/lib/color-engine.ts` does the OKLCH maths (`generateTokens`, `seedToAccent`, `ROLE_L`, `SEMANTIC_HUES`, `contrastChecks`). `apps/web/scripts/gen-theme-css.ts` rewrites the generated block (`lib/theme-css.ts`), and `color-engine.test.ts` fails if the CSS and the engine disagree. The design rules are written in the header comments of `color-engine.ts` and `lib/theme.ts`.
 - **Light, dark, system, custom.** `lib/theme.ts` stores the *choice* (mode, a seed or three custom colours, `highContrast` for 7:1 text), not hex values. Every variable is `light-dark(<light>, <dark>)`. The `data-theme-mode` attribute on `<html>` sets `color-scheme`, so System follows the OS with no JavaScript. `THEME_SCRIPT` runs inline in `app/layout.tsx` from a cookie or localStorage, so the first paint is already themed. `components/theme-provider.tsx` handles changes after load. `/dev/themes` (dev only) shows 50 random seeds in both modes for judging by eye.
 - **The lint keeps it honest.** `apps/web/src/lib/ui-color-lint.test.ts` greps every component and fails on:
+
   1. Tailwind palette classes (`bg-red-500`);
   2. raw hex, `rgb`, `hsl` or `oklch` colours;
   3. alpha on a text token (`text-foreground/50`);
@@ -345,6 +346,7 @@ Index each mention on save like `note_links`, so "every page that mentions this 
 - **The shell.** `components/app-shell.tsx` (`AppShell`) is an async server component. One `getBootstrap()` call gets the session, workspaces and projects. The shell wraps the page in `QueryProvider`, `RealtimeProvider`, `SidebarProvider`, `AppSidebar` (a fixed icon rail from `rail-flyout.tsx` plus a `section-panel.tsx`, with the lit section read from the URL via `lib/sections.ts`), `AppHeader`, `RightSidebar`, `RouteWarmup` and `UpdateToast`. It stays mounted across navigations.
 - **Command palette.** `components/quick-menu.tsx` listens for Alt/Option+K and lazily opens `quick-menu-palette.tsx` (cmdk via `components/ui/command.tsx`).
 - **Instant navigation** (`apps/web/CLAUDE.md`, enforced by `apps/web/src/app/navigation.test.ts`):
+
   - every route has a `loading.tsx` whose skeleton matches the real layout (`components/page-skeletons.tsx`);
   - layouts await nothing, and lookups go under `<Suspense>`;
   - navigate only with `TransitionLink` / `useTransitionRouter` (`lib/view-transitions.tsx`, which crossfades with `document.startViewTransition`); nothing imports `next/link`;
@@ -427,16 +429,16 @@ Index each mention on save like `note_links`, so "every page that mentions this 
 
 - **Domain tools**, defined with `defineTool`, each with injected capabilities rather than database access:
 
-| Group | Examples | Permission |
-| --- | --- | --- |
-| todo | `todo_list`, `todo_add`, `todo_complete`, `todo_plan_day` | read / write |
-| finance | `finance_query`, `finance_categorise`, `finance_add_transaction`, `finance_budget_status` | read / write |
-| crm | `crm_find`, `crm_log_interaction`, `crm_followups_due` | read / write |
-| reminders | `reminder_create`, `reminder_list` | write |
-| shopping | `shopping_add`, `shopping_list` | write |
-| email | `email_search`, `email_read`, `email_draft`, `email_send` | read / write / **exec** |
-| vault | `vault_list_names` only; never a reveal tool | read |
-| knowledge | copy `knowledge_*` and `note_write` | read / write |
+| Group     | Examples                                                                                          | Permission                    |
+| --------- | ------------------------------------------------------------------------------------------------- | ----------------------------- |
+| todo      | `todo_list`, `todo_add`, `todo_complete`, `todo_plan_day`                                 | read / write                  |
+| finance   | `finance_query`, `finance_categorise`, `finance_add_transaction`, `finance_budget_status` | read / write                  |
+| crm       | `crm_find`, `crm_log_interaction`, `crm_followups_due`                                      | read / write                  |
+| reminders | `reminder_create`, `reminder_list`                                                            | write                         |
+| shopping  | `shopping_add`, `shopping_list`                                                               | write                         |
+| email     | `email_search`, `email_read`, `email_draft`, `email_send`                                 | read / write / **exec** |
+| vault     | `vault_list_names` only; never a reveal tool                                                    | read                          |
+| knowledge | copy `knowledge_*` and `note_write`                                                           | read / write                  |
 
 - **Permission tiers.** Map `exec` to "acts on the outside world": sending email, paying, sharing. Those always go through a choice card ("Send this email to Ana?" with Send / Edit / Cancel), never auto-allow.
 - **Schedulers.** Copy `TaskScheduler`'s tick for reminders, a daily brief ("today's todos, bills due, follow-ups, unread from VIPs") and recurring todos. Each run is a watchable turn, like the task pipeline.
@@ -471,19 +473,19 @@ Index each mention on save like `note_links`, so "every page that mentions this 
 
 ## 14. Module map
 
-| Module | State model | Realtime | Editor | Agent | Closest UCCH source |
-| --- | --- | --- | --- | --- | --- |
-| Daily todo | REST tables; recurring rules | `resource.changed` + row patch in `cacheEffect` (like `task.changed`) | Tiptap task items, `@task` chips | `todo_*`, daily plan on a scheduler | `tasks.ts`, `tasks-routes.ts`, `task-scheduler.ts`, `agent-todo.ts` |
-| Finance | append-only ledger (optionally event-sourced with a pure `decide`), projections for balances and budgets | `resource.changed` | amount chips | `finance_*`, categorisation, monthly widget | `decide.ts`, `eventstore.ts`, projections in `packages/db/src/schema.ts` |
-| Knowledge base | pages (Tiptap JSON + Yjs state), links, tags; uploaded documents with extracted text | Yjs + `resource.changed` for lists | full Tiptap | `knowledge_*`, catalogue | `notes.ts`, `collab/`, `knowledge.ts`, `knowledge-catalog.ts`, `extract.ts` |
-| CRM | contacts, companies, interactions, follow-ups | `resource.changed` | contact notes in Tiptap, `@contact` mentions | `crm_*`, follow-up reminders | `workspace-members.ts` (tables and roles), `note_links` (mentions) |
-| Passwords and secrets | client-encrypted vault | `resource.changed` (names only) | – | names only | `env-vault.ts`, `crypto.ts`, `step-up.ts`, `account-keys.ts` |
-| Shopping | lists and items, shared | Yjs for a shared list, or REST + row patch | – | `shopping_*` | `tasks.ts` (a board of items) |
-| Reminders | rules + due times | `/ws` push + PWA notification | reminder chips | `reminder_*` | `task-scheduler.ts` (`isDue`, `localClock`) |
-| Team | workspaces, members, roles, invites | `revalidate()` on membership change | – | – | `workspace-members.ts`, `access.ts`, invites, `packages/protocol` roles and permissions |
-| Email | accounts (encrypted creds), message index, drafts | `/ws` push on new mail | Tiptap drafts | `email_*` with a choice card before send | `account-keys.ts` (Resend key already stored), `link-fetch.ts`, `extract.ts` |
-| Personal AI agent | event-sourced threads and turns | `/ws` thread topic, `ThreadStore` | chat + widgets | the native loop | `agent.ts`, `packages/agent/`, `thread-store.ts`, `widgets.ts` |
-| Activity log | `audit_log` from `route-audit.ts` | – | – | – | `audit.ts`, `route-audit.ts` |
+| Module                | State model                                                                                                | Realtime                                                                    | Editor                                         | Agent                                         | Closest UCCH source                                                                           |
+| --------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Daily todo            | REST tables; recurring rules                                                                               | `resource.changed` + row patch in `cacheEffect` (like `task.changed`) | Tiptap task items, `@task` chips             | `todo_*`, daily plan on a scheduler         | `tasks.ts`, `tasks-routes.ts`, `task-scheduler.ts`, `agent-todo.ts`                   |
+| Finance               | append-only ledger (optionally event-sourced with a pure `decide`), projections for balances and budgets | `resource.changed`                                                        | amount chips                                   | `finance_*`, categorisation, monthly widget | `decide.ts`, `eventstore.ts`, projections in `packages/db/src/schema.ts`                |
+| Knowledge base        | pages (Tiptap JSON + Yjs state), links, tags; uploaded documents with extracted text                       | Yjs + `resource.changed` for lists                                        | full Tiptap                                    | `knowledge_*`, catalogue                    | `notes.ts`, `collab/`, `knowledge.ts`, `knowledge-catalog.ts`, `extract.ts`         |
+| CRM                   | contacts, companies, interactions, follow-ups                                                              | `resource.changed`                                                        | contact notes in Tiptap, `@contact` mentions | `crm_*`, follow-up reminders                | `workspace-members.ts` (tables and roles), `note_links` (mentions)                        |
+| Passwords and secrets | client-encrypted vault                                                                                     | `resource.changed` (names only)                                           | –                                             | names only                                    | `env-vault.ts`, `crypto.ts`, `step-up.ts`, `account-keys.ts`                          |
+| Shopping              | lists and items, shared                                                                                    | Yjs for a shared list, or REST + row patch                                  | –                                             | `shopping_*`                                | `tasks.ts` (a board of items)                                                               |
+| Reminders             | rules + due times                                                                                          | `/ws` push + PWA notification                                             | reminder chips                                 | `reminder_*`                                | `task-scheduler.ts` (`isDue`, `localClock`)                                             |
+| Team                  | workspaces, members, roles, invites                                                                        | `revalidate()` on membership change                                       | –                                             | –                                            | `workspace-members.ts`, `access.ts`, invites, `packages/protocol` roles and permissions |
+| Email                 | accounts (encrypted creds), message index, drafts                                                          | `/ws` push on new mail                                                    | Tiptap drafts                                  | `email_*` with a choice card before send    | `account-keys.ts` (Resend key already stored), `link-fetch.ts`, `extract.ts`            |
+| Personal AI agent     | event-sourced threads and turns                                                                            | `/ws` thread topic, `ThreadStore`                                       | chat + widgets                                 | the native loop                               | `agent.ts`, `packages/agent/`, `thread-store.ts`, `widgets.ts`                        |
+| Activity log          | `audit_log` from `route-audit.ts`                                                                      | –                                                                          | –                                             | –                                            | `audit.ts`, `route-audit.ts`                                                              |
 
 ---
 
