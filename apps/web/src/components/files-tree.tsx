@@ -77,6 +77,7 @@ export function FilesTree() {
     setDropTarget,
     move,
     copyResource,
+    uploadFiles,
   } = useFilesPanel()
 
   return (
@@ -158,7 +159,7 @@ export function FilesTree() {
         tabIndex={0}
         // The tree itself is the root: a drop that no folder row claimed --
         // on a file, in a gap, on the empty space below -- lands at the top.
-        {...dropHandlers({ folder: "", dragging, dropTarget, setDropTarget, move, copyResource })}
+        {...dropHandlers({ folder: "", dragging, dropTarget, setDropTarget, move, copyResource, uploadFiles })}
         onKeyDown={(e) => {
           // The name input owns its own keys.
           if (e.target instanceof HTMLInputElement) return
@@ -203,8 +204,8 @@ export function FilesTree() {
               // An empty workspace is a real answer, not a failure: a project
               // created before the clone reactor has nothing on disk yet.
               <p className="text-muted-foreground px-2 py-2 text-xs">
-                This workspace is empty. Add a file with the buttons above, or ask the agent to
-                create one.
+                This workspace is empty. Add a file with the buttons above, drop files here from
+                your computer, or ask the agent to create one.
               </p>
             )}
             {treeTruncated && (
@@ -296,8 +297,9 @@ function dragHandlers(
 /**
  * What a folder (or the root) does while a row is dragged over it.
  *
- * Only this app's rows are taken; files dragged in from the desktop pass
- * through untouched. The events stop here so the tree underneath a folder
+ * Three things are taken: this app's own rows (a move), a row from the
+ * sidebar's Resources (a copy), and files dragged in from the desktop (an
+ * upload, never over an existing name). The events stop here so the tree underneath a folder
  * does not also light up as the root. `onHover` runs on each move over a
  * folder that would accept the drop, and `onLeave` when it is left or
  * dropped on, so a row can open itself after a moment.
@@ -311,15 +313,20 @@ function dropHandlers({
   onHover,
   onLeave,
   copyResource,
-}: Pick<FilesPanelContextValue, "dragging" | "dropTarget" | "setDropTarget" | "move" | "copyResource"> & {
+  uploadFiles,
+}: Pick<
+  FilesPanelContextValue,
+  "dragging" | "dropTarget" | "setDropTarget" | "move" | "copyResource" | "uploadFiles"
+> & {
   folder: string
   onHover?: () => void
   onLeave?: () => void
 }): Pick<React.HTMLAttributes<HTMLElement>, "onDragOver" | "onDragLeave" | "onDrop"> {
   return {
     onDragOver: (e) => {
-      // A row from the sidebar's Resources: always a copy, into any folder.
-      if (carriesResource(e.dataTransfer)) {
+      // A row from the sidebar's Resources, or files from the desktop:
+      // always a copy, into any folder.
+      if (carriesResource(e.dataTransfer) || carriesDesktopFiles(e.dataTransfer)) {
         e.preventDefault()
         e.stopPropagation()
         e.dataTransfer.dropEffect = "copy"
@@ -355,6 +362,14 @@ function dropHandlers({
         void copyResource(resource, folder)
         return
       }
+      if (carriesDesktopFiles(e.dataTransfer)) {
+        e.preventDefault()
+        e.stopPropagation()
+        onLeave?.()
+        setDropTarget(null)
+        void uploadFiles(e.dataTransfer.files, folder)
+        return
+      }
       if (!e.dataTransfer.types.includes(DRAG_TYPE)) return
       e.preventDefault()
       e.stopPropagation()
@@ -365,6 +380,11 @@ function dropHandlers({
       if (paths && paths.length > 0) void move(paths, folder)
     },
   }
+}
+
+/** Files dragged in from outside the browser, rather than a row of this app. */
+function carriesDesktopFiles(dataTransfer: DataTransfer): boolean {
+  return dataTransfer.types.includes("Files")
 }
 
 /**

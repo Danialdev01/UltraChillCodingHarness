@@ -5375,6 +5375,51 @@ app.post<{ Params: { hash: string } }>("/api/projects/:hash/file/from-resource",
   }
 });
 
+/**
+ * A file dragged in from the desktop and dropped on a folder in the file
+ * tree: written straight into the project, as `application/octet-stream`
+ * with its name and the folder in the query string, the way the composer's
+ * uploads are. Never overwrites -- a name already taken becomes `name (1)`.
+ */
+app.post<{ Params: { hash: string }; Querystring: { name?: string; dir?: string } }>(
+  "/api/projects/:hash/file/upload",
+  { bodyLimit: config.UPLOAD_MAX_BYTES },
+  async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    const tree = await sessionTarget(request, project);
+    if (!tree) return reply.code(404).send({ error: "session not found" });
+    if (!Buffer.isBuffer(request.body)) {
+      return reply.code(415).send({ error: "send the file as application/octet-stream" });
+    }
+    const name = (request.query.name ?? "").trim();
+    if (!name || name.includes("/") || name.includes("\\") || name === "." || name === "..") {
+      return reply.code(400).send({ error: "a file name is required" });
+    }
+
+    try {
+      const dir = (request.query.dir ?? "").replace(/^\/+|\/+$/g, "");
+      if (dir) workspaceFiles.resolve(tree, dir);
+      const path = await freePath(tree, dir, name);
+      await workspaceFiles.createBytes(tree, path, request.body);
+      const origin = await originOf(request);
+      await announceFileChange(tree, path, "added", origin);
+      void audit.record({
+        projectId: project.id,
+        userId: origin?.userId ?? null,
+        clientId: origin?.clientId ?? null,
+        action: "file.create",
+        targetType: "file",
+        targetId: path,
+        summary: `Uploaded ${path}`,
+      });
+      return reply.code(201).send({ path });
+    } catch (error) {
+      return fileFailure(error, reply);
+    }
+  },
+);
+
 app.delete<{ Params: { hash: string; id: string } }>(
   "/api/projects/:hash/uploads/:id",
   async (request, reply) => {

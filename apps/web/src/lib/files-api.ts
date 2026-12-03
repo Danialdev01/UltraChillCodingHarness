@@ -116,6 +116,26 @@ export async function moveEntry(target: ProjectTarget, from: string, to: string)
   if (!response.ok) await fail(response, `Could not move ${from}.`);
 }
 
+/**
+ * Writes a file from the desktop into `dir` ("" for the root), as raw bytes.
+ * Never overwrites: a taken name becomes `name (1)`. Resolves with where it
+ * landed.
+ */
+export async function uploadIntoProject(
+  target: ProjectTarget,
+  dir: string,
+  file: File,
+): Promise<{ path: string }> {
+  const response = await fetch(projectApiUrl(target, "file/upload", { name: file.name, dir }), {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    credentials: "include",
+    body: file,
+  });
+  if (!response.ok) await fail(response, `Could not upload ${file.name}.`);
+  return (await response.json()) as { path: string };
+}
+
 export async function deleteEntry(target: ProjectTarget, path: string): Promise<void> {
   const response = await fetch(
     projectApiUrl(target, "file", { path }),

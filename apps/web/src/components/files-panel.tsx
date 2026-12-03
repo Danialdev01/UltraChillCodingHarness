@@ -30,6 +30,7 @@ import {
   isFolder,
   moveEntry,
   saveFile,
+  uploadIntoProject,
   type FileNode,
 } from "@/lib/files-api"
 import { targetOf, type ProjectTarget } from "@/lib/project-target"
@@ -230,6 +231,11 @@ export interface FilesPanelContextValue {
    * ("" for the root). Never overwrites: a taken name becomes `name (1)`.
    */
   copyResource: (payload: ResourceDragPayload, folder: string) => Promise<void>
+  /**
+   * Writes files dragged in from the desktop into `folder` ("" for the root).
+   * Never overwrites: a taken name becomes `name (1)`.
+   */
+  uploadFiles: (files: FileList | readonly File[], folder: string) => Promise<void>
   /**
    * The folder a drag is hovering, so it can light up: "" is the root, null
    * means nothing is being dragged over the tree.
@@ -914,6 +920,23 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
           setSelected(path)
         } catch (error) {
           setTreeError(error instanceof Error ? error.message : String(error))
+        }
+        refreshTree()
+      },
+      uploadFiles: async (files, folder) => {
+        const list = [...files]
+        if (!target || list.length === 0) return
+        setTreeError(null)
+        const results = await Promise.allSettled(list.map((file) => uploadIntoProject(target, folder, file)))
+        const failures = results.flatMap((r) =>
+          r.status === "rejected" ? [r.reason instanceof Error ? r.reason.message : String(r.reason)] : [],
+        )
+        const landed = results.flatMap((r) => (r.status === "fulfilled" ? [r.value.path] : []))
+        if (failures.length > 0) setTreeError(failures.join(" "))
+        if (landed.length > 0) {
+          setExpandedSet((current) => (folder ? new Set([...current, folder]) : current))
+          setSelected(landed[landed.length - 1]!)
+          toast({ title: landed.length === 1 ? `Added ${landed[0]}` : `Added ${landed.length} files` })
         }
         refreshTree()
       },

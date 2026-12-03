@@ -183,7 +183,7 @@ export function ResourcesPanel({
             </div>
           )}
           <p className="text-muted-foreground px-2 pt-3 text-[11px] leading-snug">
-            Click a file to open it in the file view. Drag it into the chat to attach it, or onto a folder in the file tree to copy it into the project.
+            Click a file to open it in the file view. Drag it into the chat to attach it, or onto a folder in the file tree to copy it into the project. Drop files from your computer here to upload them.
           </p>
         </div>
       </div>
@@ -272,26 +272,32 @@ function StoreGroup({ store }: { store: ResourceStoreSummary }) {
   const subtitle = store.s3 ? `${store.s3.bucket}${store.s3.prefix ? `/${store.s3.prefix}` : ""}` : null
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <div
-        className={cn("group/store relative rounded-md", dropping && "ring-primary bg-primary/5 ring-1")}
-        onDragOver={(e) => {
-          if (!canWrite || !carriesDesktopFiles(e)) return
-          e.preventDefault()
-          e.dataTransfer.dropEffect = "copy"
-          setDropping(true)
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false)
-        }}
-        onDrop={(e) => {
-          if (!canWrite || !carriesDesktopFiles(e)) return
-          e.preventDefault()
-          setDropping(false)
-          setOpen(true)
-          void upload(store, "", e.dataTransfer.files)
-        }}
-      >
+    // The whole store -- its header and everything listed under it -- takes
+    // desktop files into its root. A folder row inside claims a drop for
+    // itself and stops it there.
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className={cn("rounded-md", dropping && "ring-primary bg-primary/5 ring-1")}
+      onDragOver={(e) => {
+        if (!canWrite || !carriesDesktopFiles(e)) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = "copy"
+        // Over a folder row the folder lights up instead of the store.
+        setDropping(!(e.target instanceof Element && e.target.closest("[data-resource-drop-folder]")))
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false)
+      }}
+      onDrop={(e) => {
+        if (!canWrite || !carriesDesktopFiles(e)) return
+        e.preventDefault()
+        setDropping(false)
+        setOpen(true)
+        void upload(store, "", e.dataTransfer.files)
+      }}
+    >
+      <div className="group/store relative rounded-md">
         <CollapsibleTrigger className="hover:bg-sidebar-accent focus-visible:ring-sidebar-ring flex w-full items-center gap-2 rounded-md px-2 py-2 pr-8 text-left text-xs font-medium outline-none focus-visible:ring-2">
           <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
           <Icon aria-hidden className="text-muted-foreground size-3.5 shrink-0" />
@@ -425,6 +431,7 @@ function EntryRow({ store, entry, depth }: { store: ResourceStoreSummary; entry:
       tabIndex={0}
       aria-current={active ? "true" : undefined}
       draggable
+      data-resource-drop-folder={folder && canWrite ? "" : undefined}
       onDragStart={(e) => {
         writeResourceDrag(e.dataTransfer, { workspaceId, storeId: store.id, key: entry.key, name: entry.name, kind: entry.kind })
       }}
@@ -438,8 +445,8 @@ function EntryRow({ store, entry, depth }: { store: ResourceStoreSummary; entry:
       }}
       onDragOver={(e) => {
         if (!folder || !canWrite || !carriesDesktopFiles(e)) return
+        // Not stopped: the store below hears it too, and dims its own ring.
         e.preventDefault()
-        e.stopPropagation()
         e.dataTransfer.dropEffect = "copy"
         setDropping(true)
       }}
@@ -449,6 +456,7 @@ function EntryRow({ store, entry, depth }: { store: ResourceStoreSummary; entry:
       onDrop={(e) => {
         if (!folder || !canWrite || !carriesDesktopFiles(e)) return
         e.preventDefault()
+        // Stopped: the store would upload the same files into its root.
         e.stopPropagation()
         setDropping(false)
         setOpen(true)
