@@ -1787,11 +1787,13 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
     workspaceService.list(principal.userId),
     isServerAdmin(db, config.SERVER_ADMIN_EMAILS, principal.userId),
   ]);
-  // Read again only when there was nothing to land in and one was made. An
-  // invited account gets none: it lands in what was shared with it, if anything.
-  const landing = profile?.canCreateWorkspaces === false
-    ? null
-    : await workspaceService.ensureDefault(principal.userId, undefined, listed);
+  // Read again only when there was nothing to land in and one was made. Only
+  // an operator of the server is given a Personal workspace: anyone else
+  // lands in what was shared with them, or is asked to make their first one
+  // (or, invited in by a link, sees an empty page).
+  const landing = auth.isOperator(principal.userId, profile?.email)
+    ? await workspaceService.ensureDefault(principal.userId, undefined, listed)
+    : null;
   const workspaces = !landing || listed.some((w) => w.id === landing.id) ? listed : await workspaceService.list(principal.userId);
   const live = workspaces.filter((w) => !w.archived);
   const active =
@@ -2025,9 +2027,9 @@ app.get("/api/workspaces", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
 
-  // Every account gets one, so the switcher is never empty on first load --
-  // except an invited one, which sees only what was shared with it.
-  if (await auth.canCreateWorkspaces(principal.userId)) await workspaceService.ensureDefault(principal.userId);
+  // Only an operator of the server is given a Personal workspace; anyone
+  // else sees what was shared with them and what they made.
+  if (await auth.getsPersonalWorkspace(principal.userId)) await workspaceService.ensureDefault(principal.userId);
   return { workspaces: await workspaceService.list(principal.userId) };
 });
 
@@ -6322,7 +6324,9 @@ app.get<{ Querystring: { code?: string; state?: string } }>(
       accessTokenEncrypted: encryptSecret(token.access_token, config.SECRET_KEY),
     });
 
-    await workspaceService.ensureDefault(userId);
+    // An operator gets a Personal workspace; anyone else is asked to make
+    // their first one when they land.
+    if (await auth.getsPersonalWorkspace(userId)) await workspaceService.ensureDefault(userId);
 
     const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
     reply.setCookie(SESSION_COOKIE, session, {

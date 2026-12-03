@@ -4,6 +4,7 @@ import { redirect } from "next/navigation"
 import { AppHeader } from "@/components/app-header"
 import { AppSidebar } from "@/components/app-sidebar"
 import { FilesPanelProvider } from "@/components/files-panel"
+import { FirstWorkspaceGate } from "@/components/first-workspace-gate"
 import { RealtimeProvider } from "@/lib/realtime"
 import { RightSidebar } from "@/components/right-sidebar"
 import { RouteWarmup } from "@/components/route-warmup"
@@ -98,7 +99,9 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
                     tabIndex={-1}
                     className="ucch-page flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto has-[[data-chat-panel]]:overflow-hidden [view-transition-name:page] focus-visible:outline-none"
                   >
-                    <WorkspacePage>{children}</WorkspacePage>
+                    <WorkspacePage>
+                      <FirstWorkspaceGate>{children}</FirstWorkspaceGate>
+                    </WorkspacePage>
                   </div>
                   <RightSidebar />
                 </div>

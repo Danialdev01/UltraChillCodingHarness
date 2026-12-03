@@ -212,6 +212,30 @@ describe("accounts invited in by a link", () => {
   });
 });
 
+describe("who is given a Personal workspace", () => {
+  const withOperators = new AuthService({} as never, {
+    ...config,
+    SERVER_ADMIN_EMAILS: ["boss@example.com"],
+    DEFAULT_USER_EMAIL: "Owner@Example.com",
+  } as Config);
+
+  it("is the server's operators: an admin address or the default account", () => {
+    expect(withOperators.isOperator("u1", "boss@example.com")).toBe(true);
+    expect(withOperators.isOperator("u1", " OWNER@example.com")).toBe(true);
+  });
+
+  it("is no one else, whatever workspaces they hold", () => {
+    expect(withOperators.isOperator("u1", "member@example.com")).toBe(false);
+    expect(withOperators.isOperator("u1", null)).toBe(false);
+    expect(new AuthService({} as never, config).isOperator("u1", "boss@example.com")).toBe(false);
+  });
+
+  it("includes the bypass user only while the bypass is on", () => {
+    expect(withOperators.isOperator(DEV_USER_ID, null)).toBe(false);
+    expect(new AuthService({} as never, { ...config, DEV_AUTH_BYPASS: true } as Config).isOperator(DEV_USER_ID, null)).toBe(true);
+  });
+});
+
 describe("the session cache", () => {
   const row = {
     id: "",

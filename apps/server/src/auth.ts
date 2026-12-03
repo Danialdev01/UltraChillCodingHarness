@@ -541,6 +541,31 @@ export class AuthService {
   }
 
   /**
+   * Whether an account is one of the server's operators -- an owner or admin
+   * of the server itself: an address in `SERVER_ADMIN_EMAILS`, the default
+   * account (`DEFAULT_USER_EMAIL`), or the bypass user. Only an operator is
+   * given a Personal workspace of their own; anyone else starts with what was
+   * shared with them, or makes their first workspace themselves.
+   *
+   * Never the "owner or admin of any workspace" fallback `isServerAdmin` has:
+   * an account owns the workspace it just made, so that would hand everyone
+   * a Personal workspace once they had any.
+   */
+  isOperator(userId: string, email: string | null | undefined): boolean {
+    if (this.config.DEV_AUTH_BYPASS && userId === DEV_USER_ID) return true;
+    if (!email) return false;
+    const normalized = email.trim().toLowerCase();
+    if (this.config.SERVER_ADMIN_EMAILS.includes(normalized)) return true;
+    return Boolean(this.config.DEFAULT_USER_EMAIL && this.config.DEFAULT_USER_EMAIL.trim().toLowerCase() === normalized);
+  }
+
+  /** `isOperator`, reading the account's email. */
+  async getsPersonalWorkspace(userId: string): Promise<boolean> {
+    const [row] = await this.db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+    return this.isOperator(userId, row?.email);
+  }
+
+  /**
    * A new password account for an address that has none -- the first visit
    * to a link shared with it. Null when the address was taken meanwhile:
    * never a way to set the password of an account that already exists.
