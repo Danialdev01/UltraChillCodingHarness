@@ -80,7 +80,19 @@ export interface EngineOptions {
    * or why not: what `decide` cannot know. Refuses the command with it.
    */
   checkModels?: (principal: Principal, command: Extract<Command, { type: "thread.send" | "thread.peer_review" }>) => Promise<string | null>;
+  /**
+   * Why a command that would write new files may not run -- the workspace's
+   * owner is over their storage limit (`storage-quota.ts`) -- or null. Asked
+   * only for `QUOTA_COMMANDS` from a person, never the server itself.
+   */
+  checkQuota?: (command: QuotaCommand) => Promise<string | null>;
 }
+
+/** The commands a storage limit stops: each one starts something that writes to disk. */
+const QUOTA_COMMANDS = new Set(["project.create", "thread.create", "thread.send", "thread.fork", "file.write"] as const);
+export type QuotaCommand = Extract<Command, { type: typeof QUOTA_COMMANDS extends Set<infer T> ? T : never }>;
+const isQuotaCommand = (command: Command): command is QuotaCommand =>
+  (QUOTA_COMMANDS as ReadonlySet<string>).has(command.type);
 
 /**
  * Runs state-changing commands one at a time per project, and projects side
@@ -188,6 +200,11 @@ export class OrchestrationEngine {
     if ((command.type === "thread.send" || command.type === "thread.peer_review") && !principal.internal && this.options.checkModels) {
       const refusal = await this.options.checkModels(principal, command);
       if (refusal) return { ok: false, code: "invalid", message: refusal };
+    }
+
+    if (!principal.internal && this.options.checkQuota && isQuotaCommand(command)) {
+      const refusal = await this.options.checkQuota(command);
+      if (refusal) return { ok: false, code: "forbidden", message: refusal };
     }
 
     let state: DecisionState;

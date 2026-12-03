@@ -60,6 +60,17 @@ export const users = pgTable("users", {
    */
   canCreateWorkspaces: boolean("can_create_workspaces").notNull().default(true),
   /**
+   * Set by a server admin (Settings -> Admin -> Users): the account cannot
+   * sign in, and every session it had was ended when it was set.
+   */
+  suspendedAt: timestamp("suspended_at", { withTimezone: true }),
+  /**
+   * The most disk, in bytes, the projects in the workspaces this account owns
+   * may use. Null is no limit. Over it, nothing new that writes files starts
+   * there (`storage-quota.ts`).
+   */
+  storageQuotaBytes: bigint("storage_quota_bytes", { mode: "number" }),
+  /**
    * When a GitHub-only account added its first password. Adding one needs
    * nothing but a session, so for an hour afterwards that password cannot
    * unlock a stored key (`account-keys-routes.ts`): a stolen session must not

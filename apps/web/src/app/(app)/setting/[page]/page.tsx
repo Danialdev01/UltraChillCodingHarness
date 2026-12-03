@@ -73,6 +73,15 @@ export default async function Page({
     );
   }
 
+  if (page === "users") {
+    // A table of every account: as wide as Members & roles.
+    return (
+      <PageContainer width="wide">
+        <SettingsPage page={page} workspace={active ?? null} storage={storage} projects={[]} />
+      </PageContainer>
+    );
+  }
+
   return (
     // Bounded so the forms inside do not stretch to the width of a large
     // monitor -- a label and a field a metre apart is not a form.

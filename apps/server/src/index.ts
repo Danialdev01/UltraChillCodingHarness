@@ -106,6 +106,8 @@ import { PreviewGateway } from "./preview.js";
 import { PortWatcher } from "./port-watcher.js";
 import { WorkspaceService, type ProjectSummary } from "./workspaces.js";
 import { StorageService } from "./storage.js";
+import { StorageQuota } from "./storage-quota.js";
+import { registerAdminUserRoutes } from "./admin-users-routes.js";
 import { NotesService } from "./notes.js";
 import { registerNoteRoutes } from "./notes-routes.js";
 import { registerWorkspaceNoteRoutes } from "./workspace-notes-routes.js";
@@ -410,6 +412,7 @@ const gitAccountStore = new DbGitAccounts(db, config.SECRET_KEY ?? "");
 const keyUsage = new KeyUsage(db, (error) => app.log.warn({ err: error }, "could not record key use"));
 const workspaceFiles = new WorkspaceFiles(config.WORKSPACE_ROOT);
 const storageService = new StorageService(db, workspaceService, config.WORKSPACE_ROOT);
+const storageQuota = new StorageQuota(db, storageService);
 
 /**
  * Attachment staging: `WORKSPACE_ROOT/.uploads`, beside the project
@@ -1004,6 +1007,11 @@ const engine = new OrchestrationEngine(
     // A message into an archived or settled session makes it active again.
     checkModels: (principal, command) => agentTurns.checkModels(principal, command),
     beforeSend: (principal, threadId) => reviveSession({ db, store, projectGit }, principal, threadId),
+    checkQuota: async (command) => {
+      if (command.type === "project.create") return storageQuota.refusalForWorkspace(command.workspaceId);
+      const projectId = "projectId" in command ? command.projectId : await access.projectOfThread(command.threadId);
+      return projectId ? storageQuota.refusalForProject(projectId) : null;
+    },
   },
 );
 /**
@@ -2902,6 +2910,17 @@ async function projectFor(
   return workspaceService.findByHash(request.params.hash, principal.userId);
 }
 
+/**
+ * Turns away a write that adds files to a project whose workspace's owner
+ * is over their storage limit (`storage-quota.ts`). True when it did.
+ */
+async function refuseOverQuota(reply: FastifyReply, projectId: string): Promise<boolean> {
+  const refusal = await storageQuota.refusalForProject(projectId);
+  if (!refusal) return false;
+  await reply.code(507).send({ error: refusal });
+  return true;
+}
+
 /** What `treeFor` reads of a thread row. */
 const TREE_COLUMNS = {
   projectId: threads.projectId,
@@ -4224,6 +4243,24 @@ registerKnowledgeRoutes(app, {
   maxUploadBytes: config.UPLOAD_MAX_BYTES,
 });
 
+registerAdminUserRoutes(app, {
+  db,
+  auth,
+  quota: storageQuota,
+  adminEmails: config.SERVER_ADMIN_EMAILS,
+  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+  isServerAdmin: (userId) => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId),
+  deleteProject: async (hash, ownerId) => {
+    const result = await workspaceService.deleteProject(hash, ownerId);
+    if ("error" in result) return result.error !== "busy";
+    void gateway.revalidate({ projectId: result.projectId }).catch((error) =>
+      app.log.error({ err: error }, "could not re-check access"),
+    );
+    await removeProjectFiles(result.projectId);
+    return true;
+  },
+});
+
 registerServerSettingsRoutes(app, {
   db,
   store: serverSettings,
@@ -4374,6 +4411,10 @@ const emailSignIn: EmailSignIn = {
       }
     }
     loginThrottle.succeeded(email, request.ip);
+    if (await auth.isSuspended(userId)) {
+      void reply.code(403).send({ error: "this account is suspended; ask the server's admin to restore it" });
+      return null;
+    }
     const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
     reply.setCookie(SESSION_COOKIE, session, {
       httpOnly: true,
@@ -4863,6 +4904,7 @@ const FileWrite = z.object({
 app.put<{ Params: { hash: string } }>("/api/projects/:hash/file", async (request, reply) => {
   const project = await projectFor(request);
   if (!project) return reply.code(404).send({ error: "project not found" });
+  if (await refuseOverQuota(reply, project.id)) return reply;
   const tree = await sessionTarget(request, project);
   if (!tree) return reply.code(404).send({ error: "session not found" });
 
@@ -5014,6 +5056,7 @@ const FileCreate = z.object({
 app.post<{ Params: { hash: string } }>("/api/projects/:hash/file", async (request, reply) => {
   const project = await projectFor(request);
   if (!project) return reply.code(404).send({ error: "project not found" });
+  if (await refuseOverQuota(reply, project.id)) return reply;
   const tree = await sessionTarget(request, project);
   if (!tree) return reply.code(404).send({ error: "session not found" });
 
@@ -5209,6 +5252,7 @@ app.post<{ Params: { hash: string }; Querystring: { name?: string; type?: string
   async (request, reply) => {
     const project = await projectFor(request);
     if (!project) return reply.code(404).send({ error: "project not found" });
+    if (await refuseOverQuota(reply, project.id)) return reply;
 
     if (!Buffer.isBuffer(request.body)) {
       return reply
@@ -5261,6 +5305,7 @@ app.post<{ Params: { hash: string } }>(
   async (request, reply) => {
     const project = await projectFor(request);
     if (!project) return reply.code(404).send({ error: "project not found" });
+    if (await refuseOverQuota(reply, project.id)) return reply;
     const parsed = UploadLink.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "a url is required" });
 
@@ -5471,6 +5516,7 @@ async function freePath(tree: TreeTarget, dir: string, name: string): Promise<st
 app.post<{ Params: { hash: string } }>("/api/projects/:hash/file/from-resource", async (request, reply) => {
   const project = await projectFor(request);
   if (!project) return reply.code(404).send({ error: "project not found" });
+  if (await refuseOverQuota(reply, project.id)) return reply;
   const tree = await sessionTarget(request, project);
   if (!tree) return reply.code(404).send({ error: "session not found" });
   const parsed = ResourceCopy.safeParse(request.body);
@@ -5584,6 +5630,7 @@ const FileCopy = z.object({
 app.post<{ Params: { hash: string } }>("/api/projects/:hash/file/copy", async (request, reply) => {
   const project = await projectFor(request);
   if (!project) return reply.code(404).send({ error: "project not found" });
+  if (await refuseOverQuota(reply, project.id)) return reply;
   const tree = await sessionTarget(request, project);
   if (!tree) return reply.code(404).send({ error: "session not found" });
   const parsed = FileCopy.safeParse(request.body);
@@ -6199,6 +6246,9 @@ app.post("/api/auth/login", {
   }
 
   loginThrottle.succeeded(parsed.data.email, request.ip);
+  // After the password, so a suspension says nothing about an address to
+  // someone who does not know its password.
+  if (await auth.isSuspended(userId)) return reply.code(403).send({ error: "this account is suspended; ask the server's admin to restore it" });
   const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
   reply.setCookie(SESSION_COOKIE, session, {
     httpOnly: true,
@@ -6326,6 +6376,9 @@ app.get<{ Querystring: { code?: string; state?: string } }>(
 
     // An operator gets a Personal workspace; anyone else is asked to make
     // their first one when they land.
+    if (await auth.isSuspended(userId)) {
+      return reply.code(403).type("text/plain").send("This account is suspended. Ask the server's admin to restore it.");
+    }
     if (await auth.getsPersonalWorkspace(userId)) await workspaceService.ensureDefault(userId);
 
     const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));

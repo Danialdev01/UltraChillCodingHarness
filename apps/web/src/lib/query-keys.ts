@@ -55,6 +55,7 @@ export const qk = {
     list: (projectHash: string) => ["keys", "env", projectHash] as const,
   },
   activity: { all: ["activity"] as const },
+  adminUsers: { all: ["admin-users"] as const },
   members: {
     all: ["members"] as const,
     list: (workspaceId: string) => ["members", "list", workspaceId] as const,

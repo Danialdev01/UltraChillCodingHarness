@@ -146,6 +146,87 @@ export class AuthService {
     return removed.length;
   }
 
+  /**
+   * Ends every session an account has, on every device: a server admin
+   * suspended it, reset its password, or is deleting it.
+   */
+  async endAllSessions(userId: string): Promise<number> {
+    const removed = await this.db
+      .delete(sessions)
+      .where(eq(sessions.userId, userId))
+      .returning({ id: sessions.id });
+    this.#end(removed.map((row) => row.id));
+    return removed.length;
+  }
+
+  /** Whether a server admin has suspended the account: it may not sign in. */
+  async isSuspended(userId: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ at: users.suspendedAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return Boolean(row?.at);
+  }
+
+  /**
+   * Suspends or restores an account. Suspending ends its sessions in the
+   * same breath, so nothing it had open keeps working. False for no such account.
+   */
+  async setSuspended(userId: string, suspended: boolean): Promise<boolean> {
+    const updated = await this.db
+      .update(users)
+      .set({ suspendedAt: suspended ? sql`coalesce(${users.suspendedAt}, now())` : null })
+      .where(eq(users.id, userId))
+      .returning({ id: users.id });
+    if (updated.length === 0) return false;
+    if (suspended) await this.endAllSessions(userId);
+    return true;
+  }
+
+  /**
+   * A server admin sets an account's password without knowing the old one.
+   * Every session the account had ends, as after any password change.
+   */
+  async adminSetPassword(userId: string, newPassword: string): Promise<boolean> {
+    const passwordHash = await hashPassword(newPassword);
+    const updated = await this.db
+      .update(users)
+      .set({ passwordHash })
+      .where(eq(users.id, userId))
+      .returning({ id: users.id });
+    if (updated.length === 0) return false;
+    await this.endAllSessions(userId);
+    return true;
+  }
+
+  /**
+   * A password account made by a server admin. Null when the address is
+   * taken. It may create workspaces unless told otherwise.
+   */
+  async adminCreateAccount(profile: {
+    email: string;
+    password: string;
+    name?: string | null;
+    canCreateWorkspaces?: boolean;
+    storageQuotaBytes?: number | null;
+  }): Promise<string | null> {
+    const normalized = normalizeEmail(profile.email);
+    const [row] = await this.db
+      .insert(users)
+      .values({
+        email: normalized,
+        passwordHash: await hashPassword(profile.password),
+        login: normalized.split("@")[0]!.slice(0, 64) || "user",
+        name: profile.name?.trim() || null,
+        canCreateWorkspaces: profile.canCreateWorkspaces ?? true,
+        storageQuotaBytes: profile.storageQuotaBytes ?? null,
+      })
+      .onConflictDoNothing({ target: users.email })
+      .returning({ id: users.id });
+    return row?.id ?? null;
+  }
+
   async resolveSession(token: string | undefined): Promise<Principal | null> {
     if (this.config.DEV_AUTH_BYPASS) return this.#devPrincipal();
     if (!token) return null;
