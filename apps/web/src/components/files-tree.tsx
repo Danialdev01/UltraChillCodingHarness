@@ -64,6 +64,28 @@ function useTreeFontSize(): number {
 }
 
 /**
+ * Whether the F of a Shift+F is still held down. Shift+F opens the name row
+ * for a folder at once, and the row's input takes focus, so the rest of the
+ * chord -- N for a file, and F's own key repeat -- arrives at the input, which
+ * reads this to tell the chord from a name being typed. Cleared on F's keyup
+ * or when the window loses focus (the keyup then never arrives).
+ */
+let createChordHeld = false
+
+function holdCreateChord() {
+  if (createChordHeld) return
+  createChordHeld = true
+  const release = (e: Event) => {
+    if (e instanceof KeyboardEvent && e.code !== "KeyF") return
+    createChordHeld = false
+    window.removeEventListener("keyup", release, true)
+    window.removeEventListener("blur", release)
+  }
+  window.addEventListener("keyup", release, true)
+  window.addEventListener("blur", release)
+}
+
+/**
  * The file tree: the sidebar's contents, not the sidebar itself.
  *
  * The column it sits in -- and the animation that brings it in -- belong to
@@ -132,7 +154,7 @@ export function FilesTree() {
             size="icon"
             className="size-6 shrink-0"
             onClick={() => beginCreate("file")}
-            title="New file"
+            title="New file (Shift+F+N)"
           >
             <FilePlusIcon />
             <span className="sr-only">New file</span>
@@ -142,7 +164,7 @@ export function FilesTree() {
             size="icon"
             className="size-6 shrink-0"
             onClick={() => beginCreate("folder")}
-            title="New folder"
+            title="New folder (Shift+F)"
           >
             <FolderPlusIcon />
             <span className="sr-only">New folder</span>
@@ -195,12 +217,15 @@ export function FilesTree() {
             askDelete([...selectedPaths])
             return
           }
-          // Shift+F names a new folder, Alt+Shift+F a new file, where a
-          // click on the toolbar button would: inside the selected folder, or
-          // at the root. `code` rather than `key`: with Alt held some layouts
-          // report a different character for the same physical key.
+          // Shift+F names a new folder; Shift+F+N (N pressed with F still
+          // held) or Alt+Shift+F a new file -- where a click on the toolbar
+          // button would put it: inside the selected folder, or at the root.
+          // The N lands on the name input, which switches the kind (see
+          // `createChordHeld`). `code` rather than `key`: with Alt held some
+          // layouts report a different character for the same physical key.
           if (e.code === "KeyF" && e.shiftKey && !e.ctrlKey && !e.metaKey) {
             e.preventDefault()
+            if (!e.altKey) holdCreateChord()
             beginCreate(e.altKey ? "file" : "folder")
           }
         }}
@@ -248,7 +273,7 @@ export function FilesTree() {
 
 /** The row you type a new name into, committed with Enter and dropped with Escape. */
 function NameInput({ kind, depth }: { kind: "file" | "folder"; depth: number }) {
-  const { commitCreate, cancelCreate } = useFilesPanel()
+  const { commitCreate, cancelCreate, beginCreate } = useFilesPanel()
 
   return (
     <SidebarMenuItem style={depthStyle(depth)}>
@@ -265,6 +290,19 @@ function NameInput({ kind, depth }: { kind: "file" | "folder"; depth: number }) 
           placeholder={kind === "folder" ? "folder name" : "file name"}
           className="placeholder:text-muted-foreground min-w-0 flex-1 bg-transparent text-(length:--tree-font-size) outline-hidden"
           onKeyDown={(e) => {
+            // The rest of a Shift+F chord, while nothing is typed yet: F's
+            // key repeat is not a name, and N turns the folder into a file.
+            if (createChordHeld && e.currentTarget.value === "") {
+              if (e.code === "KeyF") {
+                e.preventDefault()
+                return
+              }
+              if (e.code === "KeyN") {
+                e.preventDefault()
+                beginCreate("file")
+                return
+              }
+            }
             if (e.key !== "Enter" && e.key !== "Escape") return
             // Without this the keypress carries on to whatever gains focus
             // next -- and for a new file that is the editor, which takes the
