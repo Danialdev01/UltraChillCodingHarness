@@ -1,10 +1,12 @@
 ## non priority
 
 - create function for add function to add android and ios emulators
-- create a shareable code function. i can create a share link that have RBAC and can set the expire time for the link
 - add shortcut for creating files and folders inside the file tree section. - shift + f = folder, shift + f + n = file.
 - add inbox section for all of the tasks(like linear) then it will run the tasks on the timing based on the token limit.
-- create shareable links for workspaces
+- user management
+
+  - make sure when the user prompt the ai inside any of the chat section or any session usage, it will use the user's own subcription.
+  - inside the /setting/users, add function to relate user to a workspace. give spesific permission to workspace.
 - loadbalancing
 
   - create function for the user to install sub system inside different vpses so that the user can loadbalance the agents and hosting.
@@ -16,7 +18,6 @@
 ## UI UX
 
 - inside every empty section create a button to add a new item for the section.
-- inside the select workspace option, display how much session is running.
 
 ## Important
 
