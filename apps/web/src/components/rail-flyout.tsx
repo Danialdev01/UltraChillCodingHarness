@@ -53,8 +53,11 @@ export function RailItem({
   connections,
   activeProjectHash,
   onOpenSidebar,
+  label,
 }: {
   section: Section
+  /** The name in the tooltip and to screen readers, when it should say more than the section's title. */
+  label?: string
   isActive: boolean
   projects: Project[]
   connections: DatabaseConnectionSummary[]
@@ -66,13 +69,14 @@ export function RailItem({
   const ws = useWorkspaceHash()
   const collapsed = state === "collapsed"
   const [open, setOpen] = React.useState(false)
+  const name = label ?? section.title
 
   // The button is identical in both branches; only what wraps it changes.
   const button = (
     <SidebarMenuButton
       isActive={isActive}
       onClick={onOpenSidebar}
-      aria-label={section.title}
+      aria-label={name}
       aria-current={isActive ? "page" : undefined}
       className={RAIL_BUTTON}
       render={<TransitionLink href={sectionEntry(section, ws)} />}
@@ -81,7 +85,7 @@ export function RailItem({
       // -- `hidden: false` overrides the button's own collapsed-only rule.
       // The exception is when the flyout is in play: it names the section in
       // its own header, and a tooltip would be a second label fighting it.
-      {...(collapsed && !isMobile ? {} : { tooltip: { children: section.title, hidden: false, side: "right" as const } })}
+      {...(collapsed && !isMobile ? {} : { tooltip: { children: name, hidden: false, side: "right" as const } })}
     />
   )
 
@@ -98,7 +102,7 @@ export function RailItem({
   // to expand, and a hover card has no hover to open it.
   if (!collapsed || isMobile) {
     return item(
-      React.cloneElement(button, {}, <section.icon />, <span className="sr-only">{section.title}</span>),
+      React.cloneElement(button, {}, <section.icon />, <span className="sr-only">{name}</span>),
     )
   }
 
@@ -109,7 +113,7 @@ export function RailItem({
           pointer needs time to cross the gap to it without it vanishing. */}
       <PreviewCard.Trigger delay={120} closeDelay={200} render={button}>
         <section.icon />
-        <span className="sr-only">{section.title}</span>
+        <span className="sr-only">{name}</span>
       </PreviewCard.Trigger>
 
       <PreviewCard.Portal>
@@ -134,7 +138,7 @@ export function RailItem({
                 rail's flyout would show a list with nothing saying what it
                 is a list of. */}
             <p className="text-muted-foreground px-4 pt-2 pb-1 text-xs font-medium">
-              {section.title}
+              {name}
             </p>
             <SectionPanel
               section={section}

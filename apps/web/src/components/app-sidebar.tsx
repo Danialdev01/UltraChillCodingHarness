@@ -3,12 +3,12 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
-import { NavUser } from "@/components/nav-user"
 import { RAIL_BUTTON, RailIndicator, RailItem } from "@/components/rail-flyout"
 import { QuickActions } from "@/components/quick-actions"
 import { QuickMenu } from "@/components/quick-menu"
 import { QuotaRail } from "@/components/quota-rail"
 import { SectionPanel } from "@/components/section-panel"
+import { SidebarUserFooter } from "@/components/sidebar-user-footer"
 import { SkyBackdrop } from "@/components/sidebar/sky-backdrop"
 import { WorkspaceHeader } from "@/components/sidebar/workspace-header"
 import { WorkspaceLogo } from "@/components/sidebar/workspace-logo"
@@ -31,8 +31,9 @@ import { FolderIcon } from "lucide-react"
 
 /**
  * Two columns: a fixed icon rail topped by the workspace's own logo, with
- * the account at its foot, and a panel whose contents follow the icon you
- * are on, under the workspace header and the command bar.
+ * the usage gauge at its foot, and a panel whose contents follow the icon
+ * you are on, under the workspace header and the command bar. Under both,
+ * one full-width bar for the account.
  *
  * The inner Sidebars are pinned so they never collapse; only the outer one
  * does, clipping the panel away and leaving the rail.
@@ -80,11 +81,12 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     void queryClient.invalidateQueries({ queryKey: ["bootstrap"] })
   }, [missing, activeProjectHash, queryClient])
 
-  function railItem(section: Section) {
+  function railItem(section: Section, label?: string) {
     return (
       <RailItem
         key={section.id}
         section={section}
+        label={label}
         isActive={!resources.open && active.id === section.id}
         projects={projects}
         connections={connections}
@@ -102,10 +104,10 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       {/* min-h-0 so the panel's own scroll container bounds itself against
           this row rather than growing the sidebar past the viewport. */}
       <div className="flex min-h-0 flex-1 flex-row">
-        {/* Column 1: the icon rail. The workspace at the top, the sections,
-            then the usage gauge, settings and the account pinned to the
-            foot. Only the sections scroll, so on a short window the foot
-            stays on screen. */}
+        {/* Column 1: the icon rail. The workspace at the top, the sections
+            and workspace settings, then the usage gauge pinned to the foot.
+            Only the sections scroll, so on a short window the gauge stays on
+            screen. The rail's border stops at the account bar below. */}
         {/* The width fallback is for the phone drawer: it is portalled out of
             the provider that defines --sidebar-width-icon, and an unresolved
             var would drop the width and stretch the rail to fit its labels. */}
@@ -130,7 +132,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             className="min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none]"
           >
             <SidebarMenu className="gap-1.5">
-              {SECTIONS.map(railItem)}
+              {SECTIONS.map((section) => railItem(section))}
               <ResourcesRailItem
                 active={resources.open}
                 onToggle={() => {
@@ -138,12 +140,11 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                   setOpen(true)
                 }}
               />
+              {railItem(WORKSPACE_SETTINGS, "Workspace settings")}
             </SidebarMenu>
           </nav>
-          <div className="flex w-full shrink-0 flex-col items-center gap-1.5 pt-1.5">
+          <div className="mt-auto flex w-full shrink-0 flex-col items-center pt-1.5">
             <QuotaRail />
-            <SidebarMenu>{railItem(WORKSPACE_SETTINGS)}</SidebarMenu>
-            <NavUser user={shownUser} />
           </div>
         </Sidebar>
 
@@ -216,6 +217,9 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           </SidebarContent>
         </Sidebar>
       </div>
+      {/* Outside the row, so it spans both columns under one border and
+          never scrolls with the panel's list. */}
+      <SidebarUserFooter user={shownUser} />
     </Sidebar>
   )
 }

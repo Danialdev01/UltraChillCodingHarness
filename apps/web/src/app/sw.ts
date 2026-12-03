@@ -73,7 +73,7 @@ const serwist = new Serwist({
       matcher: (options) => ours(options) && options.request.mode === "navigate",
       handler: new NetworkFirst({
         // Signed-out pages included: the sign-in page is static anyway.
-        // Cleared on sign-out (`nav-user.tsx`), being one person's pages.
+        // Cleared on sign-out (`sidebar-user-footer.tsx`), being one person's pages.
         cacheName: PAGES_CACHE,
         networkTimeoutSeconds: 3,
         plugins: [new ExpirationPlugin({ maxEntries: 50, maxAgeSeconds: 7 * DAY })],
