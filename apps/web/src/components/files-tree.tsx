@@ -24,6 +24,7 @@ import { FileTypeIcon } from "@/components/file-type-icon"
 import { TreeRowsSkeleton } from "@/components/page-skeletons"
 import { TREE_FONT_SIZE, treeMetricsStyle } from "@/lib/tree-font-size"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -230,42 +231,46 @@ export function FilesTree() {
           }
         }}
       >
-        <SidebarGroup className="p-0">
-          <SidebarGroupLabel className="h-(--tree-row-height) rounded-none px-(--tree-pad-x) text-[11px] font-normal tracking-[0.04em] uppercase">
-            Files
-          </SidebarGroupLabel>
-          <SidebarGroupContent>
-            {treeError && (
-              <p role="alert" className="text-destructive px-2 py-1 text-xs">
-                {treeError}
-              </p>
-            )}
+        {/* Its own tooltip group, so each row waits the full delay: the
+            app's group opens at once, and one right after another would too. */}
+        <TooltipProvider delay={NAME_TOOLTIP_DELAY} timeout={0}>
+          <SidebarGroup className="p-0">
+            <SidebarGroupLabel className="h-(--tree-row-height) rounded-none px-(--tree-pad-x) text-[11px] font-normal tracking-[0.04em] uppercase">
+              Files
+            </SidebarGroupLabel>
+            <SidebarGroupContent>
+              {treeError && (
+                <p role="alert" className="text-destructive px-2 py-1 text-xs">
+                  {treeError}
+                </p>
+              )}
 
-            <SidebarMenu>
-              {/* At the root only when that is where the node is going --
-                  inside a folder, the tree renders the row in place. */}
-              {creating && createTarget === "" && <NameInput kind={creating} depth={0} />}
-              {tree.map((node) => (
-                <Tree key={node.name} node={node} path="" />
-              ))}
-            </SidebarMenu>
+              <SidebarMenu>
+                {/* At the root only when that is where the node is going --
+                    inside a folder, the tree renders the row in place. */}
+                {creating && createTarget === "" && <NameInput kind={creating} depth={0} />}
+                {tree.map((node) => (
+                  <Tree key={node.name} node={node} path="" />
+                ))}
+              </SidebarMenu>
 
-            {tree.length === 0 && !treeLoaded && !treeError && <TreeRowsSkeleton rows={8} dense />}
-            {tree.length === 0 && treeLoaded && !treeLoading && !treeError && (
-              // An empty workspace is a real answer, not a failure: a project
-              // created before the clone reactor has nothing on disk yet.
-              <p className="text-muted-foreground px-2 py-2 text-xs">
-                This workspace is empty. Add a file with the buttons above, drop files here from
-                your computer, or ask the agent to create one.
-              </p>
-            )}
-            {treeTruncated && (
-              <p className="text-muted-foreground px-2 py-2 text-xs">
-                Only the first few thousand files are listed.
-              </p>
-            )}
-          </SidebarGroupContent>
-        </SidebarGroup>
+              {tree.length === 0 && !treeLoaded && !treeError && <TreeRowsSkeleton rows={8} dense />}
+              {tree.length === 0 && treeLoaded && !treeLoading && !treeError && (
+                // An empty workspace is a real answer, not a failure: a project
+                // created before the clone reactor has nothing on disk yet.
+                <p className="text-muted-foreground px-2 py-2 text-xs">
+                  This workspace is empty. Add a file with the buttons above, drop files here from
+                  your computer, or ask the agent to create one.
+                </p>
+              )}
+              {treeTruncated && (
+                <p className="text-muted-foreground px-2 py-2 text-xs">
+                  Only the first few thousand files are listed.
+                </p>
+              )}
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </TooltipProvider>
       </div>
     </>
   )
@@ -498,7 +503,7 @@ function FileRow({ name, full }: { name: string; full: string }) {
 
   return (
     <SidebarMenuItem style={depthStyle(treeDepth(full))}>
-      <RowHover>
+      <RowHover name={name}>
         {/* A plain click opens the file; with a modifier held it only changes
             the selection, so building a set to delete does not open each one. */}
         <SidebarMenuButton
@@ -550,10 +555,28 @@ function FileRow({ name, full }: { name: string; full: string }) {
  * too, and a group-hover matches any hovered ancestor, so hovering a row
  * inside an open folder would light up the folder's ⋯ -- and hovering the
  * folder, every ⋯ inside it.
+ *
+ * Also the tooltip that shows the row's full name after a long hover.
  */
-function RowHover({ children }: { children: React.ReactNode }) {
-  return <div className="group/row relative">{children}</div>
+function RowHover({ name, children }: { name: string; children: React.ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger delay={NAME_TOOLTIP_DELAY} render={<div className="group/row relative" />}>
+        {children}
+      </TooltipTrigger>
+      {/* The whole name, for one the row cuts short with an ellipsis. */}
+      <TooltipContent side="bottom" align="start" className="max-w-sm wrap-anywhere">
+        {name}
+      </TooltipContent>
+    </Tooltip>
+  )
 }
+
+/**
+ * How long a row is hovered before its name shows in a tooltip: long enough
+ * that sweeping the pointer down the tree never flashes one.
+ */
+const NAME_TOOLTIP_DELAY = 2_000
 
 /**
  * The ⋯ on a row, shown on hover: what can be done to it -- or, when it is
@@ -707,7 +730,7 @@ function FolderRow({
             to be settable without opening anything. With a modifier held it
             only joins the selection: toggling too would shift every row below
             it while a range is being picked. */}
-        <RowHover>
+        <RowHover name={name}>
           <CollapsibleTrigger
             render={
               <SidebarMenuButton
