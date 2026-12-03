@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AssignableRole, CredentialPolicy, WorkspaceAgentSettingsPatch } from "@ucch/protocol";
+import { EmailBody, NEW_PASSWORD_MIN, SignInBody, type EmailSignIn } from "./email-sign-in.js";
 import type { WorkspaceMemberService } from "./workspace-members.js";
 
 type Principal = { userId: string };
@@ -28,6 +29,15 @@ export interface WorkspaceMemberRouteDeps {
   credentialsChanged(workspaceId: string): void;
   /** A member was removed or their role changed: what their open sockets may watch is re-checked. */
   accessChanged?(userId: string): void;
+  /**
+   * Joining by an email invite from the join page: signing in -- or, the
+   * first time, setting a password -- as the invited address. Absent, the
+   * join routes are not offered.
+   */
+  join?: {
+    members: Pick<WorkspaceMemberService, "previewJoin" | "joinAddressMatches" | "acceptInvite">;
+    emailSignIn: EmailSignIn;
+  };
 }
 
 const STATUS = { not_found: 404, forbidden: 403, invalid: 400, conflict: 409 } as const;
@@ -176,6 +186,56 @@ export function registerWorkspaceMemberRoutes(app: FastifyInstance, deps: Worksp
     if (!joined) return reply.code(404).send({ error: "this invite link is invalid or has expired" });
     return joined;
   });
+
+  // -- Joining by an email invite ----------------------------------------------
+  //
+  // No session needed to start: the person may have no account yet. The
+  // address they type must be the one the invite was made for before
+  // anything about accounts is said.
+
+  const join = deps.join;
+  if (join) {
+    const joinGone = { error: "this invite is invalid, used or has expired" };
+
+    app.get<{ Params: { token: string } }>("/api/join/:token", async (request, reply) => {
+      const preview = await join.members.previewJoin(request.params.token);
+      if (!preview) return reply.code(404).send(joinGone);
+      // The address is not echoed: whoever holds the link must know it.
+      return { workspaceName: preview.workspaceName, ownerName: preview.ownerName, role: preview.role };
+    });
+
+    app.post<{ Params: { token: string } }>(
+      "/api/join/:token/identify",
+      { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+      async (request, reply) => {
+        const parsed = EmailBody.safeParse(request.body);
+        if (!parsed.success) return reply.code(400).send({ error: "an email address is required" });
+        if (!(await join.members.previewJoin(request.params.token))) return reply.code(404).send(joinGone);
+        if (!(await join.members.joinAddressMatches(request.params.token, parsed.data.email))) {
+          return reply.code(403).send({ error: "this invite was made for a different address" });
+        }
+        return { next: await join.emailSignIn.next(parsed.data.email), minPassword: NEW_PASSWORD_MIN };
+      },
+    );
+
+    app.post<{ Params: { token: string } }>(
+      "/api/join/:token/sign-in",
+      { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+      async (request, reply) => {
+        const parsed = SignInBody.safeParse(request.body);
+        if (!parsed.success) return reply.code(400).send({ error: "an email address and a password are required" });
+        if (!(await join.members.joinAddressMatches(request.params.token, parsed.data.email))) {
+          return reply.code(403).send({ error: "this invite was made for a different address" });
+        }
+        const userId = await join.emailSignIn.signIn(request, reply, parsed.data.email.toLowerCase(), parsed.data.password);
+        if (!userId) return reply;
+        const joined = await join.members.acceptInvite(request.params.token, userId);
+        if (!joined) return reply.code(404).send(joinGone);
+        deps.accessChanged?.(userId);
+        return joined;
+      },
+    );
+  }
 
   // -- Harness subscription -----------------------------------------------------
 

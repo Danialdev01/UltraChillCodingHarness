@@ -1,0 +1,304 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { mediaTypeFor } from "@ucch/protocol";
+import { EmailBody, NEW_PASSWORD_MIN, SignInBody, type EmailSignIn } from "./email-sign-in.js";
+import {
+  SHARE_MAX_PATHS,
+  SHARE_MAX_RECIPIENTS,
+  normalizeEmail,
+  type FileShareService,
+  type LiveShare,
+  type ShareAccess,
+} from "./file-shares.js";
+import { PathError, StaleWriteError, contentVersion, type WorkspaceFiles } from "./files.js";
+
+type Principal = { userId: string };
+
+export interface FileShareRouteDeps {
+  principalFor(cookies: Record<string, string | undefined>): Promise<Principal | null>;
+  shares: Pick<FileShareService, "create" | "list" | "update" | "revoke" | "resolve" | "recipientAccess">;
+  /** The caller's project by its hash, with its workspace, or null. */
+  findProject(hash: string, userId: string): Promise<{ id: string; workspaceId: string } | null>;
+  /** The address an account signs in with, or null. */
+  emailOf(userId: string): Promise<string | null>;
+  files: Pick<WorkspaceFiles, "readPublic" | "readBytesPublic" | "write">;
+  emailSignIn: EmailSignIn;
+  /** A visitor saved a shared file: the project's open editors and tree hear of it. */
+  changed(projectId: string, path: string, change: "added" | "modified", userId: string | null): Promise<void>;
+}
+
+const Access = z.enum(["view", "edit"]);
+const ShareBody = z.object({
+  audience: z.enum(["public", "users"]),
+  publicAccess: Access.default("view"),
+  recipients: z
+    .array(z.object({ email: z.string().trim().max(320).email(), access: Access }))
+    .max(SHARE_MAX_RECIPIENTS)
+    .default([]),
+});
+const CreateBody = ShareBody.extend({
+  paths: z.array(z.string().min(1).max(1024)).min(1).max(SHARE_MAX_PATHS),
+});
+const SaveBody = z.object({
+  path: z.string().min(1).max(1024),
+  content: z.string(),
+  ifVersion: z.string().max(64).optional(),
+});
+
+const STATUS = { not_found: 404, forbidden: 403, invalid: 400 } as const;
+const Uuid = z.string().uuid();
+
+/**
+ * Sharing a project's files by link.
+ *
+ * The owner's side lives under the project (making a link) and the workspace
+ * (listing, changing and revoking them, from Workspace Settings → Sharing).
+ * The visitor's side is `/api/shares/:token`: the token is the grant for a
+ * public link, and for a link to named people it is the grant together with a
+ * session whose address is on the link. A visitor reaches exactly the files
+ * the link names, never a secret, and writes only with edit access.
+ */
+export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRouteDeps): void {
+  const { principalFor, shares, files } = deps;
+  const unauthorized = { error: "unauthorized" };
+  const gone = { error: "this link is invalid or has been revoked" };
+
+  // -- The owner's side ---------------------------------------------------------
+
+  app.post<{ Params: { hash: string } }>("/api/projects/:hash/shares", async (request, reply) => {
+    const principal = await principalFor(request.cookies);
+    if (!principal) return reply.code(401).send(unauthorized);
+    const project = await deps.findProject(request.params.hash, principal.userId);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    const parsed = CreateBody.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "files and who to share them with are required" });
+    const { paths, ...input } = parsed.data;
+    const result = await shares.create(project, principal.userId, paths, input);
+    if ("error" in result) return reply.code(STATUS[result.error]).send({ error: result.message });
+    return reply.code(201).send(result);
+  });
+
+  app.get<{ Params: { id: string } }>("/api/workspaces/:id/shares", async (request, reply) => {
+    const principal = await principalFor(request.cookies);
+    if (!principal) return reply.code(401).send(unauthorized);
+    if (!Uuid.safeParse(request.params.id).success) return reply.code(404).send({ error: "workspace not found" });
+    const list = await shares.list(request.params.id, principal.userId);
+    if (!list) return reply.code(404).send({ error: "workspace not found" });
+    return { shares: list };
+  });
+
+  app.patch<{ Params: { id: string; shareId: string } }>(
+    "/api/workspaces/:id/shares/:shareId",
+    async (request, reply) => {
+      const principal = await principalFor(request.cookies);
+      if (!principal) return reply.code(401).send(unauthorized);
+      if (!Uuid.safeParse(request.params.id).success || !Uuid.safeParse(request.params.shareId).success) {
+        return reply.code(404).send({ error: "share not found" });
+      }
+      const parsed = ShareBody.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send({ error: "who to share with is required" });
+      const result = await shares.update(request.params.id, principal.userId, request.params.shareId, parsed.data);
+      if ("error" in result) return reply.code(STATUS[result.error]).send({ error: result.message });
+      return result;
+    },
+  );
+
+  app.delete<{ Params: { id: string; shareId: string } }>(
+    "/api/workspaces/:id/shares/:shareId",
+    async (request, reply) => {
+      const principal = await principalFor(request.cookies);
+      if (!principal) return reply.code(401).send(unauthorized);
+      if (!Uuid.safeParse(request.params.id).success || !Uuid.safeParse(request.params.shareId).success) {
+        return reply.code(404).send({ error: "share not found" });
+      }
+      const revoked = await shares.revoke(request.params.id, principal.userId, request.params.shareId);
+      if (!revoked) return reply.code(404).send({ error: "share not found" });
+      return reply.code(204).send();
+    },
+  );
+
+  // -- The visitor's side -------------------------------------------------------
+
+  type Token = { token: string };
+
+  /**
+   * The share and what this visitor may do with it, or null having answered:
+   * 404 for a dead link, 401 with `signIn: true` for a named-people link the
+   * visitor has not signed in to as one of those people.
+   */
+  async function visit(
+    request: FastifyRequest<{ Params: Token }>,
+    reply: FastifyReply,
+  ): Promise<{ share: LiveShare; access: ShareAccess; userId: string | null; email: string | null } | null> {
+    const share = await shares.resolve(request.params.token);
+    if (!share) {
+      void reply.code(404).send(gone);
+      return null;
+    }
+    const principal = await principalFor(request.cookies);
+    const email = principal ? await deps.emailOf(principal.userId) : null;
+    if (share.audience === "public") {
+      return { share, access: share.publicAccess, userId: principal?.userId ?? null, email };
+    }
+    const access = email ? await shares.recipientAccess(share.id, email) : null;
+    if (!access) {
+      void reply.code(401).send({
+        error: email
+          ? `this link was not shared with ${email}; sign in with the address it was sent to`
+          : "sign in with the email address this link was shared with",
+        signIn: true,
+        projectName: share.projectName,
+        signedInAs: email,
+      });
+      return null;
+    }
+    return { share, access, userId: principal!.userId, email };
+  }
+
+  /** The path asked for, when the link names it; null having answered 404. */
+  function sharedPath(share: LiveShare, path: string | undefined, reply: FastifyReply): string | null {
+    if (!path || !share.paths.includes(path)) {
+      void reply.code(404).send({ error: "that file is not part of this link" });
+      return null;
+    }
+    return path;
+  }
+
+  app.get<{ Params: Token }>("/api/shares/:token", async (request, reply) => {
+    const seen = await visit(request, reply);
+    if (!seen) return reply;
+    return {
+      projectName: seen.share.projectName,
+      paths: seen.share.paths,
+      access: seen.access,
+      audience: seen.share.audience,
+      signedInAs: seen.email,
+    };
+  });
+
+  /** Step one of signing in: is the address on the link, and does it need a password made? */
+  app.post<{ Params: Token }>(
+    "/api/shares/:token/identify",
+    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const share = await shares.resolve(request.params.token);
+      if (!share) return reply.code(404).send(gone);
+      const parsed = EmailBody.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send({ error: "an email address is required" });
+      if (share.audience !== "users" || !(await shares.recipientAccess(share.id, parsed.data.email))) {
+        return reply.code(403).send({ error: "this link was not shared with that address" });
+      }
+      return { next: await deps.emailSignIn.next(parsed.data.email), minPassword: NEW_PASSWORD_MIN };
+    },
+  );
+
+  app.post<{ Params: Token }>(
+    "/api/shares/:token/sign-in",
+    { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const share = await shares.resolve(request.params.token);
+      if (!share) return reply.code(404).send(gone);
+      const parsed = SignInBody.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send({ error: "an email address and a password are required" });
+      if (share.audience !== "users" || !(await shares.recipientAccess(share.id, parsed.data.email))) {
+        return reply.code(403).send({ error: "this link was not shared with that address" });
+      }
+      const userId = await deps.emailSignIn.signIn(request, reply, normalizeEmail(parsed.data.email), parsed.data.password);
+      if (!userId) return reply;
+      return { ok: true };
+    },
+  );
+
+  app.get<{ Params: Token; Querystring: { path?: string } }>("/api/shares/:token/file", async (request, reply) => {
+    const seen = await visit(request, reply);
+    if (!seen) return reply;
+    const path = sharedPath(seen.share, request.query.path, reply);
+    if (!path) return reply;
+    try {
+      const result = await files.readPublic(seen.share.projectId, path);
+      switch (result.kind) {
+        case "text":
+          return { path, content: result.content, version: result.version };
+        case "binary":
+          return reply.code(415).send({ error: "this file is not text" });
+        case "too_large":
+          return reply.code(413).send({ error: `this file is ${result.size} bytes, too large to open` });
+        default:
+          return reply.code(404).send({ error: "this file is no longer in the project" });
+      }
+    } catch (error) {
+      if (error instanceof PathError) return reply.code(404).send({ error: "this file is no longer in the project" });
+      throw error;
+    }
+  });
+
+  /**
+   * A shared file's bytes: inline for a picture or PDF the share page
+   * previews, under the same sandboxing headers as the project's own
+   * preview; as a download otherwise, or whenever `download=1` asks.
+   */
+  app.get<{ Params: Token; Querystring: { path?: string; download?: string } }>(
+    "/api/shares/:token/raw",
+    async (request, reply) => {
+      const seen = await visit(request, reply);
+      if (!seen) return reply;
+      const path = sharedPath(seen.share, request.query.path, reply);
+      if (!path) return reply;
+      const mediaType = request.query.download ? null : mediaTypeFor(path);
+      try {
+        const result = await files.readBytesPublic(seen.share.projectId, path);
+        if (result.kind === "too_large") {
+          return reply.code(413).send({ error: `this file is ${result.size} bytes, too large to download here` });
+        }
+        if (result.kind !== "file") return reply.code(404).send({ error: "this file is no longer in the project" });
+        return reply
+          .header("content-type", mediaType ?? "application/octet-stream")
+          .header("x-content-type-options", "nosniff")
+          .header(
+            "content-security-policy",
+            "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+          )
+          .header("content-disposition", mediaType ? "inline" : "attachment")
+          .header("cache-control", "private, no-store")
+          .header("content-length", result.size)
+          .send(result.stream);
+      } catch (error) {
+        if (error instanceof PathError) return reply.code(404).send({ error: "this file is no longer in the project" });
+        throw error;
+      }
+    },
+  );
+
+  app.put<{ Params: Token }>(
+    "/api/shares/:token/file",
+    { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const seen = await visit(request, reply);
+      if (!seen) return reply;
+      if (seen.access !== "edit") return reply.code(403).send({ error: "this link can only view its files" });
+      const parsed = SaveBody.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send({ error: "a path and content are required" });
+      const path = sharedPath(seen.share, parsed.data.path, reply);
+      if (!path) return reply;
+      // Only over a file that is there and is text: an edit link edits, it
+      // does not create, and never writes through to a secret.
+      const current = await files.readPublic(seen.share.projectId, path).catch(() => null);
+      if (current?.kind !== "text") return reply.code(409).send({ error: "this file can no longer be edited here" });
+      try {
+        const change = await files.write(seen.share.projectId, path, parsed.data.content, parsed.data.ifVersion);
+        await deps.changed(seen.share.projectId, path, change === "added" ? "added" : "modified", seen.userId);
+        return { path, version: contentVersion(parsed.data.content) };
+      } catch (error) {
+        if (error instanceof StaleWriteError) {
+          return reply.code(409).send({
+            error: "This file was changed elsewhere since you opened it.",
+            content: error.content,
+            version: error.version,
+          });
+        }
+        if (error instanceof PathError) return reply.code(400).send({ error: error.message });
+        throw error;
+      }
+    },
+  );
+}

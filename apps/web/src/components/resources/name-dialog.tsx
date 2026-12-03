@@ -12,7 +12,10 @@ export function NameDialog({
   submitLabel,
   onClose,
   onSubmit,
+  description = "Shared with everyone in the workspace.",
 }: {
+  /** The line under the title. */
+  description?: string
   title: string
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>
   initial: string
@@ -33,7 +36,7 @@ export function NameDialog({
       busy={busy}
       icon={icon}
       title={title}
-      description="Shared with everyone in the workspace."
+      description={description}
       onSubmit={async (e) => {
         e.preventDefault()
         if (!valid || busy) return

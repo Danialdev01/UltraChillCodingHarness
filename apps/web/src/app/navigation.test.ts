@@ -33,7 +33,7 @@ function walk(dir: string, keep: (name: string) => boolean): string[] {
 }
 
 /** Route trees whose pages must have a loading boundary, as paths under `src/app`. */
-const ROOTS = ["(app)", "shared"]
+const ROOTS = ["(app)", "shared", "s", "join"]
 
 /** Pages outside those trees, each with why it needs no boundary. */
 const OUTSIDE: Record<string, string> = {

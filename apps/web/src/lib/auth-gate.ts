@@ -8,6 +8,9 @@
  */
 const PUBLIC = [
   /^\/login(?:\/|$)/,
+  // A file share link and an email invite: whoever holds one may not have an account yet.
+  /^\/s\/[^/]+\/?$/,
+  /^\/join\/[^/]+\/?$/,
   /^\/healthz$/,
   /^\/offline$/,
   /^\/dev(?:\/|$)/,

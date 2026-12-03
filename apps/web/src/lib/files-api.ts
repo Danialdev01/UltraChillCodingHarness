@@ -136,6 +136,18 @@ export async function uploadIntoProject(
   return (await response.json()) as { path: string };
 }
 
+/** Copies a file into `dir` ("" for the root); a taken name becomes `name (1)`. */
+export async function copyEntry(target: ProjectTarget, from: string, dir: string): Promise<{ path: string }> {
+  const response = await fetch(projectApiUrl(target, "file/copy"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ from, dir }),
+  });
+  if (!response.ok) await fail(response, `Could not copy ${from}.`);
+  return (await response.json()) as { path: string };
+}
+
 export async function deleteEntry(target: ProjectTarget, path: string): Promise<void> {
   const response = await fetch(
     projectApiUrl(target, "file", { path }),
@@ -154,6 +166,11 @@ export async function deleteEntry(target: ProjectTarget, path: string): Promise<
  */
 export function rawFileUrl(target: ProjectTarget, path: string): string {
   return projectApiUrl(target, "file/raw", { path });
+}
+
+/** Where the browser downloads any file of the project from, as an attachment. */
+export function downloadUrl(target: ProjectTarget, path: string): string {
+  return projectApiUrl(target, "file/raw", { path, download: "1" });
 }
 
 /** "app/page.tsx" -> "page.tsx" */

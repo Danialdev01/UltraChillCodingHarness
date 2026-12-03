@@ -243,9 +243,72 @@ export const workspaceInvites = pgTable(
     uses: integer("uses").notNull().default(0),
     /** Null is unlimited. */
     maxUses: integer("max_uses"),
+    /**
+     * Set for an invite made by adding a member by email who has no account
+     * yet: only that address can redeem it, by signing in -- or, the first
+     * time, setting a password -- on the join page. Null for a link anyone
+     * signed in may use.
+     */
+    email: text("email"),
+    /**
+     * The token itself, encrypted, for an email invite only: its link stays
+     * copyable from the members list until it is used. Open links keep only
+     * the hash and are shown once.
+     */
+    tokenEncrypted: text("token_encrypted"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("workspace_invites_workspace_idx").on(t.workspaceId)],
+);
+
+/**
+ * A link to one or more of a project's files, for people outside it.
+ *
+ * `audience` is `public` -- the link alone is the grant, with `publicAccess`
+ * saying whether it views or also edits -- or `users`, when only the
+ * addresses in `file_share_recipients` get in, each signing in with a
+ * password on the share page. The token is kept encrypted, so the link can
+ * be copied again from Workspace Settings; lookups go by its sha256.
+ */
+export const fileShares = pgTable(
+  "file_shares",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    /** Null when the server has no SECRET_KEY: the link is then shown only once. */
+    tokenEncrypted: text("token_encrypted"),
+    /** Project-relative file paths, as the tree names them. */
+    paths: jsonb("paths").$type<string[]>().notNull(),
+    audience: text("audience").notNull().default("public"),
+    /** `view` or `edit`; read only when the audience is public. */
+    publicAccess: text("public_access").notNull().default("view"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("file_shares_workspace_idx").on(t.workspaceId)],
+);
+
+/** Who a `users` share is for, by address, and whether each may edit. */
+export const fileShareRecipients = pgTable(
+  "file_share_recipients",
+  {
+    shareId: uuid("share_id")
+      .notNull()
+      .references(() => fileShares.id, { onDelete: "cascade" }),
+    /** Lower-cased. */
+    email: text("email").notNull(),
+    /** `view` or `edit`. */
+    access: text("access").notNull().default("view"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("file_share_recipients_pk_idx").on(t.shareId, t.email)],
 );
 
 export const projects = pgTable(

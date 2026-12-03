@@ -22,8 +22,10 @@ import {
 } from "@/components/ui/dialog"
 import {
   basename,
+  copyEntry,
   createEntry,
   deleteEntry,
+  downloadUrl,
   FileConflictError,
   fetchFileVersion,
   fetchTree,
@@ -226,6 +228,15 @@ export interface FilesPanelContextValue {
 
   /** Moves each path into `folder` ("" for the project root), keeping its name. */
   move: (paths: readonly string[], folder: string) => Promise<void>
+  /** Renames one file or folder in place; its tab and buffer follow it. */
+  rename: (path: string, name: string) => Promise<void>
+  /** The files Copy put aside for Paste, and the two acts. */
+  clipboard: readonly string[]
+  copyToClipboard: (paths: readonly string[]) => void
+  /** Copies what is on the clipboard into `folder`; a taken name becomes `name (1)`. */
+  paste: (folder: string) => Promise<void>
+  /** Saves each file to the computer, one download apiece. */
+  download: (paths: readonly string[]) => void
   /**
    * Copies a file or folder from the workspace's Resources into `folder`
    * ("" for the root). Never overwrites: a taken name becomes `name (1)`.
@@ -359,6 +370,8 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
   const [changed, setChanged] = React.useState<ReadonlySet<string>>(new Set())
   const [creating, setCreating] = React.useState<"file" | "folder" | null>(null)
   const [deleting, setDeleting] = React.useState<readonly string[] | null>(null)
+  /** What Copy put aside for Paste: project paths, kept across folders until replaced. */
+  const [clipboard, setClipboard] = React.useState<readonly string[]>([])
   const [dropTarget, setDropTarget] = React.useState<string | null>(null)
   const [dragging, setDragging] = React.useState<readonly string[] | null>(null)
   const [terminals, setTerminals] = React.useState<FilesPanelContextValue["terminals"]>({
@@ -500,6 +513,50 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
   )
 
   const value = React.useMemo<FilesPanelContextValue>(() => {
+    /**
+     * Moves or renames paths, then teaches everything that knew them by name
+     * their new one. `folder`, when given, is opened to show what landed.
+     */
+    const relocate = async (moves: readonly (readonly [string, string])[], folder: string | null) => {
+      if (!target || moves.length === 0) return
+      setTreeError(null)
+
+      const done: (readonly [string, string])[] = []
+      const failures: string[] = []
+      for (const [from, to] of moves) {
+        try {
+          await moveEntry(target, from, to)
+          done.push([from, to])
+        } catch (error) {
+          failures.push(error instanceof Error ? error.message : String(error))
+        }
+      }
+      if (failures.length > 0) setTreeError(failures.join(" "))
+      // Everything that knew a moved path by name learns its new one, so an
+      // open tab keeps its buffer and a folder stays open where it landed.
+      const renamed = (p: string) => {
+        for (const [from, to] of done) {
+          if (p === from) return to
+          if (p.startsWith(`${from}/`)) return to + p.slice(from.length)
+        }
+        return p
+      }
+      const rekey = (record: Record<string, string>) =>
+        Object.fromEntries(Object.entries(record).map(([p, v]) => [renamed(p), v]))
+      setTabs((current) => current.map(renamed))
+      setActiveTab((current) => (current ? renamed(current) : current))
+      setBuffers(rekey)
+      setSaved(rekey)
+      setSelected((current) => (current ? renamed(current) : current))
+      setSelectedPaths((current) => new Set([...current].map(renamed)))
+      setExpandedSet((current) => {
+        const next = new Set([...current].map(renamed))
+        if (folder) next.add(folder)
+        return next
+      })
+      refreshTree()
+    }
+
     function show(next: Project) {
       // Tabs and buffers belong to a project, so they do not survive a move
       // to another one -- carrying them over would show one project's paths
@@ -869,47 +926,50 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       },
 
       move: async (paths, folder) => {
-        if (!target) return
-        setTreeError(null)
         const moves = movableInto(paths, folder).map(
           (p) => [p, folder ? `${folder}/${basename(p)}` : basename(p)] as const,
         )
-        if (moves.length === 0) return
-
-        const done: (readonly [string, string])[] = []
-        const failures: string[] = []
-        for (const [from, to] of moves) {
-          try {
-            await moveEntry(target, from, to)
-            done.push([from, to])
-          } catch (error) {
-            failures.push(error instanceof Error ? error.message : String(error))
-          }
-        }
+        await relocate(moves, folder)
+      },
+      rename: async (path, name) => {
+        const slash = path.lastIndexOf("/")
+        const to = slash >= 0 ? `${path.slice(0, slash)}/${name}` : name
+        if (to !== path) await relocate([[path, to]], null)
+      },
+      clipboard,
+      copyToClipboard: (paths) => {
+        setClipboard([...paths])
+        toast({ title: paths.length === 1 ? `Copied ${basename(paths[0]!)}` : `Copied ${paths.length} files`, description: "Paste into a folder from its menu, or with Ctrl+V in the tree." })
+      },
+      paste: async (folder) => {
+        if (!target || clipboard.length === 0) return
+        setTreeError(null)
+        const results = await Promise.allSettled(clipboard.map((from) => copyEntry(target, from, folder)))
+        const failures = results.flatMap((r) =>
+          r.status === "rejected" ? [r.reason instanceof Error ? r.reason.message : String(r.reason)] : [],
+        )
         if (failures.length > 0) setTreeError(failures.join(" "))
-        // Everything that knew a moved path by name learns its new one, so an
-        // open tab keeps its buffer and a folder stays open where it landed.
-        const renamed = (p: string) => {
-          for (const [from, to] of done) {
-            if (p === from) return to
-            if (p.startsWith(`${from}/`)) return to + p.slice(from.length)
-          }
-          return p
+        const landed = results.flatMap((r) => (r.status === "fulfilled" ? [r.value.path] : []))
+        if (landed.length > 0) {
+          setExpandedSet((current) => (folder ? new Set([...current, folder]) : current))
+          setSelected(landed[landed.length - 1]!)
         }
-        const rekey = (record: Record<string, string>) =>
-          Object.fromEntries(Object.entries(record).map(([p, v]) => [renamed(p), v]))
-        setTabs((current) => current.map(renamed))
-        setActiveTab((current) => (current ? renamed(current) : current))
-        setBuffers(rekey)
-        setSaved(rekey)
-        setSelected((current) => (current ? renamed(current) : current))
-        setSelectedPaths((current) => new Set([...current].map(renamed)))
-        setExpandedSet((current) => {
-          const next = new Set([...current].map(renamed))
-          if (folder) next.add(folder)
-          return next
-        })
         refreshTree()
+      },
+      download: (paths) => {
+        if (!target) return
+        // One anchor click each. Spaced out: some browsers drop all but the
+        // first of several downloads started in the same moment.
+        paths.forEach((path, i) => {
+          setTimeout(() => {
+            const a = document.createElement("a")
+            a.href = downloadUrl(target, path)
+            a.download = basename(path)
+            document.body.appendChild(a)
+            a.click()
+            a.remove()
+          }, i * 250)
+        })
       },
       copyResource: async (payload, folder) => {
         if (!target) return
@@ -973,6 +1033,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     createTarget,
     dropTarget,
     dragging,
+    clipboard,
     terminals,
     commandRun,
     chatDock,

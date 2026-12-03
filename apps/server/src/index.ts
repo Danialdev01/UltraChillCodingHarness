@@ -158,6 +158,9 @@ import { AgentKnowledge } from "./agent-knowledge.js";
 import { KnowledgeCatalog } from "./knowledge-catalog.js";
 import { WorkspaceMemberService } from "./workspace-members.js";
 import { registerWorkspaceMemberRoutes } from "./workspace-members-routes.js";
+import { FileShareService } from "./file-shares.js";
+import { registerFileShareRoutes } from "./file-shares-routes.js";
+import { NEW_PASSWORD_MIN, type EmailSignIn } from "./email-sign-in.js";
 import { isPlaceholderTitle, memoriesDirsUnder, SESSION_RETENTION, SessionMemory, sessionKeywords, sharesKeyword, type MemoryBankRef } from "./session-memory.js";
 import { WebProxy } from "./web-proxy.js";
 import { FileWatcher } from "./file-watcher.js";
@@ -4316,6 +4319,88 @@ app.get<{ Params: { hash: string; threadId: string } }>("/api/projects/:hash/thr
 });
 
 const workspaceMemberService = new WorkspaceMemberService(db, workspaceService, config.SECRET_KEY);
+
+/**
+ * Signing in on a link sent to one address (`email-sign-in.ts`): the same
+ * throttle and session as the sign-in page, plus making the account the
+ * first time an address with none is used.
+ */
+const emailSignIn: EmailSignIn = {
+  async next(email) {
+    const account = await auth.accountByEmail(email);
+    if (!account) return "set-password";
+    return account.hasPassword ? "password" : "github";
+  },
+  async signIn(request, reply, email, password) {
+    const wait = loginThrottle.retryAfter(email, request.ip);
+    if (wait > 0) {
+      void reply.code(429).header("retry-after", wait).send({ error: "too many attempts for this account; try again later" });
+      return null;
+    }
+    const account = await auth.accountByEmail(email);
+    let userId: string | null;
+    if (!account) {
+      if (password.length < NEW_PASSWORD_MIN) {
+        void reply.code(400).send({ error: `the password must be at least ${NEW_PASSWORD_MIN} characters` });
+        return null;
+      }
+      userId = await auth.createPasswordAccount(email, password);
+      if (!userId) {
+        void reply.code(409).send({ error: "an account was just made for this address; sign in with its password" });
+        return null;
+      }
+    } else if (!account.hasPassword) {
+      void reply.code(409).send({ error: "this account signs in with GitHub; sign in that way, then open the link again" });
+      return null;
+    } else {
+      userId = await auth.verifyCredentials(email, password);
+      if (!userId) {
+        loginThrottle.failed(email, request.ip);
+        void reply.code(401).send({ error: "that password is not right" });
+        return null;
+      }
+    }
+    loginThrottle.succeeded(email, request.ip);
+    const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
+    reply.setCookie(SESSION_COOKIE, session, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: secureCookies,
+      path: "/",
+      maxAge: 30 * 24 * 60 * 60,
+    });
+    return userId;
+  },
+};
+
+const fileShareService = new FileShareService(db, workspaceService, config.SECRET_KEY);
+registerFileShareRoutes(app, {
+  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+  shares: fileShareService,
+  findProject: async (hash, userId) => {
+    const project = await workspaceService.findByHash(hash, userId);
+    return project?.workspaceId ? { id: project.id, workspaceId: project.workspaceId } : null;
+  },
+  emailOf: async (userId) => {
+    const [row] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+    return row?.email ?? null;
+  },
+  files: workspaceFiles,
+  emailSignIn,
+  changed: async (projectId, path, change, userId) => {
+    await announceFileChange(projectId, path, change, userId ? { userId, clientId: "share" } : undefined);
+    void audit.record({
+      projectId,
+      userId,
+      clientId: "share",
+      action: "file.write",
+      targetType: "file",
+      targetId: path,
+      summary: `Edited ${path} through a share link`,
+      coalesce: true,
+    });
+  },
+});
 // The code index follows the workspace's switches: off frees the disk, on indexes every project.
 workspaceMemberService.onAgentSettingsChange((workspaceId, before, after) => {
   void codeIndex.workspaceSettingsChanged(workspaceId, before, after).catch((error: unknown) => app.log.warn({ err: error }, "code index settings change failed"));
@@ -4331,6 +4416,7 @@ registerCodeIndexRoutes(app, {
 registerWorkspaceMemberRoutes(app, {
   principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
   members: workspaceMemberService,
+  join: { members: workspaceMemberService, emailSignIn },
   credentialsChanged: (workspaceId) => providerService.invalidate(workspaceSubject(workspaceId)),
   accessChanged: (userId) => {
     const failed = (error: unknown) => app.log.error({ err: error }, "could not re-check access");
@@ -4658,7 +4744,7 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string } }>(
  * URL, and quoting a workspace-controlled filename into a header is a class
  * of bug worth not having.
  */
-app.get<{ Params: { hash: string }; Querystring: { path?: string } }>(
+app.get<{ Params: { hash: string }; Querystring: { path?: string; download?: string } }>(
   "/api/projects/:hash/file/raw",
   async (request, reply) => {
     const project = await projectFor(request);
@@ -4667,7 +4753,10 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string } }>(
     if (!tree) return reply.code(404).send({ error: "session not found" });
     if (!request.query.path) return reply.code(400).send({ error: "a path is required" });
 
-    const mediaType = mediaTypeFor(request.query.path);
+    // `download=1`: any file, as an attachment, which no browser renders --
+    // the tree's Download. Otherwise only what the preview may show inline.
+    const download = Boolean(request.query.download);
+    const mediaType = download ? "application/octet-stream" : mediaTypeFor(request.query.path);
     if (!mediaType) return reply.code(415).send({ error: "this file cannot be previewed" });
 
     try {
@@ -4689,7 +4778,7 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string } }>(
               "content-security-policy",
               "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
             )
-            .header("content-disposition", "inline")
+            .header("content-disposition", download ? "attachment" : "inline")
             // The workspace is mutable and per-user: a cached preview would
             // survive the agent rewriting the file underneath it.
             .header("cache-control", "private, no-store")
@@ -5419,6 +5508,52 @@ app.post<{ Params: { hash: string }; Querystring: { name?: string; dir?: string 
     }
   },
 );
+
+const FileCopy = z.object({
+  from: z.string().min(1).max(1024),
+  /** The folder the copy goes into, "" for the root. */
+  dir: z.string().max(1024).default(""),
+});
+
+/**
+ * A file copied within the project: the tree's Copy, then Paste on a folder.
+ * Never overwrites -- pasted beside itself, `a.txt` becomes `a (1).txt`.
+ */
+app.post<{ Params: { hash: string } }>("/api/projects/:hash/file/copy", async (request, reply) => {
+  const project = await projectFor(request);
+  if (!project) return reply.code(404).send({ error: "project not found" });
+  const tree = await sessionTarget(request, project);
+  if (!tree) return reply.code(404).send({ error: "session not found" });
+  const parsed = FileCopy.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "a file and a folder are required" });
+
+  try {
+    const read = await workspaceFiles.readBytes(tree, parsed.data.from);
+    if (read.kind === "missing") return reply.code(404).send({ error: "file not found" });
+    if (read.kind === "directory") return reply.code(400).send({ error: "only files can be copied" });
+    if (read.kind === "too_large") return reply.code(413).send({ error: `this file is ${read.size} bytes, too large to copy` });
+    const bytes = await readAll(read.stream, read.size + 1);
+    const dir = parsed.data.dir.replace(/^\/+|\/+$/g, "");
+    if (dir) workspaceFiles.resolve(tree, dir);
+    const name = parsed.data.from.split("/").pop()!;
+    const path = await freePath(tree, dir, name);
+    await workspaceFiles.createBytes(tree, path, bytes);
+    const origin = await originOf(request);
+    await announceFileChange(tree, path, "added", origin);
+    void audit.record({
+      projectId: project.id,
+      userId: origin?.userId ?? null,
+      clientId: origin?.clientId ?? null,
+      action: "file.create",
+      targetType: "file",
+      targetId: path,
+      summary: `Copied ${parsed.data.from} to ${path}`,
+    });
+    return reply.code(201).send({ path });
+  } catch (error) {
+    return fileFailure(error, reply);
+  }
+});
 
 app.delete<{ Params: { hash: string; id: string } }>(
   "/api/projects/:hash/uploads/:id",

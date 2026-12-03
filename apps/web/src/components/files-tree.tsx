@@ -4,11 +4,18 @@ import { carriesResource, readResourceDrag } from "@/lib/resources-api"
 import * as React from "react"
 import {
   ChevronRightIcon,
+  ClipboardPasteIcon,
+  CopyIcon,
+  DownloadIcon,
   FilePlusIcon,
   FolderPlusIcon,
   FolderTreeIcon,
   Loader2Icon,
+  MoreHorizontalIcon,
+  PencilIcon,
   RefreshCwIcon,
+  Share2Icon,
+  Trash2Icon,
   XIcon,
 } from "lucide-react"
 
@@ -22,12 +29,23 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSub,
 } from "@/components/ui/sidebar"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { NameDialog } from "@/components/on-demand"
+import { ShareFilesDialog } from "@/components/share-files-dialog"
+import { workspaceSettingsPageHref } from "@/lib/sections"
 import { cn } from "@/lib/utils"
-import type { FileNode } from "@/lib/files-api"
+import { dirname, isFolder, type FileNode } from "@/lib/files-api"
 import { movableInto } from "@/lib/file-drop"
 import { DRAG_TYPE, useFilesPanel, type FilesPanelContextValue } from "@/components/files-panel"
 
@@ -78,6 +96,8 @@ export function FilesTree() {
     move,
     copyResource,
     uploadFiles,
+    clipboard,
+    paste,
   } = useFilesPanel()
 
   return (
@@ -163,6 +183,12 @@ export function FilesTree() {
         onKeyDown={(e) => {
           // The name input owns its own keys.
           if (e.target instanceof HTMLInputElement) return
+          // Paste what Copy put aside into the selected folder, or the root.
+          if (e.code === "KeyV" && (e.ctrlKey || e.metaKey) && !e.altKey && clipboard.length > 0) {
+            e.preventDefault()
+            void paste(createTarget)
+            return
+          }
           if (e.key === "Delete") {
             if (selectedPaths.size === 0) return
             e.preventDefault()
@@ -461,7 +487,7 @@ function FileRow({ name, full }: { name: string; full: string }) {
             // so a long filename truncates before it instead of running
             // underneath it.
             className={cn(
-              "ml-auto shrink-0 pr-4 font-mono text-[10px] font-medium",
+              "ml-auto shrink-0 pr-4 font-mono text-[10px] font-medium group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0",
               edited ? "text-ucch-active" : "text-warning",
             )}
           >
@@ -472,7 +498,99 @@ function FileRow({ name, full }: { name: string; full: string }) {
           </span>
         )}
       </SidebarMenuButton>
+      <FileRowMenu full={full} />
     </SidebarMenuItem>
+  )
+}
+
+/**
+ * The ⋯ on a file row, shown on hover: what can be done to it -- or, when
+ * it is part of a selection, to every file selected. Rename needs one file;
+ * the rest take many. Folders in a selection are deleted with it but are
+ * not downloaded, copied or shared, which work on files.
+ */
+function FileRowMenu({ full }: { full: string }) {
+  const { project, tree, selectedPaths, askDelete, rename, download, copyToClipboard, clipboard, paste } =
+    useFilesPanel()
+  const [dialog, setDialog] = React.useState<"rename" | "share" | null>(null)
+  // Fixed when the menu opens, so the dialog it opens keeps its files even
+  // if the selection changes behind it.
+  const [targets, setTargets] = React.useState<string[]>([full])
+  const files = targets.filter((p) => !isFolder(tree, p))
+  const single = targets.length === 1
+  const name = full.slice(full.lastIndexOf("/") + 1)
+  const manageHref = project?.workspaceHash ? workspaceSettingsPageHref(project.workspaceHash, "sharing") : undefined
+
+  return (
+    <>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) setTargets(selectedPaths.has(full) && selectedPaths.size > 1 ? [...selectedPaths] : [full])
+        }}
+      >
+        <DropdownMenuTrigger
+          render={
+            <SidebarMenuAction
+              showOnHover
+              className="top-1/2 right-1 size-(--tree-row-height) -translate-y-1/2 data-[popup-open]:opacity-100 [&>svg]:size-3.5"
+              aria-label={`${name} actions`}
+            />
+          }
+        >
+          <MoreHorizontalIcon />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-44">
+          {!single && (
+            <div className="text-muted-foreground px-2 py-1 text-xs">{targets.length} selected</div>
+          )}
+          {single && (
+            <DropdownMenuItem onClick={() => setDialog("rename")}>
+              <PencilIcon /> Rename…
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem disabled={files.length === 0} onClick={() => download(files)}>
+            <DownloadIcon /> Download
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={files.length === 0} onClick={() => copyToClipboard(files)}>
+            <CopyIcon /> Copy
+          </DropdownMenuItem>
+          {clipboard.length > 0 && (
+            <DropdownMenuItem onClick={() => void paste(dirname(full))}>
+              <ClipboardPasteIcon /> Paste here
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem disabled={files.length === 0} onClick={() => setDialog("share")}>
+            <Share2Icon /> Share…
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onClick={() => askDelete(targets)}>
+            <Trash2Icon /> Delete{single ? "…" : ` ${targets.length}…`}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {dialog === "rename" && (
+        <NameDialog
+          title={`Rename ${name}`}
+          icon={PencilIcon}
+          initial={name}
+          submitLabel="Rename"
+          description="The new name, in the same folder."
+          onClose={(open) => !open && setDialog(null)}
+          onSubmit={async (next) => {
+            await rename(full, next.trim())
+          }}
+        />
+      )}
+      {dialog === "share" && project && (
+        <ShareFilesDialog
+          paths={files}
+          create={{ target: project.hash }}
+          manageHref={manageHref}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </>
   )
 }
 

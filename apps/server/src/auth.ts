@@ -511,6 +511,38 @@ export class AuthService {
     return { id: row!.id, created: true };
   }
 
+  /**
+   * The account an address belongs to, and whether it can sign in with a
+   * password -- what the email sign-in on a share or join link asks next.
+   */
+  async accountByEmail(email: string): Promise<{ id: string; hasPassword: boolean } | null> {
+    const [row] = await this.db
+      .select({ id: users.id, passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.email, normalizeEmail(email)))
+      .limit(1);
+    return row ? { id: row.id, hasPassword: row.passwordHash !== null } : null;
+  }
+
+  /**
+   * A new password account for an address that has none -- the first visit
+   * to a link shared with it. Null when the address was taken meanwhile:
+   * never a way to set the password of an account that already exists.
+   */
+  async createPasswordAccount(email: string, password: string): Promise<string | null> {
+    const normalized = normalizeEmail(email);
+    const [row] = await this.db
+      .insert(users)
+      .values({
+        email: normalized,
+        passwordHash: await hashPassword(password),
+        login: normalized.split("@")[0]!.slice(0, 64) || "user",
+      })
+      .onConflictDoNothing({ target: users.email })
+      .returning({ id: users.id });
+    return row?.id ?? null;
+  }
+
   /** Whether a GitHub identity already has an account here. */
   async hasGithubUser(githubId: string): Promise<boolean> {
     const [row] = await this.db

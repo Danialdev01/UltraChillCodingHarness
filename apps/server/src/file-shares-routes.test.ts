@@ -1,0 +1,161 @@
+import Fastify from "fastify";
+import cookie from "@fastify/cookie";
+import { describe, expect, it } from "vitest";
+import { registerFileShareRoutes, type FileShareRouteDeps } from "./file-shares-routes.js";
+import type { LiveShare, ShareAccess } from "./file-shares.js";
+import { contentVersion } from "./files.js";
+
+const PROJECT = "00000000-0000-4000-8000-000000000001";
+const ALICE = "00000000-0000-4000-8000-0000000000a1";
+const BOB = "00000000-0000-4000-8000-0000000000b1";
+const EMAILS: Record<string, string> = { [ALICE]: "alice@example.com", [BOB]: "bob@example.com" };
+
+const SHARES: Record<string, LiveShare & { recipients: Record<string, ShareAccess> }> = {
+  publicview000000000000: {
+    id: "s1", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["a.txt"],
+    audience: "public", publicAccess: "view", recipients: {},
+  },
+  publicedit000000000000: {
+    id: "s2", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["a.txt"],
+    audience: "public", publicAccess: "edit", recipients: {},
+  },
+  people0000000000000000: {
+    id: "s3", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["a.txt", "b.png"],
+    audience: "users", publicAccess: "view", recipients: { "alice@example.com": "edit", "bob@example.com": "view" },
+  },
+};
+
+async function build() {
+  const disk = new Map<string, string>([["a.txt", "hello\n"], [".env", "SECRET=1"]]);
+  const signIns: string[] = [];
+  const deps: FileShareRouteDeps = {
+    principalFor: async (cookies) => (cookies.ucch_session ? { userId: cookies.ucch_session } : null),
+    shares: {
+      async create() { throw new Error("unused"); },
+      async list() { return []; },
+      async update() { throw new Error("unused"); },
+      async revoke() { return false; },
+      async resolve(token) { return SHARES[token] ?? null; },
+      async recipientAccess(shareId, email) {
+        const share = Object.values(SHARES).find((s) => s.id === shareId);
+        return share?.recipients[email.toLowerCase()] ?? null;
+      },
+    },
+    findProject: async () => null,
+    emailOf: async (userId) => EMAILS[userId] ?? null,
+    files: {
+      async readPublic(_tree, path) {
+        if (path === ".env") return { kind: "missing" };
+        const content = disk.get(path);
+        return content === undefined ? { kind: "missing" } : { kind: "text", content, version: contentVersion(content) };
+      },
+      async readBytesPublic() { return { kind: "missing" }; },
+      async write(_tree, path, content) {
+        disk.set(path, content);
+        return "modified";
+      },
+    } as FileShareRouteDeps["files"],
+    emailSignIn: {
+      async next(email) { return email === "alice@example.com" ? "password" : "set-password"; },
+      async signIn(_request, _reply, email) {
+        signIns.push(email);
+        return email === "alice@example.com" ? ALICE : BOB;
+      },
+    },
+    changed: async () => {},
+  };
+  const app = Fastify();
+  await app.register(cookie);
+  registerFileShareRoutes(app, deps);
+  return { app, disk, signIns };
+}
+
+const as = (userId: string) => ({ cookie: `ucch_session=${userId}` });
+
+describe("share links, as a visitor", () => {
+  it("a public view link reads, never writes, and reaches only its own files", async () => {
+    const { app } = await build();
+    const open = await app.inject({ method: "GET", url: "/api/shares/publicview000000000000" });
+    expect(open.json()).toMatchObject({ access: "view", paths: ["a.txt"] });
+    const read = await app.inject({ method: "GET", url: "/api/shares/publicview000000000000/file?path=a.txt" });
+    expect(read.json()).toMatchObject({ content: "hello\n" });
+    const other = await app.inject({ method: "GET", url: "/api/shares/publicview000000000000/file?path=.env" });
+    expect(other.statusCode).toBe(404);
+    const write = await app.inject({
+      method: "PUT",
+      url: "/api/shares/publicview000000000000/file",
+      payload: { path: "a.txt", content: "nope" },
+    });
+    expect(write.statusCode).toBe(403);
+  });
+
+  it("a public edit link saves without signing in", async () => {
+    const { app, disk } = await build();
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/shares/publicedit000000000000/file",
+      payload: { path: "a.txt", content: "new\n" },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(disk.get("a.txt")).toBe("new\n");
+  });
+
+  it("a link for named people asks for a sign-in, then gives each their own access", async () => {
+    const { app, disk } = await build();
+    const anonymous = await app.inject({ method: "GET", url: "/api/shares/people0000000000000000" });
+    expect(anonymous.statusCode).toBe(401);
+    expect(anonymous.json()).toMatchObject({ signIn: true });
+
+    const stranger = await app.inject({
+      method: "POST",
+      url: "/api/shares/people0000000000000000/identify",
+      payload: { email: "eve@example.com" },
+    });
+    expect(stranger.statusCode).toBe(403);
+
+    const step = await app.inject({
+      method: "POST",
+      url: "/api/shares/people0000000000000000/identify",
+      payload: { email: "bob@example.com" },
+    });
+    expect(step.json()).toMatchObject({ next: "set-password" });
+
+    const bob = await app.inject({ method: "GET", url: "/api/shares/people0000000000000000", headers: as(BOB) });
+    expect(bob.json()).toMatchObject({ access: "view", signedInAs: "bob@example.com" });
+    const bobWrites = await app.inject({
+      method: "PUT",
+      url: "/api/shares/people0000000000000000/file",
+      headers: as(BOB),
+      payload: { path: "a.txt", content: "bob\n" },
+    });
+    expect(bobWrites.statusCode).toBe(403);
+
+    const alice = await app.inject({ method: "GET", url: "/api/shares/people0000000000000000", headers: as(ALICE) });
+    expect(alice.json()).toMatchObject({ access: "edit" });
+    const aliceWrites = await app.inject({
+      method: "PUT",
+      url: "/api/shares/people0000000000000000/file",
+      headers: as(ALICE),
+      payload: { path: "a.txt", content: "alice\n", ifVersion: contentVersion("hello\n") },
+    });
+    expect(aliceWrites.statusCode).toBe(200);
+    expect(disk.get("a.txt")).toBe("alice\n");
+  });
+
+  it("refuses to sign in an address the link was not shared with", async () => {
+    const { app, signIns } = await build();
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/shares/people0000000000000000/sign-in",
+      payload: { email: "eve@example.com", password: "whatever1" },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(signIns).toEqual([]);
+  });
+
+  it("a revoked or unknown link is gone", async () => {
+    const { app } = await build();
+    const res = await app.inject({ method: "GET", url: "/api/shares/unknown000000000000000" });
+    expect(res.statusCode).toBe(404);
+  });
+});

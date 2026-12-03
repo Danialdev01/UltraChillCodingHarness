@@ -63,7 +63,7 @@ function fakeMembers() {
       invites.set(token, { role: input.role, used: false });
       return {
         token,
-        invite: { id: WS, role: input.role, expiresAt: new Date(), uses: 0, maxUses: input.maxUses, createdAt: new Date(), createdBy: actor },
+        invite: { id: WS, role: input.role, expiresAt: new Date(), uses: 0, maxUses: input.maxUses, createdAt: new Date(), createdBy: actor, email: null, token: null },
       };
     },
     async revokeInvite() {
@@ -209,6 +209,82 @@ describe("workspace member routes", () => {
 
     const again = await app.inject({ method: "POST", url: `/api/invites/${token}/accept`, headers: as(STRANGER) });
     expect(again.statusCode).toBe(404);
+  });
+
+  it("joins by an email invite only as the invited address", async () => {
+    const app = Fastify();
+    await app.register(cookie);
+    const fake = fakeMembers();
+    const NEWCOMER = "00000000-0000-4000-8000-0000000000a5";
+    const invited = new Map([["mailtok", { email: "new@example.com", used: false }]]);
+    const signIns: string[] = [];
+    const accessChanged: string[] = [];
+    registerWorkspaceMemberRoutes(app, {
+      principalFor: async () => null,
+      members: fake.members,
+      credentialsChanged: () => {},
+      accessChanged: (id) => accessChanged.push(id),
+      join: {
+        members: {
+          async previewJoin(token) {
+            const invite = invited.get(token);
+            return invite && !invite.used
+              ? { workspaceName: "Acme", ownerName: "o", role: "member" as const, email: invite.email }
+              : null;
+          },
+          async joinAddressMatches(token, email) {
+            return invited.get(token)?.email === email.trim().toLowerCase();
+          },
+          async acceptInvite(token, userId) {
+            const invite = invited.get(token);
+            if (!invite || invite.used) return null;
+            invite.used = true;
+            fake.roster.set(userId, { role: "member", canCreateProject: null, canCreateSession: null });
+            return { workspaceId: WS, workspaceHash: "wkspc0hash00" };
+          },
+        },
+        emailSignIn: {
+          async next() {
+            return "set-password";
+          },
+          async signIn(_request, _reply, email) {
+            signIns.push(email);
+            return NEWCOMER;
+          },
+        },
+      },
+    });
+
+    const preview = await app.inject({ method: "GET", url: "/api/join/mailtok" });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toEqual({ workspaceName: "Acme", ownerName: "o", role: "member" });
+
+    const wrong = await app.inject({
+      method: "POST", url: "/api/join/mailtok/identify", payload: { email: "other@example.com" },
+    });
+    expect(wrong.statusCode).toBe(403);
+    const wrongSignIn = await app.inject({
+      method: "POST", url: "/api/join/mailtok/sign-in", payload: { email: "other@example.com", password: "hunter2hunter2" },
+    });
+    expect(wrongSignIn.statusCode).toBe(403);
+    expect(signIns).toEqual([]);
+
+    const identify = await app.inject({
+      method: "POST", url: "/api/join/mailtok/identify", payload: { email: "New@Example.com" },
+    });
+    expect(identify.json()).toMatchObject({ next: "set-password" });
+
+    const joined = await app.inject({
+      method: "POST", url: "/api/join/mailtok/sign-in", payload: { email: "New@Example.com", password: "hunter2hunter2" },
+    });
+    expect(joined.statusCode).toBe(200);
+    expect(joined.json()).toMatchObject({ workspaceHash: "wkspc0hash00" });
+    expect(signIns).toEqual(["new@example.com"]);
+    expect(fake.roster.get(NEWCOMER)?.role).toBe("member");
+    expect(accessChanged).toEqual([NEWCOMER]);
+
+    const used = await app.inject({ method: "GET", url: "/api/join/mailtok" });
+    expect(used.statusCode).toBe(404);
   });
 
   it("keeps the harness subscription an admin's to change", async () => {

@@ -2,7 +2,16 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { Loader2Icon, LogOutIcon, TrashIcon, UserPlusIcon, UsersRoundIcon } from "lucide-react"
+import {
+  CheckIcon,
+  CopyIcon,
+  Loader2Icon,
+  LogOutIcon,
+  MailIcon,
+  TrashIcon,
+  UserPlusIcon,
+  UsersRoundIcon,
+} from "lucide-react"
 import { canAssignRole, canManageMember, ROLE_PERMISSIONS } from "@ucch/protocol/plain"
 import type { AssignableRole, Membership, WorkspaceRole } from "@ucch/protocol"
 
@@ -15,7 +24,17 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import type { Workspace } from "@/lib/session"
-import { addMember, listMembers, removeMember, updateMember, type WorkspaceMember } from "@/lib/workspace-api"
+import {
+  addMember,
+  joinUrl,
+  listInvites,
+  listMembers,
+  removeMember,
+  revokeInvite,
+  updateMember,
+  type WorkspaceInvite,
+  type WorkspaceMember,
+} from "@/lib/workspace-api"
 import { useTransitionRouter } from "@/lib/view-transitions"
 import { useCachedState } from "@/lib/queries/cached-state"
 import { qk } from "@/lib/query-keys"
@@ -65,9 +84,51 @@ export function WorkspaceMembersSettings({
   }
   const manages = workspace.permissions.includes("members.manage")
 
+  // Invites made by adding someone by email who has no account yet.
+  const [pending, setPending] = React.useState<WorkspaceInvite[] | null>(null)
+  const loadPending = React.useCallback(async () => {
+    if (!manages) return
+    try {
+      setPending((await listInvites(workspace.id)).filter((invite) => invite.email !== null))
+    } catch {
+      setPending([])
+    }
+  }, [manages, workspace.id])
+  React.useEffect(() => {
+    void loadPending()
+  }, [loadPending])
+
   return (
     <div className="flex flex-col gap-4">
-      {manages && <AddMember workspaceId={workspace.id} actor={actor} onAdded={load} />}
+      {manages && (
+        <AddMember
+          workspaceId={workspace.id}
+          actor={actor}
+          onAdded={async () => {
+            await Promise.all([load(), loadPending()])
+          }}
+        />
+      )}
+
+      {manages && pending && pending.length > 0 && (
+        <SettingsSection
+          icon={MailIcon}
+          title="Invited"
+          description={
+            <>
+              Waiting to join. Send each person their link: they enter their email address and, the first
+              time, set a password.
+            </>
+          }
+          bare
+        >
+          <ul className="mt-4 flex flex-col divide-y">
+            {pending.map((invite) => (
+              <PendingInviteRow key={invite.id} workspaceId={workspace.id} invite={invite} onRevoked={loadPending} />
+            ))}
+          </ul>
+        </SettingsSection>
+      )}
 
       <SettingsSection icon={UsersRoundIcon} title={<>Members of {workspace.name}</>} description={<>Each person has a role. Project and session creation can also be allowed or refused per
           person, whatever their role says.</>} bare>
@@ -120,18 +181,24 @@ function AddMember({
   const [identifier, setIdentifier] = React.useState("")
   const [role, setRole] = React.useState<AssignableRole>("member")
   const { busy, error, done, run } = useOutcome()
+  const [invited, setInvited] = React.useState<{ email: string; url: string } | null>(null)
 
   return (
-    <SettingsSection icon={UserPlusIcon} title="Add a member" description={<>Someone who already has an account here, by username or email. For anyone else, make an
-        invite link under Sharing.</>} bare>
+    <SettingsSection icon={UserPlusIcon} title="Add a member" description={<>By username or email. An address with no account here gets a join link: they open it,
+        enter their email and set a password.</>} bare>
       <form
         className="mt-4 flex max-w-xl flex-col gap-3 sm:flex-row sm:items-end"
         onSubmit={(e) => {
           e.preventDefault()
           void run(async () => {
-            await addMember(workspaceId, identifier.trim(), role)
+            const result = await addMember(workspaceId, identifier.trim(), role)
             setIdentifier("")
             await onAdded()
+            if ("invited" in result) {
+              setInvited({ email: result.invited.invite.email ?? "", url: joinUrl(result.invited.token) })
+              return "Invited. Send them the link below."
+            }
+            setInvited(null)
             return "Added."
           })
         }}
@@ -162,7 +229,89 @@ function AddMember({
         </Button>
       </form>
       <Outcome error={error} done={done} />
+      {invited && (
+        <div className="mt-3 grid max-w-xl gap-1.5">
+          <Label htmlFor="member-invite-link">Join link for {invited.email}</Label>
+          <LinkCopy id="member-invite-link" url={invited.url} />
+        </div>
+      )}
     </SettingsSection>
+  )
+}
+
+function LinkCopy({ url, id }: { url: string; id?: string }) {
+  const [copied, setCopied] = React.useState(false)
+  return (
+    <div className="flex gap-2">
+      <Input id={id} readOnly value={url} className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => {
+          void navigator.clipboard.writeText(url).then(() => {
+            setCopied(true)
+            setTimeout(() => setCopied(false), 2000)
+          })
+        }}
+      >
+        {copied ? <CheckIcon /> : <CopyIcon />}
+        {copied ? "Copied" : "Copy"}
+      </Button>
+    </div>
+  )
+}
+
+function PendingInviteRow({
+  workspaceId,
+  invite,
+  onRevoked,
+}: {
+  workspaceId: string
+  invite: WorkspaceInvite
+  onRevoked: () => Promise<void>
+}) {
+  const { busy, error, run } = useOutcome()
+  const [copied, setCopied] = React.useState(false)
+  return (
+    <li className="flex items-center gap-3 py-2 text-sm first:pt-0 last:pb-0">
+      <div className="grid min-w-0 flex-1 leading-tight">
+        <span className="truncate">{invite.email}</span>
+        <span className="text-muted-foreground text-xs">
+          {ROLE_LABELS[invite.role]} · expires {new Date(invite.expiresAt).toLocaleDateString()}
+        </span>
+        {error && <span className="text-destructive text-xs">{error}</span>}
+      </div>
+      {invite.token && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            void navigator.clipboard.writeText(joinUrl(invite.token!)).then(() => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 2000)
+            })
+          }}
+        >
+          {copied ? <CheckIcon /> : <CopyIcon />}
+          {copied ? "Copied" : "Copy link"}
+        </Button>
+      )}
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={busy}
+        onClick={() =>
+          void run(async () => {
+            await revokeInvite(workspaceId, invite.id)
+            await onRevoked()
+            return "Revoked."
+          })
+        }
+      >
+        {busy ? <Loader2Icon className="animate-spin" /> : <TrashIcon />}
+        Revoke
+      </Button>
+    </li>
   )
 }
 

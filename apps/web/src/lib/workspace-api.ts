@@ -122,7 +122,48 @@ export interface WorkspaceInvite {
   uses: number;
   maxUses: number | null;
   createdAt: string;
+  /** Set for an invite made by adding someone by email: only that address may use it. */
+  email: string | null;
+  /** An email invite's token, so its link can be copied again; null for an open link. */
+  token: string | null;
 }
+
+/** Adding a member answers with them, or -- for an address with no account -- an invite to send. */
+export type AddMemberResult = { userId: string } | { invited: { token: string; invite: WorkspaceInvite } };
+
+/** What the join page shows before someone signs in. */
+export interface JoinPreview {
+  workspaceName: string;
+  ownerName: string;
+  role: AssignableRole;
+}
+
+/** The join page for an email invite: open to someone with no account yet. */
+export function joinUrl(token: string): string {
+  return `${window.location.origin}/join/${encodeURIComponent(token)}`;
+}
+
+export function previewJoin(token: string): Promise<JoinPreview> {
+  return json(`/api/join/${encodeURIComponent(token)}`);
+}
+
+export function identifyForJoin(token: string, email: string): Promise<{ next: EmailStep; minPassword: number }> {
+  return json(`/api/join/${encodeURIComponent(token)}/identify`, { method: "POST", body: JSON.stringify({ email }) });
+}
+
+export function signInToJoin(
+  token: string,
+  email: string,
+  password: string,
+): Promise<{ workspaceId: string; workspaceHash: string }> {
+  return json(`/api/join/${encodeURIComponent(token)}/sign-in`, {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+/** After typing an address on a link sent to it: make a password, type it, or use GitHub. */
+export type EmailStep = "set-password" | "password" | "github";
 
 export interface InvitePreview {
   workspaceId: string;
@@ -144,7 +185,7 @@ export async function listMembers(workspaceId: string): Promise<WorkspaceMember[
   return (await json<{ members: WorkspaceMember[] }>(`/api/workspaces/${workspaceId}/members`)).members;
 }
 
-export function addMember(workspaceId: string, identifier: string, role: AssignableRole): Promise<unknown> {
+export function addMember(workspaceId: string, identifier: string, role: AssignableRole): Promise<AddMemberResult> {
   return json(`/api/workspaces/${workspaceId}/members`, {
     method: "POST",
     body: JSON.stringify({ identifier, role }),

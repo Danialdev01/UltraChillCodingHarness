@@ -11,7 +11,7 @@ import {
   type WorkspaceAgentSettings,
   type WorkspaceAgentSettingsPatch,
 } from "@ucch/protocol";
-import { encryptSecret } from "./crypto.js";
+import { decryptSecret, encryptSecret } from "./crypto.js";
 import { toMembership, toPolicy, type MemberRow, type WorkspaceService } from "./workspaces.js";
 
 export interface InviteSummary {
@@ -22,6 +22,18 @@ export interface InviteSummary {
   maxUses: number | null;
   createdAt: Date;
   createdBy: string | null;
+  /** The one address that may use it, for an invite made by adding a member by email; else null. */
+  email: string | null;
+  /** An email invite's token, so its link can be copied again; null for an open link. */
+  token: string | null;
+}
+
+/** What the join page shows someone holding an email invite, before they sign in. */
+export interface JoinPreview {
+  workspaceName: string;
+  ownerName: string;
+  role: AssignableRole;
+  email: string;
 }
 
 /** What someone holding an invite link is shown before they join. */
@@ -47,6 +59,8 @@ export interface WorkspaceSettings {
 export type MemberError = "not_found" | "forbidden" | "invalid" | "conflict";
 
 const INVITE_DAYS_MAX = 30;
+/** How long an invite made by adding someone by email stays good. */
+const EMAIL_INVITE_DAYS = 30;
 
 /** sha256, as `sessions.id` stores a session token: the raw token is shown once. */
 export function hashInviteToken(token: string): string {
@@ -95,7 +109,9 @@ export class WorkspaceMemberService {
     actorId: string,
     identifier: string,
     role: AssignableRole,
-  ): Promise<{ userId: string } | { error: MemberError; message: string }> {
+  ): Promise<
+    { userId: string } | { invited: { token: string; invite: InviteSummary } } | { error: MemberError; message: string }
+  > {
     const actor = await this.workspaces.membership(workspaceId, actorId);
     if (!actor) return { error: "not_found", message: "workspace not found" };
     if (!canAssignRole(actor, role)) {
@@ -109,7 +125,10 @@ export class WorkspaceMemberService {
       .where(or(sql`lower(${users.email}) = lower(${needle})`, sql`lower(${users.login}) = lower(${needle})`))
       .limit(1);
     if (!user) {
-      return { error: "not_found", message: "no account with that username or email -- send them an invite link" };
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(needle)) {
+        return { error: "not_found", message: "no account with that username -- add them by email address instead" };
+      }
+      return { invited: await this.#emailInvite(workspaceId, actorId, needle.toLowerCase(), role) };
     }
 
     const inserted = await this.db
@@ -185,15 +204,90 @@ export class WorkspaceMemberService {
       .orderBy(desc(workspaceInvites.createdAt));
     return rows
       .filter((row) => row.maxUses === null || row.uses < row.maxUses)
-      .map((row) => ({
-        id: row.id,
-        role: row.role as AssignableRole,
-        expiresAt: row.expiresAt,
-        uses: row.uses,
-        maxUses: row.maxUses,
-        createdAt: row.createdAt,
-        createdBy: row.createdBy,
-      }));
+      .map((row) => this.#summary(row));
+  }
+
+  #summary(row: typeof workspaceInvites.$inferSelect): InviteSummary {
+    let token: string | null = null;
+    if (row.tokenEncrypted && this.secretKey) {
+      try {
+        token = decryptSecret(row.tokenEncrypted, this.secretKey);
+      } catch {
+        token = null;
+      }
+    }
+    return {
+      id: row.id,
+      role: row.role as AssignableRole,
+      expiresAt: row.expiresAt,
+      uses: row.uses,
+      maxUses: row.maxUses,
+      createdAt: row.createdAt,
+      createdBy: row.createdBy,
+      email: row.email,
+      token,
+    };
+  }
+
+  /**
+   * An invite only `email` can redeem, used once. One live invite per address:
+   * adding the same person again replaces the old link with a new one, at the
+   * newly chosen role.
+   */
+  async #emailInvite(
+    workspaceId: string,
+    actorId: string,
+    email: string,
+    role: AssignableRole,
+  ): Promise<{ token: string; invite: InviteSummary }> {
+    const token = randomBytes(24).toString("base64url");
+    const row = await this.db.transaction(async (tx) => {
+      await tx
+        .update(workspaceInvites)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(workspaceInvites.workspaceId, workspaceId),
+            eq(workspaceInvites.email, email),
+            isNull(workspaceInvites.revokedAt),
+          ),
+        );
+      const [inserted] = await tx
+        .insert(workspaceInvites)
+        .values({
+          workspaceId,
+          tokenHash: hashInviteToken(token),
+          tokenEncrypted: this.secretKey ? encryptSecret(token, this.secretKey) : null,
+          role,
+          createdBy: actorId,
+          expiresAt: new Date(Date.now() + EMAIL_INVITE_DAYS * 24 * 3600_000),
+          maxUses: 1,
+          email,
+        })
+        .returning();
+      return inserted!;
+    });
+    return { token, invite: { ...this.#summary(row), token } };
+  }
+
+  /** An email invite as the join page shows it to someone not yet signed in; null for any other link. */
+  async previewJoin(token: string): Promise<JoinPreview | null> {
+    const invite = await this.#liveInvite(token);
+    if (!invite?.email) return null;
+    const [ws] = await this.db
+      .select({ name: workspaces.name, ownerName: sql<string>`coalesce(${users.name}, ${users.login})` })
+      .from(workspaces)
+      .innerJoin(users, eq(users.id, workspaces.ownerUserId))
+      .where(eq(workspaces.id, invite.workspaceId))
+      .limit(1);
+    if (!ws) return null;
+    return { workspaceName: ws.name, ownerName: ws.ownerName, role: invite.role as AssignableRole, email: invite.email };
+  }
+
+  /** Whether an address is the one a live email invite was made for. */
+  async joinAddressMatches(token: string, email: string): Promise<boolean> {
+    const invite = await this.#liveInvite(token);
+    return Boolean(invite?.email && invite.email === email.trim().toLowerCase());
   }
 
   /** Mints a link. The raw token comes back once; only its hash is kept. */
@@ -230,6 +324,8 @@ export class WorkspaceMemberService {
         maxUses: row!.maxUses,
         createdAt: row!.createdAt,
         createdBy: actorId,
+        email: null,
+        token: null,
       },
     };
   }
@@ -248,6 +344,10 @@ export class WorkspaceMemberService {
   async previewInvite(token: string, userId: string): Promise<InvitePreview | null> {
     const invite = await this.#liveInvite(token);
     if (!invite) return null;
+    if (invite.email) {
+      const [user] = await this.db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+      if (user?.email?.toLowerCase() !== invite.email) return null;
+    }
     const [ws] = await this.db
       .select({
         name: workspaces.name,
@@ -277,6 +377,11 @@ export class WorkspaceMemberService {
     return this.db.transaction(async (tx) => {
       const invite = await this.#liveInvite(token, tx);
       if (!invite) return null;
+      // An email invite is for its address alone, whoever else has the link.
+      if (invite.email) {
+        const [user] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+        if (user?.email?.toLowerCase() !== invite.email) return null;
+      }
       const inserted = await tx
         .insert(workspaceMembers)
         .values({ workspaceId: invite.workspaceId, userId, role: invite.role })
