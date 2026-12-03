@@ -54,6 +54,11 @@ services:
       GITHUB_ALLOWED_ORGS: ${UCCH_GITHUB_ALLOWED_ORGS:-}
       ANTHROPIC_API_KEY: ${UCCH_ANTHROPIC_API_KEY:-}
       CRAWL4AI_URL: ${UCCH_CRAWL4AI_URL:-}
+      # UCCH Connect (documentation/connect.md). Usually set in Settings →
+      # Admin → Remote access instead; set here, they override it.
+      CONNECT_MODE: ${UCCH_CONNECT_MODE:-}
+      CONNECT_TUNNEL_TOKEN: ${UCCH_CONNECT_TUNNEL_TOKEN:-}
+      CONNECT_PUBLIC_HOSTNAME: ${UCCH_CONNECT_PUBLIC_HOSTNAME:-}
     volumes:
       - ucch-data:/data
 

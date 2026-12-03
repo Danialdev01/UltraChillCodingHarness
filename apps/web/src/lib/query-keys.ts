@@ -56,6 +56,10 @@ export const qk = {
   },
   activity: { all: ["activity"] as const },
   adminUsers: { all: ["admin-users"] as const },
+  /** The account's signed-in devices, waiting ones included (Settings → Account → Devices). */
+  devices: { all: ["devices"] as const },
+  /** UCCH Connect's tunnel and settings (Settings → Admin → Remote access). */
+  connect: { all: ["connect"] as const },
   members: {
     all: ["members"] as const,
     list: (workspaceId: string) => ["members", "list", workspaceId] as const,

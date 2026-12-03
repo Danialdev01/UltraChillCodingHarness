@@ -107,6 +107,10 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "$ORIGIN/metrics")
 [ "$code" = 403 ] || fail "/metrics from outside is $code, not 403"
 pass "/metrics is refused from outside"
 
+# UCCH Connect (plan9): the server finds cloudflared where the image put it.
+docker exec "$NAME" sh -c '"$CLOUDFLARED_PATH" --version' >/dev/null 2>&1 || fail "cloudflared is not runnable at CLOUDFLARED_PATH"
+pass "cloudflared is installed for remote access"
+
 backup=$(docker exec "$NAME" ucch-backup) || fail "ucch-backup failed"
 docker exec "$NAME" test -s "$backup/ucch.dump" || fail "backup has no ucch.dump"
 pass "ucch-backup wrote $backup"

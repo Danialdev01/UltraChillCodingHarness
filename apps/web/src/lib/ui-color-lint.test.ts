@@ -60,6 +60,9 @@ describe("components use semantic colour tokens", () => {
         // white -- not on the theme -- or its own dark text disappears.
         ["file-preview.tsx", "border-0 bg-white"],
         ["attachment-preview.tsx", "border-0 bg-white"],
+        // A QR code is dark on white in every theme: phone cameras read an
+        // inverted one unreliably.
+        ["qr-code.tsx", "bg-white text-black"],
       ]),
     ).toEqual([])
   })

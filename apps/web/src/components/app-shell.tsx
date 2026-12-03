@@ -16,7 +16,8 @@ import { UpdateToast } from "@/components/update-toast"
 import { LastLocation } from "@/lib/last-location"
 import { BootstrapSeed } from "@/lib/queries/bootstrap"
 import { QueryProvider } from "@/lib/query-client"
-import { getBootstrap } from "@/lib/session"
+import { getBootstrap, devicePending } from "@/lib/session"
+import { DeviceApprovalPrompt } from "@/components/device-approval-prompt"
 import { ActiveWorkspaceProvider } from "@/lib/workspace-context"
 import { ResourcesPanelProvider } from "@/lib/resources-panel"
 
@@ -44,7 +45,8 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
   // connections. The page inside shares it -- `getBootstrap` is cached for
   // the request -- so a page that asks for its workspace costs nothing more.
   const boot = await getBootstrap()
-  if (!boot) redirect("/login")
+  // No bootstrap: signed out, or a new device still waiting for approval.
+  if (!boot) redirect((await devicePending()) ? "/approve-device" : "/login")
   const session = boot.me
 
   // SidebarProvider writes `sidebar_state` on toggle but does not read it
@@ -75,6 +77,8 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
         {/* "New version available", when a deploy lands while this tab is open. */}
         <UpdateToast />
         <RealtimeProvider>
+          {/* A new device of this account waiting for approval (plan9 §E4). */}
+          <DeviceApprovalPrompt />
           <ViewerProvider name={session.name ?? session.login ?? "User"}>
             <FilesPanelProvider>
               <ResourcesPanelProvider>

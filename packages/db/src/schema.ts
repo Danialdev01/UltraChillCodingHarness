@@ -156,6 +156,8 @@ export const serverSettings = pgTable("server_settings", {
   codeIndex: jsonb("code_index").notNull().default({}),
   /** Outside services, such as the draw.io server (`ServerIntegrationSettings`). */
   integrations: jsonb("integrations").notNull().default({}),
+  /** UCCH Connect: the tunnel and the device-approval gate (plan9, `ConnectSettings`). */
+  connect: jsonb("connect").notNull().default({}),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -1408,6 +1410,21 @@ export const sessions = pgTable(
     ip: text("ip"),
     /** Refreshed at most every few minutes as the session is used. */
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * `pending` while a new device waits for one of the account's approved
+     * devices to let it in (plan9 §E); it can do nothing but wait. Every
+     * session made before the gate existed is `approved`.
+     */
+    approvalState: text("approval_state").notNull().default("approved"),
+    /**
+     * The code a pending device shows, so the person approving can tell it
+     * is the one in front of them. Not a credential: only an approved
+     * session of the same account can approve.
+     */
+    approvalCode: text("approval_code"),
+    approvalExpiresAt: timestamp("approval_expires_at", { withTimezone: true }),
+    /** How it signed in: `local`, through the tunnel (`connect`), or with a pairing link. */
+    via: text("via").notNull().default("local"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1415,6 +1432,31 @@ export const sessions = pgTable(
     // The expired-session sweep.
     index("sessions_expires_idx").on(t.expiresAt),
   ],
+);
+
+/**
+ * One-time links that sign another device in to the account (plan9 §D):
+ * shown as a QR code, spent once, gone in five minutes. Only the token's
+ * hash is kept.
+ */
+export const devicePairings = pgTable(
+  "device_pairings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    scopes: jsonb("scopes").$type<string[]>().notNull(),
+    label: text("label"),
+    /** The session that made the link (hashed id, as `sessions.id`). */
+    createdBySessionId: text("created_by_session_id"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    usedBySessionId: text("used_by_session_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("device_pairings_user_idx").on(t.userId), index("device_pairings_expires_idx").on(t.expiresAt)],
 );
 
 export const workspacesRelations = relations(workspaces, ({ many, one }) => ({

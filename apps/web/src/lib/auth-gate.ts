@@ -11,6 +11,10 @@ const PUBLIC = [
   // A file share link and an email invite: whoever holds one may not have an account yet.
   /^\/s\/[^/]+\/?$/,
   /^\/join\/[^/]+\/?$/,
+  // Pairing a new device (its link holds the token), and a new device
+  // waiting for approval (plan9): neither has a usable session yet.
+  /^\/pair\/?$/,
+  /^\/approve-device\/?$/,
   /^\/healthz$/,
   /^\/offline$/,
   /^\/dev(?:\/|$)/,

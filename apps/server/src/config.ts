@@ -408,6 +408,18 @@ const Env = z.object({
   GITHUB_ALLOWED_USERS: z.string().optional().transform(csvLower),
   GITHUB_ALLOWED_ORGS: z.string().optional().transform(csvLower),
 
+  /**
+   * UCCH Connect (plan9, documentation/connect.md): the Cloudflare Tunnel the
+   * server runs itself. Each one set here overrides Settings → Admin →
+   * Remote access, which then shows it read-only -- for a server set up
+   * without the UI. Empty counts as unset.
+   */
+  CONNECT_MODE: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["off", "quick", "named"]).optional()),
+  CONNECT_TUNNEL_TOKEN: z.preprocess((v) => (v === "" ? undefined : v), z.string().max(4096).optional()),
+  CONNECT_PUBLIC_HOSTNAME: z.preprocess((v) => (v === "" ? undefined : v), z.string().max(253).optional()),
+  /** The `cloudflared` binary; the first one on `PATH` when unset. */
+  CLOUDFLARED_PATH: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+
   /** 32-byte hex key for AES-256-GCM at-rest encryption of stored secrets. */
   SECRET_KEY: z.string().length(64).optional(),
 

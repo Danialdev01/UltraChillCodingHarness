@@ -40,6 +40,8 @@ const OUTSIDE: Record<string, string> = {
   "login/page.tsx": "static, so prefetched whole",
   "offline/page.tsx": "static, and served by the service worker rather than navigated to",
   "dev/themes/page.tsx": "a developer's swatch page, not part of the app",
+  "pair/page.tsx": "static, and opened from a pairing link on another device rather than navigated to",
+  "approve-device/page.tsx": "static, and reached by a full load after a sign-in the approval gate holds",
 }
 
 describe("loading boundaries", () => {

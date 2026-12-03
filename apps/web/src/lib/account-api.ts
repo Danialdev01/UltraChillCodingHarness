@@ -83,6 +83,12 @@ export interface Device {
   lastSeenAt: string;
   /** The browser making this request. */
   current: boolean;
+  /** How it signed in: directly, through UCCH Connect's tunnel, or with a pairing link. */
+  via: "local" | "connect" | "pairing";
+  /** Waiting for one of this account's devices to approve it. */
+  pending: boolean;
+  /** The code a waiting device shows on its own screen. */
+  approvalCode: string | null;
 }
 
 export async function fetchDevices(): Promise<Device[]> {

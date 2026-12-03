@@ -226,6 +226,21 @@ RUN set -eux; \
   install -m 644 /tmp/cbm/LICENSE /opt/cbm/LICENSE; \
   rm -rf /tmp/cbm; \
   /opt/cbm/bin/codebase-memory-mcp --version
+# cloudflared, for UCCH Connect (plan9, documentation/connect.md): the tunnel
+# the server starts from Settings → Admin → Remote access. Only ever run by
+# the server, with ingress to its own loopback port. The release binary,
+# checked against its pinned checksum (GitHub's published digest for the
+# asset). Bumping it: version and checksum together.
+ARG CLOUDFLARED_VERSION=2026.11.2
+ARG CLOUDFLARED_SHA256=56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf
+ENV CLOUDFLARED_PATH=/opt/cloudflared/bin/cloudflared
+RUN set -eux; \
+  mkdir -p /opt/cloudflared/bin; \
+  curl -fsSL -o /opt/cloudflared/bin/cloudflared \
+    "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; \
+  echo "${CLOUDFLARED_SHA256}  /opt/cloudflared/bin/cloudflared" | sha256sum -c -; \
+  chmod 755 /opt/cloudflared/bin/cloudflared; \
+  /opt/cloudflared/bin/cloudflared --version | grep -q "${CLOUDFLARED_VERSION}"
 # Language servers for OMP's `lsp` tool (solution §8.2, OM7.4): TypeScript
 # and Python. They start only for a trusted project; every other turn runs
 # `--no-lsp`, because a repository's own LSP config is a command (§0.3). A

@@ -103,6 +103,10 @@ ucch-backup
 
 It saves to `/data/backups/`. Restore with `ucch-restore /data/backups/<timestamp>`.
 
+## Remote access (optional)
+
+To reach the server from a phone or another computer without a domain of its own, or from behind NAT, turn on **Settings → Admin → Remote access**. The server runs a Cloudflare Tunnel itself, and `cloudflared` is in the image. A quick tunnel needs no setup. A named tunnel needs a token from the Cloudflare dashboard, which you can paste in the UI or set as `UCCH_CONNECT_TUNNEL_TOKEN` with `UCCH_CONNECT_MODE=named` and `UCCH_CONNECT_PUBLIC_HOSTNAME`. Setup, pairing a device with a QR code, approving new devices and the security model are in [documentation/connect.md](documentation/connect.md).
+
 ## Don't
 
 - Remove or rename the `ucch-data` volume, or run `docker volume prune` on the VPS. That deletes all your data.

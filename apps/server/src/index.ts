@@ -204,6 +204,11 @@ import { runGit } from "./git-exec.js";
 import { BrowserManager, findChromium } from "@ucch/browser";
 import { BrowserLive, browserNotifier, browserRefusal, registerBrowserRoutes } from "./browser.js";
 import { openRouterWindows, type SessionQuota, type SessionQuotas } from "./quotas.js";
+import { TunnelRuntime, findCloudflared } from "./connect/tunnel-runtime.js";
+import { ConnectService, adminCanSignIn } from "./connect/connect-service.js";
+import { PairingService } from "./connect/pairing.js";
+import { needsApproval, registerConnectRoutes } from "./connect/connect-routes.js";
+import { allowedOriginsWith, clientIp, isConnectRequest, requestIsHttps, type RequestLike } from "./connect/request-origin.js";
 
 const config = loadConfig();
 setOpenRouterBase(config.OPENROUTER_BASE_URL);
@@ -323,6 +328,30 @@ for (const thread of dequeued) {
   );
 }
 const auth = new AuthService(db, config);
+
+// UCCH Connect (plan9): the tunnel, its settings, and pairing links. Made
+// here, before the routes, because the origin check and every sign-in ask
+// whether a request came through the tunnel.
+const tunnel = new TunnelRuntime({
+  // The server's own listener, which serves the web app too when
+  // WEB_UPSTREAM is set (the container; see documentation/connect.md).
+  originUrl: `http://127.0.0.1:${config.PORT}`,
+  findBinary: () => findCloudflared(config.CLOUDFLARED_PATH),
+  onForceHttp2: () => connect.rememberHttp2(),
+});
+const connect = new ConnectService({
+  db,
+  runtime: tunnel,
+  env: config,
+  adminCanSignIn: () => adminCanSignIn(db, config.SERVER_ADMIN_EMAILS),
+  remoteSessionCount: () => auth.remoteSessionCount(),
+});
+await connect.load();
+const pairings = new PairingService(db);
+
+/** The visitor's address: Cloudflare's word for it through the tunnel, `TRUSTED_PROXIES`' otherwise. */
+const clientIpOf = (request: RequestLike): string => clientIp(request, connect.tunnelHost);
+const viaTunnel = (request: RequestLike): boolean => isConnectRequest(request, connect.tunnelHost);
 const workspaceService = new WorkspaceService(db);
 const access = new ProjectAccess(db);
 
@@ -1385,11 +1414,14 @@ app.addHook("onRoute", (route) => {
     route.config = { ...(route.config as object), rateLimit: { max: 120, timeWindow: "1 minute" } };
   }
 });
-await app.register(rateLimit, { global: false });
+// Keyed by the visitor's own address, so everyone the tunnel carries is not one 127.0.0.1.
+await app.register(rateLimit, { global: false, keyGenerator: (request) => clientIpOf(request) });
 
-const allowedOrigins = new Set([webOrigin(config), `${config.PUBLIC_SCHEME}://${config.ROOT_DOMAIN}`]);
+const configuredOrigins = new Set([webOrigin(config), `${config.PUBLIC_SCHEME}://${config.ROOT_DOMAIN}`]);
 
 app.addHook("onRequest", async (request, reply) => {
+  // The tunnel's origin is allowed only while the tunnel is up.
+  const allowedOrigins = allowedOriginsWith(configuredOrigins, connect.tunnelUrl);
   if (!originAllowed(request.method, request.headers.origin, allowedOrigins, config.NODE_ENV !== "production")) {
     return reply.code(403).send({ error: "cross-origin request refused" });
   }
@@ -1412,6 +1444,21 @@ app.addHook("preHandler", async (request, reply) => {
   if (project && !can(project.membership, "project.write")) {
     return reply.code(403).send({ error: "your role in this workspace is read-only" });
   }
+});
+
+/**
+ * A new device waiting for approval (plan9 §E3) may only ask whether it has
+ * been let in, sign in again or out, and read public pages. Everything else
+ * answers `device_pending`, so no route has to remember to ask.
+ */
+const PENDING_ALLOWED = ["/api/auth/", "/api/pair/", "/api/public/"];
+app.addHook("preHandler", async (request, reply) => {
+  if (!request.url.startsWith("/api/")) return;
+  if (PENDING_ALLOWED.some((prefix) => request.url.startsWith(prefix))) return;
+  const token = request.cookies[SESSION_COOKIE];
+  if (!token) return;
+  const principal = await auth.resolveSession(token);
+  if (principal?.pending) return reply.code(403).send({ error: "device_pending" });
 });
 
 app.addHook("onSend", async (_request, reply) => {
@@ -1461,7 +1508,45 @@ app.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => 
 
 const SESSION_COOKIE = "ucch_session";
 const OAUTH_STATE_COOKIE = "ucch_oauth_state";
-const secureCookies = config.PUBLIC_SCHEME === "https";
+/**
+ * Whether a cookie set on this answer must be `Secure`: over https, which
+ * every request through the tunnel is, even to a server that is plain http
+ * on its own address.
+ */
+const secureFor = (request: RequestLike): boolean => requestIsHttps(request, config.PUBLIC_SCHEME);
+
+/** The session cookie, as this request's browser needs it. */
+function setSessionCookie(request: RequestLike, reply: { setCookie: FastifyReplyLike["setCookie"] }, token: string): void {
+  reply.setCookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: secureFor(request),
+    path: "/",
+    maxAge: 30 * 24 * 60 * 60,
+  });
+}
+type FastifyReplyLike = { setCookie(name: string, value: string, options: Record<string, unknown>): unknown };
+
+/**
+ * A full session after a sign-in. With the approval gate on and covering
+ * this request, it is a pending one: the device shows a code and waits
+ * until one of the account's approved devices lets it in.
+ */
+async function startSession(
+  request: RequestLike,
+  reply: { setCookie: FastifyReplyLike["setCookie"] },
+  userId: string,
+): Promise<{ pending: boolean }> {
+  const tunneled = viaTunnel(request);
+  const pending = needsApproval(connect.settings, tunneled) && (await auth.hasApprovedSession(userId));
+  const token = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request), {
+    via: tunneled ? "connect" : "local",
+    pending,
+  });
+  setSessionCookie(request, reply, token);
+  if (pending) bus.publishToUser(userId, { type: "resource.changed", projectId: null, resource: "devices" });
+  return { pending };
+}
 
 // Without the bundle Claude Code and Codex turns get no `ucch_agent`: their
 // built-in subagents can run only their own vendor's models.
@@ -1520,6 +1605,7 @@ setInterval(() => {
   auth.sweepExpiredSessions().catch((error) =>
     app.log.error({ err: error }, "could not sweep expired sessions"),
   );
+  pairings.sweep().catch((error) => app.log.error({ err: error }, "could not sweep pairing links"));
 }, 60_000).unref();
 
 // The activity log grows with use. It is kept whole unless the operator set
@@ -1983,9 +2069,9 @@ app.put("/api/account/avatar", async (request, reply) => {
 // -- Devices -----------------------------------------------------------------
 
 /** The browser and address a sign-in came from, for the Devices list. */
-function deviceOf(request: { headers: Record<string, string | string[] | undefined>; ip: string }) {
+function deviceOf(request: RequestLike) {
   const agent = request.headers["user-agent"];
-  return { userAgent: typeof agent === "string" ? agent : null, ip: request.ip || null };
+  return { userAgent: typeof agent === "string" ? agent : null, ip: clientIpOf(request) || null };
 }
 
 app.get("/api/account/devices", async (request, reply) => {
@@ -4123,6 +4209,9 @@ registerGitAccountRoutes(app, {
   onError: (error) => app.log.error({ err: error }, "git host call failed"),
 });
 
+/** One store for every route that asks for a fresh password (keys, remote access, pairing). */
+const stepUpStore = new DbStepUpStore(db);
+
 registerAccountKeyRoutes(app, {
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   // Listing and removing need no SECRET_KEY; storing and revealing are
@@ -4140,7 +4229,7 @@ registerAccountKeyRoutes(app, {
       return config.DEV_AUTH_BYPASS ? { ...state, addedAt: null } : state;
     },
   },
-  stepUp: new DbStepUpStore(db),
+  stepUp: stepUpStore,
   audit: async (entry) => {
     await audit.record({
       projectId: null,
@@ -4382,7 +4471,7 @@ const emailSignIn: EmailSignIn = {
     return account.hasPassword ? "password" : "github";
   },
   async signIn(request, reply, email, password) {
-    const wait = loginThrottle.retryAfter(email, request.ip);
+    const wait = loginThrottle.retryAfter(email, clientIpOf(request));
     if (wait > 0) {
       void reply.code(429).header("retry-after", wait).send({ error: "too many attempts for this account; try again later" });
       return null;
@@ -4405,24 +4494,17 @@ const emailSignIn: EmailSignIn = {
     } else {
       userId = await auth.verifyCredentials(email, password);
       if (!userId) {
-        loginThrottle.failed(email, request.ip);
+        loginThrottle.failed(email, clientIpOf(request));
         void reply.code(401).send({ error: "that password is not right" });
         return null;
       }
     }
-    loginThrottle.succeeded(email, request.ip);
+    loginThrottle.succeeded(email, clientIpOf(request));
     if (await auth.isSuspended(userId)) {
       void reply.code(403).send({ error: "this account is suspended; ask the server's admin to restore it" });
       return null;
     }
-    const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
-    reply.setCookie(SESSION_COOKIE, session, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: secureCookies,
-      path: "/",
-      maxAge: 30 * 24 * 60 * 60,
-    });
+    await startSession(request, reply, userId);
     return userId;
   },
 };
@@ -6232,33 +6314,25 @@ app.post("/api/auth/login", {
     return reply.code(400).send({ error: "email and password are required" });
   }
 
-  const wait = loginThrottle.retryAfter(parsed.data.email, request.ip);
+  const wait = loginThrottle.retryAfter(parsed.data.email, clientIpOf(request));
   if (wait > 0) {
     return reply.code(429).header("retry-after", wait).send({ error: "too many attempts for this account; try again later" });
   }
 
   const userId = await auth.verifyCredentials(parsed.data.email, parsed.data.password);
   if (!userId) {
-    loginThrottle.failed(parsed.data.email, request.ip);
+    loginThrottle.failed(parsed.data.email, clientIpOf(request));
     // One message for both "no such user" and "wrong password": distinguishing
     // them would let an unauthenticated caller enumerate registered addresses.
     return reply.code(401).send({ error: "invalid email or password" });
   }
 
-  loginThrottle.succeeded(parsed.data.email, request.ip);
+  loginThrottle.succeeded(parsed.data.email, clientIpOf(request));
   // After the password, so a suspension says nothing about an address to
   // someone who does not know its password.
   if (await auth.isSuspended(userId)) return reply.code(403).send({ error: "this account is suspended; ask the server's admin to restore it" });
-  const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
-  reply.setCookie(SESSION_COOKIE, session, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: secureCookies,
-    path: "/",
-    maxAge: 30 * 24 * 60 * 60,
-  });
-
-  return { ok: true, userId };
+  const { pending } = await startSession(request, reply, userId);
+  return { ok: true, userId, pending };
 });
 
 // -- GitHub OAuth ------------------------------------------------------------
@@ -6279,7 +6353,7 @@ app.get("/api/auth/github", async (request, reply) => {
   reply.setCookie(OAUTH_STATE_COOKIE, state, {
     httpOnly: true,
     sameSite: "lax",
-    secure: secureCookies,
+    secure: secureFor(request),
     path: "/",
     maxAge: 600,
   });
@@ -6381,15 +6455,9 @@ app.get<{ Querystring: { code?: string; state?: string } }>(
     }
     if (await auth.getsPersonalWorkspace(userId)) await workspaceService.ensureDefault(userId);
 
-    const session = await auth.createSession(userId, ["read", "write", "exec", "admin"], deviceOf(request));
-    reply.setCookie(SESSION_COOKIE, session, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: secureCookies,
-      path: "/",
-      maxAge: 30 * 24 * 60 * 60,
-    });
-
+    // A device the approval gate holds lands on the app, which sends it to
+    // /approve-device.
+    await startSession(request, reply, userId);
     return reply.redirect("/");
   },
 );
@@ -6399,6 +6467,47 @@ app.post("/api/auth/logout", async (request, reply) => {
   if (token) await auth.revokeSession(token);
   reply.clearCookie(SESSION_COOKIE, { path: "/" });
   return { ok: true };
+});
+
+// -- UCCH Connect: remote access, pairing, approving devices (plan9) --------
+
+registerConnectRoutes(app, {
+  connect,
+  pairings,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  isAdmin: (userId) => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId),
+  auth: {
+    createSession: (userId, scopes, device, options) => auth.createSession(userId, scopes, device, options),
+    sessionIdOf: (token) => auth.sessionIdOf(token),
+    approveDevice: (userId, match) => auth.approveDevice(userId, match),
+    approvalStatus: (token) => auth.approvalStatus(token),
+    revokeRemoteSessions: () => auth.revokeRemoteSessions(),
+    isSuspended: (userId) => auth.isSuspended(userId),
+    hasPassword: async (userId) => (await auth.passwordState(userId)).hasPassword,
+  },
+  stepUp: stepUpStore,
+  setSessionCookie: (request, reply, token) => setSessionCookie(request, reply, token),
+  sessionToken: (request) => request.cookies[SESSION_COOKIE],
+  clientIp: (request) => clientIpOf(request),
+  viaTunnel: (request) => viaTunnel(request),
+  pairingOrigin: () => {
+    const tunnelUrl = connect.tunnelUrl;
+    if (tunnelUrl) return { origin: new URL(tunnelUrl).origin, reachableRemotely: true };
+    const origin = webOrigin(config);
+    const host = new URL(origin).hostname;
+    const local = host === "localhost" || host.endsWith(".localhost") || /^127\.|^\[?::1\]?$/.test(host);
+    return { origin, reachableRemotely: !local };
+  },
+  audit: async (entry) => {
+    await audit.record({ projectId: null, clientId: null, ...entry });
+  },
+  notify: (userId, resource) => bus.publishToUser(userId, { type: "resource.changed", projectId: null, resource }),
+});
+
+tunnel.on("status", (status: { state: string; url: string | null; lastError: string | null }) => {
+  if (status.state === "error" || status.state === "binary_missing") {
+    app.log.warn({ state: status.state, error: status.lastError }, "UCCH Connect tunnel is not running");
+  }
 });
 
 // -- WebSocket upgrade -------------------------------------------------------
@@ -6484,6 +6593,8 @@ const shutdown = async (signal: string) => {
   await cbm.dispose().catch((error: unknown) => app.log.error({ err: error }, "could not stop the code index"));
   await bridgeLeases.close();
   browserLive?.close();
+  // Before the server closes: the tunnel's child goes with the process.
+  await connect.stop().catch((error: unknown) => app.log.error({ err: error }, "could not stop the UCCH Connect tunnel"));
   // Saves every session's cookies for the next start.
   await browser?.close().catch((error: unknown) => app.log.error({ err: error }, "could not close the browser"));
   await app.close();
@@ -6499,6 +6610,11 @@ app.server.keepAliveTimeout = 65_000;
 app.server.headersTimeout = 66_000;
 
 await app.listen({ port: config.PORT, host: config.HOST });
+
+// The tunnel points at the listener, so it comes back only once that is up.
+void connect.resume().then((refused) => {
+  if (refused) app.log.warn({ reason: refused }, "UCCH Connect is configured but did not start");
+});
 
 // Beside the credential directories, owner only. If it cannot listen the
 // server still runs, and bridge calls are refused rather than run unmetered.

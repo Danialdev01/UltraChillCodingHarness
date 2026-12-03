@@ -670,12 +670,36 @@ function isEvent(value: unknown): boolean {
  * same-origin is correct. In development Next runs on its own port and its
  * rewrites do not proxy WebSocket upgrades, so the server origin is passed in
  * explicitly.
+ *
+ * The configured origin is baked in at build time, so it is used only on the
+ * host it was built for (or a local one, as in development). A page reached
+ * at another address -- UCCH Connect's tunnel -- opens its socket where it
+ * was served from.
  */
-export function websocketOrigin(): string {
-  const configured = process.env.NEXT_PUBLIC_WS_ORIGIN;
-  if (configured) return configured.replace(/^http/, "ws").replace(/\/$/, "");
-  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-  return `${scheme}://${window.location.host}`;
+export function websocketOrigin(
+  configured: string | undefined = process.env.NEXT_PUBLIC_WS_ORIGIN,
+  page: { protocol: string; host: string; hostname: string } | undefined = typeof window === "undefined"
+    ? undefined
+    : window.location,
+): string {
+  if (configured && (!page || wsOriginFits(configured, page.hostname))) {
+    return configured.replace(/^http/, "ws").replace(/\/$/, "");
+  }
+  const location = page ?? { protocol: "http:", host: "localhost" };
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  return `${scheme}://${location.host}`;
+}
+
+function wsOriginFits(configured: string, pageHost: string): boolean {
+  let host: string;
+  try {
+    host = new URL(configured).hostname;
+  } catch {
+    return false;
+  }
+  const local = (name: string) =>
+    name === "localhost" || name.endsWith(".localhost") || /^127\./.test(name) || name === "[::1]" || name === "::1";
+  return host === pageHost || (local(host) && local(pageHost));
 }
 
 /**

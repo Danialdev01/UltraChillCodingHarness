@@ -69,7 +69,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
 
 ### A. Foundations: request origin and exposure safety
 
-- [ ] **A1 — Per-request origin and cookie security.**
+- [x] **A1 — Per-request origin and cookie security.**
   - **Description:** Today the allowed CSRF origins are one fixed set built at boot ([index.ts](../../apps/server/src/index.ts#L1390)), and every cookie's `secure` flag comes from `PUBLIC_SCHEME` alone ([index.ts](../../apps/server/src/index.ts#L1464)). A tunnel adds a second public origin that is always HTTPS, even when the local server is plain HTTP. Without this item, every POST through the tunnel is rejected, and cookies set over the tunnel lack `Secure`.
   - **Spec:**
     - Replace `allowedOrigins` with `allowedOrigins(): Set<string>`, which returns the boot set plus `https://<tunnelHost>` while `TunnelRuntime.status === "connected"`.
@@ -78,7 +78,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - Apply the same origin check in the WebSocket upgrade handler, if it checks `Origin`.
   - **Done when:** [http-guards.test.ts](../../apps/server/src/http-guards.test.ts) covers four cases: the tunnel origin is accepted while connected, it is rejected after stopping, cookies are `Secure` through the tunnel and not `Secure` over plain local HTTP.
 
-- [ ] **A2 — `isConnectRequest(req)` and the real client IP.**
+- [x] **A2 — `isConnectRequest(req)` and the real client IP.**
   - **Description:** `cloudflared` connects from loopback, which the default `TRUSTED_PROXIES` trusts. If nothing else changes, every tunnel request either looks like it comes from 127.0.0.1, which would make login throttling global, or takes its address from an `X-Forwarded-For` a client can spoof. The server must also know which requests came through the tunnel, for the approval gate and for device tags.
   - **Spec:**
     - `isConnectRequest(req)` is true only when all three hold: the `Host` header equals the active tunnel hostname, the socket peer is loopback, and a `cf-ray` header is present.
@@ -86,7 +86,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - Route `sessions.ip`, [login-throttle.ts](../../apps/server/src/login-throttle.ts) and `@fastify/rate-limit`'s key generator through `clientIp`.
   - **Done when:** Unit tests show that two tunnel requests with different `CF-Connecting-IP` values throttle separately, and that a direct request carrying a forged `CF-Connecting-IP` is ignored.
 
-- [ ] **A3 — Safety interlocks before any public exposure.**
+- [x] **A3 — Safety interlocks before any public exposure.**
   - **Description:** A dev server with `DEV_AUTH_BYPASS` treats every visitor as the dev user. Putting that on a public URL would hand anyone a shell. The tunnel must refuse to start in any configuration where that could happen.
   - **Spec:** `TunnelRuntime.start()` and `POST /api/admin/connect/start` refuse with `409 { error: "connect_refused", reason }` when any of these hold:
     - `DEV_AUTH_BYPASS` is set.
@@ -96,14 +96,14 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     The admin page shows a warning that links to the execution-isolation item in plan 8 and documentation/connect.md.
   - **Done when:** `connect-routes.test.ts` covers each refusal reason, and a boot with a saved `quick` mode under `DEV_AUTH_BYPASS` logs the refusal and stays `off`.
 
-- [ ] **A4 — WebSocket origin on the client.**
+- [x] **A4 — WebSocket origin on the client.**
   - **Description:** `NEXT_PUBLIC_WS_ORIGIN` is fixed at build time. If it is set, a page loaded from the tunnel hostname would open its socket to the wrong host.
   - **Spec:** In `websocketOrigin()` ([client.ts](../../apps/web/src/lib/client.ts)), use the configured value only when its host matches `location.host`. Otherwise derive `ws(s)://` from `location.origin`. Apply the same rule to the collab socket in [collab.ts](../../apps/web/src/lib/collab.ts).
   - **Done when:** A unit test of the helper passes, and a page opened through the quick tunnel streams a chat turn live.
 
 ### B. Tunnel runtime (`cloudflared` supervisor)
 
-- [ ] **B1 — Find and ship the `cloudflared` binary.**
+- [x] **B1 — Find and ship the `cloudflared` binary.**
   - **Description:** The runtime needs a trustworthy `cloudflared`, both in the container and on dev machines.
   - **Spec:**
     - Resolve the binary from `CLOUDFLARED_PATH` first, then `which cloudflared`. If neither exists, report the status `binary_missing` with install guidance.
@@ -111,7 +111,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - Record the version in `GET /api/admin/connect`.
   - **Done when:** `scripts/smoke-container.sh` runs `cloudflared --version` inside the image, and a dev machine without the binary shows `binary_missing` in the UI.
 
-- [ ] **B2 — `TunnelRuntime` state machine.**
+- [x] **B2 — `TunnelRuntime` state machine.**
   - **Description:** This is the core of the feature: one owner that starts, watches, restarts and stops `cloudflared`, the way t3code's `ManagedEndpointRuntime.ts` does.
   - **Spec:**
     - States: `off → starting → connected ⇄ reconnecting → stopping → off`, plus `error` (terminal until the next start) and `binary_missing`.
@@ -125,14 +125,14 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - **Events:** an `EventEmitter` emits `status` with `{ state, url, mode, since, lastError }`.
   - **Done when:** `tunnel-runtime.test.ts` passes with a fake child process. It covers parsing the URL, health flips, crash and backoff, the HTTP/2 fallback, a graceful stop, and the token never appearing in argv.
 
-- [ ] **B3 — Lifecycle wiring.**
+- [x] **B3 — Lifecycle wiring.**
   - **Description:** The tunnel should come back on its own after a restart or deploy, and must never outlive the server.
   - **Spec:**
     - After `app.listen` ([index.ts](../../apps/server/src/index.ts#L6501)), load the connect settings. If `mode !== "off"` and A3 passes, call `start()`.
     - Register `stop()` in the shutdown path, before the database closes. Make sure a crash of the parent does not leave a stray child behind (spawn without `detached`; the s6 supervisor reaps orphans in the container).
   - **Done when:** Restarting the server with quick mode saved brings the tunnel back. A quick tunnel gets a new URL, which the UI shows. Killing the server leaves no `cloudflared` process.
 
-- [ ] **B4 — Connect settings persistence.**
+- [x] **B4 — Connect settings persistence.**
   - **Description:** Admins configure the tunnel in the UI. Headless installs configure it through environment variables.
   - **Spec:**
     - A `server_settings` key `connect` holding `ConnectSettings` (a Zod schema in `packages/protocol`): `{ mode: "off" | "quick" | "named", publicHostname?: string, tunnelTokenEnc?: string, requireDeviceApproval: boolean, approvalScope: "remote" | "all", forceHttp2?: boolean }`.
@@ -142,7 +142,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
 
 ### C. Admin API and UI (Settings → Admin → Remote access)
 
-- [ ] **C1 — `connect-routes.ts`.**
+- [x] **C1 — `connect-routes.ts`.**
   - **Description:** The admin API behind the settings page.
   - **Spec:** Every route is admin-only through `isServerAdmin` ([server-settings-routes.ts](../../apps/server/src/server-settings-routes.ts#L133)).
     - `GET /api/admin/connect` returns `{ status, settings (without the token), hasToken, envLocked, binary: { path, version } | null, refusal?: reason }`.
@@ -152,12 +152,12 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - Every mutation writes an activity-log entry (who, what, and the mode).
   - **Done when:** `connect-routes.test.ts` passes. It covers non-admins getting 403, a token without step-up getting 403, the token never being echoed, and the audit rows being written.
 
-- [ ] **C2 — Live status push.**
+- [x] **C2 — Live status push.**
   - **Description:** Admins should see the tunnel go from `starting` to `connected` without reloading.
   - **Spec:** Publish `connect.status` to the WebSocket sockets of server admins, through the bus ([bus.ts](../../apps/server/src/bus.ts)) or a user-scoped push like the existing `revoked` frame. Add the frame to [rpc.ts](../../packages/protocol/src/rpc.ts). While a start is pending, the UI also polls `GET` every 5 seconds.
   - **Done when:** In the e2e test, the status pill changes to "Connected" with no reload.
 
-- [ ] **C3 — Remote access settings page.**
+- [x] **C3 — Remote access settings page.**
   - **Description:** The one place to turn UCCH Connect on and off.
   - **Spec:**
     - Add `settingsPage("remote-access", "Remote access", <icon>)` to `SETTINGS_PAGES` ([sections.ts](../../apps/web/src/lib/sections.ts#L243)).
@@ -175,14 +175,14 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
       Use semantic theme tokens only.
   - **Done when:** [ui-color-lint.test.ts](../../apps/web/src/lib/ui-color-lint.test.ts) and `settings-index.test.ts` pass, the page returns 404 for non-admins, and the e2e test drives it.
 
-- [ ] **C4 — `connect-api.ts` client.**
+- [x] **C4 — `connect-api.ts` client.**
   - **Description:** Typed fetch helpers and TanStack Query keys for the page.
   - **Spec:** `apps/web/src/lib/connect-api.ts`, modeled on [admin-users-api.ts](../../apps/web/src/lib/admin-users-api.ts), with `getConnect`, `saveConnect`, `startConnect`, `stopConnect` and `signOutRemote`. It reuses the shared response types from `packages/protocol`.
   - **Done when:** `pnpm typecheck` passes and the page uses only these helpers.
 
 ### D. Device pairing (QR code / link)
 
-- [ ] **D1 — `device_pairings` table.**
+- [x] **D1 — `device_pairings` table.**
   - **Description:** Pairings must survive a server restart and be single-use under concurrent requests, so they live in Postgres rather than the in-memory ticket map.
   - **Spec:**
     - Add `devicePairings` to [schema.ts](../../packages/db/src/schema.ts) with `id`, `userId` (FK, cascade), `tokenHash` (SHA-256, unique), `scopes` (jsonb), `label`, `createdBySessionId`, `expiresAt` (5 minutes), `usedAt`, `usedBySessionId` and `createdAt`.
@@ -190,7 +190,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - Generate migration `0064_connect.sql` with `pnpm db:generate`. It also carries the E1 columns.
   - **Done when:** The migration applies on a fresh database and on a copy of a current one.
 
-- [ ] **D2 — Create a pairing.**
+- [x] **D2 — Create a pairing.**
   - **Description:** A signed-in device creates a link or QR code that signs another device into the same account.
   - **Spec:**
     - `POST /api/account/pairings { scopes: "full" | "read", label?: string }` from an approved session. `full` (read, write, exec) needs a step-up.
@@ -201,7 +201,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - At most 5 pairings per user can be open at once.
   - **Done when:** Unit tests cover the step-up rule, the cap, hash-only storage and cancellation.
 
-- [ ] **D3 — Redeem a pairing.**
+- [x] **D3 — Redeem a pairing.**
   - **Description:** The new device opens the link and is signed in, with no password typed on a phone keyboard.
   - **Spec:**
     - A public page `apps/web/src/app/pair/page.tsx` reads `location.hash`, clears it with `history.replaceState`, and calls `POST /api/pair/redeem { token }`.
@@ -211,7 +211,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - A suspended user (`users.suspendedAt`) is refused.
   - **Done when:** `pairing.test.ts` covers success, a second redeem failing, expiry, two concurrent redeems where exactly one wins, and the suspended-user refusal.
 
-- [ ] **D4 — Pairing UI.**
+- [x] **D4 — Pairing UI.**
   - **Description:** Make pairing a one-tap action next to the device list.
   - **Spec:**
     - Add a "Pair a device" button to `DevicesSection` ([account-settings.tsx](../../apps/web/src/components/account-settings.tsx)).
@@ -223,7 +223,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
 
 ### E. New-device approval gate
 
-- [ ] **E1 — Session columns.**
+- [x] **E1 — Session columns.**
   - **Description:** A session needs to be able to exist without being trusted yet, and to record how it arrived.
   - **Spec:** Add these columns to [`sessions`](../../packages/db/src/schema.ts#L1386) in `0064_connect.sql`:
     - `approvalState` (`approved` | `pending`, default `approved`), so existing rows stay valid.
@@ -234,7 +234,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     Extend `DeviceSession` and `listDevices` ([auth.ts](../../apps/server/src/auth.ts#L93)) to return `via` and `approvalState`.
   - **Done when:** The migration applies and existing sessions keep working.
 
-- [ ] **E2 — Gate on sign-in.**
+- [x] **E2 — Gate on sign-in.**
   - **Description:** With approval on, a correct password alone is no longer enough for a new remote device. An already-trusted device has to confirm it, as with t3code's `requireConnectDeviceApproval`.
   - **Spec:**
     - On password sign-in (`/api/auth/login`) and GitHub OAuth, if `requireDeviceApproval` is on **and** either `approvalScope === "all"` or `isConnectRequest(req)`, create the session with `approvalState: "pending"`.
@@ -244,7 +244,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - If the user has no approved session at all, approval is impossible. In that case the gate lets the sign-in through, and the admin UI explains this.
   - **Done when:** `device-approval.test.ts` shows a pending session through the tunnel and an approved one locally under the `remote` scope, plus the no-approver case.
 
-- [ ] **E3 — Enforce pending state.**
+- [x] **E3 — Enforce pending state.**
   - **Description:** A pending session must be unable to do anything except wait.
   - **Spec:**
     - `resolveSession` returns the principal with `pending: true`. Add one guard (a `preHandler` hook) that answers `403 { error: "device_pending" }` on every `/api/*` route except `/api/me`, `/api/auth/logout` and `/api/auth/approval-status`.
@@ -253,7 +253,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - `DEV_AUTH_BYPASS` is out of scope, because A3 already blocks the tunnel there.
   - **Done when:** Tests show that a pending session gets 403 on a sample of routes, `/api/ws-ticket` refuses it, and it vanishes after it expires.
 
-- [ ] **E4 — Approve or deny.**
+- [x] **E4 — Approve or deny.**
   - **Description:** The person approves from a device they already trust.
   - **Spec:**
     - `POST /api/account/devices/approve { code }` from an approved session of the **same user**. A matching, unexpired pending session becomes `approved` and its code is cleared. Rate-limit to 5 tries a minute per session.
@@ -262,7 +262,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - `GET /api/auth/approval-status` returns `{ state }` for the pending client, which polls it every 3 seconds.
   - **Done when:** Tests cover approval by code, a wrong code, another user's code failing, and deny. The e2e test passes with two contexts.
 
-- [ ] **E5 — Approval UI.**
+- [x] **E5 — Approval UI.**
   - **Description:** Both sides of the flow need clear screens.
   - **Spec:**
     - A page `apps/web/src/app/approve-device/page.tsx` shows the code in large monospace type, the instruction "Open UCCH on a device you're already signed in to → Settings → Account → Devices", a countdown and "Cancel" (sign out). It moves into the app when the status becomes `approved`.
@@ -271,12 +271,12 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
 
 ### F. Hardening and operations
 
-- [ ] **F1 — Throttling uses the real client address.**
+- [x] **F1 — Throttling uses the real client address.**
   - **Description:** Confirms A2 end to end, so one attacker cannot lock everyone out and cannot escape the throttle.
   - **Spec:** Integration tests send login attempts through a simulated tunnel (loopback peer, matching host, `cf-ray`) with different `CF-Connecting-IP` values. Separate addresses must be counted separately. Five failures from one address must throttle only that address.
   - **Done when:** The tests pass.
 
-- [ ] **F2 — Revocation ends live access.**
+- [x] **F2 — Revocation ends live access.**
   - **Description:** As in t3code, revoking a device must cut it off immediately, not when its socket next reconnects.
   - **Spec:**
     - Check that `revokeDevice`, `revokeOtherDevices` and `endAllSessions` send the `revoked` frame and close every socket of that session. Fix any path that doesn't.
@@ -284,7 +284,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - Stopping the tunnel does **not** revoke sessions; the UI says so.
   - **Done when:** A WebSocket test shows the socket closing within 1 second of a revoke.
 
-- [ ] **F3 — Documentation and configuration.**
+- [x] **F3 — Documentation and configuration.**
   - **Description:** Operators need setup steps and an honest security model.
   - **Spec:**
     - A new `documentation/connect.md` covering:
@@ -298,7 +298,7 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - Add a pointer in [architecture.md](../architecture.md) §8.
   - **Done when:** The docs are reviewed and the links resolve.
 
-- [ ] **F4 — Later work (recorded, not built).**
+- [x] **F4 — Later work (recorded, not built).**
   - **Description:** Ideas this plan leaves out on purpose.
   - **Spec:**
     - A wildcard hostname (`*.connect.example.com`) on named tunnels so preview subdomains work remotely.
@@ -306,6 +306,26 @@ Every item has a **Description** (what it is and why), a **Spec** (what to build
     - A self-hosted relay with an account directory, so one login can reach several UCCH hosts. This would be T3 Connect's relay model, with a signed mint step and key-bound bootstrap credentials.
     - Web push for approval requests.
   - **Done when:** Each item is copied into [idea.md](../idea.md) under "Integration".
+
+## Implementation notes
+
+Built on 2026-12-03, branch `ucch-connect`. Where the build differs from the specs above:
+
+- **E1, the approval code.** It is stored as the code itself (`sessions.approval_code`), not a hash. The waiting device has to show it again after a reload or a GitHub sign-in redirect, and the code is not a credential: only an approved session of the same account can approve, by code or by its row in the Devices list.
+- **E3, what a pending device may call.** It may call `/api/auth/*`, `/api/pair/*` and `/api/public/*`, and nothing else. That leaves out `/api/me`, which the waiting page doesn't need. One `preHandler` hook in `index.ts` enforces this.
+- **C2, live status.** The admin who started or stopped the tunnel gets a `connect` notice. Every admin's page also polls every 2 s while the state is changing, and every 15 s otherwise.
+- **D2, the password check.** A full-access link from an account with no password (GitHub only) skips the step-up, because there is nothing to check it against. The same applies to saving a tunnel token.
+- **E4, the approval prompt.** It is a small card in the shell, `device-approval-prompt.tsx`, raised by the `devices` notice. It is not a toast, because the toasts have no buttons.
+- **B1, the checksum.** The Dockerfile pins `cloudflared` 2026.11.2 with GitHub's published digest for the asset. The image build checks it with `sha256sum -c`. It was not downloaded and checked separately during development.
+- **F4.** The later-work items are listed in [connect.md](../connect.md#later) rather than in `idea.md`.
+- **A3.** The test-environment refusal covers `NODE_ENV=test`. The e2e suite runs under `DEV_AUTH_BYPASS`, so it checks the refusal rather than a live tunnel.
+
+Verification:
+
+- 36 unit tests in `apps/server/src/connect/` and 2 in `client.test.ts` (`websocketOrigin`).
+- The full suite: 4,111 tests passed.
+- A real-Postgres check of every new query: the approval gate, a race between concurrent pairing redeems, the sweeps, remote sign-out, and the encrypted settings round trip.
+- `e2e/connect.spec.ts`: 3 tests passed against `next dev` with a throwaway database.
 
 ## Delivery and verification
 

@@ -470,6 +470,7 @@ Built from the `Dockerfile` (stages `base → deps → web-build / server-build 
 - **Security model**: everyone who can sign in gets a shell as the container's unprivileged `node` user, so they can read other users' workspaces and CLI logins. Only give accounts to trusted people. Keep `GITHUB_ALLOWED_USERS` / `GITHUB_ALLOWED_ORGS` tight. The Docker socket is not mounted.
 - **Ending access**: `AuthService` announces every session that ends (signed out, password changed elsewhere, expired -- swept each minute). Its tickets stop working and its gateway, browser, collab and preview sockets close. When a person loses a project or workspace, their sockets, editors, preview grants and terminals there end too; a preview cookie is checked against the live session and membership (5 s cache).
 - **Client addresses**: `TRUSTED_PROXIES` says whose `X-Forwarded-For` counts. Sign-in is limited per address (20/min) and per account (30 failures in 15 minutes from addresses that have never signed in to it).
+- **Remote access (UCCH Connect)**: the server can run a Cloudflare Tunnel (`cloudflared`, installed in the image) to its own loopback port. Admins turn it on in Settings → Admin → Remote access. It comes with QR pairing and an optional new-device approval gate. Code lives in `apps/server/src/connect/`; see [connect.md](connect.md) and [plan 9](plan/plan9.md).
 
 ### 8.2 Development
 

@@ -1532,6 +1532,13 @@ export const LiveResource = z.enum([
    * button's command ended. Published to the owner's own topic.
    */
   "terminals",
+  /**
+   * The account's devices: a new one waits for approval, one was approved,
+   * or a pairing link was used. Published to the user's own topic.
+   */
+  "devices",
+  /** UCCH Connect's tunnel started, stopped or changed state. Published to the admin who acted. */
+  "connect",
 ]);
 export type LiveResource = z.infer<typeof LiveResource>;
 

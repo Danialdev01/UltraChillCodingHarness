@@ -76,6 +76,11 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
         id: "users",
         keywords: "users accounts people add create delete suspend password reset storage quota limit access admin",
       },
+      {
+        scope: "account",
+        id: "remote-access",
+        keywords: "remote access connect tunnel cloudflare cloudflared phone mobile pairing qr approve devices public url admin",
+      },
     ],
   },
 ];

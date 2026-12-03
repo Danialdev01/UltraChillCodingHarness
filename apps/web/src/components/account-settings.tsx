@@ -2,13 +2,16 @@
 
 import * as React from "react"
 import { InlineError } from "@/components/layout/inline-error"
+import { useQuery } from "@tanstack/react-query"
 import {
+  CheckIcon,
   KeyRoundIcon,
   Loader2Icon,
   LogOutIcon,
   MailIcon,
   MonitorIcon,
   MonitorSmartphoneIcon,
+  QrCodeIcon,
   SmartphoneIcon,
   TabletIcon,
   TrashIcon,
@@ -41,6 +44,8 @@ import { fileToAvatar } from "@/lib/avatar-image"
 import { qk } from "@/lib/query-keys"
 import { useInvalidate } from "@/lib/use-invalidate"
 import { SettingsSection } from "@/components/layout/settings-section"
+import { PairDeviceDialog } from "@/components/pair-device-dialog"
+import { approveDevice } from "@/lib/connect-api"
 
 /**
  * The account tab: who you are, how you sign in, and what you look like.
@@ -415,25 +420,25 @@ const DEVICE_ICONS: Record<DeviceKind, React.ComponentType<{ className?: string 
 /**
  * Every browser signed in to this account, and a way to sign any of them
  * out. Loads on its own so the forms above are not held up by it.
+ *
+ * Also where another device is paired (a QR code, plan9 §D), and where a new
+ * device the approval gate holds back is let in or turned away (§E). A new
+ * one appears here live: the server's `devices` notice refetches the list.
  */
 function DevicesSection() {
   const { busy, error, done, run } = useOutcome()
-  const [devices, setDevices] = React.useState<Device[] | null>(null)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const query = useQuery({ queryKey: qk.devices.all, queryFn: fetchDevices })
+  const devices = query.data ?? null
+  const loadError = query.error ? (query.error instanceof Error ? query.error.message : String(query.error)) : null
+  const { refetch } = query
+  const load = React.useCallback(async () => {
+    await refetch()
+  }, [refetch])
   /** The row whose sign-out is in flight, for its own spinner. */
   const [pending, setPending] = React.useState<string | null>(null)
+  const [pairing, setPairing] = React.useState(false)
 
-  const load = React.useCallback(() => {
-    return fetchDevices()
-      .then((list) => {
-        setDevices(list)
-        setLoadError(null)
-      })
-      .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : String(e)))
-  }, [])
-  React.useEffect(() => void load(), [load])
-
-  const others = devices?.filter((device) => !device.current).length ?? 0
+  const others = devices?.filter((device) => !device.current && !device.pending).length ?? 0
 
   return (
     <SettingsSection
@@ -441,30 +446,37 @@ function DevicesSection() {
       title="Devices"
       description="Every browser signed in to this account. Signing one out ends its session at once; it has to sign in again to come back."
       action={
-        others > 0 && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                setPending("others")
-                try {
-                  const count = await signOutOtherDevices()
-                  await load()
-                  return count === 1 ? "Signed out 1 other device." : `Signed out ${count} other devices.`
-                } finally {
-                  setPending(null)
-                }
-              })
-            }
-          >
-            {pending === "others" ? <Loader2Icon className="animate-spin" /> : <LogOutIcon />}
-            Sign out all others
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setPairing(true)}>
+            <QrCodeIcon />
+            Pair a device
           </Button>
-        )
+          {others > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  setPending("others")
+                  try {
+                    const count = await signOutOtherDevices()
+                    await load()
+                    return count === 1 ? "Signed out 1 other device." : `Signed out ${count} other devices.`
+                  } finally {
+                    setPending(null)
+                  }
+                })
+              }
+            >
+              {pending === "others" ? <Loader2Icon className="animate-spin" /> : <LogOutIcon />}
+              Sign out all others
+            </Button>
+          )}
+        </div>
       }
     >
+      <PairDeviceDialog open={pairing} onOpenChange={setPairing} onPaired={() => void load()} />
       {loadError ? (
         <div className="p-4">
           <InlineError>{loadError}</InlineError>
@@ -491,33 +503,60 @@ function DevicesSection() {
                 <Icon className="size-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 text-sm font-medium">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
                   <span className="truncate">{described.label}</span>
                   {device.current && <Badge tone="active">This device</Badge>}
+                  {device.pending && <Badge tone="warning">Waiting for approval</Badge>}
+                  {device.via === "connect" && <Badge tone="outline">via remote access</Badge>}
+                  {device.via === "pairing" && <Badge tone="outline">via pairing</Badge>}
                 </div>
                 <p className="text-muted-foreground truncate text-xs">
-                  {[
-                    device.ip,
-                    device.current ? "Active now" : `Active ${relativeTime(device.lastSeenAt)}`,
-                    `signed in ${new Date(device.createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                  {device.pending && device.approvalCode
+                    ? [`shows code ${device.approvalCode}`, device.ip].filter(Boolean).join(" · ")
+                    : [
+                        device.ip,
+                        device.current ? "Active now" : `Active ${relativeTime(device.lastSeenAt)}`,
+                        `signed in ${new Date(device.createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                 </p>
               </div>
+              {device.pending && (
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  aria-label={`Approve ${described.label}`}
+                  onClick={() =>
+                    void run(async () => {
+                      setPending(`approve:${device.id}`)
+                      try {
+                        await approveDevice(device.id)
+                        await load()
+                        return `Approved ${described.label}.`
+                      } finally {
+                        setPending(null)
+                      }
+                    })
+                  }
+                >
+                  {pending === `approve:${device.id}` ? <Loader2Icon className="animate-spin" /> : <CheckIcon />}
+                  Approve
+                </Button>
+              )}
               {!device.current && (
                 <Button
                   variant="ghost"
                   size="sm"
                   disabled={busy}
-                  aria-label={`Sign out ${described.label}`}
+                  aria-label={`${device.pending ? "Deny" : "Sign out"} ${described.label}`}
                   onClick={() =>
                     void run(async () => {
                       setPending(device.id)
                       try {
                         await signOutDevice(device.id)
                         await load()
-                        return `Signed out ${described.label}.`
+                        return device.pending ? `Turned ${described.label} away.` : `Signed out ${described.label}.`
                       } finally {
                         setPending(null)
                       }
@@ -525,7 +564,7 @@ function DevicesSection() {
                   }
                 >
                   {pending === device.id ? <Loader2Icon className="animate-spin" /> : <LogOutIcon />}
-                  Sign out
+                  {device.pending ? "Deny" : "Sign out"}
                 </Button>
               )}
             </div>

@@ -70,6 +70,13 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
         return;
       }
 
+      // A new device the approval gate holds back waits on its own page,
+      // reached with a full load: the shell has nothing to show it yet.
+      const result = (await response.json().catch(() => ({}))) as { pending?: boolean };
+      if (result.pending) {
+        window.location.assign("/approve-device");
+        return;
+      }
       // The boot screen opens the first page.
       setSignedIn(true);
     } catch {

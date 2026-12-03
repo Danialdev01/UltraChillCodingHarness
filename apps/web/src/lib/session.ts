@@ -80,6 +80,27 @@ export const getBootstrap = cache(async function getBootstrap(): Promise<Bootstr
   }
 });
 
+/**
+ * Whether the cookie belongs to a new device the approval gate holds back
+ * (plan9 §E): the API refuses it everything but this question, so the
+ * shell, finding no bootstrap, asks it before sending the visitor to sign in.
+ */
+export async function devicePending(): Promise<boolean> {
+  const token = (await cookies()).get("ucch_session");
+  if (!token) return false;
+  const origin = process.env.SERVER_ORIGIN ?? "http://127.0.0.1:3001";
+  try {
+    const response = await apiFetch(`${origin}/api/auth/approval-status`, {
+      headers: { cookie: `ucch_session=${token.value}` },
+      cache: "no-store",
+    });
+    if (!response.ok) return false;
+    return ((await response.json()) as { state?: string }).state === "pending";
+  } catch {
+    return false;
+  }
+}
+
 /** The current session, or null when there is none (or the API cannot say). */
 export const getSession = cache(async function getSession(): Promise<Session | null> {
   return (await getBootstrap())?.me ?? null;

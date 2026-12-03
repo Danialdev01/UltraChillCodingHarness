@@ -1,7 +1,7 @@
 import { TERMINAL_INPUT_MAX } from "@ucch/protocol"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { parseServerFrame, terminalPieces, UcchClient } from "./client"
+import { parseServerFrame, terminalPieces, UcchClient, websocketOrigin } from "./client"
 
 describe("terminalPieces", () => {
   it("sends a keystroke, or anything that fits, as it is", () => {
@@ -294,5 +294,25 @@ describe("UcchClient history", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe("websocketOrigin", () => {
+  const page = (url: string) => {
+    const u = new URL(url)
+    return { protocol: u.protocol, host: u.host, hostname: u.hostname }
+  }
+
+  it("uses the configured origin on the host it was built for, and locally", () => {
+    expect(websocketOrigin("https://ucch.example.com", page("https://ucch.example.com/x"))).toBe("wss://ucch.example.com")
+    // Development: the page on :3000, the server on :3001.
+    expect(websocketOrigin("http://127.0.0.1:3001", page("http://localhost:3000/"))).toBe("ws://127.0.0.1:3001")
+  })
+
+  it("opens the socket where the page came from on any other address, such as the tunnel", () => {
+    expect(websocketOrigin("http://127.0.0.1:3001", page("https://quiet-river-1234.trycloudflare.com/"))).toBe(
+      "wss://quiet-river-1234.trycloudflare.com",
+    )
+    expect(websocketOrigin(undefined, page("https://ucch.example.com/"))).toBe("wss://ucch.example.com")
   })
 })

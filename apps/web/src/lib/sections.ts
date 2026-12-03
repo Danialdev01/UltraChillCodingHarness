@@ -5,6 +5,7 @@ import {
   ChartColumnIcon,
   DatabaseIcon,
   GitBranchIcon,
+  GlobeIcon,
   HomeIcon,
   KeyRoundIcon,
   LayersIcon,
@@ -249,6 +250,7 @@ export const SETTINGS_PAGES = [
   settingsPage("usage", "Usage", ChartColumnIcon),
   settingsPage("integrations", "Integrations", PlugIcon),
   settingsPage("users", "Users", UsersRoundIcon),
+  settingsPage("remote-access", "Remote access", GlobeIcon),
   settingsPage("activity", "Activity", ActivityIcon),
   settingsPage("theme", "Appearance", PaletteIcon),
 ] as const satisfies readonly SettingsPage[];

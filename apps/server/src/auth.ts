@@ -1,7 +1,14 @@
 import { randomBytes, createHash } from "node:crypto";
-import { and, eq, lt, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, lt, ne, or, sql } from "drizzle-orm";
 import { sessions, users, type Database } from "@ucch/db";
-import { isAvatarDataUrl, type Scope } from "@ucch/protocol";
+import {
+  APPROVAL_CODE_ALPHABET,
+  APPROVAL_CODE_LENGTH,
+  isAvatarDataUrl,
+  normalizeApprovalCode,
+  type Scope,
+  type SessionVia,
+} from "@ucch/protocol";
 import type { Config } from "./config.js";
 import { hashPassword, verifyPassword } from "./password.js";
 
@@ -10,6 +17,8 @@ const TICKET_TTL_MS = 5 * 60 * 1000; //             5 minutes
 const SESSION_CACHE_MS = 15 * 1000; //             15 seconds
 const SESSION_CACHE_MAX = 10_000;
 const LAST_SEEN_EVERY_MS = 5 * 60 * 1000; //       5 minutes
+/** How long a new device may wait for approval before it has to sign in again. */
+export const APPROVAL_TTL_MS = 10 * 60 * 1000;
 
 /** One signed-in browser, as Settings -> Account -> Devices shows it. */
 export interface DeviceSession {
@@ -20,7 +29,19 @@ export interface DeviceSession {
   createdAt: string;
   lastSeenAt: string;
   current: boolean;
+  /** How it signed in: directly, through UCCH Connect's tunnel, or with a pairing link. */
+  via: SessionVia;
+  /** Waiting for one of the account's approved devices to let it in. */
+  pending: boolean;
+  /** What a pending device shows on its screen, so the right one is approved. */
+  approvalCode: string | null;
 }
+
+/** Where a pending device stands (`GET /api/auth/approval-status`). */
+export type ApprovalStatus =
+  | { state: "approved" }
+  | { state: "pending"; code: string; expiresAt: string }
+  | { state: "signed_out" };
 
 export interface Principal {
   userId: string;
@@ -32,6 +53,11 @@ export interface Principal {
    * no client may send are allowed from it. Never set from a request.
    */
   internal?: true;
+  /**
+   * A new device waiting for approval (plan9 §E): it may only ask whether it
+   * has been let in, or sign out. Every route but those refuses it.
+   */
+  pending?: true;
 }
 
 /**
@@ -72,10 +98,16 @@ export class AuthService {
     setInterval(() => this.#sweep(), 60_000).unref();
   }
 
+  /**
+   * A new session. With `pending`, it is a new device the approval gate
+   * holds back: it gets a code to show, and nothing else, until one of the
+   * account's approved devices lets it in (`approveDevice`).
+   */
   async createSession(
     userId: string,
     scopes: Scope[],
     device: { userAgent?: string | null; ip?: string | null } = {},
+    options: { via?: SessionVia; pending?: boolean } = {},
   ): Promise<string> {
     const id = randomBytes(32).toString("base64url");
     await this.db.insert(sessions).values({
@@ -85,8 +117,98 @@ export class AuthService {
       expiresAt: new Date(Date.now() + SESSION_TTL_MS),
       userAgent: device.userAgent?.slice(0, 512) || null,
       ip: device.ip?.slice(0, 64) || null,
+      via: options.via ?? "local",
+      ...(options.pending
+        ? { approvalState: "pending", approvalCode: approvalCode(), approvalExpiresAt: new Date(Date.now() + APPROVAL_TTL_MS) }
+        : {}),
     });
     return id;
+  }
+
+  /**
+   * Whether the account has a device that could approve a new one. With
+   * none, the approval gate lets a sign-in through: there would be nobody
+   * to let it in.
+   */
+  async hasApprovedSession(userId: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(and(eq(sessions.userId, userId), eq(sessions.approvalState, "approved"), sql`${sessions.expiresAt} > now()`))
+      .limit(1);
+    return Boolean(row);
+  }
+
+  /** The hashed id of a session token, as principals carry it. */
+  sessionIdOf(token: string): string {
+    return hashToken(token);
+  }
+
+  /**
+   * Lets a pending device in, from one of the same account's approved
+   * devices: by the code it shows, or by its row in the Devices list.
+   * Scoped to the account, so another account's code matches nothing.
+   */
+  async approveDevice(userId: string, match: { code: string } | { device: string }): Promise<boolean> {
+    const rows = await this.db
+      .select({ id: sessions.id, code: sessions.approvalCode, expiresAt: sessions.approvalExpiresAt })
+      .from(sessions)
+      .where(and(eq(sessions.userId, userId), eq(sessions.approvalState, "pending")));
+    const now = Date.now();
+    const wanted = "code" in match ? normalizeApprovalCode(match.code) : null;
+    const target = rows.find(
+      (row) =>
+        (row.expiresAt?.getTime() ?? 0) > now &&
+        ("code" in match ? row.code !== null && row.code === wanted : deviceId(row.id) === match.device),
+    );
+    if (!target) return false;
+    const updated = await this.db
+      .update(sessions)
+      .set({ approvalState: "approved", approvalCode: null, approvalExpiresAt: null })
+      .where(and(eq(sessions.id, target.id), eq(sessions.approvalState, "pending")))
+      .returning({ id: sessions.id });
+    // Its cached principal still says pending.
+    this.#sessionCache.delete(target.id);
+    return updated.length > 0;
+  }
+
+  /** Where the device holding `token` stands. */
+  async approvalStatus(token: string | undefined): Promise<ApprovalStatus> {
+    if (this.config.DEV_AUTH_BYPASS) return { state: "approved" };
+    if (!token) return { state: "signed_out" };
+    const [row] = await this.db
+      .select({
+        state: sessions.approvalState,
+        code: sessions.approvalCode,
+        approvalExpiresAt: sessions.approvalExpiresAt,
+        expiresAt: sessions.expiresAt,
+      })
+      .from(sessions)
+      .where(eq(sessions.id, hashToken(token)))
+      .limit(1);
+    const now = Date.now();
+    if (!row || row.expiresAt.getTime() < now) return { state: "signed_out" };
+    if (row.state !== "pending") return { state: "approved" };
+    if (!row.approvalExpiresAt || row.approvalExpiresAt.getTime() < now || !row.code) return { state: "signed_out" };
+    return { state: "pending", code: row.code, expiresAt: row.approvalExpiresAt.toISOString() };
+  }
+
+  /** Signs out every session that came through the tunnel or a pairing link, on every account. */
+  async revokeRemoteSessions(): Promise<number> {
+    const removed = await this.db
+      .delete(sessions)
+      .where(inArray(sessions.via, ["connect", "pairing"]))
+      .returning({ id: sessions.id });
+    this.#end(removed.map((row) => row.id));
+    return removed.length;
+  }
+
+  async remoteSessionCount(): Promise<number> {
+    const [row] = await this.db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(sessions)
+      .where(and(inArray(sessions.via, ["connect", "pairing"]), sql`${sessions.expiresAt} > now()`));
+    return row?.n ?? 0;
   }
 
   /** Every live session of one account, most recently used first. */
@@ -99,12 +221,18 @@ export class AuthService {
         createdAt: sessions.createdAt,
         lastSeenAt: sessions.lastSeenAt,
         expiresAt: sessions.expiresAt,
+        via: sessions.via,
+        approvalState: sessions.approvalState,
+        approvalCode: sessions.approvalCode,
+        approvalExpiresAt: sessions.approvalExpiresAt,
       })
       .from(sessions)
       .where(eq(sessions.userId, userId));
     const now = Date.now();
     return rows
       .filter((row) => row.expiresAt.getTime() > now)
+      // A device that waited too long is gone; the sweep deletes its row.
+      .filter((row) => row.approvalState !== "pending" || (row.approvalExpiresAt?.getTime() ?? 0) > now)
       .map((row) => ({
         id: deviceId(row.id),
         userAgent: row.userAgent,
@@ -113,6 +241,9 @@ export class AuthService {
         // The session in hand is being used right now, whatever the column says.
         lastSeenAt: (row.id === currentSessionId ? new Date(now) : row.lastSeenAt).toISOString(),
         current: row.id === currentSessionId,
+        via: (row.via as SessionVia) ?? "local",
+        pending: row.approvalState === "pending",
+        approvalCode: row.approvalState === "pending" ? row.approvalCode : null,
       }))
       .sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt.localeCompare(a.lastSeenAt));
   }
@@ -266,6 +397,12 @@ export class AuthService {
       return null;
     }
     if (this.#ended.has(id)) return null;
+    const pending = row.approvalState === "pending";
+    if (pending && (!row.approvalExpiresAt || row.approvalExpiresAt.getTime() < now)) {
+      await this.db.delete(sessions).where(eq(sessions.id, row.id));
+      this.#end([row.id]);
+      return null;
+    }
     // At most once per few minutes per session, and never awaited: "last
     // active" is a hint for the Devices list, not something a request waits on.
     if (row.lastSeenAt && now - row.lastSeenAt.getTime() > LAST_SEEN_EVERY_MS) {
@@ -275,9 +412,12 @@ export class AuthService {
         .where(eq(sessions.id, id))
         .catch(() => {});
     }
-    const principal = { userId: row.userId, sessionId: row.id, scopes: row.scopes as Scope[] };
+    const principal: Principal = { userId: row.userId, sessionId: row.id, scopes: row.scopes as Scope[] };
+    if (pending) principal.pending = true;
     if (this.#sessionCache.size >= SESSION_CACHE_MAX) this.#sessionCache.clear();
-    this.#sessionCache.set(id, { principal, expiresAt: row.expiresAt.getTime(), cachedUntil: now + SESSION_CACHE_MS });
+    // A pending device is cached only until its approval window closes.
+    const expiresAt = pending ? Math.min(row.expiresAt.getTime(), row.approvalExpiresAt!.getTime()) : row.expiresAt.getTime();
+    this.#sessionCache.set(id, { principal, expiresAt, cachedUntil: now + SESSION_CACHE_MS });
     return principal;
   }
 
@@ -285,7 +425,13 @@ export class AuthService {
   async sweepExpiredSessions(now = new Date()): Promise<number> {
     const removed = await this.db
       .delete(sessions)
-      .where(lt(sessions.expiresAt, now))
+      .where(
+        or(
+          lt(sessions.expiresAt, now),
+          // New devices nobody approved in time.
+          and(eq(sessions.approvalState, "pending"), isNotNull(sessions.approvalExpiresAt), lt(sessions.approvalExpiresAt, now)),
+        ),
+      )
       .returning({ id: sessions.id });
     this.#end(removed.map((row) => row.id));
     return removed.length;
@@ -323,6 +469,7 @@ export class AuthService {
   }
 
   issueTicket(principal: Principal): { ticket: string; expiresInMs: number } {
+    if (principal.pending) throw new Error("a device waiting for approval gets no ticket");
     const ticket = randomBytes(32).toString("base64url");
     this.#tickets.set(ticket, { principal, expiresAt: Date.now() + TICKET_TTL_MS });
     return { ticket, expiresInMs: TICKET_TTL_MS };
@@ -340,6 +487,8 @@ export class AuthService {
     this.#tickets.delete(ticket);
     if (!entry) return null;
     if (entry.expiresAt < Date.now()) return null;
+    // A device waiting for approval gets no socket (plan9 §E3).
+    if (entry.principal.pending) return null;
     return (await this.sessionActive(entry.principal.sessionId)) ? entry.principal : null;
   }
 
@@ -763,4 +912,10 @@ function hashToken(token: string): string {
  */
 function deviceId(sessionId: string): string {
   return createHash("sha256").update(`device:${sessionId}`).digest("base64url").slice(0, 22);
+}
+
+/** Six characters a person can read off one screen and find on another. */
+function approvalCode(): string {
+  const bytes = randomBytes(APPROVAL_CODE_LENGTH);
+  return Array.from(bytes, (byte) => APPROVAL_CODE_ALPHABET[byte % APPROVAL_CODE_ALPHABET.length]).join("");
 }

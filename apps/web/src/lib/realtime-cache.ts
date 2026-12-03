@@ -60,6 +60,9 @@ const RESOURCES: Record<LiveResource, CacheEffect> = {
   terminals: { invalidate: [qk.terminals.all] },
   // An agent or a person opened, closed, navigated or took a tab.
   browser: { invalidate: [qk.browser.all] },
+  // A new device waits for approval, one was let in, or a pairing link was used.
+  devices: { invalidate: [qk.devices.all] },
+  connect: { invalidate: [qk.connect.all] },
 }
 
 const NONE: CacheEffect = { invalidate: [] }
