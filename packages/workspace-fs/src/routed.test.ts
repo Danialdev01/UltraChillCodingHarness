@@ -53,6 +53,7 @@ describe("ownerOfPath", () => {
     expect(ownerOfPath("/w", `/w/${P}/src/a.ts`)).toEqual({ kind: "project", id: P });
     expect(ownerOfPath("/w", `/w/.worktrees/${P}/abc/x`)).toEqual({ kind: "project", id: P });
     expect(ownerOfPath("/w", `/w/.uploads/${P}/u1`)).toEqual({ kind: "project", id: P });
+    expect(ownerOfPath("/w", `/w/.snapshots/${P}/thread/HEAD`)).toEqual({ kind: "project", id: P });
     expect(ownerOfPath("/w", `/w/.resources/${W}/f`)).toEqual({ kind: "workspace", id: W });
     expect(ownerOfPath("/w", `/w/.knowledge/${W}/doc`)).toEqual({ kind: "kbase", id: W });
     expect(ownerOfPath("/w", `/w/.knowledge/.uploads/x`)).toBeNull();

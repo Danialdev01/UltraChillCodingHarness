@@ -1,5 +1,5 @@
 import { createWriteStream } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm } from "@ucch/workspace-fs/fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 

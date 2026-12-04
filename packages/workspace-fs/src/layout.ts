@@ -96,7 +96,7 @@ export function treeFor(workspaceRoot: string, projectId: string, thread?: TreeT
  * that holds it (plan10 C6):
  *
  * - `project`: a checkout `{id}/…`, a session worktree `.worktrees/{id}/…`,
- *   or an upload `.uploads/{id}/…`;
+ *   an upload `.uploads/{id}/…`, or its turn snapshots `.snapshots/{id}/…`;
  * - `workspace`: a built-in resource store `.resources/{workspaceId}/…`;
  * - `kbase`: a knowledge base's originals and text `.knowledge/{baseId}/…`.
  *
@@ -112,7 +112,7 @@ export function ownerOfPath(workspaceRoot: string, path: string): PathOwner | nu
   const parts = rel.split(sep);
   const [first, second] = parts;
   if (first && PROJECT_ID.test(first)) return { kind: "project", id: first };
-  if ((first === ".worktrees" || first === ".uploads") && second && PROJECT_ID.test(second)) return { kind: "project", id: second };
+  if ((first === ".worktrees" || first === ".uploads" || first === ".snapshots") && second && PROJECT_ID.test(second)) return { kind: "project", id: second };
   if (first === ".resources" && second && PROJECT_ID.test(second)) return { kind: "workspace", id: second };
   if (first === ".knowledge" && second && PROJECT_ID.test(second)) return { kind: "kbase", id: second };
   return null;

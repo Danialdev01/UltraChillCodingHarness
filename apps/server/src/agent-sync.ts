@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "@ucch/workspace-fs/fs";
 import { dirname, join, relative, sep } from "node:path";
 
 import { AGENT_DIR, refuseLink } from "./dev-database.js";

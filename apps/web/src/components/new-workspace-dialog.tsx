@@ -12,6 +12,7 @@ import {
   OptionPanel,
   OptionTabs,
 } from "@/components/form-dialog";
+import { ServerPicker, type Placement } from "@/components/server-picker";
 import type { WorkspaceKind } from "@/lib/session";
 
 const KINDS = [
@@ -39,6 +40,7 @@ export function NewWorkspaceDialog({
 }) {
   const [name, setName] = React.useState("");
   const [kind, setKind] = React.useState<WorkspaceKind>("project");
+  const [placement, setPlacement] = React.useState<Placement | null>(null);
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -60,7 +62,7 @@ export function NewWorkspaceDialog({
         method: "POST",
         headers: { "content-type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ name, kind }),
+        body: JSON.stringify({ name, kind, ...(placement ? placement : {}) }),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { error?: string };
@@ -137,6 +139,8 @@ export function NewWorkspaceDialog({
           </p>
         </OptionPanel>
       </OptionTabs>
+
+      {open && <ServerPicker value={placement} onChange={setPlacement} disabled={pending} />}
     </FormDialog>
   );
 }

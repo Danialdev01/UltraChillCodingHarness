@@ -171,6 +171,12 @@ export interface WorkspaceSummary {
   shared: boolean;
   ownerName: string;
   credentialPolicy: CredentialPolicy;
+  /** Which server holds it, and its backup copy's (plan10 D, G). `local` is main. */
+  primaryNodeId: string;
+  secondaryNodeId: string | null;
+  redundancy: "none" | "mirror";
+  /** `ok`, `moving`, `failing_over`, `degraded` or `offline`. */
+  placementState: string;
 }
 
 /** A membership row read back with the person it belongs to. */
@@ -223,6 +229,10 @@ export class WorkspaceService {
         logo: workspaces.logo,
         ownerUserId: workspaces.ownerUserId,
         credentialPolicy: workspaces.credentialPolicy,
+        primaryNodeId: workspaces.primaryNodeId,
+        secondaryNodeId: workspaces.secondaryNodeId,
+        redundancy: workspaces.redundancy,
+        placementState: workspaces.placementState,
         role: workspaceMembers.role,
         canCreateProject: workspaceMembers.canCreateProject,
         canCreateSession: workspaceMembers.canCreateSession,
@@ -259,6 +269,7 @@ export class WorkspaceService {
           permissions: permissionsOf(membership),
           shared: ownerUserId !== userId,
           credentialPolicy: toPolicy(credentialPolicy),
+          redundancy: row.redundancy === "mirror" ? "mirror" : "none",
         };
       },
     );
@@ -268,6 +279,7 @@ export class WorkspaceService {
     userId: string,
     name: string,
     kind: WorkspaceKind = "project",
+    placement: { primaryNodeId?: string; secondaryNodeId?: string | null } = {},
   ): Promise<WorkspaceSummary | { conflict: true }> {
     const trimmed = name.trim();
     const slug = await this.#uniqueSlug(userId, trimmed);
@@ -277,7 +289,15 @@ export class WorkspaceService {
     const row = await this.db.transaction(async (tx) => {
       const [created] = await tx
         .insert(workspaces)
-        .values({ ownerUserId: userId, name: trimmed, slug, hash, kind })
+        .values({
+          ownerUserId: userId,
+          name: trimmed,
+          slug,
+          hash,
+          kind,
+          ...(placement.primaryNodeId ? { primaryNodeId: placement.primaryNodeId } : {}),
+          ...(placement.secondaryNodeId ? { secondaryNodeId: placement.secondaryNodeId, redundancy: "mirror" } : {}),
+        })
         .returning();
       await tx.insert(workspaceMembers).values({ workspaceId: created!.id, userId, role: "owner" });
       return created!;

@@ -1,4 +1,4 @@
-import { rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { CONTEXT_HANDOVER_RATIO, type AgentPermissionMode } from "@ucch/protocol";
 import { OMP_FOREIGN_SOURCES, OMP_TOOL_TIERS, type OmpTier } from "@ucch/providers";

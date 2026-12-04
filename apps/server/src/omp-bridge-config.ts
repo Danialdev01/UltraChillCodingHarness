@@ -1,4 +1,4 @@
-import { rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import type { CodexMcpServer } from "@ucch/providers";
 

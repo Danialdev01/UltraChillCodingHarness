@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { modelKeys, users, workspaces, type Database } from "@ucch/db";

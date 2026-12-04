@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, rm, writeFile } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 
 import { verifyDigest, parseShasums } from "./checksum.js";

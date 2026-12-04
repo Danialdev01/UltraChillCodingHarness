@@ -1,4 +1,4 @@
-import { readFile, readdir, rm, rmdir } from "node:fs/promises";
+import { readFile, readdir, rm, rmdir } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 
 import type { NoteDoc } from "@ucch/protocol";

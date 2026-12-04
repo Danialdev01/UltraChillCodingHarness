@@ -1,4 +1,5 @@
-import { chmod, lstat, rm, symlink } from "node:fs/promises";
+import { symlink } from "node:fs/promises";
+import { chmod, lstat, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 
 import { parseShasums, verifyDigest } from "./checksum.js";

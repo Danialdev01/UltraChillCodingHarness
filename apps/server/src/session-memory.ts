@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { commitWorkingBank, prepareWorkingBank } from "./omp-memory.js";
 

@@ -1,5 +1,5 @@
 import { asc, eq } from "drizzle-orm";
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat, mkdir } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { projectKeys, type Database } from "@ucch/db";
 import { ENV_VARS_MAX } from "@ucch/protocol";

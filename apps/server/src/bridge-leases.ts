@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmod, rm } from "node:fs/promises";
+import { chmod, rm } from "@ucch/workspace-fs/fs";
 import { createServer, type Server, type Socket } from "node:net";
 import type { TurnScheduler } from "./turn-scheduler.js";
 

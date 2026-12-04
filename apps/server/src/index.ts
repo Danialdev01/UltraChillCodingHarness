@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir, statfs } from "node:fs/promises";
+import { statfs } from "node:fs/promises";
+import { mkdir } from "@ucch/workspace-fs/fs";
 import { readFile } from "@ucch/workspace-fs/fs";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -111,8 +112,9 @@ import { StorageService } from "./storage.js";
 import { StorageQuota } from "./storage-quota.js";
 import { registerAdminUserRoutes } from "./admin-users-routes.js";
 import { NodeRegistry } from "./nodes/registry.js";
-import { registerNodeRoutes } from "./nodes/routes.js";
-import { NODE_RELEASE } from "@ucch/protocol";
+import { placementCandidates, registerNodeRoutes } from "./nodes/routes.js";
+import { rank } from "./nodes/placement.js";
+import { LOCAL_NODE_ID, NODE_RELEASE, type NodeCapacity } from "@ucch/protocol";
 import { DrizzleNodeStore } from "./nodes/store.js";
 import { StorageResolver } from "./nodes/storage.js";
 import { RoutedProcessHost } from "./nodes/remote-process-host.js";
@@ -260,6 +262,39 @@ const nodeRegistry = new NodeRegistry({
 /** Every `fs` call on `WORKSPACE_ROOT` and every git command goes to the workspace's node (plan10 C6). */
 const storageResolver = new StorageResolver({ store: nodeStore, registry: nodeRegistry, workspaceRoot: config.WORKSPACE_ROOT });
 storageResolver.install();
+
+/** Main's own disk, memory and load: the `local` node in the server picker (plan10 D1). */
+async function localCapacity(): Promise<NodeCapacity | null> {
+  const fs = await statfs(config.WORKSPACE_ROOT).catch(() => null);
+  if (!fs) return null;
+  const { totalmem, freemem, cpus, loadavg } = await import("node:os");
+  return {
+    diskTotal: fs.blocks * fs.bsize,
+    diskFree: fs.bavail * fs.bsize,
+    memTotal: totalmem(),
+    memFree: freemem(),
+    cpus: cpus().length,
+    load1: loadavg()[0] ?? 0,
+    runs: 0,
+  };
+}
+
+/**
+ * Where a new workspace may go (plan10 D2): the server checks the picker's
+ * choice again, as D1 ranks it now. Null when it may; the reason otherwise.
+ */
+async function placementRefusal(primaryNodeId: string, secondaryNodeId: string | null): Promise<string | null> {
+  const candidates = await placementCandidates(nodeStore, nodeRegistry, localCapacity);
+  const primary = rank(candidates, { role: "primary" }).find((r) => r.nodeId === primaryNodeId);
+  if (!primary) return "that server does not exist";
+  if (primary.blocked) return `that server cannot take a workspace: ${primary.blocked}`;
+  if (secondaryNodeId) {
+    const secondary = rank(candidates, { role: "secondary", exclude: primaryNodeId }).find((r) => r.nodeId === secondaryNodeId);
+    if (!secondary) return "the backup server does not exist";
+    if (secondary.blocked) return `the backup server cannot hold the copy: ${secondary.blocked}`;
+  }
+  return null;
+}
 const store = new EventStore(db, bus, {
   historyCacheEvents: config.HISTORY_CACHE_EVENTS,
   historyCacheBytes: config.HISTORY_CACHE_MB * 1024 * 1024,
@@ -2214,6 +2249,8 @@ app.post("/api/workspaces", async (request, reply) => {
     .object({
       name: z.string().trim().min(1).max(60),
       kind: z.enum(["project", "session"]).default("project"),
+      primaryNodeId: z.string().min(1).max(64).optional(),
+      secondaryNodeId: z.string().min(1).max(64).nullable().optional(),
     })
     .safeParse(request.body);
   if (!parsed.success) {
@@ -2223,11 +2260,16 @@ app.post("/api/workspaces", async (request, reply) => {
     return reply.code(403).send({ error: "your account was invited in, so it cannot create workspaces" });
   }
 
-  const created = await workspaceService.create(
-    principal.userId,
-    parsed.data.name,
-    parsed.data.kind,
-  );
+  const primaryNodeId = parsed.data.primaryNodeId ?? LOCAL_NODE_ID;
+  const secondaryNodeId = parsed.data.secondaryNodeId ?? null;
+  if (primaryNodeId !== LOCAL_NODE_ID || secondaryNodeId) {
+    const refused = await placementRefusal(primaryNodeId, secondaryNodeId);
+    if (refused) return reply.code(409).send({ error: refused });
+  }
+  const created = await workspaceService.create(principal.userId, parsed.data.name, parsed.data.kind, {
+    primaryNodeId,
+    secondaryNodeId,
+  });
   if ("conflict" in created) {
     return reply.code(409).send({ error: "too many workspaces with a similar name" });
   }
@@ -4461,6 +4503,8 @@ registerNodeRoutes(app, {
   audit: async (entry) => {
     await audit.record({ projectId: null, clientId: null, ...entry });
   },
+  localCapacity,
+  canCreateWorkspaces: (userId) => auth.canCreateWorkspaces(userId),
 });
 
 registerServerSettingsRoutes(app, {

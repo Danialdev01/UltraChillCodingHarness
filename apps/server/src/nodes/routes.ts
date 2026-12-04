@@ -1,12 +1,27 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { CreateJoinToken, LOCAL_NODE_ID, NodeJoinRequest, UpdateNode, type NodeSummary } from "@ucch/protocol";
+import { CreateJoinToken, LOCAL_NODE_ID, NodeJoinRequest, UpdateNode, type NodeCapacity, type NodeSummary } from "@ucch/protocol";
 import type { Principal } from "../auth.js";
 import { STEP_UP_TTL_MS, type StepUpStore } from "../step-up.js";
 import { installPs1, installSh, instructions, nodeCompose, type InstallContext } from "./install.js";
 import type { NodeRegistry } from "./registry.js";
 import { JOIN_TOKEN_TTL_MS, type NodeRow, type NodeStore } from "./store.js";
+import { rank, type PlacementCandidate } from "./placement.js";
+
+/** Every node as placement sees it: main's own capacity measured here, the others' from their heartbeats. */
+export async function placementCandidates(store: NodeStore, registry: NodeRegistry, localCapacity?: () => Promise<NodeCapacity | null>): Promise<(PlacementCandidate & { version: string | null })[]> {
+  const rows = await store.listNodes();
+  return Promise.all(
+    rows
+      .filter((n) => n.status !== "revoked")
+      .map(async (n) => {
+        const live = registry.state(n.id);
+        const capacity = n.id === LOCAL_NODE_ID ? ((await localCapacity?.()) ?? null) : live?.metrics ? (({ inflight: _i, journalLag: _j, ...c }) => c)(live.metrics) : n.capacity;
+        return { id: n.id, name: n.name, status: n.status, availability: n.availability, labels: n.labels, online: registry.isOnline(n.id), capacity, version: live?.version ?? n.version };
+      }),
+  );
+}
 
 /**
  * Settings → Admin → Servers, and the two doors a node comes in by
@@ -43,6 +58,11 @@ export interface NodeRouteDeps {
   /** Where the image keeps `headless.mjs`, `Dockerfile.node` and the runtime package.json. */
   distDir: string | null;
   audit(entry: NodeAuditEntry): Promise<void>;
+  /** Main's own disk, memory and load, for the `local` node in the picker. */
+  localCapacity?: () => Promise<NodeCapacity | null>;
+  /** Whether this account may make workspaces: who sees the server picker. */
+  canCreateWorkspaces?: (userId: string) => Promise<boolean>;
+  diskReserveBytes?: number;
   /** The Servers page changed: tell the admins' tabs. */
   changed?(): void;
   now?: () => number;
@@ -232,6 +252,47 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
       details: result,
     });
     return result;
+  });
+
+  // -- The server picker (plan10 D2) --------------------------------------------
+
+  /**
+   * The servers a new workspace (or its backup copy) can go on, best first:
+   * name, status, availability, disk and memory -- nothing an admin keeps to
+   * themselves (no hostnames, keys or versions).
+   */
+  app.get<{ Querystring: { role?: string; primary?: string; labels?: string } }>("/api/nodes/choices", async (request, reply) => {
+    const principal = await deps.principal(request);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    if (deps.canCreateWorkspaces && !(await deps.canCreateWorkspaces(principal.userId))) return reply.code(403).send({ error: "your account cannot create workspaces" });
+    const role = request.query.role === "secondary" ? "secondary" : "primary";
+    const candidates = await placementCandidates(deps.store, deps.registry, deps.localCapacity);
+    const ranked = rank(candidates, {
+      role,
+      exclude: role === "secondary" ? (request.query.primary ?? null) : null,
+      labels: request.query.labels ? request.query.labels.split(",").filter(Boolean) : [],
+      ...(deps.diskReserveBytes !== undefined ? { diskReserveBytes: deps.diskReserveBytes } : {}),
+    });
+    const byId = new Map(candidates.map((c) => [c.id, c]));
+    return {
+      role,
+      choices: ranked.map((r) => {
+        const c = byId.get(r.nodeId)!;
+        return {
+          id: c.id,
+          name: c.name,
+          local: c.id === LOCAL_NODE_ID,
+          online: c.online,
+          status: c.status,
+          availability: c.availability,
+          labels: c.labels,
+          capacity: c.capacity ? { diskTotal: c.capacity.diskTotal, diskFree: c.capacity.diskFree, memTotal: c.capacity.memTotal, memFree: c.capacity.memFree } : null,
+          score: r.score,
+          reasons: r.reasons,
+          blocked: r.blocked ?? null,
+        };
+      }),
+    };
   });
 
   // -- What a node calls --------------------------------------------------------

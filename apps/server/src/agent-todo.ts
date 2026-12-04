@@ -1,4 +1,4 @@
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm } from "@ucch/workspace-fs/fs";
 import { extname, join } from "node:path";
 
 import { TASK_STAGES, verificationText, type ProjectTask, type TaskStage } from "@ucch/protocol";

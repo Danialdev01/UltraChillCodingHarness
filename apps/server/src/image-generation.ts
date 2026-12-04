@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, writeFile } from "@ucch/workspace-fs/fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GENERATED_IMAGES_DIR, IMAGE_ASPECT_RATIOS } from "@ucch/protocol/plain";
 

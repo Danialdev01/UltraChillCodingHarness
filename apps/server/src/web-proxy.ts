@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { stat } from "@ucch/workspace-fs/fs";
 import { Agent, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
 import { LATENCY_BUCKETS, registry } from "./metrics.js";

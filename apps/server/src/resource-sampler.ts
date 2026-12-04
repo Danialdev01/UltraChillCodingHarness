@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile } from "@ucch/workspace-fs/fs";
 import { availableParallelism } from "node:os";
 import { basename } from "node:path";
 import { registry as defaultRegistry, type Registry } from "./metrics.js";

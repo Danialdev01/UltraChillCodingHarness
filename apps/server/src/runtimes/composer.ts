@@ -1,4 +1,4 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 
 import { verifyDigest } from "./checksum.js";

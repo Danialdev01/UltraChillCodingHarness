@@ -303,7 +303,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### D. Placement
 
-- [ ] **D1 — Placement policy.**
+- [x] **D1 — Placement policy.**
   - **Description:** Suggest the best server, and know when one is too full.
   - **Spec:** `placement.ts` is a pure function `rank(nodes, need) → [{nodeId, score, reasons[], blocked?}]`.
     - **Blocked** if: the node is not `active`, the node is down, disk free is under max(10 %, `UCCH_DISK_RESERVE_GB`), or it is `intermittent` and the role is `secondary`.
@@ -311,7 +311,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - A node is **full** when disk free is below the threshold, or memory free stays under 5 % for 5 minutes (G4 uses this).
   - **Done when:** table-driven unit tests cover every rule.
 
-- [ ] **D2 — Server picker when creating a workspace.**
+- [x] **D2 — Server picker when creating a workspace.**
   - **Description:** Creating a workspace asks which server to use.
   - **Spec:**
     - [new-workspace-dialog.tsx](../../apps/web/src/components/new-workspace-dialog.tsx) gets a **Server** step: cards per node with name, status dot, disk and memory bars, and an availability badge. They are ranked by D1, with the top one preselected. An `intermittent` node shows the warning "This computer may be off; the workspace is unavailable while it is."

@@ -1,4 +1,4 @@
-import { constants, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { constants, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from "@ucch/workspace-fs/fs";
 import { basename, join } from "node:path";
 import {
   DATABASE_ENGINE_LABELS,

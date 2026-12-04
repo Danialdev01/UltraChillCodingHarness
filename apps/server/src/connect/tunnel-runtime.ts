@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn, execFile, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { access, constants } from "node:fs/promises";
+import { access, constants } from "@ucch/workspace-fs/fs";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import type { TunnelStatus } from "@ucch/protocol";

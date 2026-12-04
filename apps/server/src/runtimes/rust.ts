@@ -1,5 +1,6 @@
 import { readlinkSync } from "node:fs";
-import { mkdir, readdir, rm, stat, symlink } from "node:fs/promises";
+import { symlink } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "@ucch/workspace-fs/fs";
 import { join, relative } from "node:path";
 
 import { verifyDigest } from "./checksum.js";

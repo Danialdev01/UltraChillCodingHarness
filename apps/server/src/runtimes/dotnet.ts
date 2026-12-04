@@ -1,4 +1,5 @@
-import { lstat, mkdir, rm, symlink } from "node:fs/promises";
+import { symlink } from "node:fs/promises";
+import { lstat, mkdir, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 
 import { verifyDigest } from "./checksum.js";

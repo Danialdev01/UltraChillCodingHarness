@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { createReadStream } from "node:fs";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "@ucch/workspace-fs/fs";
 import { randomUUID } from "node:crypto";
 import { extname, join } from "node:path";
 import { z } from "zod";

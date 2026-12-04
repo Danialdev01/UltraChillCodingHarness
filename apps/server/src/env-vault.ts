@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual, type ScryptOptions } from "node:crypto";
-import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, readFile, rename, rm, writeFile } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { decryptWithKey, encryptWithKey } from "./crypto.js";
 import { AGENT_ENV } from "./dev-database.js";

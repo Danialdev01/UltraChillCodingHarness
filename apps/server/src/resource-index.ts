@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { and, asc, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
 import { resourceIndex, type Database, type ResourceIndexRow } from "@ucch/db";
