@@ -512,13 +512,14 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### I. Install and operations
 
-- [ ] **I1 — `headless` Docker target.**
+- [x] **I1 — `headless` Docker target.**
   - **Description:** One image for every node.
   - **Spec:**
     - Add `FROM toolchain AS headless` to the root [Dockerfile](../../Dockerfile). It reuses `deps`, the bundled CLIs (claude, codex, omp, codebase-memory-mcp) and git, but leaves out the web build, collab, Postgres, MySQL and cloudflared.
     - The entrypoint is `node /app/headless.mjs` under tini (no s6 needed). It runs as the non-root user `ucch` with `/data` owned by it.
     - Images are multi-arch (amd64 and arm64; arm64 without the heavy toolchain, matching the current note). They are published by CI to the same registry as main as `ucch-headless:<version>`, and buildable locally with `docker build --target headless`.
   - **Done when:** `docker build --target headless .` works and the image is under 60 % of the main image's size.
+  - **Status:** the Dockerfile now has `agent-base` (the agent CLIs, OMP, codebase-memory-mcp, language servers and debug adapters, git and build tools), which both `toolchain` (main's document and database tools on top) and `headless` build on. `docker build --target headless .` makes a 2.26 GB image against 5.02 GB for `app`, 45 %. It runs as `node` (uid 1000), not `ucch`; tini comes from compose's `init: true`. CI (`image.yml`) pushes `ghcr.io/<owner>/ucch-headless:<sha>` and `:main`. The full target is amd64 only, like main's: OMP and codebase-memory-mcp are x64 downloads. On arm64, `install.sh` builds the light `apps/headless/Dockerfile.node` (Node and the npm CLIs only).
 
 - [ ] **I2 — Compose file.**
   - **Description:** The "one compose file" option.

@@ -135,79 +135,20 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
   && cp apps/headless/dist/headless.mjs apps/headless/Dockerfile.node /out/node-dist/ \
   && cp apps/headless/runtime-package.json /out/node-dist/package.json
 
-# --- toolchain ---------------------------------------------------------------
-
-# What the server shells out to, and what the user's projects need until the
-# container runtime moves them out of this image:
-#   git, bash, ripgrep      -- clone/commit/push, the terminal, code search
-#   php + composer          -- `php artisan serve` for Laravel projects
-#   postgresql/mariadb clients -- psql / mysql against the dev databases
-#   ca-certificates, curl   -- HTTPS from inside the terminal
-# And the document pipeline behind the composer's Documentation mode
-# (packages/agent/doc-kit). It is most of this image's size -- LibreOffice
-# and Chromium alone are several hundred MB:
-#   pandoc (release .deb)   -- Markdown in; bookworm's 2.17 has no Typst writer
-#   typst + its packages    -- the PDF engine; fletcher/cetz cached so a
-#                              compile never needs the network
-#   python venv             -- python-docx, pypdf, pdfplumber, vl-convert
-#   poppler-utils           -- pdftoppm (page renders), pdffonts (checks)
-#   libreoffice-writer-nogui -- .doc/.odt/.rtf in, .docx -> .pdf out
-#   libreoffice-calc/impress-nogui -- legacy .xls/.ppt attachments, converted
-#                              to .xlsx/.pptx so the composer can read them
-#   tesseract-ocr           -- OCR for PDF pages with no text layer (scans),
-#                              so a model that cannot see still reads them
-#   graphviz, chromium + mermaid-cli -- diagrams
-#   ffmpeg                  -- the agents' browser recordings (browser_record, WebM)
-#   fonts-*                 -- the families templates/base.typ asks for (IBM
-#                              Plex, its fallback, is not packaged for bookworm)
-FROM base AS toolchain
+# What every machine that runs agents needs (plan10 I1): git, a shell, a C
+# toolchain for native builds, and the agent CLIs with their language servers
+# and debug adapters. A headless node is this and nothing more; main adds
+# the document pipeline, database clients and PHP in `toolchain` below.
+FROM base AS agent-base
 ENV NODE_ENV=production
-ARG TYPST_VERSION=0.13.1
-ARG PANDOC_VERSION=3.6
-ARG MERMAID_CLI_VERSION=11.4.2
-# Framework profiles (plan3): a C toolchain for native npm/composer/cargo
-# builds, OpenSSL headers for Rust crates, ICU for .NET, and clang + lld
-# for the Rust profile's fast linker. mold and sccache are opt-in:
-#   --build-arg WITH_MOLD=1 --build-arg WITH_SCCACHE=1
-ARG WITH_MOLD=0
-ARG WITH_SCCACHE=0
 # Fail with a reason, not a 404 or an exec format error further down.
 RUN [ "$(dpkg --print-architecture)" = amd64 ] \
   || { echo "UCCH's image is x86_64 only (pandoc, typst and s6-overlay are amd64 downloads)" >&2; exit 1; }
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    bash ca-certificates curl git ripgrep xz-utils \
-    postgresql-client default-mysql-client \
-    php-cli php-mbstring php-xml php-curl php-zip php-sqlite3 php-pgsql php-mysql php-bcmath php-intl php-gd unzip \
-    python3 python3-venv poppler-utils libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
-    tesseract-ocr tesseract-ocr-eng graphviz chromium ffmpeg \
-    fonts-inter fonts-jetbrains-mono fonts-noto-core fonts-dejavu-core \
-    build-essential pkg-config libssl-dev libicu72 clang lld \
-    $([ "$WITH_MOLD" = 1 ] && echo mold) $([ "$WITH_SCCACHE" = 1 ] && echo sccache) \
-  && curl -fsSL -o /tmp/pandoc.deb "https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-1-amd64.deb" \
-  && dpkg -i /tmp/pandoc.deb && rm /tmp/pandoc.deb \
-  && curl -fsSL "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" \
-     | tar -xJ --strip-components=1 -C /usr/local/bin "typst-x86_64-unknown-linux-musl/typst" \
+    bash ca-certificates curl git ripgrep xz-utils openssh-client unzip \
+    python3 python3-venv build-essential pkg-config libssl-dev \
   && rm -rf /var/lib/apt/lists/*
-# The versions the doc kit's tests ran against. DOC_PYTHON points the server at it.
-RUN python3 -m venv /opt/doc-venv \
-  && /opt/doc-venv/bin/pip install --no-cache-dir \
-    python-docx==1.1.2 pypdf==5.1.0 pdfplumber==0.11.4 vl-convert-python==1.7.0
-ENV DOC_PYTHON=/opt/doc-venv/bin/python
-# Chromium from apt rather than Puppeteer's download; doc_diagram.py points
-# mmdc at it. Its packages ship 100 MB of source maps nothing here reads.
-RUN PUPPETEER_SKIP_DOWNLOAD=1 npm install -g "@mermaid-js/mermaid-cli@${MERMAID_CLI_VERSION}" \
-  && find /usr/local/lib/node_modules/@mermaid-js -name '*.map' -delete \
-  && npm cache clean --force
-# Typst reads packages from the running user's cache; the server runs as node.
-RUN set -e; dir=/home/node/.cache/typst/packages/preview; \
-  for pkg in fletcher/0.5.5 cetz/0.3.2 oxifmt/0.2.1; do \
-    name=${pkg%/*}; version=${pkg#*/}; \
-    mkdir -p "$dir/$name/$version"; \
-    curl -fsSL "https://packages.typst.org/preview/$name-$version.tar.gz" | tar -xz -C "$dir/$name/$version"; \
-  done; \
-  chown -R node:node /home/node/.cache
-COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 # OMP (oh-my-pi), the agent behind the "Custom" provider
 # (documentation/architecture.md §7). The release binary, not the install
 # script: the script resolves the file through a second service, and prefers
@@ -253,21 +194,6 @@ RUN set -eux; \
   install -m 644 /tmp/cbm/LICENSE /opt/cbm/LICENSE; \
   rm -rf /tmp/cbm; \
   /opt/cbm/bin/codebase-memory-mcp --version
-# cloudflared, for UCCH Connect (plan9, documentation/connect.md): the tunnel
-# the server starts from Settings → Admin → Remote access. Only ever run by
-# the server, with ingress to its own loopback port. The release binary,
-# checked against its pinned checksum (GitHub's published digest for the
-# asset). Bumping it: version and checksum together.
-ARG CLOUDFLARED_VERSION=2026.11.2
-ARG CLOUDFLARED_SHA256=56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf
-ENV CLOUDFLARED_PATH=/opt/cloudflared/bin/cloudflared
-RUN set -eux; \
-  mkdir -p /opt/cloudflared/bin; \
-  curl -fsSL -o /opt/cloudflared/bin/cloudflared \
-    "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; \
-  echo "${CLOUDFLARED_SHA256}  /opt/cloudflared/bin/cloudflared" | sha256sum -c -; \
-  chmod 755 /opt/cloudflared/bin/cloudflared; \
-  /opt/cloudflared/bin/cloudflared --version | grep -q "${CLOUDFLARED_VERSION}"
 # Language servers for OMP's `lsp` tool (solution §8.2, OM7.4): TypeScript
 # and Python. They start only for a trusted project; every other turn runs
 # `--no-lsp`, because a repository's own LSP config is a command (§0.3). A
@@ -336,12 +262,98 @@ RUN npm install -g \
   && codex --version | grep -F "${CODEX_VERSION}"
 ENV SHELL=/bin/bash
 
+# --- toolchain ---------------------------------------------------------------
+
+# What the server shells out to, and what the user's projects need until the
+# container runtime moves them out of this image:
+#   git, bash, ripgrep      -- clone/commit/push, the terminal, code search
+#   php + composer          -- `php artisan serve` for Laravel projects
+#   postgresql/mariadb clients -- psql / mysql against the dev databases
+#   ca-certificates, curl   -- HTTPS from inside the terminal
+# And the document pipeline behind the composer's Documentation mode
+# (packages/agent/doc-kit). It is most of this image's size -- LibreOffice
+# and Chromium alone are several hundred MB:
+#   pandoc (release .deb)   -- Markdown in; bookworm's 2.17 has no Typst writer
+#   typst + its packages    -- the PDF engine; fletcher/cetz cached so a
+#                              compile never needs the network
+#   python venv             -- python-docx, pypdf, pdfplumber, vl-convert
+#   poppler-utils           -- pdftoppm (page renders), pdffonts (checks)
+#   libreoffice-writer-nogui -- .doc/.odt/.rtf in, .docx -> .pdf out
+#   libreoffice-calc/impress-nogui -- legacy .xls/.ppt attachments, converted
+#                              to .xlsx/.pptx so the composer can read them
+#   tesseract-ocr           -- OCR for PDF pages with no text layer (scans),
+#                              so a model that cannot see still reads them
+#   graphviz, chromium + mermaid-cli -- diagrams
+#   ffmpeg                  -- the agents' browser recordings (browser_record, WebM)
+#   fonts-*                 -- the families templates/base.typ asks for (IBM
+#                              Plex, its fallback, is not packaged for bookworm)
+FROM agent-base AS toolchain
+ARG TYPST_VERSION=0.13.1
+ARG PANDOC_VERSION=3.6
+ARG MERMAID_CLI_VERSION=11.4.2
+# Framework profiles (plan3): a C toolchain for native npm/composer/cargo
+# builds, OpenSSL headers for Rust crates, ICU for .NET, and clang + lld
+# for the Rust profile's fast linker. mold and sccache are opt-in:
+#   --build-arg WITH_MOLD=1 --build-arg WITH_SCCACHE=1
+ARG WITH_MOLD=0
+ARG WITH_SCCACHE=0
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    bash ca-certificates curl git ripgrep xz-utils \
+    postgresql-client default-mysql-client \
+    php-cli php-mbstring php-xml php-curl php-zip php-sqlite3 php-pgsql php-mysql php-bcmath php-intl php-gd unzip \
+    python3 python3-venv poppler-utils libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
+    tesseract-ocr tesseract-ocr-eng graphviz chromium ffmpeg \
+    fonts-inter fonts-jetbrains-mono fonts-noto-core fonts-dejavu-core \
+    build-essential pkg-config libssl-dev libicu72 clang lld \
+    $([ "$WITH_MOLD" = 1 ] && echo mold) $([ "$WITH_SCCACHE" = 1 ] && echo sccache) \
+  && curl -fsSL -o /tmp/pandoc.deb "https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-1-amd64.deb" \
+  && dpkg -i /tmp/pandoc.deb && rm /tmp/pandoc.deb \
+  && curl -fsSL "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" \
+     | tar -xJ --strip-components=1 -C /usr/local/bin "typst-x86_64-unknown-linux-musl/typst" \
+  && rm -rf /var/lib/apt/lists/*
+# The versions the doc kit's tests ran against. DOC_PYTHON points the server at it.
+RUN python3 -m venv /opt/doc-venv \
+  && /opt/doc-venv/bin/pip install --no-cache-dir \
+    python-docx==1.1.2 pypdf==5.1.0 pdfplumber==0.11.4 vl-convert-python==1.7.0
+ENV DOC_PYTHON=/opt/doc-venv/bin/python
+# Chromium from apt rather than Puppeteer's download; doc_diagram.py points
+# mmdc at it. Its packages ship 100 MB of source maps nothing here reads.
+RUN PUPPETEER_SKIP_DOWNLOAD=1 npm install -g "@mermaid-js/mermaid-cli@${MERMAID_CLI_VERSION}" \
+  && find /usr/local/lib/node_modules/@mermaid-js -name '*.map' -delete \
+  && npm cache clean --force
+# Typst reads packages from the running user's cache; the server runs as node.
+RUN set -e; dir=/home/node/.cache/typst/packages/preview; \
+  for pkg in fletcher/0.5.5 cetz/0.3.2 oxifmt/0.2.1; do \
+    name=${pkg%/*}; version=${pkg#*/}; \
+    mkdir -p "$dir/$name/$version"; \
+    curl -fsSL "https://packages.typst.org/preview/$name-$version.tar.gz" | tar -xz -C "$dir/$name/$version"; \
+  done; \
+  chown -R node:node /home/node/.cache
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
+# cloudflared, for UCCH Connect (plan9, documentation/connect.md): the tunnel
+# the server starts from Settings → Admin → Remote access. Only ever run by
+# the server, with ingress to its own loopback port. The release binary,
+# checked against its pinned checksum (GitHub's published digest for the
+# asset). Bumping it: version and checksum together.
+ARG CLOUDFLARED_VERSION=2026.11.2
+ARG CLOUDFLARED_SHA256=56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf
+ENV CLOUDFLARED_PATH=/opt/cloudflared/bin/cloudflared
+RUN set -eux; \
+  mkdir -p /opt/cloudflared/bin; \
+  curl -fsSL -o /opt/cloudflared/bin/cloudflared \
+    "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; \
+  echo "${CLOUDFLARED_SHA256}  /opt/cloudflared/bin/cloudflared" | sha256sum -c -; \
+  chmod 755 /opt/cloudflared/bin/cloudflared; \
+  /opt/cloudflared/bin/cloudflared --version | grep -q "${CLOUDFLARED_VERSION}"
+
 # --- headless: a UCCH node (plan10 I1) -----------------------------------------
 
-# `docker build --target headless .` -- the same toolchain and agent CLIs as
-# the app, without the web app, collab, Postgres or MySQL. Placed before
+# `docker build --target headless .` -- the same agent CLIs, git and build
+# tools as the app, without the web app, collab, Postgres, MySQL, cloudflared
+# or the document pipeline. Placed before
 # `app` so a plain `docker build .` still builds the app.
-FROM toolchain AS headless
+FROM agent-base AS headless
 WORKDIR /app
 COPY --from=headless-build /out/headless ./headless
 RUN mkdir -p /data /run/ucch && chown node:node /data /run/ucch

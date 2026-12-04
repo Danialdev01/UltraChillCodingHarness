@@ -69,6 +69,19 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # The server image (plan10 I1): `UCCH_HEADLESS_IMAGE` on main points
+      # node installers at it. Shares the stages above through the cache.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: headless
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}-headless:${{ env.SHA }}
+            ${{ steps.name.outputs.image }}-headless:main
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       # The application's deploy webhook (Dokploy -> Deployments). Without
       # the secret the image is still pushed, for a deploy pressed by hand.
       - name: Deploy
