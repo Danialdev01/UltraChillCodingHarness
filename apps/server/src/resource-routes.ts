@@ -1,3 +1,4 @@
+import { applyRange, unsatisfiable } from "./http-range.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import {
@@ -186,15 +187,16 @@ export function registerResourceRoutes(app: FastifyInstance, deps: ResourceRoute
         const download = request.query.download === "1";
         const mediaType = mediaTypeFor(key);
         if (!download && !mediaType) return reply.code(415).send({ error: "this file cannot be previewed" });
-        const file = await backend.read(key);
+        const file = await backend.read(key, request.headers.range);
         if (!file) return reply.code(404).send({ error: "file not found" });
+        if (file.range === "unsatisfiable") return unsatisfiable(reply, file.size);
+        applyRange(reply, file.range ?? null, file.size);
         return reply
           .header("content-type", download ? "application/octet-stream" : mediaType!)
           .header("x-content-type-options", "nosniff")
           .header("content-security-policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
           .header("content-disposition", download ? contentDisposition(resourceName(key)) : "inline")
           .header("cache-control", "private, no-store")
-          .header("content-length", file.size)
           .send(file.stream);
       } catch (error) {
         return resourceFailure(error, reply);

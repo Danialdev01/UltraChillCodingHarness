@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ReadStream } from "node:fs";
-import { constants } from "@ucch/workspace-fs/fs";
+import { Readable } from "node:stream";
+import { parseRange, streamRange, type ByteRange } from "./http-range.js";
+import { constants, lstat as routedLstat, realpath as routedRealpath } from "@ucch/workspace-fs/fs";
+
+/** Confinement looks where the files are: on the workspace's node when it has one (plan10 C6). */
+const ROUTED_FS = { realpath: (path: string) => routedRealpath(path), lstat: (path: string) => routedLstat(path) };
 import {
   access,
   chmod,
@@ -225,13 +230,13 @@ export class UploadStore implements UploadStaging {
     } else {
       await pruneOld(folder);
     }
-    await assertRealpathInside(root, folder, () => new PathError("path escapes the workspace"));
+    await assertRealpathInside(root, folder, () => new PathError("path escapes the workspace"), ROUTED_FS);
 
     const paths = attachmentPaths(upload.id, upload.name);
     const file = join(root, paths.file);
     const text = join(root, paths.text);
     await mkdir(dirname(file), { recursive: true });
-    await assertRealpathInside(root, dirname(file), () => new PathError("path escapes the workspace"));
+    await assertRealpathInside(root, dirname(file), () => new PathError("path escapes the workspace"), ROUTED_FS);
 
     // A checkout can hold a symlink at the very path a copy goes to, and
     // `copyFile` would follow it out of the workspace. Never write through one.
@@ -322,6 +327,7 @@ export class UploadStore implements UploadStaging {
       this.files.root(projectId),
       destination,
       () => new PathError("path escapes the workspace"),
+      ROUTED_FS,
     );
     if (await exists(destination)) {
       throw new UploadConflictError(`${path} already exists`);
@@ -396,14 +402,20 @@ export class UploadStore implements UploadStaging {
   async openStream(
     projectId: string,
     uploadId: string,
-  ): Promise<{ stream: ReadStream; size: number; contentType: string } | null> {
+    rangeHeader?: string,
+  ): Promise<{ stream: ReadStream; size: number; contentType: string; range: ByteRange | null | "unsatisfiable" } | null> {
     const directory = this.#directory(projectId);
     const upload = await this.#read(directory, uploadId);
     if (!upload) return null;
     try {
       const handle = await open(resolve(directory, uploadId), "r");
       const { size } = await handle.stat();
-      return { stream: handle.createReadStream(), size, contentType: upload.contentType };
+      const range = parseRange(rangeHeader, size);
+      if (range === "unsatisfiable") {
+        await handle.close();
+        return { stream: Readable.from([]) as unknown as ReadStream, size, contentType: upload.contentType, range };
+      }
+      return { stream: handle.createReadStream(streamRange(range)), size, contentType: upload.contentType, range };
     } catch {
       return null;
     }

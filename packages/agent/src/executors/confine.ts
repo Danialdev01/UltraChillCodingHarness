@@ -31,10 +31,12 @@ export async function assertRealpathInside(
   root: string,
   absolute: string,
   refuse: () => Error,
+  /** The filesystem to look in: routed storage for a workspace on a headless node (plan10 C6). */
+  fs: { realpath: (path: string) => Promise<string>; lstat: (path: string) => Promise<unknown> } = { realpath, lstat },
 ): Promise<void> {
   let realRoot: string;
   try {
-    realRoot = await realpath(root);
+    realRoot = await fs.realpath(root);
   } catch {
     return; // No root yet means nothing under it can be a link.
   }
@@ -43,7 +45,7 @@ export async function assertRealpathInside(
   for (;;) {
     let real: string | null = null;
     try {
-      real = await realpath(probe);
+      real = await fs.realpath(probe);
     } catch {
       real = null;
     }
@@ -53,7 +55,7 @@ export async function assertRealpathInside(
     }
     // Present but unresolvable is a dangling link: writing through it would
     // create its target, wherever that is.
-    if (await lstat(probe).then(() => true, () => false)) throw refuse();
+    if (await fs.lstat(probe).then(() => true, () => false)) throw refuse();
     const parent = dirname(probe);
     if (parent === probe) return;
     probe = parent;

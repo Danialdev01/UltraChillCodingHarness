@@ -1,5 +1,5 @@
 import { createReadStream } from "@ucch/workspace-fs/fs";
-import { lstat, mkdir, readdir, rename, rm, stat, writeFile } from "@ucch/workspace-fs/fs";
+import { lstat, mkdir, readdir, realpath, rename, rm, stat, writeFile } from "@ucch/workspace-fs/fs";
 import { dirname, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import {
@@ -24,6 +24,7 @@ import {
   type S3StoreUpdate,
 } from "@ucch/protocol";
 import { decryptSecret, encryptSecret } from "./crypto.js";
+import { parseRange, streamRange, type ByteRange } from "./http-range.js";
 
 /** A key that is malformed or reaches outside the store. Reported as 400. */
 export class ResourceKeyError extends Error {}
@@ -35,7 +36,10 @@ export class ResourceStoreError extends Error {}
 /** A file's bytes on their way out. */
 export interface ResourceRead {
   stream: Readable;
+  /** The whole file's size, whatever range is served. */
   size: number;
+  /** The bytes `stream` carries when a `Range` header was given (plan10 F3): null for all of them. */
+  range?: ByteRange | null | "unsatisfiable";
 }
 
 /**
@@ -47,7 +51,8 @@ export interface ResourceBackend {
   list(prefix: string): Promise<ResourceEntry[]>;
   /** What is at a key: a file, a folder, or nothing. */
   kindOf(key: string): Promise<"file" | "folder" | null>;
-  read(key: string): Promise<ResourceRead | null>;
+  /** `range` is the request's `Range` header, when the caller serves one. */
+  read(key: string, range?: string): Promise<ResourceRead | null>;
   /** Writes a file. Refuses to replace one unless `overwrite`. */
   write(key: string, body: Buffer, type: string, overwrite?: boolean): Promise<void>;
   mkdir(key: string): Promise<void>;
@@ -119,7 +124,7 @@ export class LocalBackend implements ResourceBackend {
     if (absolute !== this.#root && !absolute.startsWith(this.#root + sep)) {
       throw new ResourceKeyError("path escapes the store");
     }
-    await assertRealpathInside(this.#root, absolute, () => new ResourceKeyError("path escapes the store"));
+    await assertRealpathInside(this.#root, absolute, () => new ResourceKeyError("path escapes the store"), { realpath: (p) => realpath(p), lstat });
     return absolute;
   }
 
@@ -155,11 +160,13 @@ export class LocalBackend implements ResourceBackend {
     return info.isDirectory() ? "folder" : info.isFile() ? "file" : null;
   }
 
-  async read(key: string): Promise<ResourceRead | null> {
+  async read(key: string, rangeHeader?: string): Promise<ResourceRead | null> {
     const path = await this.#path(key);
     const info = await lstat(path).catch(() => null);
     if (!info?.isFile()) return null;
-    return { stream: createReadStream(path), size: info.size };
+    const range = parseRange(rangeHeader, info.size);
+    if (range === "unsatisfiable") return { stream: Readable.from([]), size: info.size, range };
+    return { stream: createReadStream(path, streamRange(range)), size: info.size, range };
   }
 
   async write(key: string, body: Buffer, _type: string, overwrite = false): Promise<void> {
@@ -307,14 +314,21 @@ export class S3Backend implements ResourceBackend {
     return (page.KeyCount ?? page.Contents?.length ?? 0) > 0 ? "folder" : null;
   }
 
-  async read(key: string): Promise<ResourceRead | null> {
+  async read(key: string, rangeHeader?: string): Promise<ResourceRead | null> {
     try {
-      const object = await this.#client.send(new GetObjectCommand({ Bucket: this.#bucket, Key: this.#full(key) }));
+      const object = await this.#client.send(new GetObjectCommand({ Bucket: this.#bucket, Key: this.#full(key), ...(rangeHeader ? { Range: rangeHeader } : {}) }));
       if (!object.Body) return null;
-      return { stream: object.Body as Readable, size: object.ContentLength ?? 0 };
+      // A ranged answer names the whole size after the slash.
+      const m = object.ContentRange ? /^bytes (\d+)-(\d+)\/(\d+)$/.exec(object.ContentRange) : null;
+      if (m) return { stream: object.Body as Readable, size: Number(m[3]), range: { start: Number(m[1]), end: Number(m[2]) } };
+      return { stream: object.Body as Readable, size: object.ContentLength ?? 0, ...(rangeHeader ? { range: null } : {}) };
     } catch (error) {
       const name = (error as { name?: string }).name;
       if (name === "NoSuchKey" || name === "NotFound") return null;
+      if (name === "InvalidRange") {
+        const head = await this.#client.send(new HeadObjectCommand({ Bucket: this.#bucket, Key: this.#full(key) })).catch(() => null);
+        return { stream: Readable.from([]), size: head?.ContentLength ?? 0, range: "unsatisfiable" };
+      }
       throw new ResourceStoreError(error instanceof Error ? error.message : String(error));
     }
   }

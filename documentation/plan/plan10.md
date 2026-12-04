@@ -377,7 +377,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### F. Knowledge and resources on the node
 
-- [ ] **F1 — Knowledge documents stored on the node.**
+- [x] **F1 — Knowledge documents stored on the node.**
   - **Description:** The knowledge base lives on the workspace's server.
   - **Spec:**
     - Originals already go under `.knowledge/`, which moves to the node with C6.9.
@@ -386,16 +386,18 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Search and agent reads ([agent-knowledge.ts](../../apps/server/src/agent-knowledge.ts)) fetch blobs through storage, with an LRU cache on main (100 MB, cleared on change).
     - A one-off migration moves existing rows' text and graph to blobs on `local`.
   - **Done when:** a workspace on a node has knowledge text on that node only, and knowledge search and agent tools work.
+  - **Status:** verified by `apps/server/src/nodes/knowledge-blobs.db.test.ts` against a scratch Postgres (opt-in: `UCCH_TEST_DATABASE_URL`). Extraction still runs on main, reading the original from the node through routed storage; only the text and graph are kept on the node.
 
-- [ ] **F2 — Built-in resource store per node.**
+- [x] **F2 — Built-in resource store per node.**
   - **Description:** Workspace file resources live with the workspace.
   - **Spec:** The built-in disk store path `.resources/{workspaceId}` resolves through `storageFor`. S3 stores in `resource_stores` are unchanged and work from any node.
   - **Done when:** uploading a resource in a node workspace writes it to that node.
 
-- [ ] **F3 — Serving files to the browser.**
+- [x] **F3 — Serving files to the browser.**
   - **Description:** The browser only ever talks to main.
   - **Spec:** Downloads, previews, file shares and uploads stream through main (`readStream`/`writeStream`) with HTTP range support. Main never buffers a whole file.
   - **Done when:** a 2 GB download from a node workspace works and main's memory stays flat.
+  - **Status:** `tests/nodes/resources.test.ts` streams 2 GiB from a node (peak memory growth about 80 MB for main and node together) and uploads 512 MB the same way. Project files, file shares, staged uploads, resources and knowledge originals answer `Range` with 206 and `Content-Range`. The node link there is the in-process transport, not a WebSocket.
 
 ### G. Redundancy (primary + secondary)
 

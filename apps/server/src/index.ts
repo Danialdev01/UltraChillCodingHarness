@@ -114,6 +114,7 @@ import { registerAdminUserRoutes } from "./admin-users-routes.js";
 import { NodeRegistry } from "./nodes/registry.js";
 import { placementCandidates, registerNodeRoutes } from "./nodes/routes.js";
 import { rank } from "./nodes/placement.js";
+import { applyRange, unsatisfiable } from "./http-range.js";
 import { exists as routedExists } from "@ucch/workspace-fs/fs";
 import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
 import { LOCAL_NODE_ID, NODE_RELEASE, type NodeCapacity } from "@ucch/protocol";
@@ -717,6 +718,7 @@ const documents = documentsBackends(config);
 const knowledge = new KnowledgeService({
   db,
   workspaceRoot: config.WORKSPACE_ROOT,
+  nodeOfWorkspace: async (workspaceId) => (await storageResolver.placementOf(workspaceId))?.primaryNodeId ?? LOCAL_NODE_ID,
   graphModel: {
     complete: streamCompletion,
     model: config.SEARCH_MODEL,
@@ -1430,7 +1432,7 @@ const preview = new PreviewGateway({
   readStatic: async (project, path) => {
     try {
       const file = await workspaceFiles.readBytesPublic(project.id, path);
-      return file.kind === "too_large" ? { kind: "missing" } : file;
+      return file.kind === "too_large" || file.kind === "unsatisfiable" ? { kind: "missing" } : file;
     } catch (error) {
       if (error instanceof PathError) return { kind: "missing" };
       throw error;
@@ -5076,8 +5078,10 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string; download?: str
     if (!mediaType) return reply.code(415).send({ error: "this file cannot be previewed" });
 
     try {
-      const result = await workspaceFiles.readBytes(tree, request.query.path);
+      const result = await workspaceFiles.readBytesRanged(tree, request.query.path, request.headers.range);
       switch (result.kind) {
+        case "unsatisfiable":
+          return unsatisfiable(reply, result.size);
         case "missing":
           return reply.code(404).send({ error: "file not found" });
         case "directory":
@@ -5087,6 +5091,7 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string; download?: str
             .code(413)
             .send({ error: `this file is ${result.size} bytes, too large to preview` });
         case "file":
+          applyRange(reply, result.range, result.size);
           return reply
             .header("content-type", mediaType)
             .header("x-content-type-options", "nosniff")
@@ -5098,7 +5103,6 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string; download?: str
             // The workspace is mutable and per-user: a cached preview would
             // survive the agent rewriting the file underneath it.
             .header("cache-control", "private, no-store")
-            .header("content-length", result.size)
             .send(result.stream);
       }
     } catch (error) {
@@ -5624,8 +5628,10 @@ app.get<{ Params: { hash: string; id: string }; Querystring: { download?: string
       return reply.code(415).send({ error: "this attachment cannot be previewed" });
     }
 
-    const file = await uploads.openStream(project.id, request.params.id);
+    const file = await uploads.openStream(project.id, request.params.id, request.headers.range);
     if (!file) return reply.code(404).send({ error: "that upload is no longer staged" });
+    if (file.range === "unsatisfiable") return unsatisfiable(reply, file.size);
+    applyRange(reply, file.range, file.size);
 
     return reply
       .header("content-type", download ? "application/octet-stream" : mediaType!)
@@ -5637,7 +5643,6 @@ app.get<{ Params: { hash: string; id: string }; Querystring: { download?: string
       .header("content-disposition", download ? contentDisposition(upload.name) : "inline")
       // Staging is per-user and expires; a cached copy would outlive it.
       .header("cache-control", "private, no-store")
-      .header("content-length", file.size)
       .send(file.stream);
   },
 );
@@ -6857,6 +6862,15 @@ void (async () => {
     }
   }
 })();
+
+// Knowledge text and graphs from before plan10 F1 move out of their rows
+// into blobs beside the originals. Idempotent: a moved row is skipped.
+void knowledge
+  .migrateToBlobs()
+  .then((moved) => {
+    if (moved) app.log.info({ moved }, "moved knowledge text into blobs");
+  })
+  .catch((error: unknown) => app.log.warn({ err: error }, "could not move knowledge text into blobs"));
 
 // Every project keeps its knowledge in `.agent/` (once `.ucch/`), and projects made before
 // that did not get the folder at creation. Each turn fills it in too; this is

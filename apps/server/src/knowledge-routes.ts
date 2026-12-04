@@ -1,3 +1,4 @@
+import { applyRange, parseRange, streamRange, unsatisfiable } from "./http-range.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { createReadStream } from "node:fs";
 import {
@@ -206,14 +207,16 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
     if (!(await allowed(request, reply, request.params.id, "workspace.view"))) return reply;
     const file = await k.original(request.params.id, request.params.baseId, request.params.docId);
     if (!file) return reply.code(404).send({ error: "document not found" });
+    const range = parseRange(request.headers.range, file.size);
+    if (range === "unsatisfiable") return unsatisfiable(reply, file.size);
+    applyRange(reply, range, file.size);
     return reply
       .header("content-type", "application/octet-stream")
       .header("x-content-type-options", "nosniff")
       .header("content-disposition", contentDisposition(file.name))
       .header("cache-control", "private, no-store")
-      .header("content-length", file.size)
       // Streamed: an original may be past what one buffer can hold.
-      .send(createReadStream(file.path));
+      .send(createReadStream(file.path, streamRange(range)));
   });
 
   app.post<DocParams>(`${BASE}/documents/:docId/rebuild`, async (request, reply) => {

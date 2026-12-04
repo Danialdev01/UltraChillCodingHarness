@@ -108,6 +108,21 @@ describe("resource routes", () => {
     expect(download.statusCode).toBe(200);
     expect(download.headers["content-type"]).toBe("application/octet-stream");
     expect(download.body).toBe("hello");
+    expect(download.headers["accept-ranges"]).toBe("bytes");
+
+    // Ranges (plan10 F3): a resumed download, a seek, and one past the end.
+    const ranged = (range: string) =>
+      app.inject({ url: `/api/workspaces/${WS}/resources/${WORKSPACE_STORE_ID}/content?key=docs/a.txt&download=1`, headers: { ...as("viewer"), range } });
+    const part = await ranged("bytes=1-3");
+    expect(part.statusCode).toBe(206);
+    expect(part.headers["content-range"]).toBe("bytes 1-3/5");
+    expect(part.headers["content-length"]).toBe("3");
+    expect(part.body).toBe("ell");
+    expect((await ranged("bytes=-2")).body).toBe("lo");
+    expect((await ranged("bytes=2-")).body).toBe("llo");
+    const past = await ranged("bytes=9-");
+    expect(past.statusCode).toBe(416);
+    expect(past.headers["content-range"]).toBe("bytes */5");
 
     const del = (who: string) =>
       app.inject({

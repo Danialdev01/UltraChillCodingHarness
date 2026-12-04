@@ -42,7 +42,7 @@ const PULL_MAX_FILES = 200;
 export interface AgentKnowledgeDeps {
   db: Database;
   notes: NotesService;
-  knowledge: Pick<KnowledgeService, "list" | "documents" | "search">;
+  knowledge: Pick<KnowledgeService, "list" | "documents" | "search" | "documentText">;
   resources: Pick<ResourceIndexer, "list" | "get" | "text" | "search">;
   stores: Pick<ResourceStoreService, "list" | "backend">;
   workspaceAllows(workspaceId: string, userId: string, permission: WorkspacePermission): Promise<boolean>;
@@ -380,12 +380,8 @@ export class AgentKnowledge {
     if (/^kb:/i.test(ref)) {
       const base = await this.#base(source, ref);
       if (!base.docId) return this.#list(source, { scope: "knowledge_bases", parent: ref, limit: LIST_DEFAULT });
-      const [doc] = await this.deps.db
-        .select({ name: knowledgeDocuments.name, text: knowledgeDocuments.text, mediaType: knowledgeDocuments.mediaType, size: knowledgeDocuments.size })
-        .from(knowledgeDocuments)
-        .innerJoin(knowledgeBases, eq(knowledgeBases.id, knowledgeDocuments.baseId))
-        .where(and(eq(knowledgeDocuments.id, base.docId), eq(knowledgeBases.workspaceId, source.workspaceId)))
-        .limit(1);
+      // Through the knowledge service: the text is a blob on the workspace's server (plan10 F1).
+      const doc = await this.deps.knowledge.documentText(source.workspaceId, base.docId);
       if (!doc) throw new Refusal(`No such document: ${ref}`);
       const text = doc.text ?? "";
       const head = [`# ${doc.name}`, `ref: ${baseRef(base.baseId)}/${base.docId.slice(0, SHORT_ID)} · ${doc.mediaType}, ${doc.size} bytes, ${text.length} chars`];

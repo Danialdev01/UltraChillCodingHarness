@@ -1,3 +1,4 @@
+import { applyRange, unsatisfiable } from "./http-range.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { mediaTypeFor, normalizeWorkspacePath } from "@ucch/protocol";
@@ -262,11 +263,13 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
       if (!path) return reply;
       const mediaType = request.query.download ? null : mediaTypeFor(path);
       try {
-        const result = await files.readBytesPublic(seen.share.projectId, path);
+        const result = await files.readBytesPublic(seen.share.projectId, path, request.headers.range);
+        if (result.kind === "unsatisfiable") return unsatisfiable(reply, result.size);
         if (result.kind === "too_large") {
           return reply.code(413).send({ error: `this file is ${result.size} bytes, too large to download here` });
         }
         if (result.kind !== "file") return reply.code(404).send({ error: "this file is no longer in the project" });
+        applyRange(reply, result.range, result.size);
         return reply
           .header("content-type", mediaType ?? "application/octet-stream")
           .header("x-content-type-options", "nosniff")
@@ -276,7 +279,6 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
           )
           .header("content-disposition", mediaType ? "inline" : "attachment")
           .header("cache-control", "private, no-store")
-          .header("content-length", result.size)
           .send(result.stream);
       } catch (error) {
         if (error instanceof PathError) return reply.code(404).send({ error: "this file is no longer in the project" });

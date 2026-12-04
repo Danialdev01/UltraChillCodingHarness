@@ -93,6 +93,10 @@ export interface KnowledgeServiceOptions {
   db: Database;
   /** `WORKSPACE_ROOT`: originals, and each base's text, live under its `.knowledge/`. */
   workspaceRoot: string;
+  /** The node a workspace's files are on (plan10 F1): recorded with each blob. `local` when not given. */
+  nodeOfWorkspace?: (workspaceId: string) => Promise<string>;
+  /** Bytes of blobs main keeps in memory. */
+  blobCacheBytes?: number;
   graphModel?: GraphModel;
   onError?: (error: unknown) => void;
 }
@@ -108,8 +112,52 @@ export interface TurnKnowledge {
 }
 
 /**
+ * Extracted text and graphs as files beside the originals (plan10 F1):
+ * `.knowledge/<base>/blobs/<doc>.txt` and `.graph.json`, on the server that
+ * holds the workspace. Main keeps the recently read ones in memory, up to a
+ * byte budget, and forgets one when it is written or removed.
+ */
+class BlobCache {
+  readonly #entries = new Map<string, { value: unknown; bytes: number }>();
+  #bytes = 0;
+  constructor(readonly limit: number) {}
+  get<T>(key: string): T | undefined {
+    const hit = this.#entries.get(key);
+    if (!hit) return undefined;
+    this.#entries.delete(key);
+    this.#entries.set(key, hit);
+    return hit.value as T;
+  }
+  set(key: string, value: unknown, bytes: number): void {
+    this.delete(key);
+    if (bytes > this.limit) return;
+    this.#entries.set(key, { value, bytes });
+    this.#bytes += bytes;
+    for (const [k, v] of this.#entries) {
+      if (this.#bytes <= this.limit) break;
+      this.#entries.delete(k);
+      this.#bytes -= v.bytes;
+    }
+  }
+  delete(key: string): void {
+    const hit = this.#entries.get(key);
+    if (!hit) return;
+    this.#entries.delete(key);
+    this.#bytes -= hit.bytes;
+  }
+  deletePrefix(prefix: string): void {
+    for (const key of [...this.#entries.keys()]) if (key.startsWith(prefix)) this.delete(key);
+  }
+}
+
+const BLOB_DIR = "blobs";
+
+/** What a document's text and graph are read from: its blob, or (from before plan10 F1) its row. */
+type BlobRow = { id: string; baseId: string; blobKey: string | null; text?: string; graph?: KnowledgeDocumentGraph | null };
+
+/**
  * A workspace's knowledge bases: the folders, the documents in each (the
- * original on disk, the text and its graph slice in Postgres), and the
+ * original on disk, its text and graph slice as blobs beside it), and the
  * search a chat turn runs over them.
  */
 export class KnowledgeService {
@@ -118,6 +166,8 @@ export class KnowledgeService {
   readonly #graphModel: GraphModel | undefined;
   readonly #onError: (error: unknown) => void;
   readonly #uploads = new Map<string, PendingUpload>();
+  readonly #blobs: BlobCache;
+  readonly #nodeOfWorkspace: (workspaceId: string) => Promise<string>;
   #sweptStale = false;
 
   constructor(options: KnowledgeServiceOptions) {
@@ -125,6 +175,114 @@ export class KnowledgeService {
     this.#root = resolve(options.workspaceRoot, ".knowledge");
     this.#graphModel = options.graphModel;
     this.#onError = options.onError ?? (() => {});
+    this.#blobs = new BlobCache(options.blobCacheBytes ?? 100 * 1024 * 1024);
+    this.#nodeOfWorkspace = options.nodeOfWorkspace ?? (async () => "local");
+  }
+
+  // ---- Blobs (plan10 F1) -----------------------------------------------------
+
+  #blobPath(baseId: string, documentId: string, kind: "text" | "graph"): string {
+    return join(this.#root, baseId, BLOB_DIR, `${documentId}.${kind === "text" ? "txt" : "graph.json"}`);
+  }
+
+  async #writeBlob(baseId: string, documentId: string, kind: "text" | "graph", body: string): Promise<void> {
+    const path = this.#blobPath(baseId, documentId, kind);
+    await mkdir(dirname(path), { recursive: true });
+    const tmp = `${path}.${randomUUID()}.tmp`;
+    await writeFile(tmp, body);
+    await rename(tmp, path);
+    this.#blobs.delete(path);
+  }
+
+  /** A document's extracted text. */
+  async #textOf(row: BlobRow): Promise<string> {
+    if (!row.blobKey) return row.text ?? "";
+    const path = this.#blobPath(row.baseId, row.id, "text");
+    const cached = this.#blobs.get<string>(path);
+    if (cached !== undefined) return cached;
+    const text = await readFile(path, "utf8").catch((error: unknown) => {
+      if ((error as { code?: string }).code === "ENOENT") return "";
+      throw error;
+    });
+    this.#blobs.set(path, text, Buffer.byteLength(text));
+    return text;
+  }
+
+  /** A document's graph slice; null before it is built, or when its server cannot be reached for it. */
+  async #graphOf(row: BlobRow): Promise<KnowledgeDocumentGraph | null> {
+    if (!row.blobKey) return row.graph ?? null;
+    const path = this.#blobPath(row.baseId, row.id, "graph");
+    const cached = this.#blobs.get<KnowledgeDocumentGraph | null>(path);
+    if (cached !== undefined) return cached;
+    const body = await readFile(path, "utf8").catch(() => null);
+    const graph = body ? (JSON.parse(body) as KnowledgeDocumentGraph) : null;
+    this.#blobs.set(path, graph, body ? Buffer.byteLength(body) : 0);
+    return graph;
+  }
+
+  /** Text and graph of many documents, read side by side. */
+  async #withBlobs<T extends BlobRow>(rows: T[], want: { text?: boolean; graph?: boolean }): Promise<(T & { text: string; graph: KnowledgeDocumentGraph | null })[]> {
+    return Promise.all(
+      rows.map(async (row) => ({
+        ...row,
+        text: want.text ? await this.#textOf(row) : (row.text ?? ""),
+        graph: want.graph ? await this.#graphOf(row).catch(() => null) : (row.graph ?? null),
+      })),
+    );
+  }
+
+  async #storageOf(baseId: string): Promise<string> {
+    const [base] = await this.#db.select({ workspaceId: knowledgeBases.workspaceId }).from(knowledgeBases).where(eq(knowledgeBases.id, baseId)).limit(1);
+    return base ? this.#nodeOfWorkspace(base.workspaceId).catch(() => "local") : "local";
+  }
+
+  /** A document's text, for the agent's `kb:` reads: null when it is not this workspace's. */
+  async documentText(workspaceId: string, documentId: string): Promise<{ name: string; mediaType: string; size: number; text: string } | null> {
+    const [doc] = await this.#db
+      .select({
+        id: knowledgeDocuments.id,
+        baseId: knowledgeDocuments.baseId,
+        blobKey: knowledgeDocuments.blobKey,
+        name: knowledgeDocuments.name,
+        text: knowledgeDocuments.text,
+        mediaType: knowledgeDocuments.mediaType,
+        size: knowledgeDocuments.size,
+      })
+      .from(knowledgeDocuments)
+      .innerJoin(knowledgeBases, eq(knowledgeBases.id, knowledgeDocuments.baseId))
+      .where(and(eq(knowledgeDocuments.id, documentId), eq(knowledgeBases.workspaceId, workspaceId)))
+      .limit(1);
+    if (!doc) return null;
+    return { name: doc.name, mediaType: doc.mediaType, size: doc.size, text: await this.#textOf(doc) };
+  }
+
+  /**
+   * Moves the text and graph of documents from before plan10 F1 out of
+   * their rows into blobs. Each is written and read back before its row is
+   * cleared; one that fails stays in its row and is tried again next start.
+   */
+  async migrateToBlobs(): Promise<number> {
+    const rows = await this.#db
+      .select({ id: knowledgeDocuments.id, baseId: knowledgeDocuments.baseId, text: knowledgeDocuments.text, graph: knowledgeDocuments.graph })
+      .from(knowledgeDocuments)
+      .where(sql`${knowledgeDocuments.blobKey} is null and ${knowledgeDocuments.status} <> 'processing'`);
+    let moved = 0;
+    for (const row of rows) {
+      try {
+        await this.#writeBlob(row.baseId, row.id, "text", row.text);
+        if (row.graph) await this.#writeBlob(row.baseId, row.id, "graph", JSON.stringify(row.graph));
+        const back = await readFile(this.#blobPath(row.baseId, row.id, "text"), "utf8");
+        if (back !== row.text) throw new Error(`blob of ${row.id} did not read back`);
+        await this.#db
+          .update(knowledgeDocuments)
+          .set({ text: "", graph: null, blobKey: row.id, storageNodeId: await this.#storageOf(row.baseId) })
+          .where(eq(knowledgeDocuments.id, row.id));
+        moved++;
+      } catch (error) {
+        this.#onError(error);
+      }
+    }
+    return moved;
   }
 
   #originalPath(baseId: string, documentId: string): string {
@@ -141,9 +299,10 @@ export class KnowledgeService {
       .orderBy(asc(knowledgeBases.name));
     if (bases.length === 0) return [];
     const docs = await this.#db
-      .select({ baseId: knowledgeDocuments.baseId, id: knowledgeDocuments.id, size: knowledgeDocuments.size, graph: knowledgeDocuments.graph })
+      .select({ baseId: knowledgeDocuments.baseId, id: knowledgeDocuments.id, size: knowledgeDocuments.size, graph: knowledgeDocuments.graph, blobKey: knowledgeDocuments.blobKey })
       .from(knowledgeDocuments)
-      .where(inArray(knowledgeDocuments.baseId, bases.map((b) => b.id)));
+      .where(inArray(knowledgeDocuments.baseId, bases.map((b) => b.id)))
+      .then((rows) => this.#withBlobs(rows, { graph: true }));
     return bases.map((base) => {
       const mine = docs.filter((d) => d.baseId === base.id);
       const graph = mergeGraphs(mine);
@@ -193,6 +352,7 @@ export class KnowledgeService {
       .where(and(eq(knowledgeBases.id, baseId), eq(knowledgeBases.workspaceId, workspaceId)))
       .returning({ id: knowledgeBases.id });
     if (rows.length === 0) return false;
+    this.#blobs.deletePrefix(join(this.#root, baseId) + "/");
     await rm(join(this.#root, baseId), { recursive: true, force: true }).catch(this.#onError);
     return true;
   }
@@ -221,13 +381,21 @@ export class KnowledgeService {
         error: knowledgeDocuments.error,
         textLength: sql<number>`length(${knowledgeDocuments.text})`,
         graph: knowledgeDocuments.graph,
+        blobKey: knowledgeDocuments.blobKey,
         graphSource: knowledgeDocuments.graphSource,
         createdAt: knowledgeDocuments.createdAt,
       })
       .from(knowledgeDocuments)
       .where(eq(knowledgeDocuments.baseId, baseId))
       .orderBy(desc(knowledgeDocuments.createdAt));
-    return rows.map(({ graph, ...row }) => ({
+    const withBlobs = await Promise.all(
+      rows.map(async (row) => {
+        if (!row.blobKey) return row;
+        const text = await this.#textOf(row).catch(() => "");
+        return { ...row, textLength: text.length, graph: await this.#graphOf(row).catch(() => null) };
+      }),
+    );
+    return withBlobs.map(({ graph, blobKey: _blobKey, ...row }) => ({
       ...row,
       status: row.status as KnowledgeDocumentSummary["status"],
       textLength: Number(row.textLength),
@@ -451,15 +619,18 @@ export class KnowledgeService {
         .where(eq(knowledgeDocuments.id, row.id));
       return;
     }
-    // Searchable as soon as its text is in, before the graph is.
+    // Searchable as soon as its text is in, before the graph is. Both go
+    // to blobs on the workspace's server; the row keeps where (plan10 F1).
+    await this.#writeBlob(row.baseId, row.id, "text", text);
     await this.#db
       .update(knowledgeDocuments)
-      .set({ text, error: [readable.warning, extraction?.warning].filter(Boolean).join(" ") || null })
+      .set({ text: "", blobKey: row.id, storageNodeId: await this.#storageOf(row.baseId), error: [readable.warning, extraction?.warning].filter(Boolean).join(" ") || null })
       .where(eq(knowledgeDocuments.id, row.id));
     const { graph, source } = await this.#buildGraph(text, userId);
+    await this.#writeBlob(row.baseId, row.id, "graph", JSON.stringify(graph));
     await this.#db
       .update(knowledgeDocuments)
-      .set({ graph, graphSource: source, status: "ready" })
+      .set({ graph: null, graphSource: source, status: "ready" })
       .where(eq(knowledgeDocuments.id, row.id));
   }
 
@@ -495,19 +666,21 @@ export class KnowledgeService {
   async rebuildGraph(workspaceId: string, baseId: string, documentId: string, userId: string): Promise<boolean> {
     if (!(await this.#owns(workspaceId, baseId))) return false;
     const [row] = await this.#db
-      .select({ text: knowledgeDocuments.text })
+      .select({ id: knowledgeDocuments.id, baseId: knowledgeDocuments.baseId, blobKey: knowledgeDocuments.blobKey, text: knowledgeDocuments.text })
       .from(knowledgeDocuments)
       .where(and(eq(knowledgeDocuments.id, documentId), eq(knowledgeDocuments.baseId, baseId)))
       .limit(1);
-    if (!row || !row.text) return false;
+    const text = row ? await this.#textOf(row) : "";
+    if (!row || !text) return false;
     await this.#db.update(knowledgeDocuments).set({ status: "processing" }).where(eq(knowledgeDocuments.id, documentId));
-    void this.#buildGraph(row.text, userId)
-      .then(({ graph, source }) =>
-        this.#db
+    void this.#buildGraph(text, userId)
+      .then(async ({ graph, source }) => {
+        if (row.blobKey) await this.#writeBlob(baseId, documentId, "graph", JSON.stringify(graph));
+        await this.#db
           .update(knowledgeDocuments)
-          .set({ graph, graphSource: source, status: "ready" })
-          .where(eq(knowledgeDocuments.id, documentId)),
-      )
+          .set({ graph: row.blobKey ? null : graph, graphSource: source, status: "ready" })
+          .where(eq(knowledgeDocuments.id, documentId));
+      })
       .catch(this.#onError);
     return true;
   }
@@ -520,6 +693,11 @@ export class KnowledgeService {
       .returning({ id: knowledgeDocuments.id });
     if (rows.length === 0) return false;
     await rm(this.#originalPath(baseId, documentId), { force: true }).catch(this.#onError);
+    for (const kind of ["text", "graph"] as const) {
+      const path = this.#blobPath(baseId, documentId, kind);
+      this.#blobs.delete(path);
+      await rm(path, { force: true }).catch(this.#onError);
+    }
     // Its text goes too: the folder is written again, without it, by the next turn that reads the base.
     await rm(this.#textDir(baseId), { recursive: true, force: true }).catch(this.#onError);
     return true;
@@ -548,10 +726,10 @@ export class KnowledgeService {
   async graph(workspaceId: string, baseId: string): Promise<KnowledgeGraph | null> {
     if (!(await this.#owns(workspaceId, baseId))) return null;
     const docs = await this.#db
-      .select({ id: knowledgeDocuments.id, graph: knowledgeDocuments.graph })
+      .select({ id: knowledgeDocuments.id, baseId: knowledgeDocuments.baseId, blobKey: knowledgeDocuments.blobKey, graph: knowledgeDocuments.graph })
       .from(knowledgeDocuments)
       .where(eq(knowledgeDocuments.baseId, baseId));
-    return mergeGraphs(docs);
+    return mergeGraphs(await this.#withBlobs(docs, { graph: true }));
   }
 
   /** The bases of `baseIds` that are this workspace's, with their documents' text. */
@@ -569,9 +747,11 @@ export class KnowledgeService {
         name: knowledgeDocuments.name,
         text: knowledgeDocuments.text,
         graph: knowledgeDocuments.graph,
+        blobKey: knowledgeDocuments.blobKey,
       })
       .from(knowledgeDocuments)
-      .where(inArray(knowledgeDocuments.baseId, bases.map((b) => b.id)));
+      .where(inArray(knowledgeDocuments.baseId, bases.map((b) => b.id)))
+      .then((rows) => this.#withBlobs(rows, { text: true, graph: true }));
     return bases.map((base) => ({ base, docs: docs.filter((d) => d.baseId === base.id) }));
   }
 

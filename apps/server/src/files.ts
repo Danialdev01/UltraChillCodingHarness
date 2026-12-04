@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { constants } from "@ucch/workspace-fs/fs";
+import { parseRange, streamRange, type ByteRange } from "./http-range.js";
+import { constants, lstat as routedLstat, realpath as routedRealpath } from "@ucch/workspace-fs/fs";
+
+/** Confinement looks where the files are: on the workspace's node when it has one (plan10 C6). */
+const ROUTED_FS = { realpath: (path: string) => routedRealpath(path), lstat: (path: string) => routedLstat(path) };
 import type { ReadStream } from "node:fs";
 import {
   access,
@@ -68,7 +72,7 @@ const MAX_PREVIEW_BYTES = 16 * 1024 * 1024;
 
 export type RawReadResult =
   /** Opened, not read: the route pipes it, so a 16 MB PDF is never one buffer. */
-  | { kind: "file"; stream: ReadStream; size: number }
+  | { kind: "file"; stream: ReadStream; size: number; range: ByteRange | null }
   | { kind: "too_large"; size: number }
   | { kind: "missing" }
   | { kind: "directory" };
@@ -165,6 +169,13 @@ export class WorkspaceFiles {
    * can reach no file the editor could not.
    */
   async readBytes(projectId: TreeTarget, path: string): Promise<RawReadResult> {
+    const result = await this.readBytesRanged(projectId, path, undefined);
+    // Without a Range header nothing is unsatisfiable.
+    return result.kind === "unsatisfiable" ? { kind: "missing" } : result;
+  }
+
+  /** `readBytes` for the request's `Range` header (plan10 F3). */
+  async readBytesRanged(projectId: TreeTarget, path: string, rangeHeader: string | undefined): Promise<RawReadResult | { kind: "unsatisfiable"; size: number }> {
     const absolute = this.resolve(projectId, path);
 
     let info;
@@ -177,8 +188,10 @@ export class WorkspaceFiles {
     if (info.size > MAX_PREVIEW_BYTES) return { kind: "too_large", size: info.size };
     await this.#refuseEscapingSymlink(projectId, absolute);
 
+    const range = parseRange(rangeHeader, info.size);
+    if (range === "unsatisfiable") return { kind: "unsatisfiable", size: info.size };
     const handle = await open(absolute, "r");
-    return { kind: "file", stream: handle.createReadStream(), size: info.size };
+    return { kind: "file", stream: handle.createReadStream(streamRange(range)), size: info.size, range };
   }
 
   /** `read`, for someone a secret must not be shown to: one is `missing`. */
@@ -187,8 +200,8 @@ export class WorkspaceFiles {
   }
 
   /** `readBytes`, likewise. */
-  async readBytesPublic(projectId: TreeTarget, path: string): Promise<RawReadResult> {
-    return (await this.#isSecret(projectId, path)) ? { kind: "missing" } : this.readBytes(projectId, path);
+  async readBytesPublic(projectId: TreeTarget, path: string, rangeHeader?: string): Promise<RawReadResult | { kind: "unsatisfiable"; size: number }> {
+    return (await this.#isSecret(projectId, path)) ? { kind: "missing" } : this.readBytesRanged(projectId, path, rangeHeader);
   }
 
   /**
@@ -390,7 +403,7 @@ export class WorkspaceFiles {
    * files through the editor.
    */
   async #refuseEscapingSymlink(projectId: TreeTarget, absolute: string): Promise<void> {
-    await assertRealpathInside(this.root(projectId), absolute, () => new PathError("path escapes the workspace"));
+    await assertRealpathInside(this.root(projectId), absolute, () => new PathError("path escapes the workspace"), ROUTED_FS);
   }
 }
 
