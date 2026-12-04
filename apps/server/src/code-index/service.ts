@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { readdir, stat } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { and, eq, inArray } from "drizzle-orm";
 import { codeIndexProjects, codeIndexWorkspaces, projects, workspaces, type Database } from "@ucch/db";

@@ -34,10 +34,16 @@ export function gitEnv(extra: Record<string, string> = {}): Record<string, strin
   return env;
 }
 
+const ROOT_TOKEN = "@@UCCH_ROOT@@";
+
 export function gitHandlers(root: string): Handlers {
+  const fill = (v: string) => v.split(ROOT_TOKEN).join(root);
   return {
     "git.exec": async (p: { cwd: string; args: string[]; env?: Record<string, string>; timeoutMs?: number; input?: string }, ctx) => {
       const cwd = await jail(root, p.cwd);
+      p = { ...p, args: p.args.map(fill), ...(p.env ? { env: Object.fromEntries(Object.entries(p.env).map(([k, v]) => [k, fill(v)])) } : {}) };
+      // A path main wrote is the node's own root after filling: anything else absolute is refused.
+      for (const a of p.args) if (a.startsWith("/") && a !== "/dev/null" && !a.startsWith(root)) throw Object.assign(new Error(`EJAIL: ${a}`), { code: "EJAIL" });
       return new Promise((resolve, reject) => {
         const child = spawn("git", ["-c", "core.fsmonitor=false", ...p.args], {
           cwd,

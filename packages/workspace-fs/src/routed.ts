@@ -1,6 +1,6 @@
 import * as nodeFs from "node:fs";
 import * as fsp from "node:fs/promises";
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import type { FsStat } from "@ucch/protocol";
 import { asFsError, collect, NodeCallError, type LinkChannel } from "@ucch/node-link";
 
@@ -355,28 +355,55 @@ export function createReadStream(path: any, options?: any): nodeFs.ReadStream {
   return out as unknown as nodeFs.ReadStream;
 }
 
-/** `createWriteStream` for a remote path: everything written goes up one `fs.write`. */
+/**
+ * `createWriteStream` for a remote path: everything written goes up one
+ * `fs.write`. A `Writable` whose `final` waits for the node's answer, so
+ * `finish` and `close` mean the bytes are on the node -- the same promise a
+ * local stream gives.
+ */
 export function createWriteStream(path: any, options?: any): nodeFs.WriteStream {
   if (!router || typeof path !== "string") return nodeFs.createWriteStream(path, options);
-  const pass = new PassThrough();
-  void (async () => {
-    try {
+  const feed = new PassThrough();
+  let done: Promise<void> | null = null;
+  const start = () =>
+    (done ??= (async () => {
       const t = await route(path);
       if (!t) {
         const local = nodeFs.createWriteStream(path, options);
-        local.on("error", (e) => pass.destroy(e));
-        local.on("finish", () => pass.emit("close"));
-        pass.pipe(local);
+        await pipelineLocal(feed, local);
         return;
       }
-      await writeRemote(t, Readable.from(pass), { append: typeof options === "object" && options?.flags === "a" });
-      pass.emit("close");
-    } catch (e) {
-      pass.destroy(asFsError(e));
-    }
-  })();
-  Object.assign(pass, { path, bytesWritten: 0, pending: false });
-  return pass as unknown as nodeFs.WriteStream;
+      await writeRemote(t, Readable.from(feed), { append: typeof options === "object" && options?.flags === "a" });
+    })());
+  let bytesWritten = 0;
+  const out = new Writable({
+    write(chunk: Buffer, _enc, cb) {
+      start().catch(() => {});
+      bytesWritten += chunk.length;
+      if (feed.write(chunk)) cb();
+      else feed.once("drain", () => cb());
+    },
+    final(cb) {
+      const work = start();
+      feed.end();
+      work.then(
+        () => cb(),
+        (e: unknown) => cb(asFsError(e)),
+      );
+    },
+    destroy(error, cb) {
+      feed.destroy(error ?? undefined);
+      cb(error);
+    },
+  });
+  Object.defineProperty(out, "bytesWritten", { get: () => bytesWritten });
+  Object.assign(out, { path, pending: false });
+  return out as unknown as nodeFs.WriteStream;
+}
+
+async function pipelineLocal(from: PassThrough, to: nodeFs.WriteStream): Promise<void> {
+  const { pipeline } = await import("node:stream/promises");
+  await pipeline(from, to);
 }
 
 export async function exists(path: string): Promise<boolean> {
@@ -404,6 +431,29 @@ export async function isRemotePath(path: string): Promise<boolean> {
 /** The route of a path, for callers that talk to the node directly (git, processes). */
 export function routeOf(path: string): Promise<RemoteTarget | null> {
   return route(path);
+}
+
+/** The first of several paths that routes to a node, with that path. */
+export async function routeOfAny(paths: readonly string[]): Promise<{ path: string; target: RemoteTarget } | null> {
+  if (!router) return null;
+  for (const path of paths) {
+    if (typeof path !== "string" || !path.startsWith("/")) continue;
+    const target = await route(path);
+    if (target) return { path, target };
+  }
+  return null;
+}
+
+/** Main's workspace root, as a routed path shows it: the path without its relative tail. */
+export function rootOfRoute(path: string, target: RemoteTarget): string {
+  const root = path.slice(0, path.length - target.rel.length);
+  return root.endsWith("/") ? root.slice(0, -1) : root;
+}
+
+/** Writes main's root as the node's placeholder, everywhere a value holds it. */
+export function toNodePaths(value: string, mainRoot: string, token = "@@UCCH_ROOT@@"): string {
+  if (value === mainRoot) return token;
+  return value.split(mainRoot + "/").join(token + "/");
 }
 
 export { NodeCallError };

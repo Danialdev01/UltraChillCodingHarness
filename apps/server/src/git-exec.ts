@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { asFsError } from "@ucch/node-link";
+import { routeOfAny, rootOfRoute, toNodePaths } from "@ucch/workspace-fs";
 import { BaseUrlError, checkedAddresses } from "./git-base-url.js";
 import type { GitAuth } from "./git-auth.js";
 import { registry } from "./metrics.js";
@@ -115,6 +117,35 @@ export async function runGit(
   const authArgs = auth ? await authConfig(auth) : [];
   const ok = options.okExitCodes ?? [0];
   gitProcesses.inc({ command: gitSubcommand(argv) });
+
+  // A workspace on a headless node: git runs there, next to its files (plan10 C6.4).
+  const routed = await routeOfAny([cwd, ...argv]).catch((error: unknown) => {
+    throw asFsError(error);
+  });
+  if (routed) {
+    const mainRoot = rootOfRoute(routed.path, routed.target);
+    const nodePath = (v: string) => toNodePaths(v, mainRoot);
+    const rel = cwd === mainRoot ? "." : cwd.startsWith(mainRoot + "/") ? cwd.slice(mainRoot.length + 1) : null;
+    if (rel === null) throw new GitError(argv, null, "", `git cannot run in ${cwd} for a workspace on another server`);
+    const env: Record<string, string> = {
+      ...(auth ? { [TOKEN_ENV]: auth.token, [USERNAME_ENV]: auth.username } : {}),
+      ...Object.fromEntries(Object.entries(options.env ?? {}).map(([k, v]) => [k, nodePath(v)])),
+      ...(options.read ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
+    };
+    let result: { code: number; stdout: string; stderr: string };
+    try {
+      result = await routed.target.channel.call(
+        "git.exec",
+        { cwd: rel, args: [...authArgs, ...argv].map(nodePath), env, timeoutMs },
+        { deadlineMs: timeoutMs + 5_000 },
+      );
+    } catch (error) {
+      throw new GitError(argv, null, "", error instanceof Error ? error.message : String(error));
+    }
+    if (result.code === 0 || ok.includes(result.code)) return result.stdout;
+    throw new GitError(argv, result.code, result.stderr);
+  }
+
   return new Promise<string>((settle, fail) => {
     execFile(
       "git",

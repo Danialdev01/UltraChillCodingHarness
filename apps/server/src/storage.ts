@@ -1,4 +1,4 @@
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, readdir } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { projects, type Database } from "@ucch/db";

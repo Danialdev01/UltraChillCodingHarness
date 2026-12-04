@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { constants, type ReadStream } from "node:fs";
+import type { ReadStream } from "node:fs";
+import { constants } from "@ucch/workspace-fs/fs";
 import {
   access,
   chmod,
@@ -16,7 +17,7 @@ import {
   unlink,
   utimes,
   writeFile,
-} from "node:fs/promises";
+} from "@ucch/workspace-fs/fs";
 import { dirname, extname, join, resolve } from "node:path";
 import {
   UnknownUploadError,

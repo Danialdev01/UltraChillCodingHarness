@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { stat } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { projects, threads, workspaces, type Database } from "@ucch/db";

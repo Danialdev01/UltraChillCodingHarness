@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { exists, mkdir, readFile, readdir, rm, stat, writeFile } from "@ucch/workspace-fs/fs";
 import { join, resolve } from "node:path";
 import { capFileDiffs, diffFromPatch, type FileDiff } from "@ucch/protocol";
 import { runGit } from "./git-exec.js";
@@ -31,7 +30,7 @@ export class TurnSnapshots {
 
   /** The tree as it stands, or null when it is not a git checkout. */
   async capture(projectId: string, tree: string): Promise<string | null> {
-    if (!existsSync(join(tree, ".git"))) return null;
+    if (!(await exists(join(tree, ".git")))) return null;
     const dir = this.#shadow(projectId, tree);
     return this.#queued(dir, async () => {
       await this.#prepare(projectId, dir, tree);
@@ -79,10 +78,10 @@ export class TurnSnapshots {
     for (const name of await readdir(root).catch(() => [] as string[])) {
       const other = join(root, name);
       const of = await readFile(join(other, "ucch-tree"), "utf8").catch(() => null);
-      if (of !== null && !existsSync(of)) await rm(other, { recursive: true, force: true });
+      if (of !== null && !(await exists(of))) await rm(other, { recursive: true, force: true });
     }
     if (await this.#oversized(dir)) await rm(dir, { recursive: true, force: true });
-    if (!existsSync(join(dir, "HEAD"))) {
+    if (!(await exists(join(dir, "HEAD")))) {
       await mkdir(dir, { recursive: true });
       await runGit(["init", "--bare", "--quiet", dir], root, this.timeouts.before);
       await writeFile(join(dir, "ucch-tree"), tree);

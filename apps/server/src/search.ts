@@ -1,5 +1,5 @@
-import { HostExecutor } from "@ucch/agent";
 
+import { RoutedExecutor } from "./nodes/remote-executor.js";
 /**
  * Searching a project's files, for the browser's search sidebar.
  *
@@ -153,7 +153,7 @@ export async function searchWorkspace(
   options: SearchOptions,
   signal?: AbortSignal,
 ): Promise<SearchResult> {
-  const executor = new HostExecutor(workspace);
+  const executor = new RoutedExecutor(workspace);
   const root = executor.root();
   // Keywords that are all commas and spaces are no search -- and with no
   // pattern given, ripgrep would take the root as its pattern instead.

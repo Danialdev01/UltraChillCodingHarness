@@ -1,5 +1,5 @@
-import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { constants } from "node:fs";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "@ucch/workspace-fs/fs";
+import { constants } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import type { Command, DomainEvent } from "@ucch/protocol";
 import type { DbAdapter, DbTarget } from "./db-manager/index.js";

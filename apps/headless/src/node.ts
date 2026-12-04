@@ -2,7 +2,7 @@ import { mkdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Handlers, LinkChannel } from "@ucch/node-link";
 import { MAIN_TO_NODE, NODE_HEARTBEAT_MS } from "@ucch/protocol";
-import { fsHandlers } from "@ucch/workspace-fs";
+import { fsHandlers, watchHandlers } from "@ucch/workspace-fs";
 import { BridgeRelay } from "./bridge-relay.js";
 import type { NodeConfig } from "./config.js";
 import { forgetNodeId, loadOrCreateIdentity, saveNodeId } from "./identity.js";
@@ -12,6 +12,8 @@ import { readMetrics, nodeHandlers } from "./services/metrics.js";
 import { procHandlers, type CredentialMaterialiser } from "./services/proc.js";
 import { ptyHandlers, type PtySpawn } from "./services/pty.js";
 import { PlacementState } from "./state.js";
+import { HostProcessHost } from "@ucch/providers";
+import { probePriorityTools, unwrapped, wrapperFor, type ArgvWrapper } from "@ucch/providers/child-priority";
 
 /**
  * A headless node (plan10 B): its services, the link to main, the bridge
@@ -58,20 +60,50 @@ export class HeadlessNode {
     }
   }
 
+  private attached: LinkChannel | null = null;
+
+  /** The live link to main: the dialled one, or one attached in-process (tests, `tests/nodes/harness.ts`). */
+  get channel(): LinkChannel | null {
+    return this.attached ?? this.link?.channel ?? null;
+  }
+
+  /** Serves this node over a channel made elsewhere, without dialling main. */
+  attach(channel: LinkChannel | null): void {
+    this.attached = channel;
+  }
+
   get bridgeSocket(): string {
     return join(this.config.runDir, "scheduler.sock");
   }
 
+  private watches: ReturnType<typeof watchHandlers> | null = null;
+
+  /** Agent CLIs and commands below main's own work here too: the same oom score and niceness (plan10 B5). */
+  private wrap: ArgvWrapper | null = null;
+
+  private wrapper(): ArgvWrapper {
+    if (!this.wrap) {
+      const priority = { oomScoreAdj: 800, nice: 10 };
+      const probe = probePriorityTools(priority);
+      this.wrap = probe.tools ? wrapperFor(probe.tools, priority) : unwrapped;
+    }
+    return this.wrap;
+  }
+
   handlers(): Handlers {
+    this.watches?.close();
+    const watches = (this.watches = watchHandlers(this.config.workspaceRoot, { emit: (batch) => this.channel?.event("fs.changes", batch) }));
     const proc = (this.proc = procHandlers({
       root: this.config.workspaceRoot,
       runRoot: join(this.config.runDir, "runs"),
       bridgeSocket: this.bridgeSocket,
       maxRuns: this.config.maxRuns,
+      host: new HostProcessHost({ wrapArgv: this.wrapper() }),
       ...(this.options.credentials ? { credentials: this.options.credentials(this) } : {}),
     }));
     return {
       ...fsHandlers(this.config.workspaceRoot, { ...(this.options.onFsChange ? { onChange: this.options.onFsChange } : {}) }),
+      ...watches,
       ...gitHandlers(this.config.workspaceRoot),
       ...proc,
       ...ptyHandlers({ root: this.config.workspaceRoot, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }),
@@ -115,10 +147,10 @@ export class HeadlessNode {
       ...(this.options.minDelayMs !== undefined ? { minDelayMs: this.options.minDelayMs } : {}),
       ...(this.options.maxDelayMs !== undefined ? { maxDelayMs: this.options.maxDelayMs } : {}),
     });
-    this.relay = new BridgeRelay(() => this.link?.channel ?? null);
+    this.relay = new BridgeRelay(() => this.channel);
     await this.relay.listen(this.bridgeSocket);
     this.beat = setInterval(() => {
-      const channel = this.link?.channel;
+      const channel = this.channel;
       if (channel) void this.heartbeat(channel);
     }, NODE_HEARTBEAT_MS);
     this.beat.unref?.();
@@ -131,6 +163,7 @@ export class HeadlessNode {
 
   async stop(): Promise<void> {
     if (this.beat) clearInterval(this.beat);
+    this.watches?.close();
     this.link?.stop();
     await this.relay?.close();
     await this.placements.flush();

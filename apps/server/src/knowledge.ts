@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "@ucch/workspace-fs/fs";
 import { dirname, join, resolve } from "node:path";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { knowledgeBases, knowledgeDocuments, type Database, type KnowledgeDocumentGraph, type KnowledgeDocumentRow } from "@ucch/db";

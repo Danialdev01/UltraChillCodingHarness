@@ -1,4 +1,4 @@
-import { readdir, lstat } from "node:fs/promises";
+import { readdir, lstat } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import type { GitService } from "./git.js";
 import { projectRoot, sessionTreesOf } from "./trees.js";

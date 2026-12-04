@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rename, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { agentPath, writeIfChanged } from "./agent-sync.js";
 import { projectRoot, sessionTree, sessionTreesOf } from "./trees.js";

@@ -1,4 +1,4 @@
-import { access, open, readdir, rm } from "node:fs/promises";
+import { access, open, readdir, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 
 /**

@@ -1,5 +1,5 @@
-import { createReadStream } from "node:fs";
-import { lstat, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "@ucch/workspace-fs/fs";
+import { lstat, mkdir, readdir, rename, rm, stat, writeFile } from "@ucch/workspace-fs/fs";
 import { dirname, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import {

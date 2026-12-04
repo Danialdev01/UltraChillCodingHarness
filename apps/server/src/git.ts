@@ -1,4 +1,4 @@
-import { access, readFile, stat } from "node:fs/promises";
+import { access, readFile, stat } from "@ucch/workspace-fs/fs";
 import { isAbsolute, join } from "node:path";
 import {
   SESSION_BRANCH_PREFIX,

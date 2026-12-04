@@ -1,4 +1,4 @@
-import { mkdir, rm, stat } from "node:fs/promises";
+import { mkdir, rm, stat } from "@ucch/workspace-fs/fs";
 import { dirname, join } from "node:path";
 import { SHARED_AGENT_PATHS, WITHOUT_SHARED_AGENT_FILES, withSharedAgentFilesAside } from "./agent-shared-files.js";
 import type { GitAuth } from "./git-auth.js";

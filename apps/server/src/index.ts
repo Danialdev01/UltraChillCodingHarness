@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, statfs } from "node:fs/promises";
+import { readFile } from "@ucch/workspace-fs/fs";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { buffer as streamBuffer } from "node:stream/consumers";
@@ -113,6 +114,10 @@ import { NodeRegistry } from "./nodes/registry.js";
 import { registerNodeRoutes } from "./nodes/routes.js";
 import { NODE_RELEASE } from "@ucch/protocol";
 import { DrizzleNodeStore } from "./nodes/store.js";
+import { StorageResolver } from "./nodes/storage.js";
+import { RoutedProcessHost } from "./nodes/remote-process-host.js";
+import { routedSubscribe } from "./nodes/watch.js";
+import { nodeTerminal } from "./nodes/remote-terminal.js";
 import { NotesService } from "./notes.js";
 import { registerNoteRoutes } from "./notes-routes.js";
 import { registerWorkspaceNoteRoutes } from "./workspace-notes-routes.js";
@@ -243,6 +248,18 @@ await ensureWorkspaceRoot(config.WORKSPACE_ROOT);
 await mkdir(config.CREDS_ROOT, { recursive: true, mode: 0o700 });
 
 const bus = new EventBus();
+
+// -- Headless nodes (plan10): where each workspace's bytes and processes are --
+
+const nodeStore = new DrizzleNodeStore(db);
+const nodeRegistry = new NodeRegistry({
+  store: nodeStore,
+  mainVersion: NODE_RELEASE,
+  log: (message) => console.log(`[nodes] ${message}`),
+});
+/** Every `fs` call on `WORKSPACE_ROOT` and every git command goes to the workspace's node (plan10 C6). */
+const storageResolver = new StorageResolver({ store: nodeStore, registry: nodeRegistry, workspaceRoot: config.WORKSPACE_ROOT });
+storageResolver.install();
 const store = new EventStore(db, bus, {
   historyCacheEvents: config.HISTORY_CACHE_EVENTS,
   historyCacheBytes: config.HISTORY_CACHE_MB * 1024 * 1024,
@@ -481,7 +498,11 @@ const uploads = new UploadStore(
 const providerService = new ProviderService(
   db,
   config,
-  new HostProcessHost({ wrapArgv: wrapChild }),
+  new RoutedProcessHost({
+    local: new HostProcessHost({ wrapArgv: wrapChild }),
+    credsRoot: config.CREDS_ROOT,
+    bridgeSocket: join(config.CREDS_ROOT, "omp-scheduler.sock"),
+  }),
   createProviders({
     claudeBin: config.CLAUDE_BIN,
     codexBin: config.CODEX_BIN,
@@ -943,6 +964,8 @@ const terminalLimits = {
 const terminals = new TerminalReactor(
   {
     workspaceRoot: config.WORKSPACE_ROOT,
+    nodeTerminal,
+    isRemote: (path) => storageResolver.isRemoteCached(path),
     allowHostShell: shellPluginEnabled(config),
     maxPerProject: config.TERMINAL_MAX_PER_PROJECT,
     maxPerUser: config.TERMINAL_MAX_PER_USER,
@@ -1117,6 +1140,8 @@ const fileWatcher = new FileWatcher({
   // A commit, a checkout, a fetch from a terminal: only `.git` changed.
   onGitChange: (projectId) => gitCache.invalidate(projectId),
   onError: (error) => app.log.debug({ err: error }, "file watcher"),
+  // A workspace on a headless node is watched there (plan10 C6.3).
+  subscribe: routedSubscribe(nodeRegistry),
 });
 bus.tap(({ projectId, event }) => {
   if (event.type === "file.changed" && !watcherEvents.has(event)) {
@@ -4421,12 +4446,6 @@ registerAdminUserRoutes(app, {
 
 // -- Headless nodes (plan10 C1–C2) ------------------------------------------
 
-const nodeStore = new DrizzleNodeStore(db);
-const nodeRegistry = new NodeRegistry({
-  store: nodeStore,
-  mainVersion: NODE_RELEASE,
-  log: (message) => app.log.info(message),
-});
 app.addHook("onClose", async () => nodeRegistry.close());
 
 registerNodeRoutes(app, {

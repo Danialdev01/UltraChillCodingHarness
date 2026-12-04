@@ -179,7 +179,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Concurrency limits: `UCCH_MAX_RUNS` for `proc.spawn`, and 64 concurrent fs requests.
   - **Done when:** tests show `../`, absolute paths and a symlink escape all get `EJAIL`, and a stale generation gets `ESTALE_GENERATION`.
 
-- [ ] **B4 — fs and git services, sharing code with main.**
+- [x] **B4 — fs and git services, sharing code with main.**
   - **Description:** One implementation of file and git operations, so local and remote behave the same.
   - **Spec:**
     - Create `packages/workspace-fs` and move into it the pure parts of [trees.ts](../../apps/server/src/trees.ts), [git-exec.ts](../../apps/server/src/git-exec.ts) (the `execFile` wrapper and env scrubbing), [zip.ts](../../apps/server/src/zip.ts) and the tree-listing and ignore logic from [files.ts](../../apps/server/src/files.ts).
@@ -246,7 +246,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Every action writes [audit](../../apps/server/src/audit.ts) entries: `node.join`, `node.revoke`, `node.drain`, `node.update`, `workspace.move`, `workspace.failover`.
   - **Done when:** a token works exactly once and is useless after 15 minutes, and each action shows up in the audit log.
 
-- [ ] **C3 — `RemoteProcessHost`.**
+- [x] **C3 — `RemoteProcessHost`.**
   - **Description:** Agent CLIs run on the workspace's node.
   - **Spec:** It implements `ProcessHost` from [process.ts](../../packages/providers/src/process.ts):
     - `spawn` maps to `proc.spawn` plus streams, and exposes the same `ChildLike` surface (stdout, stderr, stdin, `on('exit')`, `kill`).
@@ -254,12 +254,12 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - `wrapChild` is applied on the node side.
   - **Done when:** `packages/providers` tests pass against it with an in-process node.
 
-- [ ] **C4 — `RemoteExecutor`.**
+- [x] **C4 — `RemoteExecutor`.**
   - **Description:** The native agent loop's tool calls (read, write, bash, grep) run on the node.
   - **Spec:** Modelled on [ssh-executor.ts](../../apps/server/src/ssh-executor.ts), implementing [executor.ts](../../packages/agent/src/executor.ts) with `fs.*` and `proc.spawn` instead of SFTP and SSH exec.
   - **Done when:** the native-loop tests in `packages/agent` pass with it.
 
-- [ ] **C5 — Node terminals.**
+- [x] **C5 — Node terminals.**
   - **Description:** Terminals open on the node that holds the workspace.
   - **Spec:** A new `TerminalProcess` variant `node` in [terminals.ts](../../apps/server/src/terminals.ts), backed by `pty.*`. The programs `shell` and `command` run on the node. `claude-login` and `codex-login` keep running on **main** (E1). [terminal-executor.ts](../../apps/server/src/terminal-executor.ts) works unchanged through the interface.
   - **Done when:** a workspace terminal on a node behaves like a local one, including resize and reconnect.
@@ -271,21 +271,21 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - `LocalStorage` wraps today's code. `RemoteStorage` maps each method to a node RPC and passes the workspace `generation` on writes.
     - `storageFor(workspaceId)` resolves `primaryNodeId` and caches the answer, which is cleared on `workspace.placement.changed`.
     - Migrate one module at a time, each a sub-item with its own commit and tests:
-      - [ ] C6.1 [files.ts](../../apps/server/src/files.ts)
-      - [ ] C6.2 [project-files.ts](../../apps/server/src/project-files.ts)
-      - [ ] C6.3 [file-watcher.ts](../../apps/server/src/file-watcher.ts)
-      - [ ] C6.4 [git.ts](../../apps/server/src/git.ts) and [git-exec.ts](../../apps/server/src/git-exec.ts)
-      - [ ] C6.5 [clone.ts](../../apps/server/src/clone.ts)
-      - [ ] C6.6 [zip.ts](../../apps/server/src/zip.ts)
-      - [ ] C6.7 [uploads.ts](../../apps/server/src/uploads.ts)
-      - [ ] C6.8 [resource-stores.ts](../../apps/server/src/resource-stores.ts) (built-in disk store only; S3 stores are unchanged)
-      - [ ] C6.9 [knowledge.ts](../../apps/server/src/knowledge.ts) (see F1)
+      - [x] C6.1 [files.ts](../../apps/server/src/files.ts)
+      - [x] C6.2 [project-files.ts](../../apps/server/src/project-files.ts)
+      - [x] C6.3 [file-watcher.ts](../../apps/server/src/file-watcher.ts)
+      - [x] C6.4 [git.ts](../../apps/server/src/git.ts) and [git-exec.ts](../../apps/server/src/git-exec.ts)
+      - [x] C6.5 [clone.ts](../../apps/server/src/clone.ts)
+      - [x] C6.6 [zip.ts](../../apps/server/src/zip.ts)
+      - [x] C6.7 [uploads.ts](../../apps/server/src/uploads.ts)
+      - [x] C6.8 [resource-stores.ts](../../apps/server/src/resource-stores.ts) (built-in disk store only; S3 stores are unchanged)
+      - [x] C6.9 [knowledge.ts](../../apps/server/src/knowledge.ts) (see F1)
       - [ ] C6.10 [cli-session-files.ts](../../apps/server/src/cli-session-files.ts)
-      - [ ] C6.11 file shares, previews and documents: [file-shares.ts](../../apps/server/src/file-shares.ts), [documents.ts](../../apps/server/src/documents.ts)
+      - [x] C6.11 file shares, previews and documents: [file-shares.ts](../../apps/server/src/file-shares.ts), [documents.ts](../../apps/server/src/documents.ts)
     - Add a lint test that forbids `node:fs` imports in those modules, except through `LocalStorage`.
   - **Done when:** `grep` finds no direct `fs` use on `WORKSPACE_ROOT` outside `LocalStorage`, and every existing test passes.
 
-- [ ] **C7 — Routing runs to the right node.**
+- [x] **C7 — Routing runs to the right node.**
   - **Description:** One function decides where a workspace's processes run.
   - **Spec:**
     - `hostFor(workspace)` returns `{processHost, executor, storage, nodeId}`.

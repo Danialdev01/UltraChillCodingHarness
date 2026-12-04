@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants } from "@ucch/workspace-fs/fs";
 import type { ReadStream } from "node:fs";
 import {
   access,
@@ -12,7 +12,7 @@ import {
   rm,
   stat,
   writeFile,
-} from "node:fs/promises";
+} from "@ucch/workspace-fs/fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertRealpathInside, isGitInternalPath } from "@ucch/agent";
 import { normalizeWorkspacePath } from "@ucch/protocol";

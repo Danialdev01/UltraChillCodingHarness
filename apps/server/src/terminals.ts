@@ -193,6 +193,10 @@ export interface TerminalOptions {
   profile?: (subject: string, profileId: string, provider: "claude" | "codex") => Promise<ProfileRef | null>;
   /** The pty spawner. Injected by tests; the real one otherwise. */
   spawn?: typeof pty.spawn;
+  /** Whether a path is in a workspace on a headless node, from cache (plan10 C5). */
+  isRemote?: (path: string) => boolean;
+  /** Opens a shell on the workspace's node when it has one, else calls `local` (plan10 C5). */
+  nodeTerminal?: (file: string, args: string[], options: { cols: number; rows: number; cwd: string; env: Record<string, string> }, local: () => TerminalProcess) => TerminalProcess;
   /** Rewrites a shell's argv just before it starts: its priority (child-priority.ts). */
   wrapArgv?: ArgvWrapper;
   /**
@@ -649,13 +653,20 @@ export class TerminalReactor {
     if (bridged) launch.env.UCCH_OMP_MCP = bridged.path(credentialSubject, terminalId);
 
     const [file, ...args] = this.options.wrapArgv?.(launch.argv, launch.env, launch.cwd) ?? launch.argv;
-    const child = (this.options.spawn ?? pty.spawn)(file!, args, {
-      name: "xterm-256color",
-      cols: DEFAULT_COLS,
-      rows: DEFAULT_ROWS,
-      cwd: launch.cwd,
-      env: launch.env,
-    });
+    const spawnLocal = (): TerminalProcess =>
+      (this.options.spawn ?? pty.spawn)(file!, args, {
+        name: "xterm-256color",
+        cols: DEFAULT_COLS,
+        rows: DEFAULT_ROWS,
+        cwd: launch.cwd,
+        env: launch.env,
+      });
+    // A shell in a workspace on a headless node opens there (plan10 C5);
+    // a sign-in flow always runs on main, beside the login it writes.
+    const child =
+      (program === "shell" || program === "command") && this.options.nodeTerminal
+        ? this.options.nodeTerminal(launch.argv[0]!, launch.argv.slice(1), { cols: DEFAULT_COLS, rows: DEFAULT_ROWS, cwd: launch.cwd, env: launch.env }, spawnLocal)
+        : spawnLocal();
 
     const session = this.#attach({
       terminalId,
@@ -793,10 +804,13 @@ export class TerminalReactor {
     // project's own folder of worktrees, so a hash from another project
     // simply is not there -- and falls back to the project's checkout.
     const tree = sessionHash ? sessionTree(this.options.workspaceRoot, projectId, sessionHash) : null;
-    const cwd = tree && existsSync(join(tree, ".git")) ? tree : join(this.options.workspaceRoot, projectId);
+    // A workspace on a headless node (plan10 C5): its folders are there, not
+    // here; the node checks the path exists when the shell opens.
+    const remote = this.options.isRemote?.(join(this.options.workspaceRoot, projectId)) ?? false;
+    const cwd = tree && (remote || existsSync(join(tree, ".git"))) ? tree : join(this.options.workspaceRoot, projectId);
     // The clone reactor usually made this; a project created before it did,
     // or one whose clone failed, still gets a directory to stand in.
-    mkdirSync(cwd, { recursive: true });
+    if (!remote) mkdirSync(cwd, { recursive: true });
 
     // A login shell, so the profile that sets up nvm, asdf, pyenv, Homebrew
     // or a distribution's own PATH actually runs. Without `-l` the terminal
@@ -819,7 +833,7 @@ export class TerminalReactor {
       // The shell's startup file goes to UCCH_ROOT whatever the spawn cwd was,
       // so a subfolder is a `cd` typed first. `./` keeps it from reading as an
       // option; single quotes, escaped as every shell here reads them.
-      const sub = relative(realpathSync(cwd), at);
+      const sub = relative(remote ? cwd : realpathSync(cwd), at);
       const cd = sub ? `cd '${`./${sub}`.replace(/'/g, "'\\''")}' && ` : "";
       return { argv: shellArgv(loginShell()), cwd: at, env, input: `${cd}${command.command}\r` };
     }

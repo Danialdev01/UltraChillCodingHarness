@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm } from "@ucch/workspace-fs/fs";
 import { delimiter, join } from "node:path";
 import { projectRoot, sessionTreesOf } from "./trees.js";
 import { TurnSnapshots } from "./turn-snapshot.js";

@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { RoutedExecutor } from "./nodes/remote-executor.js";
 import { contextAllowed, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
 import type { ProfileRef } from "./profile-ref.js";
-import { mkdir, readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, stat } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { and, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { agentDeliberations, agentRuns, events, projects, threads, turns, users, workspaces, type AgentProfile, type Database } from "@ucch/db";
 import {
-  HostExecutor,
   KNOWLEDGE_TOOL_NAMES,
   hostToolSchemas,
   invalidateTree,
@@ -2794,7 +2794,7 @@ export class AgentTurnReactor {
         ...(describeImage ? { describeImage } : {}),
         searchModel: this.options.searchModel,
         maxIterations: this.options.maxIterations,
-        executor: new HostExecutor(workspace, {
+        executor: new RoutedExecutor(workspace, {
           heavyJobs: this.options.heavyJobs,
           wrapArgv: this.options.wrapArgv,
           pathPrefix: () => this.options.runtimePath?.(workspace) ?? null,
@@ -4462,7 +4462,7 @@ export class AgentTurnReactor {
           ...(this.#images ? { images: this.#images } : {}),
         },
         ...(input.browser ? { browser: this.#browserFor(input.projectId, input.threadId, input.workspace) } : {}),
-        executor: new HostExecutor(input.workspace, {
+        executor: new RoutedExecutor(input.workspace, {
           heavyJobs: this.options.heavyJobs,
           wrapArgv: this.options.wrapArgv,
           pathPrefix: () => this.options.runtimePath?.(input.workspace) ?? null,
@@ -4557,7 +4557,7 @@ export class AgentTurnReactor {
       supportsImages: canSeeImages,
       searchModel: this.options.searchModel,
       maxIterations: this.options.maxIterations,
-      executor: new HostExecutor(input.workspace, {
+      executor: new RoutedExecutor(input.workspace, {
           heavyJobs: this.options.heavyJobs,
           wrapArgv: this.options.wrapArgv,
           pathPrefix: () => this.options.runtimePath?.(input.workspace) ?? null,
@@ -4642,7 +4642,7 @@ export class AgentTurnReactor {
         supportsImages: canSeeImages,
         searchModel: this.options.searchModel,
         maxIterations: this.options.maxIterations,
-        executor: new HostExecutor(workspace, {
+        executor: new RoutedExecutor(workspace, {
           heavyJobs: this.options.heavyJobs,
           wrapArgv: this.options.wrapArgv,
           pathPrefix: () => this.options.runtimePath?.(workspace) ?? null,
