@@ -9,6 +9,7 @@ import { forgetNodeId, loadOrCreateIdentity, saveNodeId, type NodeIdentity } fro
 import { NodeCredentials } from "./services/creds.js";
 import { MainLink, NODE_VERSION } from "./link.js";
 import { gitHandlers } from "./services/git.js";
+import { backupHandlers } from "./services/backups.js";
 import { readMetrics, nodeHandlers, UPDATE_TRIGGER } from "./services/metrics.js";
 import { procHandlers, type CredentialMaterialiser } from "./services/proc.js";
 import { ptyHandlers, type PtySpawn } from "./services/pty.js";
@@ -34,7 +35,7 @@ export interface HeadlessNodeOptions {
   maxDelayMs?: number;
 }
 
-export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds"];
+export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds", "backup", "console"];
 
 export class HeadlessNode {
   readonly placements: PlacementState;
@@ -124,6 +125,7 @@ export class HeadlessNode {
       ...proc,
       ...this.creds.handlers(),
       ...ptyHandlers({ root: this.config.workspaceRoot, consoleCwd: this.config.dataDir, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }),
+      ...backupHandlers(this.config.backupsDir),
       ...nodeHandlers({
         version: NODE_VERSION,
         updateCommand: this.config.updateCommand,

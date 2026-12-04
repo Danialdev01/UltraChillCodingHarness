@@ -173,12 +173,18 @@ import { RemoteChatReactor } from "./remote-chat.js";
 import { registerResourceRoutes, resourceFailure } from "./resource-routes.js";
 import { KnowledgeService } from "./knowledge.js";
 import { registerKnowledgeRoutes } from "./knowledge-routes.js";
-import { ResourceStoreService, keyOf, readAll, resourceName } from "./resource-stores.js";
+import { ResourceStoreService, S3Backend, keyOf, readAll, resourceName } from "./resource-stores.js";
 import { ResourceIndexer } from "./resource-index.js";
 import { KnowledgeSummaries } from "./knowledge-summaries.js";
 import { AgentKnowledge } from "./agent-knowledge.js";
 import { KnowledgeCatalog } from "./knowledge-catalog.js";
 import { WorkspaceMemberService } from "./workspace-members.js";
+import { BackupService } from "./backup/service.js";
+import { DrizzleBackupRecords } from "./backup/records.js";
+import { DrizzleBackupSource } from "./backup/source.js";
+import { DrizzleImportSink } from "./backup/sink.js";
+import { registerBackupRoutes } from "./backup/routes.js";
+import { registerCliRoutes } from "./backup/cli.js";
 import { registerWorkspaceMemberRoutes } from "./workspace-members-routes.js";
 import { FileShareService } from "./file-shares.js";
 import { registerFileShareRoutes } from "./file-shares-routes.js";
@@ -4546,6 +4552,123 @@ registerNodeRoutes(app, {
   },
   localCapacity,
   canCreateWorkspaces: (userId) => auth.canCreateWorkspaces(userId),
+});
+
+// -- Workspace backups and import (plan10 H) ----------------------------------------
+
+const backupDir = config.BACKUP_DIR ?? join(dirname(config.WORKSPACE_ROOT), "workspace-backups");
+const backupRecords = new DrizzleBackupRecords(db, config.SECRET_KEY ?? null);
+const nodeName = async (nodeId: string): Promise<string> =>
+  nodeId === LOCAL_NODE_ID ? "main" : ((await nodeStore.getNode(nodeId))?.name ?? nodeId);
+const backupSource = new DrizzleBackupSource(db, config.SECRET_KEY ?? null);
+const importSink = new DrizzleImportSink({
+  db,
+  secretKey: config.SECRET_KEY ?? null,
+  createWorkspace: (userId, name, kind, placement) => workspaceService.create(userId, name, kind, placement),
+  addMember: (workspaceId, actorId, identifier, role) => workspaceMemberService.add(workspaceId, actorId, identifier, role),
+  dispatch: (principal, command) => engine.dispatch(principal, command),
+  removeWorkspace: async (workspaceId) => {
+    await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
+  },
+  audit: async (entry) => {
+    await audit.record({ projectId: null, clientId: null, ...entry });
+  },
+});
+const importPlacementRefusal = async (primaryNodeId: string, secondaryNodeId: string | null) =>
+  primaryNodeId === LOCAL_NODE_ID && !secondaryNodeId ? null : placementRefusal(primaryNodeId, secondaryNodeId);
+const backupService = new BackupService({
+  records: backupRecords,
+  source: backupSource,
+  targets: {
+    mainDir: backupDir,
+    channel: (nodeId) => nodeRegistry.channel(nodeId),
+    bucket: async (workspaceId, storeId) => {
+      const backend = await resourceStores.backend(workspaceId, storeId);
+      return backend instanceof S3Backend ? backend : null;
+    },
+  },
+  workspaceRoot: config.WORKSPACE_ROOT,
+  ucchVersion: NODE_RELEASE,
+  nodeName,
+  log: (message) => app.log.warn(message),
+  onFailure: (ws, error) => {
+    void audit.record({
+      projectId: null,
+      clientId: null,
+      userId: ws.ownerUserId,
+      action: "workspace.backup_failed",
+      targetType: "workspace",
+      targetId: ws.workspaceId,
+      summary: `The scheduled backup of “${ws.name}” failed: ${error.message}`,
+      details: { error: error.message },
+    });
+  },
+});
+backupService.start();
+app.addHook("onClose", async () => backupService.stop());
+
+registerBackupRoutes(app, {
+  service: backupService,
+  records: backupRecords,
+  sink: importSink,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  canManage: async (workspaceId, userId) => {
+    const membership = await workspaceService.membership(workspaceId, userId);
+    return Boolean(membership && can(membership, "workspace.manage"));
+  },
+  canCreateWorkspaces: (userId) => auth.canCreateWorkspaces(userId),
+  targets: async (workspaceId) => {
+    const nodes = await nodeStore.listNodes();
+    const stores = await resourceStores.list(workspaceId);
+    return [
+      { value: "main", label: "Main server", online: true },
+      ...nodes
+        .filter((n) => n.id !== LOCAL_NODE_ID && n.status !== "revoked")
+        .map((n) => ({ value: `node:${n.id}`, label: `Server “${n.name}”`, online: nodeRegistry.channel(n.id) !== null })),
+      ...stores.filter((s) => s.kind === "s3").map((s) => ({ value: `store:${s.id}`, label: `Bucket “${s.name}”`, online: true })),
+    ];
+  },
+  placementRefusal: importPlacementRefusal,
+  secretKey: config.SECRET_KEY ?? null,
+  workspaceRoot: config.WORKSPACE_ROOT,
+  tmpDir: join(backupDir, ".incoming"),
+  maxImportBytes: config.IMPORT_MAX_BYTES,
+  audit: async (entry) => {
+    await audit.record({ projectId: null, clientId: null, ...entry });
+  },
+});
+
+await registerCliRoutes(app, {
+  tokenDir: backupDir,
+  source: backupSource,
+  sink: importSink,
+  workspaceRoot: config.WORKSPACE_ROOT,
+  ucchVersion: NODE_RELEASE,
+  tmpDir: join(backupDir, ".incoming"),
+  nodeName,
+  placementRefusal: importPlacementRefusal,
+  findWorkspace: async (ref) => {
+    const rows = await db
+      .select({ id: workspaces.id, primaryNodeId: workspaces.primaryNodeId })
+      .from(workspaces)
+      .where(
+        z.string().uuid().safeParse(ref).success
+          ? eq(workspaces.id, ref)
+          : or(eq(workspaces.hash, ref), eq(workspaces.slug, ref)),
+      );
+    if (rows.length > 1) return { ambiguous: rows.map((r) => r.id) };
+    return rows[0] ?? null;
+  },
+  actor: async (email) => {
+    if (email) {
+      const [user] = await db.select({ id: users.id }).from(users).where(eq(sql`lower(${users.email})`, email.toLowerCase()));
+      return user?.id ?? null;
+    }
+    for (const user of await db.select({ id: users.id }).from(users).orderBy(users.createdAt)) {
+      if (await serverAdminCheck(user.id)) return user.id;
+    }
+    return null;
+  },
 });
 
 registerServerSettingsRoutes(app, {

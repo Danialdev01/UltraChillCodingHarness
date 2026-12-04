@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# One workspace as a .ucchws backup (plan10 H5), from inside main's container:
+#
+#   docker exec <container> ucch-workspace-export <id|hash|slug> [--passphrase-file FILE] [-o FILE]
+#
+# The same file as Workspace settings → Backups → Back up now: settings,
+# members, projects (their repositories, not their checkouts), knowledge,
+# notes and resources. Secrets go in only sealed with a passphrase. Without
+# -o it writes ./<workspace>-<UTC time>.ucchws. Restore it with
+# ucch-workspace-import, or Import workspace in the browser.
+#
+# ucch-backup is the whole-server backup (database and secret key); this is
+# one workspace, portable to any server.
+set -euo pipefail
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+ref="" passfile="" out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --passphrase-file) passfile=${2:?}; shift 2 ;;
+    -o|--output) out=${2:?}; shift 2 ;;
+    -h|--help) usage ;;
+    -*) echo "unknown option $1" >&2; usage ;;
+    *) [ -z "$ref" ] || usage; ref=$1; shift ;;
+  esac
+done
+[ -n "$ref" ] || usage
+
+dir=${BACKUP_DIR:-${DATA_DIR:-/data}/workspace-backups}
+token=$(cat "$dir/.cli-token" 2>/dev/null) || { echo "cannot read $dir/.cli-token: run this as root inside the container, with the server up" >&2; exit 1; }
+port=${PORT:-3000}
+
+passphrase=""
+[ -z "$passfile" ] || passphrase=$(head -n1 "$passfile")
+[ -n "$out" ] || out="./$(printf '%s' "$ref" | tr -c 'A-Za-z0-9._-' '-')-$(date -u +%Y%m%dT%H%M%SZ).ucchws"
+
+body=$(REF="$ref" PASS="$passphrase" node -e 'const b={workspace:process.env.REF};if(process.env.PASS)b.passphrase=process.env.PASS;process.stdout.write(JSON.stringify(b))')
+part="$out.part"
+trap 'rm -f "$part"' EXIT
+status=$(curl -sS -o "$part" -w '%{http_code}' -X POST "http://127.0.0.1:$port/api/cli/workspaces/export" \
+  -H "x-ucch-cli-token: $token" -H 'content-type: application/json' --data-binary @- <<<"$body")
+if [ "$status" != 200 ]; then
+  echo "export failed ($status): $(cat "$part")" >&2
+  exit 1
+fi
+# A body cut off mid-way is not a zip: check before calling it a backup.
+if command -v unzip >/dev/null && ! unzip -tqq "$part" >/dev/null 2>&1; then
+  echo "export failed: the file came back damaged (see the server log)" >&2
+  exit 1
+fi
+mv "$part" "$out"
+trap - EXIT
+echo "$out"

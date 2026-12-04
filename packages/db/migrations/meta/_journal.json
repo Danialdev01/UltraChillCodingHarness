@@ -477,6 +477,13 @@
       "when": 1796350069917,
       "tag": "0067_nodes",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796368146584,
+      "tag": "0068_backup_settings",
+      "breakpoints": true
     }
   ]
 }

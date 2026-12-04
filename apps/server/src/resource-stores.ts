@@ -342,6 +342,13 @@ export class S3Backend implements ResourceBackend {
     );
   }
 
+  /** Uploads a file of known size as it is read: backups to a bucket (plan10 H4). */
+  async putStream(key: string, body: Readable, size: number, type: string): Promise<void> {
+    await this.#send(() =>
+      this.#client.send(new PutObjectCommand({ Bucket: this.#bucket, Key: this.#full(key), Body: body, ContentLength: size, ContentType: type })),
+    );
+  }
+
   async mkdir(key: string): Promise<void> {
     if (await this.kindOf(key)) throw new ResourceConflictError(`${key} already exists`);
     await this.#send(() =>

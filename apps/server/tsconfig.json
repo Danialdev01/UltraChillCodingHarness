@@ -2,5 +2,5 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": ".", "outDir": "dist", "noEmit": true },
   "include": ["src", "scripts"],
-  "exclude": ["src/**/*.db.test.ts"]
+  "exclude": ["src/**/*.db.test.ts", "src/**/*.harness.test.ts"]
 }

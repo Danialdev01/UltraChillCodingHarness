@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { FolderKanbanIcon, LayoutGridIcon, MessagesSquareIcon } from "lucide-react";
+import { ArchiveRestoreIcon, FolderKanbanIcon, LayoutGridIcon, MessagesSquareIcon } from "lucide-react";
 
 import {
   FIELD,
@@ -12,6 +12,7 @@ import {
   OptionPanel,
   OptionTabs,
 } from "@/components/form-dialog";
+import { ImportWorkspaceDialog } from "@/components/import-workspace-dialog";
 import { ServerPicker, type Placement } from "@/components/server-picker";
 import type { WorkspaceKind } from "@/lib/session";
 
@@ -43,6 +44,7 @@ export function NewWorkspaceDialog({
   const [placement, setPlacement] = React.useState<Placement | null>(null);
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [importing, setImporting] = React.useState(false);
 
   // A fresh dialog every time, as New Project does.
   React.useEffect(() => {
@@ -86,62 +88,78 @@ export function NewWorkspaceDialog({
   }
 
   return (
-    <FormDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      busy={pending}
-      icon={LayoutGridIcon}
-      title="Create a new workspace"
-      description="A workspace groups related work, like a company or a team."
-      onSubmit={submit}
-      footer={
-        <FormDialogFooter
-          hint={kind === "session" ? "Sessions open straight into chat" : "Projects get their own pages"}
-          hintIcon={kind === "session" ? MessagesSquareIcon : FolderKanbanIcon}
-          busy={pending}
-          disabled={name.trim().length === 0}
-        >
-          {pending ? "Creating…" : "Create workspace"}
-        </FormDialogFooter>
-      }
-    >
-      <FormField label="Name" htmlFor="workspace-name" error={error}>
-        <input
-          id="workspace-name"
-          className={FIELD}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Acme Inc"
-          maxLength={60}
-          autoFocus
-          required
-          disabled={pending}
-        />
-      </FormField>
-
-      <OptionTabs
-        label="Workspace type"
-        value={kind}
-        onChange={setKind}
-        options={KINDS}
-        disabled={pending}
+    <>
+      <FormDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        busy={pending}
+        icon={LayoutGridIcon}
+        title="Create a new workspace"
+        description="A workspace groups related work, like a company or a team."
+        onSubmit={submit}
+        footer={
+          <FormDialogFooter
+            hint={kind === "session" ? "Sessions open straight into chat" : "Projects get their own pages"}
+            hintIcon={kind === "session" ? MessagesSquareIcon : FolderKanbanIcon}
+            busy={pending}
+            disabled={name.trim().length === 0}
+          >
+            {pending ? "Creating…" : "Create workspace"}
+          </FormDialogFooter>
+        }
       >
-        <OptionPanel value="project">
-          <p className={HELPER}>
-            Each project is a codebase with its own chat, files, terminal, notes, tasks and
-            settings. Start one by importing a repository or from an empty folder.
-          </p>
-        </OptionPanel>
-        <OptionPanel value="session">
-          <p className={HELPER}>
-            Click New session and start talking. Each session is a single item in the sidebar
-            with its own chat, files and terminal, titled from your first message.
-          </p>
-        </OptionPanel>
-      </OptionTabs>
+        <FormField label="Name" htmlFor="workspace-name" error={error}>
+          <input
+            id="workspace-name"
+            className={FIELD}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Acme Inc"
+            maxLength={60}
+            autoFocus
+            required
+            disabled={pending}
+          />
+        </FormField>
 
-      {open && <ServerPicker value={placement} onChange={setPlacement} disabled={pending} />}
-    </FormDialog>
+        <OptionTabs
+          label="Workspace type"
+          value={kind}
+          onChange={setKind}
+          options={KINDS}
+          disabled={pending}
+        >
+          <OptionPanel value="project">
+            <p className={HELPER}>
+              Each project is a codebase with its own chat, files, terminal, notes, tasks and
+              settings. Start one by importing a repository or from an empty folder.
+            </p>
+          </OptionPanel>
+          <OptionPanel value="session">
+            <p className={HELPER}>
+              Click New session and start talking. Each session is a single item in the sidebar
+              with its own chat, files and terminal, titled from your first message.
+            </p>
+          </OptionPanel>
+        </OptionTabs>
+
+        {open && <ServerPicker value={placement} onChange={setPlacement} disabled={pending} />}
+
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => {
+            onOpenChange(false);
+            setImporting(true);
+          }}
+          className="flex items-center gap-1.5 self-start text-[11.5px] font-medium text-(--fd-text-muted) hover:text-(--fd-text-label)"
+        >
+          <ArchiveRestoreIcon className="size-3.5" />
+          Import from a backup file instead
+        </button>
+      </FormDialog>
+      <ImportWorkspaceDialog open={importing} onOpenChange={setImporting} onImported={onCreated} />
+    </>
   );
 }
 

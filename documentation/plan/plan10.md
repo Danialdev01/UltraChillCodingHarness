@@ -461,7 +461,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### H. Backup and restore (`.ucchws`)
 
-- [ ] **H1 — Exporter.**
+- [x] **H1 — Exporter.**
   - **Description:** A workspace backup that holds settings and resources, never code.
   - **Spec:** `ucchws.ts` defines format version 1, a zip with:
     - `manifest.json`: `{format:"ucchws", formatVersion:1, exportedAt, ucchVersion, sourceNode, workspace:{id, slug, name}, counts, files:[{path, size, sha256}]}`.
@@ -474,13 +474,13 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - `secrets.enc`: project `secrets`, `env-vault` entries, `ssh_hosts`, `database_connections`, `model_keys` and the workspace OpenRouter key, decrypted on main and encrypted again (H2). It is left out when no passphrase is given, and the manifest says so.
     - The node builds the file-heavy parts (knowledge, resources) as a stream. Main adds the DB parts and writes to the target.
   - **Done when:** an exported file opens with any zip tool, holds no file from a project checkout, and `manifest.files` checksums verify.
-
-- [ ] **H2 — Passphrase encryption.**
+  - **Status:** `apps/server/src/backup/` (`ucchws.ts` writer and reader, `export.ts`, `source.ts`). `tests/nodes/backup.test.ts` opens the file with Python's `zipfile`, checks every `manifest.files` checksum, and finds nothing from the project checkout it placed beside the data. **Deviation:** no `backup.export` node RPC. Main reads knowledge and resources through routed storage as streams, so the node still sends only bytes and main never holds a whole file. The env vault (`.agent/env.val`) travels with the repository, and `model_keys` are per account, so neither goes in `secrets.enc`.
+- [x] **H2 — Passphrase encryption.**
   - **Description:** A backup file can be stored anywhere without leaking secrets.
   - **Spec:** `secrets.enc` is `{v:1, kdf:"scrypt", N:2^17, r:8, p:1, salt, iv, ct, tag}` with AES-256-GCM. The passphrase is never stored. Scheduled backups use a per-workspace backup passphrase saved encrypted under `SECRET_KEY`, which can be shown once and rotated.
   - **Done when:** import with a wrong passphrase fails cleanly, and import without one restores everything except secrets, listing what was skipped.
-
-- [ ] **H3 — Importer.**
+  - **Status:** `sealSecrets`/`openSecrets` in `ucchws.ts`, plus `workspaces.backup_passphrase_encrypted` (migration 0068), made and shown once by `POST /api/workspaces/:id/backups/passphrase`. Tested: a wrong passphrase throws before anything is created, and an import without one lists what was skipped.
+- [x] **H3 — Importer.**
   - **Description:** Bring a workspace back after an emergency, onto any server.
   - **Spec:**
     - `POST /api/workspaces/import` (multipart, streamed) with `{file, targetNodeId, secondaryNodeId?, passphrase?, nameOverride?}`.
@@ -493,21 +493,22 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
       6. Restore secrets when a passphrase was given.
     - The import is idempotent per `manifest.exportedAt` and `workspace.id`; importing the same file twice asks to replace or keep both.
   - **Done when:** a workspace exported from `vps-1` and imported onto `dokploy-2` on a different main install has the same settings, knowledge, notes and resources, and its projects re-cloned.
-
-- [ ] **H4 — Schedules, targets and retention.**
+  - **Status:** `import.ts` and `sink.ts`; `POST /api/workspaces/import` streams the body (`application/x-ucchws`, passphrase in `x-backup-passphrase`) rather than multipart. Same-file detection asks to replace or keep both (`DUPLICATE_IMPORT`). `apps/server/src/backup/backup.db.test.ts` (opt-in Postgres) imports a workspace onto another node and finds settings, members, project, secrets, knowledge, notes with links, tags and Yjs state, and resources, all under new ids. Projects are created through `project.create` with their `repoUrl`, which clones; the test stands in for the engine there. File shares are not carried (they point into checkouts).
+- [x] **H4 — Schedules, targets and retention.**
   - **Description:** Backups happen without thinking about them.
   - **Spec:**
     - In Workspace settings → **Backups**: a schedule (off, daily or weekly, plus a time), a target (main's `/data/backups`, another node, or an S3 `resource_stores` entry) and retention (keep the last N, default 7).
     - Runs on main's scheduler and records `workspace_backups`. A failure alerts the workspace owner.
     - The backup is never stored only on the node it came from, and the UI refuses that choice.
   - **Done when:** a daily schedule produces backups on the chosen target and prunes old ones.
-
-- [ ] **H5 — UI and CLI.**
+  - **Status:** `service.ts` (`BackupService`: targets main `/data/workspace-backups`, `node:<id>` via new `backup.put|get|rm` node RPCs, or an S3 store; retention of scheduled backups; a minute tick) and `records.ts`. Main's folder is `/data/workspace-backups`, owned by `node`: `/data/backups` is root's, for `ucch-backup`. A failed scheduled backup is written to the owner's activity log, once per slot. Tested in `tests/nodes/backup.test.ts` (a node target, the own-node refusal, four days of a daily schedule keeping 2) and in Postgres.
+- [x] **H5 — UI and CLI.**
   - **Description:** Backup and restore by hand, from the browser or a shell.
   - **Spec:**
     - **Backup now** and **Download** buttons, a list of past backups, and an **Import workspace** entry in [workspace-list.tsx](../../apps/web/src/components/workspace-list.tsx) and the workspace switcher.
     - `deploy/bin/ucch-workspace-export <slug> [--passphrase-file]` and `ucch-workspace-import <file> --node <id>` call the same services. They are documented beside [ucch-backup](../../deploy/bin/ucch-backup), which stays the whole-server backup.
   - **Done when:** both paths produce and accept the same file.
+  - **Status:** Workspace settings → **Backups** (`workspace-backups-settings.tsx`), and **Import from a backup file** in the New workspace dialog, which the switcher, quick menu and first-workspace gate all open. `deploy/bin/ucch-workspace-export` and `ucch-workspace-import` call the running server over loopback with a token in `BACKUP_DIR/.cli-token` (`backup/cli.ts`). `apps/server/src/backup/cli.harness.test.ts` runs both scripts: the browser's route imports the script's file, and the script imports the file a browser backup made, from a path and from stdin.
 
 ### I. Install and operations
 

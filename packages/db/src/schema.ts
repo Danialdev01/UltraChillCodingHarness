@@ -239,6 +239,18 @@ export const workspaces = pgTable(
     generation: bigint("generation", { mode: "number" }).notNull().default(1),
     /** `ok`, `moving`, `failing_over`, `degraded` or `offline`. */
     placementState: text("placement_state").notNull().default("ok"),
+    /**
+     * Scheduled backups (plan10 H4): `{ frequency: off|daily|weekly, time:
+     * "HH:MM" (UTC), weekday: 0-6, target: main|node:<id>|store:<id>, keep }`.
+     * Null: never set, which reads as off.
+     */
+    backupSettings: jsonb("backup_settings"),
+    /**
+     * The passphrase scheduled backups seal secrets with, encrypted under
+     * `SECRET_KEY` (plan10 H2). Shown once when made; null: scheduled
+     * backups leave secrets out.
+     */
+    backupPassphraseEncrypted: text("backup_passphrase_encrypted"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

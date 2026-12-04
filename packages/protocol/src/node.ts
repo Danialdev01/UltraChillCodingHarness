@@ -240,6 +240,9 @@ export const CredentialRef = z.object({
 export type CredentialRef = z.infer<typeof CredentialRef>;
 
 /** The schemas of every method, by name. A method missing here does not exist. */
+/** A backup file's name on a node: no folders, always `.ucchws`. */
+export const BackupFileName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.ucchws$/);
+
 export const NODE_METHODS = {
   // main → node: files
   "fs.read": { params: z.object({ path: RelPath, offset: z.number().int().nonnegative().optional(), length: z.number().int().positive().optional() }), result: z.object({ size: z.number() }) },
@@ -312,7 +315,14 @@ export const NODE_METHODS = {
   "journal.apply": { params: z.object({ workspaceId: z.string(), entries: z.array(z.unknown()) }), result: z.object({ seq: z.number().int() }) },
   "journal.blob": { params: z.object({ workspaceId: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }), result: z.object({ size: z.number() }) },
   "journal.scan": { params: z.object({ workspaceId: z.string() }), result: z.object({ root: z.string(), files: z.number().int() }) },
-  "backup.export": { params: z.object({ workspaceId: z.string(), include: z.array(z.string()).max(64) }), result: z.object({ size: z.number(), sha256: z.string() }) },
+  /**
+   * Backups another server asked this node to keep (plan10 H4), in its
+   * `backups/<workspaceId>/`: `put` takes the file as its upload, `get`
+   * streams it back.
+   */
+  "backup.put": { params: z.object({ workspaceId: Id, name: BackupFileName }), result: z.object({ size: z.number(), sha256: z.string() }) },
+  "backup.get": { params: z.object({ workspaceId: Id, name: BackupFileName }), result: z.object({ size: z.number() }) },
+  "backup.rm": { params: z.object({ workspaceId: Id, name: BackupFileName }), result: z.object({ removed: z.boolean() }) },
   // main → node: the node itself
   "node.info": { params: z.object({}), result: z.object({ os: z.string(), release: z.string(), arch: z.string(), cpus: z.number(), memTotal: z.number(), uptime: z.number(), version: z.string(), docker: z.string().nullable() }) },
   "node.update": { params: z.object({}), result: z.object({ started: z.boolean(), command: z.string() }) },

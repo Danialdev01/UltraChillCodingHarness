@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# A .ucchws backup back as a new workspace (plan10 H5), inside main's container:
+#
+#   docker exec -i <container> ucch-workspace-import <file|-> [--node ID] [--secondary ID]
+#       [--as EMAIL] [--name NAME] [--passphrase-file FILE] [--replace | --keep-both]
+#
+# The same importer as Import workspace in the browser: new ids, members
+# matched by email (invited when they have no account), knowledge and
+# resources written to --node (default: main), and projects cloned again
+# from their repositories. Secrets come back only with the passphrase.
+# It acts as --as, or the first server admin. Prints the import's report.
+set -euo pipefail
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+file="" node="local" secondary="" as="" name="" passfile="" dup=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --node) node=${2:?}; shift 2 ;;
+    --secondary) secondary=${2:?}; shift 2 ;;
+    --as) as=${2:?}; shift 2 ;;
+    --name) name=${2:?}; shift 2 ;;
+    --passphrase-file) passfile=${2:?}; shift 2 ;;
+    --replace) dup=replace; shift ;;
+    --keep-both) dup=keep_both; shift ;;
+    -h|--help) usage ;;
+    -) [ -z "$file" ] || usage; file=-; shift ;;
+    -*) echo "unknown option $1" >&2; usage ;;
+    *) [ -z "$file" ] || usage; file=$1; shift ;;
+  esac
+done
+[ -n "$file" ] || usage
+[ "$file" = - ] || [ -r "$file" ] || { echo "cannot read $file" >&2; exit 1; }
+
+dir=${BACKUP_DIR:-${DATA_DIR:-/data}/workspace-backups}
+token=$(cat "$dir/.cli-token" 2>/dev/null) || { echo "cannot read $dir/.cli-token: run this as root inside the container, with the server up" >&2; exit 1; }
+port=${PORT:-3000}
+
+query=$(NODE_ID="$node" SECONDARY="$secondary" AS="$as" NAME="$name" DUP="$dup" node -e '
+const q=new URLSearchParams({node:process.env.NODE_ID});
+for (const [k,v] of [["secondary",process.env.SECONDARY],["as",process.env.AS],["name",process.env.NAME],["onDuplicate",process.env.DUP]]) if (v) q.set(k,v);
+process.stdout.write(q.toString())')
+headers=(-H "x-ucch-cli-token: $token" -H 'content-type: application/x-ucchws')
+if [ -n "$passfile" ]; then
+  pass=$(head -n1 "$passfile" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(encodeURIComponent(s.replace(/\n$/,""))))')
+  headers+=(-H "x-backup-passphrase: $pass")
+fi
+response=$(mktemp)
+trap 'rm -f "$response"' EXIT
+status=$(curl -sS -o "$response" -w '%{http_code}' -X POST "http://127.0.0.1:$port/api/cli/workspaces/import?$query" \
+  "${headers[@]}" -T "$file")
+if [ "$status" != 200 ]; then
+  echo "import failed ($status): $(cat "$response")" >&2
+  exit 1
+fi
+cat "$response"
+echo

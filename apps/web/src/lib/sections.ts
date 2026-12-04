@@ -1,5 +1,6 @@
 import {
   ActivityIcon,
+  ArchiveIcon,
   LibraryBigIcon,
   BotIcon,
   ChartColumnIcon,
@@ -284,6 +285,7 @@ export const WORKSPACE_SETTINGS_PAGES = [
   settingsPage("general", "General", SlidersHorizontalIcon),
   settingsPage("members", "Members & roles", UsersRoundIcon),
   settingsPage("sharing", "Sharing", Share2Icon),
+  settingsPage("backups", "Backups", ArchiveIcon),
   settingsPage("harness", "Harness subscription", BotIcon),
 ] as const satisfies readonly SettingsPage[];
 

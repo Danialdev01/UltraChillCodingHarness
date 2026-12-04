@@ -76,6 +76,10 @@ const Env = z.object({
 
   /** Host path bind-mounted into project containers as /workspace. */
   WORKSPACE_ROOT: z.string().default("/srv/ucch/workspaces"),
+  /** Where workspace backups kept on main go (plan10 H4); `/data/workspace-backups` in the image. Default: `workspace-backups` beside WORKSPACE_ROOT. */
+  BACKUP_DIR: z.string().optional(),
+  /** The largest `.ucchws` an import accepts. */
+  IMPORT_MAX_BYTES: z.coerce.number().int().positive().default(20 * 1024 ** 3),
 
   ANTHROPIC_API_KEY: z.string().optional(),
 

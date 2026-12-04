@@ -9,6 +9,7 @@
 #   code-index/  codebase-memory-mcp's indexes, config and daemon       node      0700
 #   secrets/     generated passwords and keys                           root      0700
 #   backups/     ucch-backup's dumps                                    root      0700
+#   workspace-backups/  .ucchws backups kept on main (plan10 H)         node      0700
 #
 # Terminals, agents and dev servers run as `node`: nothing of the databases'
 # or the secrets' may be readable by it.
@@ -66,6 +67,7 @@ own "$data/runtimes" node 755
 own "$data/code-index" node 700
 own "$data/secrets" root 700
 own "$data/backups" root 700
+own "$data/workspace-backups" node 700
 # Sockets: postgres's for local administration, mariadb's for its own.
 own /run/postgresql postgres 2775
 own /run/mysqld mysql 755
