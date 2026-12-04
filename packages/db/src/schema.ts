@@ -218,9 +218,31 @@ export const workspaces = pgTable(
      * `readAgentSettings`, which defaults whatever is missing.
      */
     agentSettings: jsonb("agent_settings").notNull().default({}),
+    /**
+     * The node that holds the workspace's bytes and runs its processes
+     * (plan10). `local` is main itself, where every workspace lived before
+     * nodes existed.
+     */
+    primaryNodeId: text("primary_node_id")
+      .notNull()
+      .default("local")
+      .references((): AnyPgColumn => nodes.id),
+    /** With `redundancy = mirror`, the node that keeps a copy and takes over (plan10 G). */
+    secondaryNodeId: text("secondary_node_id").references((): AnyPgColumn => nodes.id, { onDelete: "set null" }),
+    /** `none` or `mirror`. */
+    redundancy: text("redundancy").notNull().default("none"),
+    /**
+     * Bumped on every change of primary. Every write to a node carries it, and
+     * a node refuses a write from an older generation: the fence that keeps a
+     * returning old primary from overwriting newer data.
+     */
+    generation: bigint("generation", { mode: "number" }).notNull().default(1),
+    /** `ok`, `moving`, `failing_over`, `degraded` or `offline`. */
+    placementState: text("placement_state").notNull().default("ok"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    index("workspaces_primary_node_idx").on(t.primaryNodeId),
     // Two people may both have a "personal" workspace; one person may not.
     uniqueIndex("workspaces_owner_slug_idx").on(t.ownerUserId, t.slug),
     index("workspaces_owner_idx").on(t.ownerUserId),
@@ -952,6 +974,12 @@ export const knowledgeDocuments = pgTable(
     error: text("error"),
     text: text("text").notNull().default(""),
     graph: jsonb("graph").$type<KnowledgeDocumentGraph>(),
+    /**
+     * Where the extracted text and graph live when they are kept as blobs on
+     * a node (plan10 F1) rather than in `text` and `graph`. Null: in the row.
+     */
+    storageNodeId: text("storage_node_id"),
+    blobKey: text("blob_key"),
     /** `model` or `heuristic`; null until the graph is built. */
     graphSource: text("graph_source"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
@@ -1662,3 +1690,144 @@ export const codeIndexWorkspaces = pgTable("code_index_workspaces", {
   crossOutcome: jsonb("cross_outcome"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// -- UCCH Nodes (plan10) -------------------------------------------------------
+
+/**
+ * A machine that holds workspaces: a headless node that dialled in, or
+ * `local`, main itself. A node proves who it is with the Ed25519 key it made
+ * on first boot; only the public half is here.
+ */
+export const nodes = pgTable(
+  "nodes",
+  {
+    /** `local`, or a uuid for a headless node. */
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    hostname: text("hostname"),
+    /** `linux`, `windows` or `darwin`. */
+    os: text("os"),
+    arch: text("arch"),
+    /** base64 raw Ed25519 public key; null for `local`. */
+    publicKey: text("public_key").unique(),
+    /** `pending`, `active`, `draining`, `disabled` or `revoked`. */
+    status: text("status").notNull().default("active"),
+    /** `always_on` or `intermittent`. */
+    availability: text("availability").notNull().default("always_on"),
+    labels: jsonb("labels").$type<string[]>().notNull().default([]),
+    version: text("version"),
+    capabilities: jsonb("capabilities").$type<string[]>().notNull().default([]),
+    /** The last heartbeat's `NodeCapacity`, written at most once a minute. */
+    capacity: jsonb("capacity"),
+    /** Where other nodes can reach this one directly for replication; null: through main. */
+    directUrl: text("direct_url"),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("nodes_status_idx").on(t.status)],
+);
+
+/** A one-time token that lets one machine join as a node. Only its hash is kept. */
+export const nodeJoinTokens = pgTable(
+  "node_join_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tokenHash: text("token_hash").notNull().unique(),
+    name: text("name").notNull(),
+    availability: text("availability").notNull().default("always_on"),
+    labels: jsonb("labels").$type<string[]>().notNull().default([]),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    nodeId: text("node_id").references(() => nodes.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("node_join_tokens_expires_idx").on(t.expiresAt)],
+);
+
+/** Each copy of a workspace: one primary, and with redundancy one secondary. */
+export const workspaceReplicas = pgTable(
+  "workspace_replicas",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => nodes.id, { onDelete: "cascade" }),
+    /** `primary` or `secondary`. */
+    role: text("role").notNull(),
+    /** `syncing`, `in_sync`, `stale` or `failed`. */
+    state: text("state").notNull().default("syncing"),
+    /** The last primary journal entry this copy has applied. */
+    journalSeq: bigint("journal_seq", { mode: "number" }).notNull().default(0),
+    lagBytes: bigint("lag_bytes", { mode: "number" }).notNull().default(0),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    error: text("error"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.nodeId] }), index("workspace_replicas_node_idx").on(t.nodeId)],
+);
+
+/** A `.ucchws` backup of a workspace: settings and resources, no code (plan10 H). */
+export const workspaceBackups = pgTable(
+  "workspace_backups",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
+    /** Kept so a backup of a deleted workspace still says what it was. */
+    workspaceName: text("workspace_name").notNull(),
+    sourceNodeId: text("source_node_id"),
+    /** `main`, `node:<id>` or `store:<resourceStoreId>`. */
+    target: text("target").notNull(),
+    path: text("path").notNull(),
+    size: bigint("size", { mode: "number" }).notNull().default(0),
+    sha256: text("sha256").notNull().default(""),
+    formatVersion: integer("format_version").notNull().default(1),
+    encrypted: boolean("encrypted").notNull().default(false),
+    /** `manual`, `schedule` or `pre_move`. */
+    trigger: text("trigger").notNull().default("manual"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+  },
+  (t) => [index("workspace_backups_workspace_idx").on(t.workspaceId, t.createdAt)],
+);
+
+/**
+ * The version of each CLI login folder main holds (plan10 E). Nodes cache a
+ * version and fetch a newer one when theirs is behind; the refresh lease lets
+ * one node at a time run with a token about to expire.
+ */
+export const credentialSync = pgTable(
+  "credential_sync",
+  {
+    subject: text("subject").notNull(),
+    provider: text("provider").notNull(),
+    dirName: text("dir_name").notNull(),
+    version: bigint("version", { mode: "number" }).notNull().default(1),
+    contentSha256: text("content_sha256").notNull().default(""),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    leaseNodeId: text("lease_node_id"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.subject, t.provider, t.dirName] })],
+);
+
+/** Which version of a login folder each node has cached. */
+export const nodeCredentialCache = pgTable(
+  "node_credential_cache",
+  {
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => nodes.id, { onDelete: "cascade" }),
+    subject: text("subject").notNull(),
+    provider: text("provider").notNull(),
+    dirName: text("dir_name").notNull(),
+    version: bigint("version", { mode: "number" }).notNull(),
+    syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.nodeId, t.subject, t.provider, t.dirName] })],
+);

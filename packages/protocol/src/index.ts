@@ -22,3 +22,4 @@ export * from "./resources.js";
 export * from "./knowledge.js";
 export * from "./knowledge-limits.js";
 export * from "./ssh.js";
+export * from "./node.js";

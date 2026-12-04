@@ -1,0 +1,362 @@
+import { z } from "zod";
+
+/**
+ * UCCH Nodes (plan10): the wire contract between the main UCCH server and a
+ * headless node.
+ *
+ * A node dials out to main (`/api/nodes/ws`) and keeps one WebSocket open.
+ * Every frame on it is one JSON object discriminated by `t`. Both ends parse
+ * every frame they receive with `NodeFrame`, so neither trusts the other's
+ * shape.
+ *
+ * Calls run in both directions: main calls the node's services (files, git,
+ * processes, terminals), and the node calls main for the few things only main
+ * has (the OMP scheduler, credential write-back). A call is a `req` answered
+ * by one `res`; a call that moves bytes or output also opens a stream, whose
+ * `stream` frames share the call's id.
+ */
+
+export const NODE_PROTOCOL = 1 as const;
+
+/** The context string an `auth` signature covers, so a signature can never be replayed elsewhere. */
+export const NODE_AUTH_CONTEXT = "ucch-node-v1";
+
+/** The WebSocket close code that tells a node it is revoked: stop retrying, wipe the credential cache. */
+export const NODE_CLOSE_REVOKED = 4401;
+/** Closed because the protocol versions differ. */
+export const NODE_CLOSE_PROTOCOL = 4426;
+/** Closed because a newer connection for the same node replaced this one. */
+export const NODE_CLOSE_REPLACED = 4409;
+
+/** Flow control: bytes a stream may send before the receiver grants more `credit`. */
+export const NODE_STREAM_WINDOW = 1024 * 1024;
+
+/** A node is down after this many heartbeats in a row go missing. */
+export const NODE_HEARTBEAT_MS = 10_000;
+export const NODE_MISSED_HEARTBEATS = 3;
+
+export const NodeOs = z.enum(["linux", "windows", "darwin"]);
+export type NodeOs = z.infer<typeof NodeOs>;
+
+export const NodeStatus = z.enum(["pending", "active", "draining", "disabled", "revoked"]);
+export type NodeStatus = z.infer<typeof NodeStatus>;
+
+/** `intermittent`: a desktop that sleeps. Never chosen as a redundancy secondary. */
+export const NodeAvailability = z.enum(["always_on", "intermittent"]);
+export type NodeAvailability = z.infer<typeof NodeAvailability>;
+
+export const NodeCapacity = z.object({
+  diskTotal: z.number().nonnegative(),
+  diskFree: z.number().nonnegative(),
+  memTotal: z.number().nonnegative(),
+  memFree: z.number().nonnegative(),
+  cpus: z.number().int().nonnegative(),
+  load1: z.number().nonnegative(),
+  runs: z.number().int().nonnegative(),
+});
+export type NodeCapacity = z.infer<typeof NodeCapacity>;
+
+export const NodeMetrics = NodeCapacity.extend({
+  /** Requests being served right now. */
+  inflight: z.number().int().nonnegative(),
+  /** Replication lag per workspace this node is primary for, in journal entries. */
+  journalLag: z.record(z.string(), z.number().int().nonnegative()).default({}),
+});
+export type NodeMetrics = z.infer<typeof NodeMetrics>;
+
+export const NodeErrorCode = z.enum([
+  "ENOENT",
+  "EEXIST",
+  "EACCES",
+  "EJAIL",
+  "ESTALE_GENERATION",
+  "EFULL",
+  "ETIMEOUT",
+  "ECANCELLED",
+  "EUNSUPPORTED",
+  "EINVAL",
+  "EBUSY",
+  "ENODE_DOWN",
+  "EINTERNAL",
+]);
+export type NodeErrorCode = z.infer<typeof NodeErrorCode>;
+
+const Id = z.string().min(1).max(64);
+const NodeId = z.string().min(1).max(64);
+const Base64 = z.string().max(64 * 1024 * 1024);
+
+// -- Handshake ----------------------------------------------------------------
+
+const Hello = z.object({
+  t: z.literal("hello"),
+  nodeId: NodeId.optional(),
+  protocol: z.number().int(),
+  version: z.string().max(64),
+  os: NodeOs,
+  arch: z.string().max(32),
+  hostname: z.string().max(253),
+  capabilities: z.array(z.string().max(64)).max(64).default([]),
+});
+
+const Challenge = z.object({ t: z.literal("challenge"), nonce: z.string().min(16).max(256) });
+
+const Auth = z.object({
+  t: z.literal("auth"),
+  nodeId: NodeId,
+  /** base64 Ed25519 signature over `nodeAuthMessage(nonce, nodeId)`. */
+  sig: z.string().max(256),
+});
+
+const Ready = z.object({
+  t: z.literal("ready"),
+  nodeId: NodeId,
+  name: z.string().max(128),
+  /** The generation of every workspace this node holds a copy of, and its role there. */
+  placements: z
+    .array(z.object({ workspaceId: z.string(), role: z.enum(["primary", "secondary"]), generation: z.number().int() }))
+    .default([]),
+  mainVersion: z.string().max(64),
+});
+
+// -- Calls --------------------------------------------------------------------
+
+const Req = z.object({
+  t: z.literal("req"),
+  id: Id,
+  method: z.string().max(64),
+  params: z.unknown(),
+  /** The workspace generation this write was made under: the fence of plan10 G3. */
+  generation: z.number().int().optional(),
+  deadlineMs: z.number().int().positive().max(24 * 60 * 60 * 1000).optional(),
+});
+
+export const NodeError = z.object({ code: NodeErrorCode, message: z.string().max(4096) });
+export type NodeError = z.infer<typeof NodeError>;
+
+const Res = z.object({
+  t: z.literal("res"),
+  id: Id,
+  ok: z.boolean(),
+  result: z.unknown().optional(),
+  error: NodeError.optional(),
+});
+
+const Stream = z.object({
+  t: z.literal("stream"),
+  id: Id,
+  seq: z.number().int().nonnegative(),
+  /** Which of the call's streams: `out` (file body, stdout), `err` (stderr), `in` (upload, stdin). */
+  ch: z.enum(["in", "out", "err"]).default("out"),
+  chunk: Base64.optional(),
+  end: z.boolean().optional(),
+});
+
+const Credit = z.object({ t: z.literal("credit"), id: Id, ch: z.enum(["in", "out", "err"]).default("out"), bytes: z.number().int().positive() });
+
+const Cancel = z.object({ t: z.literal("cancel"), id: Id });
+
+// -- Push ---------------------------------------------------------------------
+
+const Heartbeat = z.object({ t: z.literal("heartbeat"), at: z.number().int(), metrics: NodeMetrics });
+
+const Event = z.object({ t: z.literal("event"), kind: z.string().max(64), payload: z.unknown() });
+
+export const NodeFrame = z.discriminatedUnion("t", [Hello, Challenge, Auth, Ready, Req, Res, Stream, Credit, Cancel, Heartbeat, Event]);
+export type NodeFrame = z.infer<typeof NodeFrame>;
+export type NodeFrameOf<T extends NodeFrame["t"]> = Extract<NodeFrame, { t: T }>;
+
+/** The exact bytes an `auth` signature covers. */
+export function nodeAuthMessage(nonce: string, nodeId: string): Uint8Array {
+  return new TextEncoder().encode(`${NODE_AUTH_CONTEXT}\n${nodeId}\n${nonce}`);
+}
+
+/** Parses one raw frame; null for anything that is not a valid frame. */
+export function parseNodeFrame(raw: string | Buffer): NodeFrame | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
+  } catch {
+    return null;
+  }
+  const parsed = NodeFrame.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+// -- Methods ------------------------------------------------------------------
+
+/** A path relative to the node's workspace root, as `packages/workspace-fs` lays it out. */
+const RelPath = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((p) => !p.includes("\0"), "path contains NUL");
+
+const Env = z.record(z.string().max(256), z.string().max(128 * 1024));
+
+export const FsEntry = z.object({
+  name: z.string(),
+  type: z.enum(["file", "dir", "symlink", "other"]),
+  size: z.number().nonnegative(),
+  mtimeMs: z.number(),
+});
+export type FsEntry = z.infer<typeof FsEntry>;
+
+export const FsStat = FsEntry.extend({ mode: z.number().int() });
+export type FsStat = z.infer<typeof FsStat>;
+
+export const CredentialFile = z.object({ path: z.string().max(512), data: Base64, mode: z.number().int().optional() });
+export type CredentialFile = z.infer<typeof CredentialFile>;
+
+export const CredentialRef = z.object({
+  subject: z.string().max(128),
+  provider: z.string().max(64),
+  dirName: z.string().max(128),
+  version: z.number().int().nonnegative(),
+  /** The env var the CLI reads its folder from: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`. */
+  envVar: z.string().max(64),
+});
+export type CredentialRef = z.infer<typeof CredentialRef>;
+
+/** The schemas of every method, by name. A method missing here does not exist. */
+export const NODE_METHODS = {
+  // main → node: files
+  "fs.read": { params: z.object({ path: RelPath, offset: z.number().int().nonnegative().optional(), length: z.number().int().positive().optional() }), result: z.object({ size: z.number() }) },
+  "fs.write": { params: z.object({ path: RelPath, mode: z.number().int().optional(), append: z.boolean().optional(), mkdirs: z.boolean().optional() }), result: z.object({ size: z.number() }) },
+  "fs.list": { params: z.object({ path: RelPath }), result: z.object({ entries: z.array(FsEntry) }) },
+  "fs.stat": { params: z.object({ path: RelPath, follow: z.boolean().optional() }), result: FsStat.nullable() },
+  "fs.mkdir": { params: z.object({ path: RelPath, recursive: z.boolean().optional() }), result: z.object({}) },
+  "fs.rm": { params: z.object({ path: RelPath, recursive: z.boolean().optional(), force: z.boolean().optional() }), result: z.object({}) },
+  "fs.rename": { params: z.object({ from: RelPath, to: RelPath }), result: z.object({}) },
+  "fs.du": { params: z.object({ path: RelPath }), result: z.object({ bytes: z.number() }) },
+  "fs.watch": { params: z.object({ path: RelPath, watchId: Id }), result: z.object({}) },
+  "fs.unwatch": { params: z.object({ watchId: Id }), result: z.object({}) },
+  // main → node: git, processes, terminals
+  "git.exec": {
+    params: z.object({ cwd: RelPath, args: z.array(z.string().max(16 * 1024)).max(512), env: Env.optional(), timeoutMs: z.number().int().positive().optional(), input: z.string().optional() }),
+    result: z.object({ code: z.number().int(), stdout: z.string(), stderr: z.string() }),
+  },
+  "proc.spawn": {
+    params: z.object({
+      argv: z.array(z.string().max(128 * 1024)).min(1).max(1024),
+      cwd: RelPath,
+      env: Env,
+      stdin: z.enum(["pipe", "ignore"]).default("pipe"),
+      /** Per-run files written before the spawn, relative to the run's private directory: MCP config, instructions. */
+      overlay: z.array(CredentialFile).max(256).optional(),
+      credential: CredentialRef.optional(),
+      runId: Id,
+    }),
+    result: z.object({ pid: z.number().int() }),
+  },
+  "proc.signal": { params: z.object({ runId: Id, signal: z.enum(["SIGINT", "SIGTERM", "SIGKILL", "SIGHUP"]) }), result: z.object({}) },
+  "pty.open": {
+    params: z.object({ ptyId: Id, argv: z.array(z.string()).min(1).max(256), cwd: RelPath, env: Env, cols: z.number().int().positive().max(1000), rows: z.number().int().positive().max(1000) }),
+    result: z.object({ pid: z.number().int() }),
+  },
+  "pty.input": { params: z.object({ ptyId: Id, data: z.string().max(1024 * 1024) }), result: z.object({}) },
+  "pty.resize": { params: z.object({ ptyId: Id, cols: z.number().int().positive().max(1000), rows: z.number().int().positive().max(1000) }), result: z.object({}) },
+  "pty.close": { params: z.object({ ptyId: Id }), result: z.object({}) },
+  // main → node: credentials
+  "creds.put": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({}) },
+  "creds.drop": { params: z.object({ subject: z.string().optional() }), result: z.object({ removed: z.number().int() }) },
+  // main → node: replication and backups
+  "journal.since": { params: z.object({ workspaceId: z.string(), seq: z.number().int().nonnegative(), limit: z.number().int().positive().max(10_000).optional() }), result: z.object({ entries: z.array(z.unknown()), head: z.number().int() }) },
+  "journal.promote": { params: z.object({ workspaceId: z.string(), generation: z.number().int(), role: z.enum(["primary", "secondary"]) }), result: z.object({}) },
+  "journal.apply": { params: z.object({ workspaceId: z.string(), entries: z.array(z.unknown()) }), result: z.object({ seq: z.number().int() }) },
+  "journal.blob": { params: z.object({ workspaceId: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }), result: z.object({ size: z.number() }) },
+  "journal.scan": { params: z.object({ workspaceId: z.string() }), result: z.object({ root: z.string(), files: z.number().int() }) },
+  "backup.export": { params: z.object({ workspaceId: z.string(), include: z.array(z.string()).max(64) }), result: z.object({ size: z.number(), sha256: z.string() }) },
+  // main → node: the node itself
+  "node.info": { params: z.object({}), result: z.object({ os: z.string(), release: z.string(), arch: z.string(), cpus: z.number(), memTotal: z.number(), uptime: z.number(), version: z.string(), docker: z.string().nullable() }) },
+  "node.update": { params: z.object({}), result: z.object({ started: z.boolean(), command: z.string() }) },
+  "node.restart": { params: z.object({}), result: z.object({}) },
+  // node → main
+  "bridge.line": { params: z.object({ token: z.string().max(512), line: z.string().max(4 * 1024 * 1024) }), result: z.object({ line: z.string().nullable() }) },
+  "creds.writeback": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({ accepted: z.boolean(), version: z.number().int() }) },
+  "creds.lease": { params: z.object({ subject: z.string(), provider: z.string(), dirName: z.string() }), result: z.object({ granted: z.boolean(), until: z.number().int(), version: z.number().int() }) },
+} as const;
+
+export type NodeMethod = keyof typeof NODE_METHODS;
+export type NodeParams<M extends NodeMethod> = z.input<(typeof NODE_METHODS)[M]["params"]>;
+export type NodeResult<M extends NodeMethod> = z.infer<(typeof NODE_METHODS)[M]["result"]>;
+
+/** Methods only main may call. A node calling one of them is refused. */
+export const MAIN_TO_NODE = new Set<NodeMethod>(
+  (Object.keys(NODE_METHODS) as NodeMethod[]).filter((m) => !["bridge.line", "creds.writeback", "creds.lease"].includes(m)),
+);
+
+/** Methods that change workspace bytes: they must carry the workspace's `generation`. */
+export const FENCED_METHODS = new Set<NodeMethod>(["fs.write", "fs.mkdir", "fs.rm", "fs.rename", "journal.apply"]);
+
+export function isNodeMethod(name: string): name is NodeMethod {
+  return Object.prototype.hasOwnProperty.call(NODE_METHODS, name);
+}
+
+/** Validates a call's params; the error message names the method. */
+export function parseNodeParams<M extends NodeMethod>(method: M, params: unknown): z.infer<(typeof NODE_METHODS)[M]["params"]> {
+  const parsed = NODE_METHODS[method].params.safeParse(params ?? {});
+  if (!parsed.success) throw new Error(`${method}: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`);
+  return parsed.data as z.infer<(typeof NODE_METHODS)[M]["params"]>;
+}
+
+// -- Admin-facing shapes --------------------------------------------------------
+
+export const NodeSummary = z.object({
+  id: z.string(),
+  name: z.string(),
+  hostname: z.string().nullable(),
+  os: z.string().nullable(),
+  arch: z.string().nullable(),
+  status: NodeStatus,
+  availability: NodeAvailability,
+  labels: z.array(z.string()),
+  version: z.string().nullable(),
+  capacity: NodeCapacity.nullable(),
+  online: z.boolean(),
+  lastSeenAt: z.string().nullable(),
+  workspaces: z.number().int(),
+  local: z.boolean(),
+});
+export type NodeSummary = z.infer<typeof NodeSummary>;
+
+export const NodeName = z.string().trim().min(1).max(64);
+export const NodeLabel = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9._-]{0,31}$/);
+
+export const CreateJoinToken = z.object({
+  name: NodeName,
+  availability: NodeAvailability.default("always_on"),
+  labels: z.array(NodeLabel).max(16).default([]),
+});
+export type CreateJoinToken = z.infer<typeof CreateJoinToken>;
+
+export const NodeJoinRequest = z.object({
+  token: z.string().min(16).max(256),
+  publicKey: z.string().min(16).max(256),
+  name: z.string().max(64).optional(),
+  hostname: z.string().max(253),
+  os: NodeOs,
+  arch: z.string().max(32),
+  version: z.string().max(64),
+  capabilities: z.array(z.string().max(64)).max(64).default([]),
+});
+export type NodeJoinRequest = z.infer<typeof NodeJoinRequest>;
+
+export const UpdateNode = z.object({
+  name: NodeName.optional(),
+  availability: NodeAvailability.optional(),
+  labels: z.array(NodeLabel).max(16).optional(),
+  directUrl: z.string().url().max(512).nullable().optional(),
+});
+export type UpdateNode = z.infer<typeof UpdateNode>;
+
+/** How a workspace is placed: on one node, or mirrored across two (plan10 G). */
+export const Redundancy = z.enum(["none", "mirror"]);
+export type Redundancy = z.infer<typeof Redundancy>;
+
+export const PlacementState = z.enum(["ok", "moving", "failing_over", "degraded", "offline"]);
+export type PlacementState = z.infer<typeof PlacementState>;
+
+export const ReplicaState = z.enum(["syncing", "in_sync", "stale", "failed"]);
+export type ReplicaState = z.infer<typeof ReplicaState>;
+
+export const LOCAL_NODE_ID = "local";

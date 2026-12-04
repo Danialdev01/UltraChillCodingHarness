@@ -95,7 +95,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### A. Protocol and data model
 
-- [ ] **A1 — Node channel protocol.**
+- [x] **A1 — Node channel protocol.**
   - **Description:** One typed protocol for everything main and a node say to each other. Without it, every service invents its own framing.
   - **Spec:**
     - `packages/protocol/src/node.ts`, exported from the package index. Frames form a zod discriminated union on `t`:
@@ -114,7 +114,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Error codes: `ENOENT`, `EACCES`, `EJAIL`, `ESTALE_GENERATION`, `EFULL`, `ETIMEOUT`, `ECANCELLED`, `EUNSUPPORTED`.
   - **Done when:** both sides import the same schemas, and a unit test round-trips every frame and rejects unknown methods.
 
-- [ ] **A2 — Tables.**
+- [x] **A2 — Tables.**
   - **Description:** The catalog has to know which nodes exist and where each workspace lives.
   - **Spec:** in [schema.ts](../../packages/db/src/schema.ts), generated with `pnpm db:generate`.
     - `nodes`:
@@ -134,7 +134,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - `knowledge_documents`: add `storageNodeId` and `blobKey`. `text` and `graph` become nullable for remote docs (see F1).
   - **Done when:** the migration applies on a fresh database and on a copy of the live one.
 
-- [ ] **A3 — Backfill onto `local`.**
+- [x] **A3 — Backfill onto `local`.**
   - **Description:** Existing installs must keep working with no nodes added.
   - **Spec:** The migration inserts `nodes{id:'local', status:'active', availability:'always_on'}`, then sets `primaryNodeId='local'` on every workspace and adds a `workspace_replicas` primary row for each. `storageFor()` maps `local` to `LocalStorage` over today's `WORKSPACE_ROOT`. There is no data movement.
   - **Done when:** the full test suite passes unchanged after the migration.
