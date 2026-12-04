@@ -8,6 +8,7 @@ import { FontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-s
 import { KeybindingSettings } from "@/components/keybinding-settings"
 import { GitProviderSettings } from "@/components/git-provider-settings"
 import { AdminUsersSettings } from "@/components/admin-users-settings"
+import { AdminServersSettings } from "@/components/admin-servers-settings"
 import { IntegrationSettings } from "@/components/integration-settings"
 import { ProviderSettings } from "@/components/provider-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
@@ -78,6 +79,8 @@ export function SettingsPage({
       return <IntegrationSettings />
     case "users":
       return <AdminUsersSettings />
+    case "servers":
+      return <AdminServersSettings />
     case "activity":
       // Framed like the project's Activity tab: the feed's toolbar is a
       // full-bleed bar, which needs an edge to sit against.

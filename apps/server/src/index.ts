@@ -124,6 +124,7 @@ import { StorageResolver } from "./nodes/storage.js";
 import { RoutedProcessHost } from "./nodes/remote-process-host.js";
 import { routedSubscribe } from "./nodes/watch.js";
 import { nodeTerminal } from "./nodes/remote-terminal.js";
+import { NodeConsoles } from "./nodes/console.js";
 import { NotesService } from "./notes.js";
 import { registerNoteRoutes } from "./notes-routes.js";
 import { registerWorkspaceNoteRoutes } from "./workspace-notes-routes.js";
@@ -4514,9 +4515,23 @@ registerAdminUserRoutes(app, {
 
 // -- Headless nodes (plan10 C1–C2) ------------------------------------------
 
-app.addHook("onClose", async () => nodeRegistry.close());
+/** Server consoles (plan10 C8): a shell on a node, for admins, audited. */
+const nodeConsoles = new NodeConsoles({
+  registry: nodeRegistry,
+  onOpen: ({ nodeId, userId, ptyId }) =>
+    void audit
+      .record({ projectId: null, clientId: null, userId, action: "node.console", targetType: "node", targetId: nodeId, summary: "Opened a server console", details: { ptyId } })
+      .catch(() => {}),
+});
+
+app.addHook("onClose", async () => {
+  nodeConsoles.close();
+  nodeRegistry.close();
+});
 
 registerNodeRoutes(app, {
+  mainVersion: NODE_RELEASE,
+  consoles: nodeConsoles,
   store: nodeStore,
   registry: nodeRegistry,
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
@@ -6716,6 +6731,8 @@ app.server.on("upgrade", (request, socket, head) => {
     nodeRegistry.handleUpgrade(request, socket, head);
     return;
   }
+  // A server console (plan10 C8): the ticket was minted after admin, exec and step-up checks.
+  if (nodeConsoles.handleUpgrade(request, socket, head)) return;
   // One browser tab, live, for the Browser view.
   if (url.pathname === "/browser-ws" && browserLive) return browserLive.handleUpgrade(request, socket, head);
   if (url.pathname !== "/ws") {

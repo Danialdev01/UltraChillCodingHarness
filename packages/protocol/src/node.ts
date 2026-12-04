@@ -280,7 +280,16 @@ export const NODE_METHODS = {
   },
   "proc.signal": { params: z.object({ runId: Id, signal: z.enum(["SIGINT", "SIGTERM", "SIGKILL", "SIGHUP", "SIGSTOP", "SIGCONT"]) }), result: z.object({ found: z.boolean() }) },
   "pty.open": {
-    params: z.object({ ptyId: Id, argv: z.array(z.string()).min(1).max(256), cwd: RelPath, env: Env, cols: z.number().int().positive().max(1000), rows: z.number().int().positive().max(1000) }),
+    params: z.object({
+      ptyId: Id,
+      argv: z.array(z.string()).min(1).max(256),
+      cwd: RelPath,
+      env: Env,
+      cols: z.number().int().positive().max(1000),
+      rows: z.number().int().positive().max(1000),
+      /** The server console (plan10 C8): a login shell in the node's data folder, outside any workspace. */
+      console: z.boolean().optional(),
+    }),
     /** Like `proc.spawn`, the call lasts as long as the terminal: its output is the `out` stream. */
     result: z.object({ pid: z.number().int().nullable(), code: z.number().int().nullable(), signal: z.number().int().nullable() }),
   },

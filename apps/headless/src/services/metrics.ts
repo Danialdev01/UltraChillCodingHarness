@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { statfs } from "node:fs/promises";
+import { statfs, writeFile } from "node:fs/promises";
 import { arch, cpus, freemem, loadavg, platform, release, totalmem, uptime } from "node:os";
 import type { Handlers } from "@ucch/node-link";
 import type { NodeMetrics } from "@ucch/protocol";
@@ -30,7 +30,10 @@ function dockerVersion(): Promise<string | null> {
   );
 }
 
-export function nodeHandlers(options: { version: string; updateCommand: string | null; restart: () => void }): Handlers {
+/** The file the updater sidecar watches (plan10 B8): `run/update-requested` under `DATA_DIR`. */
+export const UPDATE_TRIGGER = "update-requested";
+
+export function nodeHandlers(options: { version: string; updateCommand: string | null; restart: () => void; updateTrigger?: string | null }): Handlers {
   return {
     "node.info": async () => ({
       os: platform(),
@@ -45,6 +48,11 @@ export function nodeHandlers(options: { version: string; updateCommand: string |
     "node.update": async () => {
       // Without a configured command (no Docker socket mounted), the admin runs the shown one by hand.
       const manual = "docker compose pull && docker compose up -d";
+      if (!options.updateCommand && options.updateTrigger) {
+        // The sidecar pulls or rebuilds the image and recreates this container.
+        await writeFile(options.updateTrigger, `${new Date().toISOString()}\n`);
+        return { started: true, command: "updater sidecar: docker compose pull && docker compose up -d node" };
+      }
       if (!options.updateCommand) return { started: false, command: manual };
       const child = execFile("sh", ["-c", options.updateCommand], { timeout: 15 * 60 * 1000 });
       child.unref();

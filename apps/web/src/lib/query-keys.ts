@@ -60,6 +60,8 @@ export const qk = {
   devices: { all: ["devices"] as const },
   /** UCCH Connect's tunnel and settings (Settings → Admin → Remote access). */
   connect: { all: ["connect"] as const },
+  /** Settings → Admin → Servers (plan10 I6); `one` is a server's own page. */
+  servers: { all: ["servers"] as const, one: (id: string) => ["servers", "one", id] as const },
   members: {
     all: ["members"] as const,
     list: (workspaceId: string) => ["members", "list", workspaceId] as const,

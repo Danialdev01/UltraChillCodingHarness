@@ -38,9 +38,42 @@ export function envFile(ctx: InstallContext): string {
   ].join("\n");
 }
 
+/**
+ * The updater sidecar's loop (plan10 B8), saved beside the compose file as
+ * `update.sh`. It runs only with the `updater` compose profile, the one
+ * container given the Docker socket: when the node writes
+ * `/data/run/update-requested` (Settings → Admin → Servers → Update), it
+ * fetches the new build from main or pulls the image, and recreates the node.
+ */
+export function updaterScript(): string {
+  return `#!/bin/sh
+# UCCH node updater (plan10 B8). Runs in the \`updater\` sidecar; see docker-compose.yml.
+cd /node
+while :; do
+  if [ -f /data/run/update-requested ]; then
+    rm -f /data/run/update-requested
+    MAIN=$(sed -n 's/^UCCH_MAIN_URL=//p' .env | head -n 1)
+    IMAGE=$(sed -n 's/^UCCH_HEADLESS_IMAGE=//p' .env | head -n 1)
+    echo "update requested; main is $MAIN"
+    if [ -z "$IMAGE" ] && [ -d build ]; then
+      ok=1
+      for f in Dockerfile package.json headless.mjs; do
+        wget -qO "build/$f.new" "$MAIN/api/nodes/dist/$f" && mv "build/$f.new" "build/$f" || ok=0
+      done
+      [ "$ok" = 1 ] && docker compose build --pull node && docker compose up -d --no-deps node
+    else
+      docker compose pull node && docker compose up -d --no-deps node
+    fi
+  fi
+  sleep 5
+done
+`;
+}
+
 /** The compose file the installer writes: builds from `./build` unless an image is named. */
 export function nodeCompose(ctx: Pick<InstallContext, "image">): string {
   return `# A UCCH headless node (plan10). Settings live in .env beside this file.
+name: ucch-node
 services:
   node:
     image: \${UCCH_HEADLESS_IMAGE:-ucch-headless:local}
@@ -51,6 +84,17 @@ ${ctx.image ? "" : "    build: ./build\n"}    init: true
       - ucch-node-data:/data
     tmpfs:
       - /run/ucch:mode=0700,size=64m,uid=1000,gid=1000
+  # One-click updates from the Servers page (plan10 B8). Off unless .env has
+  # COMPOSE_PROFILES=updater: this container holds the Docker socket.
+  updater:
+    profiles: ["updater"]
+    image: docker:27-cli
+    restart: unless-stopped
+    entrypoint: ["sh", "/node/update.sh"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/node
+      - ucch-node-data:/data
 volumes:
   ucch-node-data:
 `;
@@ -67,10 +111,12 @@ MAIN=${main}
 DIR=\${UCCH_NODE_DIR:-/opt/ucch-node}
 YES=0
 UNINSTALL=0
+UPDATER=0
 for arg in "$@"; do
   case "$arg" in
     -y|--yes) YES=1 ;;
     --uninstall) UNINSTALL=1 ;;
+    --updater) UPDATER=1 ;;
   esac
 done
 
@@ -111,9 +157,18 @@ $SUDO mkdir -p "$DIR/build"
 $SUDO chmod 700 "$DIR"
 fetch() { $SUDO curl -fsSL "$MAIN/api/nodes/$1" -o "$2"; }
 fetch "compose.yml${ctx.image ? "?image=1" : ""}" "$DIR/docker-compose.yml"
+fetch dist/update.sh "$DIR/update.sh"
 if [ ! -f "$DIR/.env" ] || ! grep -q '^UCCH_MAIN_URL=' "$DIR/.env"; then
   $SUDO sh -c "umask 077; cat > '$DIR/.env'" <<'UCCH_ENV'
 ${envFile(ctx)}UCCH_ENV
+fi
+# One-click updates: a sidecar with the Docker socket. Opt-in, asked once.
+if ! grep -q '^UCCH_UPDATER=' "$DIR/.env"; then
+  if [ "$UPDATER" = 1 ] || { [ "$YES" = 0 ] && ask "Allow updating this node from the Servers page? (gives an updater container the Docker socket)"; }; then
+    printf 'COMPOSE_PROFILES=updater\nUCCH_UPDATER=1\n' | $SUDO tee -a "$DIR/.env" >/dev/null
+  else
+    echo 'UCCH_UPDATER=0' | $SUDO tee -a "$DIR/.env" >/dev/null
+  fi
 fi
 ${ctx.image ? "" : `fetch dist/Dockerfile "$DIR/build/Dockerfile"
 fetch dist/package.json "$DIR/build/package.json"

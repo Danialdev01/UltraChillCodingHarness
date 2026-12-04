@@ -9,7 +9,7 @@ import { forgetNodeId, loadOrCreateIdentity, saveNodeId, type NodeIdentity } fro
 import { NodeCredentials } from "./services/creds.js";
 import { MainLink, NODE_VERSION } from "./link.js";
 import { gitHandlers } from "./services/git.js";
-import { readMetrics, nodeHandlers } from "./services/metrics.js";
+import { readMetrics, nodeHandlers, UPDATE_TRIGGER } from "./services/metrics.js";
 import { procHandlers, type CredentialMaterialiser } from "./services/proc.js";
 import { ptyHandlers, type PtySpawn } from "./services/pty.js";
 import { PlacementState } from "./state.js";
@@ -123,8 +123,13 @@ export class HeadlessNode {
       ...gitHandlers(this.config.workspaceRoot),
       ...proc,
       ...this.creds.handlers(),
-      ...ptyHandlers({ root: this.config.workspaceRoot, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }),
-      ...nodeHandlers({ version: NODE_VERSION, updateCommand: this.config.updateCommand, restart: () => process.exit(0) }),
+      ...ptyHandlers({ root: this.config.workspaceRoot, consoleCwd: this.config.dataDir, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }),
+      ...nodeHandlers({
+        version: NODE_VERSION,
+        updateCommand: this.config.updateCommand,
+        updateTrigger: this.config.updater ? join(this.config.runDir, UPDATE_TRIGGER) : null,
+        restart: () => process.exit(0),
+      }),
       ...this.options.extraHandlers?.(this),
     };
   }

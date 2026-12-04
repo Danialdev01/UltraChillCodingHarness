@@ -63,6 +63,7 @@ function configFor(dataDir: string, name: string): NodeConfig {
     maxRuns: 8,
     diskReserveBytes: 0,
     updateCommand: null,
+    updater: false,
     allowEphemeralData: true,
   };
 }

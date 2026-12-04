@@ -75,6 +75,8 @@ export interface NodeStore {
   /** Every workspace with a copy on a node, and the node's role there. */
   placementsOn(nodeId: string): Promise<{ workspaceId: string; role: "primary" | "secondary"; generation: number }[]>;
   workspaceCountOn(nodeId: string): Promise<number>;
+  /** The workspaces with a copy on a node, by name: the Servers page's Workspaces tab. */
+  workspacesOn(nodeId: string): Promise<{ workspaceId: string; name: string; role: "primary" | "secondary"; placementState: PlacementState }[]>;
   placementOf(workspaceId: string): Promise<WorkspacePlacement | null>;
   setPlacement(workspaceId: string, patch: Partial<Omit<WorkspacePlacement, "workspaceId">>): Promise<WorkspacePlacement | null>;
   /** Bumps a workspace's generation by one and returns the new value: the step of every failover. */
@@ -230,6 +232,15 @@ export class DrizzleNodeStore implements NodeStore {
     return r?.n ?? 0;
   }
 
+  async workspacesOn(nodeId: string) {
+    const rows = await this.db
+      .select({ id: workspaces.id, name: workspaces.name, primary: workspaces.primaryNodeId, state: workspaces.placementState })
+      .from(workspaces)
+      .where(or(eq(workspaces.primaryNodeId, nodeId), eq(workspaces.secondaryNodeId, nodeId)))
+      .orderBy(workspaces.name);
+    return rows.map((r) => ({ workspaceId: r.id, name: r.name, role: (r.primary === nodeId ? "primary" : "secondary") as "primary" | "secondary", placementState: r.state as PlacementState }));
+  }
+
   async placementOf(workspaceId: string) {
     const [r] = await this.db.select().from(workspaces).where(eq(workspaces.id, workspaceId));
     return r ? toPlacement(r) : null;
@@ -294,6 +305,7 @@ export class MemoryNodeStore implements NodeStore {
   workspaces = new Map<string, WorkspacePlacement>();
   replicas = new Map<string, ReplicaRow>();
   owners = new Map<string, string>();
+  names = new Map<string, string>();
 
   constructor(private readonly now: () => number = Date.now) {
     this.nodes.set(LOCAL_NODE_ID, {
@@ -396,6 +408,11 @@ export class MemoryNodeStore implements NodeStore {
   }
   async workspaceCountOn(nodeId: string) {
     return (await this.placementsOn(nodeId)).length;
+  }
+  async workspacesOn(nodeId: string) {
+    return [...this.workspaces.values()]
+      .filter((w) => w.primaryNodeId === nodeId || w.secondaryNodeId === nodeId)
+      .map((w) => ({ workspaceId: w.workspaceId, name: this.names.get(w.workspaceId) ?? w.workspaceId, role: (w.primaryNodeId === nodeId ? "primary" : "secondary") as "primary" | "secondary", placementState: w.placementState }));
   }
   async placementOf(workspaceId: string) {
     return this.workspaces.get(workspaceId) ?? null;

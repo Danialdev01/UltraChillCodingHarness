@@ -9,6 +9,10 @@ import { refuseForbiddenEnv, relativeCwd } from "./proc.js";
  * `pty.resize` and `pty.close` address it by id.
  */
 
+function cleanEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => typeof e[1] === "string"));
+}
+
 export interface PtyLike {
   pid: number;
   write(data: string): void;
@@ -25,24 +29,33 @@ async function defaultSpawn(): Promise<PtySpawn> {
   return pty.spawn as unknown as PtySpawn;
 }
 
-export function ptyHandlers(options: { root: string; paths: Omit<NodePaths, "run" | "creds">; spawn?: PtySpawn; maxTerminals?: number }): Handlers {
+export function ptyHandlers(options: {
+  root: string;
+  paths: Omit<NodePaths, "run" | "creds">;
+  spawn?: PtySpawn;
+  maxTerminals?: number;
+  /** The server console's folder (plan10 C8): the node's `DATA_DIR`. Without it, consoles are refused. */
+  consoleCwd?: string;
+}): Handlers {
   const terminals = new Map<string, PtyLike>();
   /** Terminals still starting: input and a resize that arrive meanwhile wait here, in order. */
   const opening = new Map<string, { input: string[]; size: { cols: number; rows: number } | null; close: boolean }>();
   const max = options.maxTerminals ?? 64;
   return {
-    "pty.open": async (p: { ptyId: string; argv: string[]; cwd: string; env: Record<string, string>; cols: number; rows: number }, ctx) => {
+    "pty.open": async (p: { ptyId: string; argv: string[]; cwd: string; env: Record<string, string>; cols: number; rows: number; console?: boolean }, ctx) => {
+      if (p.console && !options.consoleCwd) throw new NodeCallError("EUNSUPPORTED", "this node has no server console");
       if (terminals.size >= max) throw new NodeCallError("EBUSY", "too many terminals on this node");
       if (terminals.has(p.ptyId) || opening.has(p.ptyId)) throw new NodeCallError("EEXIST", `terminal ${p.ptyId} is open`);
       const early = { input: [] as string[], size: null as { cols: number; rows: number } | null, close: false };
       opening.set(p.ptyId, early);
       const paths: NodePaths = { ...options.paths, run: options.root, creds: null };
       const argv = substituteAll(p.argv, paths);
-      const env = substituteAll(p.env, paths);
+      // A console is the node's own shell: its (scrubbed) environment, plus what main asked for.
+      const env = p.console ? { ...cleanEnv(process.env), ...substituteAll(p.env, paths) } : substituteAll(p.env, paths);
       refuseForbiddenEnv(env);
       let term: PtyLike;
       try {
-        const cwd = await jail(options.root, relativeCwd(p.cwd));
+        const cwd = p.console ? options.consoleCwd! : await jail(options.root, relativeCwd(p.cwd));
         const spawn = options.spawn ?? (await defaultSpawn());
         term = spawn(argv[0]!, argv.slice(1), { name: "xterm-256color", cols: early.size?.cols ?? p.cols, rows: early.size?.rows ?? p.rows, cwd, env });
       } finally {

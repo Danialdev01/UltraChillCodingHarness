@@ -11,6 +11,7 @@ import {
   ListTodoIcon,
   PaletteIcon,
   PlugIcon,
+  ServerIcon,
   Settings2Icon,
   SettingsIcon,
   SlidersHorizontalIcon,
@@ -249,6 +250,7 @@ export const SETTINGS_PAGES = [
   settingsPage("usage", "Usage", ChartColumnIcon),
   settingsPage("integrations", "Integrations", PlugIcon),
   settingsPage("users", "Users", UsersRoundIcon),
+  settingsPage("servers", "Servers", ServerIcon),
   // "remote-access" (UCCH Connect, AdminConnectSettings) is hidden for now;
   // the server refuses to start the tunnel too (`disabled` in index.ts).
   settingsPage("activity", "Activity", ActivityIcon),

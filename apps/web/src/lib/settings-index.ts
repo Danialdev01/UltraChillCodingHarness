@@ -76,6 +76,11 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
         id: "users",
         keywords: "users accounts people add create delete suspend password reset storage quota limit access admin rbac permissions role terminal database connections knowledge resources chat sessions",
       },
+      {
+        scope: "account",
+        id: "servers",
+        keywords: "servers nodes headless vps dokploy desktop windows join token install docker compose console shell update drain revoke disk memory load admin",
+      },
     ],
   },
 ];

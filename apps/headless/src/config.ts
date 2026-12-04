@@ -33,6 +33,8 @@ const Env = z.object({
   ALLOW_EPHEMERAL_DATA: z.enum(["0", "1"]).default("0"),
   /** The command that updates the node, run by `node.update` (plan10 B8). */
   UCCH_UPDATE_COMMAND: z.string().optional(),
+  /** The installer's updater sidecar is running: `node.update` asks it through a file in `run/` (plan10 B8). */
+  UCCH_UPDATER: z.enum(["0", "1"]).default("0"),
 });
 
 export interface NodeConfig {
@@ -51,6 +53,8 @@ export interface NodeConfig {
   maxRuns: number;
   diskReserveBytes: number;
   updateCommand: string | null;
+  /** Whether the updater sidecar watches `run/update-requested`. */
+  updater: boolean;
   allowEphemeralData: boolean;
 }
 
@@ -81,6 +85,7 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv = process.env): NodeConfig
     maxRuns: e.UCCH_MAX_RUNS ?? Math.max(1, cpus().length),
     diskReserveBytes: e.UCCH_DISK_RESERVE_GB * 1024 ** 3,
     updateCommand: e.UCCH_UPDATE_COMMAND ?? null,
+    updater: e.UCCH_UPDATER === "1",
     allowEphemeralData: e.ALLOW_EPHEMERAL_DATA === "1",
   };
 }

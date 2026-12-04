@@ -1,13 +1,15 @@
 import { readFile } from "node:fs/promises";
+import { arch as osArch, cpus, platform, release, totalmem, uptime } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { CreateJoinToken, LOCAL_NODE_ID, NodeJoinRequest, UpdateNode, type NodeCapacity, type NodeSummary } from "@ucch/protocol";
 import type { Principal } from "../auth.js";
 import { STEP_UP_TTL_MS, type StepUpStore } from "../step-up.js";
-import { installPs1, installSh, instructions, nodeCompose, type InstallContext } from "./install.js";
+import { installPs1, installSh, instructions, nodeCompose, updaterScript, type InstallContext } from "./install.js";
 import type { NodeRegistry } from "./registry.js";
 import { JOIN_TOKEN_TTL_MS, type NodeRow, type NodeStore } from "./store.js";
 import { rank, type PlacementCandidate } from "./placement.js";
+import type { NodeConsoles } from "./console.js";
 
 /** Every node as placement sees it: main's own capacity measured here, the others' from their heartbeats. */
 export async function placementCandidates(store: NodeStore, registry: NodeRegistry, localCapacity?: () => Promise<NodeCapacity | null>): Promise<(PlacementCandidate & { version: string | null })[]> {
@@ -37,7 +39,7 @@ export async function placementCandidates(store: NodeStore, registry: NodeRegist
 
 export interface NodeAuditEntry {
   userId: string | null;
-  action: "node.join" | "node.join_token" | "node.update" | "node.drain" | "node.disable" | "node.enable" | "node.revoke" | "node.self_update";
+  action: "node.join" | "node.join_token" | "node.update" | "node.drain" | "node.disable" | "node.enable" | "node.revoke" | "node.self_update" | "node.restart" | "node.console";
   targetType: "node";
   targetId: string;
   summary: string;
@@ -63,6 +65,10 @@ export interface NodeRouteDeps {
   /** Whether this account may make workspaces: who sees the server picker. */
   canCreateWorkspaces?: (userId: string) => Promise<boolean>;
   diskReserveBytes?: number;
+  /** Main's release: a node on another one is offered an update (plan10 B8). */
+  mainVersion?: string;
+  /** Server consoles (plan10 C8). */
+  consoles?: NodeConsoles;
   /** The Servers page changed: tell the admins' tabs. */
   changed?(): void;
   now?: () => number;
@@ -73,6 +79,12 @@ const DIST_FILES: Record<string, { file: string; type: string }> = {
   "package.json": { file: "package.json", type: "application/json" },
   "headless.mjs": { file: "headless.mjs", type: "text/javascript; charset=utf-8" },
 };
+
+function thin<T>(points: T[], max: number): T[] {
+  if (points.length <= max) return points;
+  const step = points.length / max;
+  return Array.from({ length: max }, (_, i) => points[Math.min(points.length - 1, Math.floor((i + 1) * step) - 1)]!);
+}
 
 const REAUTH = { code: "REAUTH_REQUIRED", error: "Confirm your password to continue." };
 
@@ -152,8 +164,13 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     const rows = await deps.store.listNodes();
     const counts = await Promise.all(rows.map((n) => deps.store.workspaceCountOn(n.id)));
     return {
-      nodes: rows.map((n, i) => summarize(n, deps.registry, counts[i]!)),
+      nodes: rows.map((n, i) => ({
+        ...summarize(n, deps.registry, counts[i]!),
+        // The last hour, thinned to 60 points: enough for a sparkline (plan10 B7).
+        history: thin(deps.registry.state(n.id)?.history ?? [], 60),
+      })),
       mainUrl: deps.mainUrl(),
+      mainVersion: deps.mainVersion ?? null,
       insecure: insecure(),
     };
   });
@@ -254,6 +271,70 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     return result;
   });
 
+
+  /** One server's page: its summary, the last hour of capacity, system details and the workspaces on it (plan10 I6, B7, C8). */
+  app.get<{ Params: { id: string } }>("/api/admin/nodes/:id", async (request, reply) => {
+    if (!(await admin(request, reply))) return;
+    const node = await nodeOf(request.params.id, reply, true);
+    if (!node) return;
+    const live = deps.registry.state(node.id);
+    let info: Record<string, unknown> | null = null;
+    let infoError: string | null = null;
+    if (node.id === LOCAL_NODE_ID) {
+      info = { os: platform(), release: release(), arch: osArch(), cpus: cpus().length, memTotal: totalmem(), uptime: uptime(), version: deps.mainVersion ?? null, docker: null };
+    } else {
+      const channel = deps.registry.channel(node.id);
+      if (channel) {
+        info = await channel.call("node.info", {}, { deadlineMs: 8_000 }).catch((error: unknown) => {
+          infoError = error instanceof Error ? error.message : String(error);
+          return null;
+        });
+      } else infoError = "offline";
+    }
+    const workspaces = await deps.store.workspacesOn(node.id);
+    return {
+      node: summarize(node, deps.registry, workspaces.length),
+      mainVersion: deps.mainVersion ?? null,
+      history: live?.history ?? [],
+      info,
+      infoError,
+      workspaces,
+      directUrl: node.directUrl,
+      capabilities: node.capabilities,
+      since: live ? new Date(live.since).toISOString() : null,
+    };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/admin/nodes/:id/restart", async (request, reply) => {
+    const principal = await admin(request, reply);
+    if (!principal) return;
+    const node = await nodeOf(request.params.id, reply);
+    if (!node) return;
+    const channel = deps.registry.channel(node.id);
+    if (!channel) return reply.code(409).send({ error: `Server “${node.name}” is offline.` });
+    const result = await channel.call("node.restart", {}, { deadlineMs: 10_000 }).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+    if ("error" in result) return reply.code(502).send({ error: result.error });
+    await deps.audit({ userId: principal.userId, action: "node.restart", targetType: "node", targetId: node.id, summary: `Restarted server “${node.name}”` });
+    return { ok: true };
+  });
+
+  /**
+   * A ticket for the server console (plan10 C8): admin, the `exec` scope and a
+   * fresh step-up. The socket itself is `/api/admin/nodes/console?ticket=`.
+   */
+  app.post<{ Params: { id: string } }>("/api/admin/nodes/:id/console", async (request, reply) => {
+    const principal = await admin(request, reply);
+    if (!principal) return;
+    if (!principal.scopes.includes("exec")) return reply.code(403).send({ error: "this sign-in cannot open shells (no exec scope)" });
+    const node = await nodeOf(request.params.id, reply);
+    if (!node) return;
+    if (!deps.consoles) return reply.code(404).send({ error: "server consoles are not available" });
+    if (!(await steppedUp(principal))) return reply.code(403).send(REAUTH);
+    if (!deps.registry.channel(node.id)) return reply.code(409).send({ error: `Server “${node.name}” is offline.` });
+    reply.header("cache-control", "no-store");
+    return deps.consoles.mint(node.id, principal.userId);
+  });
+
   // -- The server picker (plan10 D2) --------------------------------------------
 
   /**
@@ -347,6 +428,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
   });
 
   app.get<{ Params: { file: string } }>("/api/nodes/dist/:file", async (request, reply) => {
+    if (request.params.file === "update.sh") return reply.type("text/plain; charset=utf-8").send(updaterScript());
     const entry = DIST_FILES[request.params.file];
     if (!entry) return reply.code(404).send({ error: "not found" });
     if (!deps.distDir) return reply.code(404).send({ error: "this server has no node build to hand out; set UCCH_HEADLESS_IMAGE or run the image" });
