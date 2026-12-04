@@ -23,13 +23,15 @@ import {
   DownloadIcon,
   EllipsisVerticalIcon,
   LogOutIcon,
+  ShieldIcon,
 } from "lucide-react"
 
 import { canInstall, clearPageCache, promptInstall, subscribeInstall } from "@/lib/pwa"
 import { clearUserCache } from "@/lib/query-client"
-import { settingsPageHref } from "@/lib/sections"
+import { ADMIN, settingsPageHref } from "@/lib/sections"
 import { cn } from "@/lib/utils"
 import { TransitionLink } from "@/lib/view-transitions"
+import { useMe } from "@/lib/workspace-context"
 
 export interface SidebarUser {
   name: string
@@ -54,6 +56,8 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
   // Offered only while the browser says the app can be installed: never in
   // an installed window, and not in browsers without the prompt at all.
   const installable = useSyncExternalStore(subscribeInstall, canInstall, () => false)
+  // An admin of the application gets Admin where Billing would be.
+  const isServerAdmin = useMe()?.isServerAdmin ?? false
 
   async function onLogout() {
     // The session cookie is HttpOnly, so it can only be cleared by the server.
@@ -107,11 +111,18 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
               <CircleUserRoundIcon />
               Account
             </DropdownMenuItem>
-            {/* TODO: no billing page exists yet; wire this up once one does. */}
-            <DropdownMenuItem disabled>
-              <CreditCardIcon />
-              Billing
-            </DropdownMenuItem>
+            {isServerAdmin ? (
+              <DropdownMenuItem render={<TransitionLink href={ADMIN.entry} />}>
+                <ShieldIcon />
+                Admin settings
+              </DropdownMenuItem>
+            ) : (
+              // TODO: no billing page exists yet; wire this up once one does.
+              <DropdownMenuItem disabled>
+                <CreditCardIcon />
+                Billing
+              </DropdownMenuItem>
+            )}
             {/* TODO: no notifications page exists yet; wire this up once one does. */}
             <DropdownMenuItem disabled>
               <BellIcon />

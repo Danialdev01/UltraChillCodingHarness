@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * Settings → Admin → Usage & resources. Under DEV_AUTH_BYPASS the dev user
+ * Admin → Usage & resources. Under DEV_AUTH_BYPASS the dev user
  * owns a workspace, so (with SERVER_ADMIN_EMAILS unset) is an admin.
  * Read-only: nothing is saved. `E2E_SHOTS` names a folder for screenshots.
  */
@@ -33,12 +33,18 @@ async function open(page: Page, baseURL: string, path: string) {
   await page.goto(path);
 }
 
-test("an admin sees Usage under Admin", async ({ page, baseURL }) => {
+test("an admin reaches Admin from the profile menu, in a sidebar of its own", async ({ page, baseURL }) => {
   await open(page, baseURL!, "/setting/account");
   const nav = page.locator("[data-sidebar=sidebar]").first();
-  await expect(nav.getByText("Admin", { exact: true })).toBeVisible();
-  await nav.getByRole("link", { name: "Usage" }).click();
-  await expect(page).toHaveURL(/\/setting\/usage$/);
+  // Not in the account's own Settings any more.
+  await expect(nav.getByRole("link", { name: "Account" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Usage" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Open account menu" }).click();
+  await page.getByRole("menuitem", { name: "Admin settings" }).click();
+  // The first visit compiles the route under `next dev`.
+  await expect(page).toHaveURL(/\/admin\/usage$/, { timeout: 60_000 });
+  await expect(nav.getByRole("link", { name: "Users" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "API keys" })).toBeVisible();
   await expect(page.getByRole("heading", { level: 1, name: "Usage & resources" })).toBeVisible();
 });
 
@@ -46,7 +52,7 @@ test("the page fills from real data, and the range lives in the URL", async ({ p
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1440, height: 900 });
-  await open(page, baseURL!, "/setting/usage");
+  await open(page, baseURL!, "/admin/usage");
 
   // KPI strip, cost and health cards from the report.
   await expect(page.getByRole("button", { name: /^Spend/ })).toBeVisible();
@@ -79,7 +85,7 @@ test("the page fills from real data, and the range lives in the URL", async ({ p
 
 test("no horizontal page scroll at phone width", async ({ page, baseURL }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await open(page, baseURL!, "/setting/usage");
+  await open(page, baseURL!, "/admin/usage");
   await expect(page.getByRole("heading", { name: "Limits & guardrails" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Cost by model" })).toBeVisible();
   await page.waitForTimeout(1500);

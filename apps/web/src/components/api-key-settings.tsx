@@ -67,7 +67,7 @@ const PROVIDERS: Provider[] = [
     id: "resend",
     name: "Resend",
     icon: ResendMark,
-    description: "Sends email on your behalf: address verification and notifications.",
+    description: "Sends the application's email: address verification and notifications.",
     placeholder: "re_…",
     help: (
       <>
@@ -101,11 +101,12 @@ interface StepUp {
   request(request: StepUpRequest): void
 }
 
-/** What Settings -> API keys lists. Model-provider keys and git tokens are under Providers. */
+/** What Admin -> API keys lists. Model-provider keys and git tokens are under Settings -> Providers. */
 export const ACCOUNT_PAGE_PROVIDERS: ApiKeyProvider[] = ["resend"]
 
 /**
- * Account Setting -> API keys.
+ * Admin -> API keys: the keys the application sends from, such as Resend
+ * for email.
  *
  * One card per provider. A stored key is shown masked, drawn from its prefix
  * and last four alone. Reveal and Copy ask the server for the key itself,
@@ -196,7 +197,7 @@ export function ApiKeySettings({
       plain
       icon={KeyRoundIcon}
       title="API keys"
-      description="Credentials the harness uses on your behalf. Keys are encrypted at rest and decrypted only when a request needs them. Model-provider keys and git tokens are under Providers."
+      description="Keys the application uses to reach outside services, such as Resend for email. Keys are encrypted at rest and decrypted only when a request needs them. Model-provider keys and git tokens are under Settings → Providers."
     >
       {body}
     </SettingsSection>

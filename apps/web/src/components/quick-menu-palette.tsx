@@ -177,7 +177,7 @@ export function QuickMenuPalette({
 
         <CommandSeparator />
         <CommandGroup heading="Settings">
-          {settingsEntries({ isServerAdmin: me?.isServerAdmin }).filter((entry) => entry.scope === "account" || ws)
+          {settingsEntries({ isServerAdmin: me?.isServerAdmin }).filter((entry) => entry.scope !== "workspace" || ws)
             .map((entry) => {
               const Icon = settingsEntryIcon(entry)
               return (

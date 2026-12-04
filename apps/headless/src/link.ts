@@ -99,7 +99,7 @@ export class MainLink {
 
   async join(): Promise<string> {
     const token = this.options.joinToken;
-    if (!token) throw new JoinError("This node has not joined yet: set UCCH_JOIN_TOKEN to a token from Settings → Admin → Servers.");
+    if (!token) throw new JoinError("This node has not joined yet: set UCCH_JOIN_TOKEN to a token from Admin → Servers.");
     const res = await (this.options.fetch ?? fetch)(`${this.options.mainUrl}/api/nodes/join`, {
       method: "POST",
       headers: { "content-type": "application/json" },

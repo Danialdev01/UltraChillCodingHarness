@@ -22,6 +22,7 @@ import {
   UserRoundIcon,
   UsersRoundIcon,
   Share2Icon,
+  ShieldIcon,
   type LucideIcon,
 } from "lucide-react";
 
@@ -187,10 +188,23 @@ export function knowledgeBaseIdFromPath(pathname: string): string | null {
  * rail: they follow the person across every workspace.
  */
 export const SETTINGS = {
-  ...section("setting", "Settings", UserRoundIcon, "Your account, preferences, keys, providers, usage and appearance."),
+  ...section("setting", "Settings", UserRoundIcon, "Your account, preferences, providers, activity and appearance."),
   scope: "global",
   // `/setting` redirects to its first page; links go there directly.
   entry: "/setting/account",
+} satisfies Section;
+
+/**
+ * The application's own settings, for an admin of it: usage and the
+ * server's limits, users, servers, integrations and the server's keys. Its
+ * own sidebar, reached from the profile menu rather than from the account's
+ * Settings: they are about the whole server, not the person.
+ */
+export const ADMIN = {
+  ...section("admin", "Admin", ShieldIcon, "Usage, users, servers, integrations and keys for the whole application."),
+  scope: "global",
+  // `/admin` redirects to its first page; links go there directly.
+  entry: "/admin/usage",
 } satisfies Section;
 
 /**
@@ -222,7 +236,7 @@ export const HOME = {
   blurb: "Every workspace you belong to. Pick one to open its dashboard.",
 } as const satisfies Section;
 
-export const ALL_SECTIONS = [...SECTIONS, WORKSPACE_SETTINGS, SETTINGS, HOME] as const satisfies readonly Section[];
+export const ALL_SECTIONS = [...SECTIONS, WORKSPACE_SETTINGS, SETTINGS, ADMIN, HOME] as const satisfies readonly Section[];
 
 /**
  * A page of Settings, at `/setting/{id}` -- the account's, so outside any workspace.
@@ -245,18 +259,44 @@ function settingsPage<Id extends string>(id: Id, title: string, icon: LucideIcon
 export const SETTINGS_PAGES = [
   settingsPage("account", "Account", UserRoundIcon),
   settingsPage("preferences", "Preferences", SlidersHorizontalIcon),
-  settingsPage("api", "API keys", KeyRoundIcon),
   settingsPage("ai-provider", "AI Provider", BotIcon),
   settingsPage("git-provider", "Git Provider", GitBranchIcon),
-  settingsPage("usage", "Usage", ChartColumnIcon),
-  settingsPage("integrations", "Integrations", PlugIcon),
-  settingsPage("users", "Users", UsersRoundIcon),
-  settingsPage("servers", "Servers", ServerIcon),
-  // "remote-access" (UCCH Connect, AdminConnectSettings) is hidden for now;
-  // the server refuses to start the tunnel too (`disabled` in index.ts).
   settingsPage("activity", "Activity", ActivityIcon),
   settingsPage("theme", "Appearance", PaletteIcon),
 ] as const satisfies readonly SettingsPage[];
+
+/** The pages of Admin, at `/admin/{id}`, in the order its sidebar lists them. */
+export const ADMIN_PAGES = [
+  settingsPage("usage", "Usage", ChartColumnIcon),
+  settingsPage("users", "Users", UsersRoundIcon),
+  settingsPage("servers", "Servers", ServerIcon),
+  settingsPage("integrations", "Integrations", PlugIcon),
+  settingsPage("api", "API keys", KeyRoundIcon),
+  // "remote-access" (UCCH Connect, AdminConnectSettings) is hidden for now;
+  // the server refuses to start the tunnel too (`disabled` in index.ts).
+] as const satisfies readonly SettingsPage[];
+
+export type AdminPageId = (typeof ADMIN_PAGES)[number]["id"];
+
+export function isAdminPageId(id: string): id is AdminPageId {
+  return ADMIN_PAGES.some((p) => p.id === id);
+}
+
+export function adminPageById(id: AdminPageId): SettingsPage {
+  return ADMIN_PAGES.find((p) => p.id === id)!;
+}
+
+/** The URL of an Admin page. */
+export function adminPageHref(id: AdminPageId): string {
+  return `${ADMIN.href}/${id}`;
+}
+
+/** Which Admin page a URL is on, or null off Admin or at its root. */
+export function adminPageFromPath(pathname: string): AdminPageId | null {
+  const match = /^\/admin\/([^/]+)\/?$/.exec(pathname);
+  const id = match?.[1];
+  return id && isAdminPageId(id) ? id : null;
+}
 
 export type SettingsPageId = (typeof SETTINGS_PAGES)[number]["id"];
 
@@ -362,6 +402,7 @@ export function sectionForPath(pathname: string): Section {
   // Every path starts with "/", so the root has to be matched exactly.
   if (path === HOME.href) return HOME;
   if (path === SETTINGS.href || path.startsWith(`${SETTINGS.href}/`)) return SETTINGS;
+  if (path === ADMIN.href || path.startsWith(`${ADMIN.href}/`)) return ADMIN;
 
   const rest = inWorkspace(path)?.rest ?? "";
   const match = ALL_SECTIONS.find(

@@ -30,7 +30,7 @@ test("the workspace's code index and its admin card", async ({ page, context, ba
     await expect(page.getByRole("button", { name: `Reindex ${status.projects[0].name}` })).toBeVisible();
   }
 
-  await page.goto(`/setting/usage`);
+  await page.goto(`/admin/usage`);
   const card = page.locator("section#code-index");
   await expect(card.getByRole("heading", { name: "Code index" })).toBeVisible({ timeout: 60_000 });
   await expect(card.getByText("Binary")).toBeVisible();

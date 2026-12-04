@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { EmptyState } from "@/components/layout/empty-state";
 import { PageContainer } from "@/components/layout/page-container";
 import { WorkspaceSettingsPage } from "@/components/workspace-settings-page";
-import { isWorkspaceSettingsPageId, settingsPageHref } from "@/lib/sections";
+import { adminPageHref, isWorkspaceSettingsPageId } from "@/lib/sections";
 import { getBootstrap, getSession, listProjects } from "@/lib/session";
 import { requireWorkspace } from "@/lib/workspace-route";
 
@@ -11,7 +11,7 @@ import { requireWorkspace } from "@/lib/workspace-route";
 export default async function Page({ params }: { params: Promise<{ workspaceHash: string; page: string }> }) {
   const { workspaceHash, page } = await params;
   // Server resources moved to Settings → Admin → Usage; old links follow it.
-  if (page === "resources") redirect(settingsPageHref("usage"));
+  if (page === "resources") redirect(adminPageHref("usage"));
   if (!isWorkspaceSettingsPageId(page)) notFound();
 
   const [active, session, bootstrap] = await Promise.all([requireWorkspace(workspaceHash), getSession(), getBootstrap()]);

@@ -12,7 +12,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
-import { settingsPageFromPath, workspaceSettingsPageFromPath } from "@/lib/sections"
+import { adminPageFromPath, settingsPageFromPath, workspaceSettingsPageFromPath } from "@/lib/sections"
 import {
   settingsEntryHref,
   settingsEntryIcon,
@@ -25,7 +25,7 @@ import { useMe, useWorkspaceHash } from "@/lib/workspace-context"
 
 /**
  * The settings nav in the sidebar panel: the pages of one settings tree, the
- * account's or the workspace's, in a few named groups, with a search field
+ * account's, the application's (Admin) or the workspace's, in a few named groups, with a search field
  * over their names and what they hold. `/` focuses the search while the nav is shown.
  */
 export function SettingsNav({
@@ -41,6 +41,7 @@ export function SettingsNav({
   const ws = useWorkspaceHash()
   const me = useMe()
   const activeAccount = settingsPageFromPath(pathname)
+  const activeAdmin = adminPageFromPath(pathname)
   const activeWorkspace = workspaceSettingsPageFromPath(pathname)
   const [query, setQuery] = React.useState("")
   const input = React.useRef<HTMLInputElement>(null)
@@ -105,7 +106,12 @@ export function SettingsNav({
               {group.entries.map((entry) => {
                 const Icon = settingsEntryIcon(entry)
                 const href = settingsEntryHref(entry, ws)
-                const isActive = entry.scope === "account" ? activeAccount === entry.id : activeWorkspace === entry.id
+                const isActive =
+                  entry.scope === "account"
+                    ? activeAccount === entry.id
+                    : entry.scope === "admin"
+                      ? activeAdmin === entry.id
+                      : activeWorkspace === entry.id
                 return (
                   <SidebarMenuItem key={`${entry.scope}-${entry.id}`}>
                     <SidebarMenuButton

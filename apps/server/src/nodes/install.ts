@@ -1,5 +1,5 @@
 /**
- * What Settings → Admin → Servers → Add server shows (plan10 I2–I5): the one
+ * What Admin → Servers → Add server shows (plan10 I2–I5): the one
  * command for a VPS or Linux desktop, the PowerShell one for Windows, a compose
  * file for anyone who prefers it, and the steps for Dokploy.
  *
@@ -42,7 +42,7 @@ export function envFile(ctx: InstallContext): string {
  * The updater sidecar's loop (plan10 B8), saved beside the compose file as
  * `update.sh`. It runs only with the `updater` compose profile, the one
  * container given the Docker socket: when the node writes
- * `/data/run/update-requested` (Settings → Admin → Servers → Update), it
+ * `/data/run/update-requested` (Admin → Servers → Update), it
  * fetches the new build from main or pulls the image, and recreates the node.
  */
 export function updaterScript(): string {
@@ -142,7 +142,7 @@ if [ "$UNINSTALL" = 1 ]; then
   else
     (cd "$DIR" && $SUDO docker compose down)
   fi
-  say "Stopped. Revoke the node in Settings → Admin → Servers if it is not coming back."
+  say "Stopped. Revoke the node in Admin → Servers if it is not coming back."
   exit 0
 fi
 
@@ -184,7 +184,7 @@ while [ $i -lt 60 ]; do
   if $SUDO docker compose logs node 2>/dev/null | grep -q 'connected to main'; then
     # The token is spent: it never needs to sit on this disk again.
     $SUDO sed -i 's/^UCCH_JOIN_TOKEN=.*/UCCH_JOIN_TOKEN=/' "$DIR/.env"
-    say "Joined. This server now appears in Settings → Admin → Servers."
+    say "Joined. This server now appears in Admin → Servers."
     exit 0
   fi
   i=$((i + 1))

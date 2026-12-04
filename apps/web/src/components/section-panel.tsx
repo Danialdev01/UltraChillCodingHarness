@@ -23,6 +23,7 @@ import {
 import {
   HOME,
   SETTINGS,
+  ADMIN,
   WORKSPACE_SETTINGS,
   type Section,
 } from "@/lib/sections"
@@ -262,9 +263,9 @@ export function SectionPanel({
     )
   }
 
-  if (section.id === WORKSPACE_SETTINGS.id || section.id === SETTINGS.id) {
+  if (section.id === WORKSPACE_SETTINGS.id || section.id === SETTINGS.id || section.id === ADMIN.id) {
     // Keyed, so a search typed in one tree does not filter the other.
-    const scope = section.id === SETTINGS.id ? "account" : "workspace"
+    const scope = section.id === SETTINGS.id ? "account" : section.id === ADMIN.id ? "admin" : "workspace"
     return <SettingsNav key={scope} scope={scope} onNavigate={onNavigate} compact={compact} />
   }
 

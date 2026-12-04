@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ADMIN,
+  adminPageFromPath,
+  adminPageHref,
   connectionHref,
   connectionIdFromPath,
   docViewFromParam,
@@ -174,18 +177,36 @@ describe("WORKSPACE_SETTINGS", () => {
 
 describe("settingsPageFromPath", () => {
   it("names the page of Settings", () => {
-    expect(settingsPageFromPath("/setting/api")).toBe("api");
     expect(settingsPageFromPath("/setting/git-provider")).toBe("git-provider");
     expect(settingsPageFromPath("/setting/preferences")).toBe("preferences");
     expect(settingsPageFromPath("/setting/theme/")).toBe("theme");
-    expect(settingsPageFromPath(settingsPageHref("usage"))).toBe("usage");
-    expect(settingsPageFromPath("/setting/activity")).toBe("activity");
+    expect(settingsPageFromPath(settingsPageHref("activity"))).toBe("activity");
   });
 
   it("is null at the root and for anything Settings does not have", () => {
     expect(settingsPageFromPath("/setting")).toBeNull();
     expect(settingsPageFromPath("/setting/nope")).toBeNull();
+    // Moved to Admin.
+    expect(settingsPageFromPath("/setting/usage")).toBeNull();
+    expect(settingsPageFromPath("/setting/api")).toBeNull();
     expect(settingsPageFromPath(`/${WS}/p/${P}/keys`)).toBeNull();
+  });
+});
+
+describe("ADMIN", () => {
+  it("is a section of its own, entered at Usage", () => {
+    expect(ADMIN.entry).toBe(adminPageHref("usage"));
+    expect(sectionForPath(ADMIN.entry).id).toBe("admin");
+    expect(sectionForPath("/admin").id).toBe("admin");
+  });
+
+  it("names its pages and nothing else", () => {
+    expect(adminPageFromPath("/admin/usage")).toBe("usage");
+    expect(adminPageFromPath("/admin/api/")).toBe("api");
+    expect(adminPageFromPath("/admin/servers")).toBe("servers");
+    expect(adminPageFromPath("/admin/account")).toBeNull();
+    expect(adminPageFromPath("/setting/usage")).toBeNull();
+    expect(adminPageFromPath("/admin")).toBeNull();
   });
 });
 

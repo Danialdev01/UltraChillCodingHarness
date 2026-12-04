@@ -856,7 +856,7 @@ function AccessDialog({
                   ? "Named in SERVER_ADMIN_EMAILS, so always an admin."
                   : user.isSelf
                     ? "You cannot take away your own admin role."
-                    : "Sees Settings → Admin and workspace settings, and reaches everything."}
+                    : "Sees Admin and workspace settings, and reaches everything."}
               </span>
             </span>
             <Switch checked={admin} disabled={adminLocked} onCheckedChange={setAdmin} aria-label="Server admin" />

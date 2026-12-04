@@ -1,10 +1,13 @@
 import type { LucideIcon } from "lucide-react";
 
 import {
+  adminPageById,
+  adminPageHref,
   settingsPageById,
   settingsPageHref,
   workspaceSettingsPageById,
   workspaceSettingsPageHref,
+  type AdminPageId,
   type SettingsPageId,
   type WorkspaceSettingsPageId,
 } from "@/lib/sections";
@@ -13,12 +16,14 @@ import {
  * Every settings page, in the groups the settings nav shows them in.
  *
  * Account settings (`/setting/{id}`) follow the person; workspace settings
- * (`/{ws}/workspace-settings/{id}`) belong to the workspace. The nav lists
- * only the tree it is in (`settingsGroups`); the command palette lists both.
+ * (`/{ws}/workspace-settings/{id}`) belong to the workspace; Admin
+ * (`/admin/{id}`) is the application's, for an admin of it. The nav lists
+ * only the tree it is in (`settingsGroups`); the command palette lists all.
  */
 export type SettingsEntry =
   | { scope: "account"; id: SettingsPageId; keywords: string }
-  | { scope: "workspace"; id: WorkspaceSettingsPageId; keywords: string };
+  | { scope: "workspace"; id: WorkspaceSettingsPageId; keywords: string }
+  | { scope: "admin"; id: AdminPageId; keywords: string };
 
 export type SettingsScope = SettingsEntry["scope"];
 
@@ -49,7 +54,6 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
         id: "theme",
         keywords: "theme colour color accent hue dark light system contrast syntax presets palette",
       },
-      { scope: "account", id: "api", keywords: "api keys resend secrets email" },
       { scope: "account", id: "activity", keywords: "activity log audit history" },
     ],
   },
@@ -60,27 +64,38 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
       { scope: "account", id: "git-provider", keywords: "providers git github gitlab gitea token repository account" },
     ],
   },
+];
+
+// The application's, not the person's: what the whole server uses. Only for
+// an admin of it.
+const ADMIN_GROUPS: readonly SettingsGroup[] = [
   {
-    // The application's, not the person's: what the whole server uses.
-    label: "Admin",
+    label: "Server",
     adminOnly: true,
     entries: [
       {
-        scope: "account",
+        scope: "admin",
         id: "usage",
         keywords: "usage tokens cost storage quota server resources cpu ram memory limit pause agents admin",
       },
-      { scope: "account", id: "integrations", keywords: "integrations drawio draw.io diagrams.net diagram server url admin" },
       {
-        scope: "account",
+        scope: "admin",
         id: "users",
         keywords: "users accounts people add create delete suspend password reset storage quota limit access admin rbac permissions role terminal database connections knowledge resources chat sessions",
       },
       {
-        scope: "account",
+        scope: "admin",
         id: "servers",
         keywords: "servers nodes headless vps dokploy desktop windows join token install docker compose console shell update drain revoke disk memory load admin",
       },
+    ],
+  },
+  {
+    label: "Connections",
+    adminOnly: true,
+    entries: [
+      { scope: "admin", id: "integrations", keywords: "integrations drawio draw.io diagrams.net diagram server url admin" },
+      { scope: "admin", id: "api", keywords: "api keys resend secrets email admin" },
     ],
   },
 ];
@@ -113,18 +128,17 @@ const WORKSPACE_GROUPS: readonly SettingsGroup[] = [
 
 /** The groups of one settings tree that this viewer may see. */
 export function settingsGroups(scope: SettingsScope, viewer: SettingsViewer = {}): readonly SettingsGroup[] {
-  const groups = scope === "account" ? ACCOUNT_GROUPS : WORKSPACE_GROUPS;
+  const groups = scope === "account" ? ACCOUNT_GROUPS : scope === "admin" ? ADMIN_GROUPS : WORKSPACE_GROUPS;
   return groups.filter((group) => !group.adminOnly || viewer.isServerAdmin);
 }
 
 /** Every settings page of both trees this viewer may see, for the command palette. */
 export function settingsEntries(viewer: SettingsViewer = {}): readonly SettingsEntry[] {
-  return [...settingsGroups("account", viewer), ...settingsGroups("workspace", viewer)].flatMap((group) => group.entries);
-}
-
-/** Whether a Settings page is in an admin-only group. */
-export function isAdminSettingsPage(id: SettingsPageId): boolean {
-  return ACCOUNT_GROUPS.some((group) => group.adminOnly && group.entries.some((entry) => entry.id === id));
+  return [
+    ...settingsGroups("account", viewer),
+    ...settingsGroups("admin", viewer),
+    ...settingsGroups("workspace", viewer),
+  ].flatMap((group) => group.entries);
 }
 
 export function settingsEntryTitle(entry: SettingsEntry): string {
@@ -136,10 +150,14 @@ export function settingsEntryIcon(entry: SettingsEntry): LucideIcon {
 }
 
 function settingsEntryPage(entry: SettingsEntry) {
-  return entry.scope === "account" ? settingsPageById(entry.id) : workspaceSettingsPageById(entry.id);
+  if (entry.scope === "account") return settingsPageById(entry.id);
+  if (entry.scope === "admin") return adminPageById(entry.id);
+  return workspaceSettingsPageById(entry.id);
 }
 
 /** The entry's URL; a workspace page needs the workspace it is under. */
 export function settingsEntryHref(entry: SettingsEntry, ws: string): string {
-  return entry.scope === "account" ? settingsPageHref(entry.id) : workspaceSettingsPageHref(ws, entry.id);
+  if (entry.scope === "account") return settingsPageHref(entry.id);
+  if (entry.scope === "admin") return adminPageHref(entry.id);
+  return workspaceSettingsPageHref(ws, entry.id);
 }

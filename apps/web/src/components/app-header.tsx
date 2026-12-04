@@ -22,8 +22,11 @@ import { useProjectSessions } from "@/lib/project-sessions"
 import { useWorkspaceSessions } from "@/lib/queries/workspace-sessions"
 import { qk } from "@/lib/query-keys"
 import {
+  ADMIN,
   SETTINGS,
   WORKSPACE_SETTINGS,
+  adminPageById,
+  adminPageFromPath,
   connectionHref,
   connectionIdFromPath,
   databaseHref,
@@ -58,7 +61,7 @@ const RETURN_KEY = "ucch:settings-return"
 
 function useRememberLeavingSettings(pathname: string) {
   const id = sectionForPath(pathname).id
-  const inSettings = id === SETTINGS.id || id === WORKSPACE_SETTINGS.id
+  const inSettings = id === SETTINGS.id || id === WORKSPACE_SETTINGS.id || id === ADMIN.id
   useEffect(() => {
     if (inSettings) return
     try {
@@ -129,7 +132,7 @@ export function AppHeader() {
   const projectPage = projectPageFromPath(pathname)
   const sessionHash = projectSessionHashFromPath(pathname)
   const section = sectionForPath(pathname)
-  const inSettings = section.id === SETTINGS.id || section.id === WORKSPACE_SETTINGS.id
+  const inSettings = section.id === SETTINGS.id || section.id === WORKSPACE_SETTINGS.id || section.id === ADMIN.id
   useRememberLeavingSettings(usePathname())
 
   // The connection any database page is on, for the settings button.
@@ -373,6 +376,7 @@ function SectionCrumbs({
   const ws = useWorkspaceHash()
   const section = sectionForPath(pathname)
   const settingsPage = settingsPageFromPath(pathname)
+  const adminPage = adminPageFromPath(pathname)
   const workspaceSettingsPage = workspaceSettingsPageFromPath(pathname)
   const databasePath = databasePathFromPath(pathname)
   const connectionId = connectionIdFromPath(pathname)
@@ -398,8 +402,9 @@ function SectionCrumbs({
         ]
       : inSettings
         ? [
-            { label: "Settings" },
+            { label: section.id === ADMIN.id ? "Admin" : "Settings" },
             ...(settingsPage ? [{ label: settingsPageById(settingsPage).title }] : []),
+            ...(adminPage ? [{ label: adminPageById(adminPage).title }] : []),
             ...(workspaceSettingsPage ? [{ label: workspaceSettingsPageById(workspaceSettingsPage).title }] : []),
           ]
         : isCodePath(pathname)

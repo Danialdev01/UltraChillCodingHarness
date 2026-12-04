@@ -26,7 +26,7 @@ export async function placementCandidates(store: NodeStore, registry: NodeRegist
 }
 
 /**
- * Settings → Admin → Servers, and the two doors a node comes in by
+ * Admin → Servers, and the two doors a node comes in by
  * (plan10 C2):
  *
  *   admin   /api/admin/nodes...           list, mint join tokens, rename, drain, disable, revoke, update
@@ -157,7 +157,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     return node;
   };
 
-  // -- Settings → Admin → Servers --------------------------------------------
+  // -- Admin → Servers --------------------------------------------
 
   app.get("/api/admin/nodes", async (request, reply) => {
     if (!(await admin(request, reply))) return;
@@ -410,7 +410,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
       reply.header("cache-control", "no-store");
       if (!open) {
         // Still a script, so `curl … | sh` says why instead of running an HTML page.
-        const message = "This install link's join token is unknown, already used or expired. Create a new one in Settings → Admin → Servers.";
+        const message = "This install link's join token is unknown, already used or expired. Create a new one in Admin → Servers.";
         return reply
           .code(410)
           .type("text/plain; charset=utf-8")

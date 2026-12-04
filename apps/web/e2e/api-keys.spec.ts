@@ -59,7 +59,7 @@ test.afterAll(async () => {
 
 async function open(page: Page, baseURL: string, last4 = "d00d") {
   await page.context().addCookies([{ name: "ucch_session", value: COOKIE, domain: new URL(baseURL).hostname, path: "/" }])
-  await page.goto("/setting/api")
+  await page.goto("/admin/api")
   const field = page.getByRole("textbox", { name: new RegExp(`Resend key, hidden, ending ${last4}`) })
   await expect(field).toBeVisible({ timeout: 60_000 })
   return field
