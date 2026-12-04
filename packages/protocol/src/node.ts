@@ -54,6 +54,8 @@ export const NodeCapacity = z.object({
   memFree: z.number().nonnegative(),
   cpus: z.number().int().nonnegative(),
   load1: z.number().nonnegative(),
+  /** CPU utilization across all reported cores, added by newer nodes. */
+  cpuPercent: z.number().min(0).max(100).optional(),
   runs: z.number().int().nonnegative(),
 });
 export type NodeCapacity = z.infer<typeof NodeCapacity>;
@@ -447,3 +449,21 @@ export const ReplicaState = z.enum(["syncing", "in_sync", "stale", "failed"]);
 export type ReplicaState = z.infer<typeof ReplicaState>;
 
 export const LOCAL_NODE_ID = "local";
+
+/**
+ * `GET /api/workspaces/:id/host`: how loaded the server holding a workspace
+ * is, for the gauge in the icon rail. Each reading is null where it cannot
+ * be measured (a node that has not sent a heartbeat, a disk statfs refuses).
+ */
+export interface WorkspaceHostLoad {
+  server: { id: string; name: string; local: boolean; online: boolean };
+  /** CPU utilization, or 1-minute load relative to core count on older nodes. */
+  cpuPercent: number | null;
+  cpuCores: number | null;
+  cpuEstimated: boolean;
+  /** Memory in use and what the server may use (its container limit where it has one). */
+  memory: { usedBytes: number; totalBytes: number } | null;
+  /** The volume the workspace's projects live on. */
+  disk: { usedBytes: number; totalBytes: number } | null;
+  sampledAt: string | null;
+}

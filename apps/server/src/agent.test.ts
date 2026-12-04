@@ -166,6 +166,7 @@ const thread = {
   hash: "abcdef123456",
   branch: null,
   createdByUserId: USER,
+  credentialUserId: USER,
   credentialSource: null,
   provider: null,
   providerSessionId: null,
@@ -681,6 +682,21 @@ describe("an OMP turn", () => {
     // The context, unlike the bill, is the whole session's.
     expect(resumed.filter((e) => e.type === "context.usage").at(-1)).toMatchObject({ usedTokens: 2560 });
     expect(await readdir(join(second.creds, USER, "omp", "sessions", PROJECT))).toHaveLength(1);
+  });
+
+  it("starts a fresh provider session under the sender in a shared thread", async () => {
+    const sender = "22222222-2222-2222-2222-222222222222";
+    const built = ompReactor(
+      { ...thread, provider: "omp", providerSessionId: "previous-session" },
+      { ...keyed, id: sender },
+    );
+    built.agent.react(omp, [message], { userId: sender, sessionId: "member-session", scopes: ["exec"] });
+    await until(built.appended, closed);
+    expect(built.appended.flat()).toContainEqual(expect.objectContaining({
+      type: "turn.started", credentialUserId: sender,
+    }));
+    expect(built.appended.flat()).toContainEqual(expect.objectContaining({ type: "agent.turn_completed" }));
+    expect(await readdir(built.creds)).toEqual([sender]);
   });
 
   it("waits for an OMP slot, not a CLI one, and gives it back", async () => {
@@ -2344,8 +2360,8 @@ describe("credentialRefusal", () => {
     expect(await withCards(cards({}), "member").credentialRefusal({ userId: USER }, THREAD)).toMatch(/your own AI subscription/);
   });
 
-  it("names the starter when someone else's session cannot run", async () => {
-    expect(await withCards(cards({}), "member").credentialRefusal({ userId: "someone-else" }, THREAD)).toMatch(/member who started it/);
+  it("requires the sender’s own credentials in another member’s session", async () => {
+    expect(await withCards(cards({}), "member").credentialRefusal({ userId: "someone-else" }, THREAD)).toMatch(/your own AI subscription/);
   });
 
   it("lets it run with any one of a Claude Code or Codex login, or an OpenRouter key", async () => {
@@ -2354,10 +2370,9 @@ describe("credentialRefusal", () => {
     }
   });
 
-  it("never refuses a session on the workspace's subscription, however members are set up", async () => {
-    expect(await withCards(cards({}), "workspace").credentialRefusal({ userId: USER }, THREAD)).toBeNull();
-    expect(await withCards(cards({}), "either", "workspace").credentialRefusal({ userId: USER }, THREAD)).toBeNull();
-    // Under `either`, a session started without a choice is the member's own.
-    expect(await withCards(cards({}), "either").credentialRefusal({ userId: USER }, THREAD)).not.toBeNull();
+  it("requires the sender’s own credentials even for a session formerly billed to the workspace", async () => {
+    expect(await withCards(cards({}), "workspace").credentialRefusal({ userId: USER }, THREAD)).not.toBeNull();
+    expect(await withCards(cards({}), "either", "workspace").credentialRefusal({ userId: USER }, THREAD)).not.toBeNull();
+    expect(await withCards(cards({}), "either").credentialRefusal({ userId: USER }, THREAD)).not.not.toBeNull();
   });
 });

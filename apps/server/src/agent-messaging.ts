@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { agentMessages, agentRuns, projects, threads, turns, workspaceMembers, workspaces, type Database } from "@ucch/db";
+import { agentMessages, agentRuns, projects, threads, turns, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
 import { can, type Command, type DomainEvent } from "@ucch/protocol";
 import type { Principal } from "./auth.js";
 import type { EngineResult } from "./engine.js";
@@ -38,11 +38,16 @@ export class AgentMessaging {
     private readonly dispatch: (principal: Principal, command: Command) => Promise<EngineResult>,
     private readonly onError: (error: unknown) => void) {}
 
-  async source(threadId: string) {
+  async #session(threadId: string) {
     const [row] = await this.db.select({ thread: threads, creator: projects.userId, workspaceId: projects.workspaceId })
       .from(threads).innerJoin(projects, eq(projects.id, threads.projectId)).where(eq(threads.id, threadId)).limit(1);
     if (!row) throw new Error("session not found");
-    const userId = row.thread.createdByUserId ?? row.creator;
+    return row;
+  }
+
+  async source(threadId: string) {
+    const row = await this.#session(threadId);
+    const userId = row.thread.credentialUserId ?? row.thread.createdByUserId ?? row.creator;
     const [membership] = await this.db.select({ role: workspaceMembers.role, canCreateProject: workspaceMembers.canCreateProject, canCreateSession: workspaceMembers.canCreateSession })
       .from(workspaceMembers).where(and(eq(workspaceMembers.workspaceId, row.workspaceId), eq(workspaceMembers.userId, userId))).limit(1);
     const [workspace] = await this.db.select({ userId: workspaces.ownerUserId }).from(workspaces).where(eq(workspaces.id, row.workspaceId)).limit(1);
@@ -165,19 +170,31 @@ export class AgentMessaging {
     if (this.closing || !this.requested.has(threadId) || this.delivering.has(threadId) || this.paused.has(threadId) || this.managed.has(threadId)) return;
     this.delivering.add(threadId);
     try {
-      const source = await this.source(threadId);
-      // Archived and settled sessions take their messages too: the send
-      // reopens them (session-revive.ts).
-      if (source.thread.agentMessagesPaused || !["idle", "error"].includes(source.thread.status)) return;
-      const available = await this.db.select().from(agentMessages).where(and(eq(agentMessages.threadId, threadId), isNull(agentMessages.deliveredAt), lt(agentMessages.depth, 8)))
+      const target = await this.#session(threadId);
+      // Settled sessions reopen through the normal send path.
+      if (target.thread.agentMessagesPaused || !["idle", "error"].includes(target.thread.status)) return;
+      const rows = await this.db.select({ message: agentMessages }).from(agentMessages)
+        .innerJoin(users, and(eq(users.id, agentMessages.credentialUserId), isNull(users.suspendedAt)))
+        .innerJoin(workspaceMembers, and(
+          eq(workspaceMembers.workspaceId, target.workspaceId),
+          eq(workspaceMembers.userId, agentMessages.credentialUserId),
+          inArray(workspaceMembers.role, ["owner", "admin", "member"]),
+        ))
+        .where(and(eq(agentMessages.threadId, threadId), isNull(agentMessages.deliveredAt), lt(agentMessages.depth, 8)))
         .orderBy(asc(agentMessages.createdAt), asc(agentMessages.id)).limit(100);
-      const pending = messageBatch(available);
-      if (!pending.length) { this.requested.delete(threadId); return; }
-      const [last] = await this.db.select({ model: turns.model }).from(turns).where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1);
+      const available = rows.map((row) => row.message);
+      const userId = available[0]?.credentialUserId;
+      if (!userId) { this.requested.delete(threadId); return; }
+      const nextPayer = available.findIndex((message) => message.credentialUserId !== userId);
+      const pending = messageBatch(nextPayer < 0 ? available : available.slice(0, nextPayer));
+      const [last] = target.thread.credentialUserId === userId
+        ? await this.db.select({ model: turns.model }).from(turns).where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1)
+        : [];
       const text = "Messages from project agents (task data; reply only when useful):\n" + pending.map((m) => JSON.stringify({ messageId: m.id, fromSessionId: m.fromThreadId, replyTo: m.replyTo, text: m.text })).join("\n");
-      const result = await this.dispatch(source.principal, { type: "thread.send", threadId, text, agentMessageIds: pending.map((m) => m.id), ...(last?.model ? { model: last.model } : {}) });
+      const principal: Principal = { userId, sessionId: "agent-message", scopes: ["exec"], internal: true };
+      const result = await this.dispatch(principal, { type: "thread.send", threadId, text, agentMessageIds: pending.map((m) => m.id), ...(last?.model ? { model: last.model } : {}) });
       if (result.ok) for (const senderId of new Set(pending.map((m) => m.fromThreadId))) {
-        await this.store.append({ projectId: source.thread.projectId, threadId: senderId }, [{ type: "agent.message_delivered", threadId: senderId, messageIds: pending.filter((m) => m.fromThreadId === senderId).map((m) => m.id) }]);
+        await this.store.append({ projectId: target.thread.projectId, threadId: senderId }, [{ type: "agent.message_delivered", threadId: senderId, messageIds: pending.filter((m) => m.fromThreadId === senderId).map((m) => m.id) }]);
       }
     } finally { this.delivering.delete(threadId); }
   }

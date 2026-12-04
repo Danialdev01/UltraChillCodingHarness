@@ -54,6 +54,7 @@ const thread = (over: Partial<ThreadSnapshot> = {}): ThreadSnapshot => ({
   status: "idle",
   provider: null,
   credentialSource: null,
+  credentialUserId: USER,
   ...over,
 });
 
@@ -383,6 +384,14 @@ describe("thread.steer", () => {
   it.each(["queued", "running", "paused", "cancelling"] as const)("records the steer while a turn is %s", (status) => {
     const d = run({ project: project(), thread: thread({ status }) }, { type: "thread.steer", threadId: THREAD, text: "use pnpm" });
     expect(d).toMatchObject({ ok: true, events: [{ type: "user.steered", threadId: THREAD, text: "use pnpm", messageId: expect.any(String) }] });
+  });
+
+  it("uses the queued sender when the last turn was billed to another member", () => {
+    const otherUser = "22222222-2222-2222-2222-222222222222";
+    const state = { project: project(), thread: thread({ status: "queued", queuedCredentialUserId: otherUser }) };
+    const command = { type: "thread.steer", threadId: THREAD, text: "use pnpm" } as const;
+    expect(run(state, command)).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(run(state, command, { userId: otherUser })).toMatchObject({ ok: true });
   });
 
   it.each(["idle", "error"] as const)("refuses on a thread with no turn (%s): that is a send", (status) => {
@@ -897,9 +906,9 @@ describe("workspace roles", () => {
 
   it.each([
     ["member", undefined, "member"],
-    ["workspace", "member", "workspace"],
+    ["workspace", "member", "member"],
     ["either", undefined, "member"],
-    ["either", "workspace", "workspace"],
+    ["either", "workspace", "member"],
   ] as const)("binds credentials under policy %s (asked %s) to %s", (policy, requested, expected) => {
     const d = run(
       { project: project(), workspace: workspace({ credentialPolicy: policy }) },
@@ -1182,14 +1191,14 @@ describe("subscription accounts", () => {
     expect(run({ project: project(), thread: bound }, switching())).toMatchObject({ ok: false, error: { code: "not_found" } });
   });
 
-  it("takes the workspace's accounts for a session on its subscription", () => {
+  it("refuses a workspace subscription account even for sessions formerly billed to it", () => {
     const state = {
       project: project(),
       workspace: workspace({ credentialPolicy: "workspace" }),
       thread: bound,
       profile: profile({ subject: `ws-${WORKSPACE}` }),
     };
-    expect(run(state, switching())).toMatchObject({ ok: true });
+    expect(run(state, switching())).toMatchObject({ ok: false, error: { code: "forbidden" } });
   });
 
   it("refuses an account whose context the project does not accept", () => {

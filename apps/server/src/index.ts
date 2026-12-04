@@ -122,7 +122,8 @@ import { applyRange, unsatisfiable } from "./http-range.js";
 import { exists as routedExists } from "@ucch/workspace-fs/fs";
 import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
 import { bridgeHandlers } from "./nodes/bridge.js";
-import { LOCAL_NODE_ID, NODE_RELEASE, type NodeCapacity } from "@ucch/protocol";
+import { LOCAL_NODE_ID, NODE_RELEASE, type NodeCapacity, type WorkspaceHostLoad } from "@ucch/protocol";
+import { loadFromCapacity } from "./nodes/host-load.js";
 import { DrizzleNodeStore } from "./nodes/store.js";
 import { StorageResolver } from "./nodes/storage.js";
 import { RoutedProcessHost } from "./nodes/remote-process-host.js";
@@ -2060,9 +2061,7 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
 });
 
 /**
- * Whether a message in this session could run now, for the composer: a
- * session billed to its starter's own subscription is refused while they
- * have none set up. The same check `thread.send` makes.
+ * The composer and `thread.send` both check the sender's provider setup.
  */
 app.get<{ Params: { id: string } }>("/api/threads/:id/run-check", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
@@ -2407,6 +2406,55 @@ app.get<{ Params: { id: string } }>("/api/workspaces/:id/stats", async (request,
   const stats = await workspaceService.stats(request.params.id, principal.userId);
   if (!stats) return reply.code(404).send({ error: "workspace not found" });
   return stats;
+});
+
+/**
+ * How loaded the server holding a workspace is: the CPU, memory and disk
+ * gauge above the quota one in the icon rail. Any member may read it -- it
+ * says how busy their own workspace's machine is, not what else runs there.
+ * Main measures itself; a joined node's numbers are its last heartbeat's.
+ */
+app.get<{ Params: { id: string } }>("/api/workspaces/:id/host", async (request, reply) => {
+  reply.header("cache-control", "private, no-store");
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  if (!(await workspaceService.canView(request.params.id, principal.userId))) {
+    return reply.code(404).send({ error: "workspace not found" });
+  }
+
+  const nodeId = (await storageResolver.placementOf(request.params.id))?.primaryNodeId ?? LOCAL_NODE_ID;
+  const node = await nodeStore.getNode(nodeId);
+  const server = {
+    id: nodeId,
+    name: node?.name ?? (nodeId === LOCAL_NODE_ID ? "Main server" : nodeId),
+    local: nodeId === LOCAL_NODE_ID,
+    online: nodeRegistry.isOnline(nodeId),
+  };
+
+  if (server.local) {
+    const cpu = resources.cpuReading;
+    const memory = resources.memoryReading;
+    const fs = await statfs(config.WORKSPACE_ROOT).catch(() => null);
+    const diskTotal = fs ? fs.blocks * fs.bsize : 0;
+    const load: WorkspaceHostLoad = {
+      server,
+      cpuPercent: cpu ? Math.min(100, cpu.rawPercent) : null,
+      cpuCores: cpu?.cores ?? null,
+      cpuEstimated: false,
+      memory: memory && memory.limitBytes > 0 ? { usedBytes: memory.usedBytes, totalBytes: memory.limitBytes } : null,
+      disk: fs && diskTotal > 0 ? { usedBytes: diskTotal - fs.bavail * fs.bsize, totalBytes: diskTotal } : null,
+      sampledAt: cpu || memory ? new Date(Math.max(cpu?.at ?? 0, memory?.at ?? 0)).toISOString() : null,
+    };
+    return load;
+  }
+
+  const live = nodeRegistry.state(nodeId);
+  const load: WorkspaceHostLoad = {
+    server,
+    ...loadFromCapacity(live?.metrics ?? node?.capacity ?? null),
+    sampledAt: live?.metrics ? new Date(live.lastBeat).toISOString() : (node?.capacity ? node.lastSeenAt?.toISOString() ?? null : null),
+  };
+  return load;
 });
 
 /**
@@ -4187,11 +4235,11 @@ const taskPipeline = new TaskPipeline({
   dispatch: (principal, command) => engine.dispatch(principal, command),
   bus,
   agent: agentTurns,
-  ownerOf: async (projectId) => {
+  payerFor: async (projectId, requestedBy) => {
     const [row] = await db
       .select({ userId: users.id, defaultProvider: users.defaultProvider })
       .from(projects)
-      .innerJoin(users, eq(users.id, projects.userId))
+      .innerJoin(users, requestedBy ? eq(users.id, requestedBy) : eq(users.id, projects.userId))
       .where(eq(projects.id, projectId))
       .limit(1);
     return row ?? null;
@@ -4509,6 +4557,20 @@ registerKnowledgeRoutes(app, {
   maxUploadBytes: config.UPLOAD_MAX_BYTES,
 });
 
+function workspaceAccessChanged(userId: string): void {
+  const failed = (error: unknown) => app.log.error({ err: error }, "could not re-check access");
+  void gateway.revalidate({ userId }).catch(failed);
+  void preview.revalidate(userId).catch(failed);
+  void browserLive?.revalidate(userId).catch(failed);
+  collab?.accessChanged({ userId });
+  void terminals
+    .closeLost(userId, async (projectId) => {
+      const workspaceId = await access.workspaceOfProject(projectId);
+      return workspaceId !== null && (await workspaceService.allows(workspaceId, userId, "project.write"));
+    })
+    .catch(failed);
+}
+
 registerAdminUserRoutes(app, {
   db,
   auth,
@@ -4517,6 +4579,11 @@ registerAdminUserRoutes(app, {
   principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
   isServerAdmin: serverAdminCheck,
   accessChanged: (userId) => accountAccess.forget(userId),
+  workspaceAccessChanged: (userId, workspaceId) => {
+    workspaceAccessChanged(userId);
+    bus.publishToUser(userId, { type: "resource.changed", projectId: null, resource: "projects" });
+    bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId: null, resource: "workspace_members" });
+  },
   deleteProject: async (hash, ownerId) => {
     const result = await workspaceService.deleteProject(hash, ownerId);
     if ("error" in result) return result.error !== "busy";
@@ -4832,8 +4899,8 @@ app.post<{ Params: { hash: string; threadId: string } }>("/api/projects/:hash/th
     .where(and(eq(threads.id, request.params.threadId), eq(threads.projectId, project.id)))
     .limit(1);
   if (!thread) return reply.code(404).send({ error: "session not found" });
-  const resumed = await agentTurns.resumeNow(thread.id);
-  if (!resumed) return reply.code(409).send({ error: "nothing is paused in this session" });
+  const resumed = await agentTurns.resumeNow(thread.id, principal.userId);
+  if (!resumed) return reply.code(409).send({ error: "you have no paused turn in this session" });
   return { ok: true };
 });
 
@@ -4985,19 +5052,7 @@ registerWorkspaceMemberRoutes(app, {
   members: workspaceMemberService,
   join: { members: workspaceMemberService, emailSignIn },
   credentialsChanged: (workspaceId) => providerService.invalidate(workspaceSubject(workspaceId)),
-  accessChanged: (userId) => {
-    const failed = (error: unknown) => app.log.error({ err: error }, "could not re-check access");
-    void gateway.revalidate({ userId }).catch(failed);
-    void preview.revalidate(userId).catch(failed);
-    void browserLive?.revalidate(userId).catch(failed);
-    collab?.accessChanged({ userId });
-    void terminals
-      .closeLost(userId, async (projectId) => {
-        const workspaceId = await access.workspaceOfProject(projectId);
-        return workspaceId !== null && (await workspaceService.allows(workspaceId, userId, "project.write"));
-      })
-      .catch(failed);
-  },
+  accessChanged: workspaceAccessChanged,
 });
 
 /**
@@ -5492,12 +5547,14 @@ async function runDiagramJob(
   project: ProjectSummary,
   tree: TreeTarget,
   kind: DiagramKind,
+  userId: string,
 ): Promise<DiagramJob> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DIAGRAM_TIMEOUT_MS);
   try {
     const outcome = await agentTurns.generateFromCodebase({
       projectId: project.id,
+      userId,
       stack: project.stack,
       ask: diagramAsk(kind),
       signal: controller.signal,
@@ -5521,6 +5578,8 @@ async function runDiagramJob(
 app.post<{ Params: { hash: string; kind: string } }>(
   "/api/projects/:hash/diagrams/:kind/generate",
   async (request, reply) => {
+    const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
     const project = await projectFor(request);
     if (!project) return reply.code(404).send({ error: "project not found" });
     const tree = await sessionTarget(request, project);
@@ -5541,7 +5600,7 @@ app.post<{ Params: { hash: string; kind: string } }>(
         event: { type: "resource.changed", projectId: project.id, resource: "diagrams", id: kind },
       });
     announceJob();
-    void runDiagramJob(project, tree, kind).then((job) => {
+    void runDiagramJob(project, tree, kind, principal.userId).then((job) => {
       diagramJobs.set(key, job);
       announceJob();
     });
@@ -6729,7 +6788,8 @@ app.delete<{ Params: { hash: string; sessionHash: string }; Querystring: { ifEmp
 // -- Password login ----------------------------------------------------------
 
 const Credentials = z.object({
-  email: z.string().max(320).email(),
+  email: z.string().trim().max(320).refine((value) =>
+    z.string().email().safeParse(value).success || /^[a-z0-9][a-z0-9_.-]{2,63}$/i.test(value)),
   // The bound a password can be set with; hashing is not free.
   password: z.string().min(1).max(1024),
 });
@@ -6745,7 +6805,7 @@ app.post("/api/auth/login", {
 }, async (request, reply) => {
   const parsed = Credentials.safeParse(request.body);
   if (!parsed.success) {
-    return reply.code(400).send({ error: "email and password are required" });
+    return reply.code(400).send({ error: "username or email and password are required" });
   }
 
   const wait = loginThrottle.retryAfter(parsed.data.email, clientIpOf(request));
@@ -6758,7 +6818,7 @@ app.post("/api/auth/login", {
     loginThrottle.failed(parsed.data.email, clientIpOf(request));
     // One message for both "no such user" and "wrong password": distinguishing
     // them would let an unauthenticated caller enumerate registered addresses.
-    return reply.code(401).send({ error: "invalid email or password" });
+    return reply.code(401).send({ error: "invalid username, email or password" });
   }
 
   loginThrottle.succeeded(parsed.data.email, clientIpOf(request));

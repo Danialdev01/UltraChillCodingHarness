@@ -484,6 +484,27 @@
       "when": 1796368146584,
       "tag": "0068_backup_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1796373627256,
+      "tag": "0069_user_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1796373889333,
+      "tag": "0070_personal_turn_credentials",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796374365155,
+      "tag": "0071_agent_message_credentials",
+      "breakpoints": true
     }
   ]
 }

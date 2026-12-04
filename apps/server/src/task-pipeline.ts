@@ -17,8 +17,8 @@ export interface TaskPipelineDeps {
   dispatch(principal: Principal, command: Command): Promise<EngineResult>;
   bus: Pick<EventBus, "subscribe">;
   agent: { allowAllFor(threadId: string): void };
-  /** The account that owns the project: whose agent runs, and on whose bill. */
-  ownerOf(projectId: string): Promise<{ userId: string; defaultProvider: string | null } | null>;
+  /** The requesting account, or the project owner for scheduled runs. */
+  payerFor(projectId: string, requestedBy?: string): Promise<{ userId: string; defaultProvider: string | null } | null>;
   /**
    * Whether the project's workspace verifies with OMP ("Verify with OMP",
    * solution §9.4): the verification turn then runs on OMP, whatever the
@@ -65,7 +65,7 @@ export class TaskPipeline {
   constructor(private readonly deps: TaskPipelineDeps) {}
 
   /** Queues a card to be carried from wherever it is now. */
-  enqueue(projectId: string, taskId: string): void {
+  enqueue(projectId: string, taskId: string, requestedBy?: string): void {
     if (this.#pending.has(taskId) || this.#running.has(taskId)) return;
     this.#pending.add(taskId);
     const previous = this.#queues.get(projectId) ?? Promise.resolve();
@@ -73,7 +73,7 @@ export class TaskPipeline {
       .then(() => {
         // Dropped while it waited -- moved back to Idea, deleted.
         if (!this.#pending.delete(taskId)) return;
-        return this.#carry(projectId, taskId);
+        return this.#carry(projectId, taskId, requestedBy);
       })
       .catch((error) => this.deps.onError(error, "task pipeline"));
     this.#queues.set(projectId, next);
@@ -105,18 +105,18 @@ export class TaskPipeline {
     while (this.#queues.size > 0) await Promise.all([...this.#queues.values()]);
   }
 
-  async #carry(projectId: string, taskId: string): Promise<void> {
-    const owner = await this.deps.ownerOf(projectId);
-    if (!owner) return;
+  async #carry(projectId: string, taskId: string, requestedBy?: string): Promise<void> {
+    const payer = await this.deps.payerFor(projectId, requestedBy);
+    if (!payer) return;
     const settings = await this.deps.tasks.settings(projectId);
     if (!settings) return;
-    const fallback = ProviderId.safeParse(owner.defaultProvider);
+    const fallback = ProviderId.safeParse(payer.defaultProvider);
     const provider = settings.provider ?? (fallback.success ? fallback.data : "native");
     const agent = { provider, ...(settings.model ? { model: settings.model } : {}) };
 
     const run: Running = {
       controller: new AbortController(),
-      principal: { userId: owner.userId, sessionId: "task-pipeline", scopes: ["read", "write", "exec"] },
+      principal: { userId: payer.userId, sessionId: "task-pipeline", scopes: ["read", "write", "exec"] },
       threadId: null,
     };
     this.#running.set(taskId, run);

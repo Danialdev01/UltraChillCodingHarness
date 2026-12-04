@@ -91,6 +91,7 @@ export const users = pgTable("users", {
   passwordAddedAt: timestamp("password_added_at", { withTimezone: true }),
   githubId: text("github_id").unique(),
   login: text("login").notNull(),
+  passwordUsername: text("password_username").unique(),
   name: text("name"),
   avatarUrl: text("avatar_url"),
   /** GitHub OAuth token, encrypted at rest. Never leaves the server. */
@@ -199,12 +200,8 @@ export const workspaces = pgTable(
      * upload, and it then travels with the workspace list at no extra request.
      */
     logo: text("logo"),
-    /**
-     * Whose harness subscription the workspace's turns run on: `member` (each
-     * person's own), `workspace` (the credentials below, for everyone) or
-     * `either` (chosen per session, the default). See `CredentialPolicy`.
-     */
-    credentialPolicy: text("credential_policy").notNull().default("either"),
+    /** Personal credentials are required for workspace turns. */
+    credentialPolicy: text("credential_policy").notNull().default("member"),
     /**
      * The workspace's dedicated OpenRouter key, encrypted at rest the way
      * the per-user columns are and never returned to a client. CLI logins
@@ -287,6 +284,12 @@ export const workspaceMembers = pgTable(
     index("workspace_members_user_idx").on(t.userId),
   ],
 );
+
+export const userRegistrationLinks = pgTable("user_registration_links", {
+  tokenHash: text("token_hash").primaryKey(),
+  email: text("email").notNull().unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
 
 /**
  * A shareable join link. Only the sha256 of the token is stored, as with
@@ -517,6 +520,8 @@ export const threads = pgTable(
      * conversation is this log.
      */
     providerSessionId: text("provider_session_id"),
+    queuedCredentialUserId: uuid("queued_credential_user_id").references(() => users.id, { onDelete: "set null" }),
+    credentialUserId: uuid("credential_user_id").references(() => users.id, { onDelete: "set null" }),
     /**
      * The session's latest context reading (plan2 §1.4): a turn's last
      * `context.usage`, or a compaction's. Served with the thread, so the
@@ -1610,6 +1615,7 @@ export const agentMessages = pgTable("agent_messages", {
   id: uuid("id").primaryKey(),
   threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
   fromThreadId: uuid("from_thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+  credentialUserId: uuid("credential_user_id").references(() => users.id, { onDelete: "set null" }),
   text: text("text").notNull(),
   replyTo: uuid("reply_to"),
   depth: integer("depth").notNull().default(0),

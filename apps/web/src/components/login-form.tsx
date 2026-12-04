@@ -101,13 +101,13 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
           </div>
 
           <Field>
-            <FieldLabel htmlFor="email">Email</FieldLabel>
+            <FieldLabel htmlFor="email">Username or email</FieldLabel>
             <Input
               id="email"
               name="email"
-              type="email"
-              autoComplete="email"
-              placeholder="you@example.com"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
               required
               disabled={pending}
             />

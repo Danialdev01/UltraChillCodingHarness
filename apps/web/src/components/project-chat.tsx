@@ -152,7 +152,6 @@ import {
   type AgentAccount,
   type ProviderId,
 } from "@/lib/providers-api";
-import { readCredentialChoice } from "@/lib/credential-choice";
 import { composerMaxLines, MIN_COMPOSER_LINES } from "@/lib/composer-size";
 import { historyDirection, idleCursor, step, type HistoryCursor } from "@/lib/prompt-history";
 import {
@@ -3455,11 +3454,9 @@ const NO_TURNS: readonly LiveTurn[] = [];
 const subscribeToNothing = () => () => {};
 
 async function createThread(client: UcchClient, project: Project): Promise<string | null> {
-  const credentialSource = readCredentialChoice(project.workspaceId);
   const created = await client.dispatch({
     type: "thread.create",
     projectId: project.id,
-    ...(credentialSource ? { credentialSource } : {}),
   });
   const event = created[0]?.event;
   return event?.type === "thread.created" ? event.threadId : null;

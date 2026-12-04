@@ -1,5 +1,5 @@
 import {
-  frameworkChoiceError, can, effectiveCredentialSource, normalizeWorkspacePath, parseDirectives, resolveCredentialSource, sessionBranch } from "@ucch/protocol";
+  frameworkChoiceError, can, normalizeWorkspacePath, parseDirectives, sessionBranch } from "@ucch/protocol";
 import type {
   Command,
   ContainerState,
@@ -81,6 +81,8 @@ export interface ThreadSnapshot {
   createdByUserId?: string | null;
   /** The CLI session its next turn resumes; null when it has none (yet, or since a clear). */
   providerSessionId?: string | null;
+  credentialUserId?: string | null;
+  queuedCredentialUserId?: string | null;
   hasActiveChildren?: boolean;
   scheduledResume?: ScheduledResume | null;
 }
@@ -275,7 +277,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
             projectId: project.value.id,
             title: command.title?.trim() || "Subagent",
             createdByUserId: ctx.userId,
-            credentialSource: resolveCredentialSource(state.workspace!.credentialPolicy, parent.value.credentialSource),
+            credentialSource: "member",
             hash,
             worktreeOf: parent.value.id,
             parentThreadId: parent.value.id,
@@ -301,9 +303,8 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         const refused = worktreeRefusal(source.value);
         if (refused) return refused;
         const tree = source.value.branch && source.value.worktreeState === "ready";
-        const credentialSource = resolveCredentialSource(state.workspace!.credentialPolicy, command.credentialSource);
-        if (command.profileId) {
-          const refused = profileRefusal(state, command.profileId, { source: credentialSource, personId: ctx.userId });
+          if (command.profileId) {
+          const refused = profileRefusal(state, command.profileId, ctx.userId);
           if (refused) return refused;
         }
         return ok([
@@ -313,7 +314,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
             projectId: project.value.id,
             title: command.title?.trim() || "Untitled",
             createdByUserId: ctx.userId,
-            credentialSource,
+            credentialSource: "member",
             hash,
             worktreeOf: source.value.id,
             ...(command.profileId ? { profileId: command.profileId } : {}),
@@ -328,9 +329,8 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         ]);
       }
 
-      const credentialSource = resolveCredentialSource(state.workspace!.credentialPolicy, command.credentialSource);
       if (command.profileId) {
-        const refused = profileRefusal(state, command.profileId, { source: credentialSource, personId: ctx.userId });
+        const refused = profileRefusal(state, command.profileId, ctx.userId);
         if (refused) return refused;
       }
       return ok([
@@ -340,7 +340,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           projectId: project.value.id,
           title: command.title?.trim() || "Untitled",
           createdByUserId: ctx.userId,
-          credentialSource,
+          credentialSource: "member",
           hash,
           ...(command.profileId ? { profileId: command.profileId } : {}),
           // A parallel session: its own worktree, on its own branch, so two
@@ -366,7 +366,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         return fail("not_found", "source session not found in this workspace");
       }
       return ok([{ type: "agent.session_message", threadId: command.threadId, fromThreadId: command.fromThreadId,
-        messageId: ctx.newId(), fromHash: state.messageSource.hash, text: command.text, depth: command.depth, ...(command.replyTo ? { replyTo: command.replyTo } : {}) }]);
+        messageId: ctx.newId(), fromHash: state.messageSource.hash, credentialUserId: ctx.userId, text: command.text, depth: command.depth, ...(command.replyTo ? { replyTo: command.replyTo } : {}) }]);
     }
 
     case "thread.send": {
@@ -388,6 +388,10 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         return fail("invalid", "This native subagent is not available for follow-up in this session.");
       }
       if (command.subagentId && (command.mode || command.plan)) return fail("invalid", "A subagent follow-up uses its existing task mode");
+
+      if (command.subagentId && thread.value.credentialUserId !== ctx.userId) {
+        return fail("forbidden", "only the account that ran this turn can follow up with its provider worker");
+      }
 
       // One turn at a time per thread. Queueing a second would interleave two
       // agents editing the same working tree. A `queued` thread has a message
@@ -443,6 +447,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         {
           type: "user.message",
           threadId: thread.value.id,
+          credentialUserId: ctx.userId,
           text: asked?.ranges.length ? asked.text : command.text,
           ...(reviewer || asked?.council ? { directives } : {}),
           ...(command.peerReviewId ? { peerReviewId: command.peerReviewId } : {}),
@@ -542,6 +547,10 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       if (!["queued", "running", "paused", "cancelling"].includes(thread.value.status)) {
         return fail("conflict", "no turn in progress");
       }
+      const payer = thread.value.queuedCredentialUserId ?? thread.value.credentialUserId;
+      if (payer !== ctx.userId) {
+        return fail("conflict", "wait for the active turn to finish before sending a message on your subscription");
+      }
       return ok([{
         type: "user.steered",
         threadId: thread.value.id,
@@ -614,11 +623,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           title: "Fork",
           hash: ctx.newHash(),
           createdByUserId: ctx.userId,
-          // A fork carries on the conversation, so it bills where it came from.
-          credentialSource: resolveCredentialSource(
-            state.workspace!.credentialPolicy,
-            thread.value.credentialSource,
-          ),
+          credentialSource: "member",
         },
       ]);
     }
@@ -741,13 +746,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         }
       }
       if (command.targetProfileId) {
-        const source = effectiveCredentialSource(state.workspace!.credentialPolicy, thread.value.credentialSource);
-        const refused = profileRefusal(
-          state,
-          command.targetProfileId,
-          { source, personId: thread.value.createdByUserId ?? ctx.userId },
-          command.targetProvider,
-        );
+        const refused = profileRefusal(state, command.targetProfileId, ctx.userId, command.targetProvider);
         if (refused) return refused;
       }
       // The brief is of the work so far, as a handoff's is.
@@ -980,21 +979,13 @@ function requireProject(
 function profileRefusal(
   state: DecisionState,
   profileId: string,
-  billing: { source: "member" | "workspace"; personId: string },
+  userId: string,
   provider?: string,
 ): Decision | null {
   const profile = state.profile;
   if (!profile || profile.id !== profileId) return fail("not_found", "that subscription account was not found");
   if (provider && profile.provider !== provider) return fail("invalid", `that account is not a ${provider} account`);
-  const subject = billing.source === "workspace" ? `ws-${state.project!.workspaceId}` : billing.personId;
-  if (profile.subject !== subject) {
-    return fail(
-      "forbidden",
-      billing.source === "workspace"
-        ? "this session runs on the workspace's subscription; pick one of the workspace's accounts"
-        : "that account is not one of the session owner's",
-    );
-  }
+  if (profile.subject !== userId) return fail("forbidden", "choose a subscription account from your own settings");
   const required = state.project?.requiredContext;
   if (required && profile.context !== required) {
     return fail("forbidden", `this project runs only on ${required} accounts, and that one is tagged ${profile.context}`);

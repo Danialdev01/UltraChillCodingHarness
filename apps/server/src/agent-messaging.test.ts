@@ -10,7 +10,8 @@ const PROJECT = "22222222-2222-4222-8222-222222222222";
 const THREAD = "33333333-3333-4333-8333-333333333333";
 const OTHER = "44444444-4444-4444-8444-444444444444";
 const ID = "55555555-5555-4555-8555-555555555555";
-const source = (status = "idle", paused = false) => ({ thread: { id: THREAD, projectId: PROJECT, createdByUserId: USER, status, agentMessagesPaused: paused }, creator: USER, workspaceId: PROJECT });
+const SENDER = "66666666-6666-4666-8666-666666666666";
+const source = (status = "idle", paused = false) => ({ thread: { id: THREAD, projectId: PROJECT, createdByUserId: USER, credentialUserId: USER, status, agentMessagesPaused: paused }, creator: USER, workspaceId: PROJECT });
 const access = (status = "idle", paused = false): unknown[][] => [[source(status, paused)], [{ role: "member", canCreateProject: null, canCreateSession: null }], [{ userId: USER }]];
 
 function setup(rows: unknown[][], history: DomainEvent[] = []) {
@@ -74,13 +75,25 @@ describe("AgentMessaging", () => {
   });
   it("batches messages into one idle turn with durable IDs and the recipient model", async () => {
     const messages = [{ id: ID, fromThreadId: OTHER, text: "Result", depth: 0 }, { id: OTHER, fromThreadId: OTHER, text: "More", depth: 1 }];
-    const { service, dispatch, events, errors } = setup([...access(), messages, [{ model: "gpt-6-sol" }]]);
+    const { service, dispatch, events, errors } = setup([[source()], messages.map((message) => ({ message: { ...message, credentialUserId: USER } })), [{ model: "gpt-6-sol" }]]);
     service.requestDelivery(THREAD);
     await tick();
     expect(errors).toEqual([]);
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch.mock.calls[0]![1]).toMatchObject({ type: "thread.send", threadId: THREAD, model: "gpt-6-sol", agentMessageIds: [ID, OTHER] });
     expect(events).toContainEqual({ type: "agent.message_delivered", threadId: OTHER, messageIds: [ID, OTHER] });
+  });
+  it("uses the sender's subscription when another member owns the recipient session", async () => {
+    const { service, dispatch } = setup([[source()], [
+      { message: { id: ID, fromThreadId: OTHER, text: "First", credentialUserId: SENDER } },
+      { message: { id: OTHER, fromThreadId: OTHER, text: "Second", credentialUserId: USER } },
+    ]]);
+    service.requestDelivery(THREAD);
+    await tick();
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: SENDER }),
+      expect.objectContaining({ type: "thread.send", threadId: THREAD, agentMessageIds: [ID] }),
+    );
   });
   it("does not wake a stopped session or consume a slot while managed", async () => {
     const { service, dispatch, selects } = setup(access("idle", true));
@@ -93,7 +106,7 @@ describe("AgentMessaging", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
   it("does not acknowledge messages when the engine rejects their turn", async () => {
-    const { service, dispatch, events } = setup([...access(), [{ id: ID, fromThreadId: OTHER, text: "x", depth: 0 }], []]);
+    const { service, dispatch, events } = setup([[source()], [{ message: { id: ID, fromThreadId: OTHER, text: "x", depth: 0, credentialUserId: USER } }], []]);
     dispatch.mockResolvedValue({ ok: false, code: "conflict", message: "busy" });
     service.requestDelivery(THREAD);
     await tick();

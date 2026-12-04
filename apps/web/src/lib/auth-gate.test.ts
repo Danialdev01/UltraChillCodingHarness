@@ -9,7 +9,7 @@ describe("needsSession", () => {
   })
 
   it("leaves sign-in, health and installable-app files open", () => {
-    for (const path of ["/login", "/pair", "/approve-device", "/healthz", "/offline", "/icon.svg", "/apple-icon.png", "/manifest.webmanifest", "/sw.js"]) {
+    for (const path of ["/login", "/register", "/pair", "/approve-device", "/healthz", "/offline", "/icon.svg", "/apple-icon.png", "/manifest.webmanifest", "/sw.js"]) {
       expect(needsSession(path)).toBe(false)
     }
   })

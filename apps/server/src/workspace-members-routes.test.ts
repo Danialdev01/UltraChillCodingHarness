@@ -287,7 +287,7 @@ describe("workspace member routes", () => {
     expect(used.statusCode).toBe(404);
   });
 
-  it("keeps the harness subscription an admin's to change", async () => {
+  it("restricts workspace credential management and rejects shared billing", async () => {
     const { app, changed } = await server();
     const refused = await app.inject({
       method: "PUT", url: `/api/workspaces/${WS}/credentials/openrouter`, headers: as(MEMBER),
@@ -305,7 +305,7 @@ describe("workspace member routes", () => {
       method: "PATCH", url: `/api/workspaces/${WS}/settings`, headers: as(MEMBER),
       payload: { credentialPolicy: "workspace" },
     });
-    expect(policy.statusCode).toBe(403);
+    expect(policy.statusCode).toBe(400);
   });
 
   it("changes the agent settings for an admin only, section by section", async () => {

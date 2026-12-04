@@ -11,7 +11,7 @@ import { MainLink, NODE_VERSION } from "./link.js";
 import { gitHandlers } from "./services/git.js";
 import { backupHandlers } from "./services/backups.js";
 import { journalHandlers } from "./services/journal.js";
-import { readMetrics, nodeHandlers, UPDATE_TRIGGER } from "./services/metrics.js";
+import { createCpuSampler, readMetrics, nodeHandlers, UPDATE_TRIGGER } from "./services/metrics.js";
 import { procHandlers, type CredentialMaterialiser } from "./services/proc.js";
 import { ptyHandlers, type PtySpawn } from "./services/pty.js";
 import { PlacementState } from "./state.js";
@@ -44,6 +44,7 @@ export class HeadlessNode {
   private relay: BridgeRelay | null = null;
   private beat: ReturnType<typeof setInterval> | null = null;
   private proc: ReturnType<typeof procHandlers> | null = null;
+  private readonly sampleCpu = createCpuSampler();
   private readonly log: (m: string) => void;
   /** The node's keys, loaded at start (or given by a test harness). */
   identity: NodeIdentity | null = null;
@@ -188,7 +189,11 @@ export class HeadlessNode {
   }
 
   async heartbeat(channel: LinkChannel): Promise<void> {
-    channel.heartbeat(await readMetrics(this.config.dataDir, { runs: this.proc?.running() ?? 0, inflight: channel.inflight }));
+    channel.heartbeat(await readMetrics(this.config.workspaceRoot, {
+      runs: this.proc?.running() ?? 0,
+      inflight: channel.inflight,
+      cpuPercent: this.sampleCpu(),
+    }));
   }
 
   async stop(): Promise<void> {

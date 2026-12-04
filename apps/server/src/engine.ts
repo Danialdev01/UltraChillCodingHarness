@@ -93,9 +93,7 @@ export interface EngineOptions {
    */
   checkChat?: (principal: Principal) => Promise<string | null>;
   /**
-   * Why a message cannot run: the session is billed to a person's own
-   * subscription and they have none set up (`AgentTurnReactor.credentialRefusal`)
-   * -- or null. Asked for `thread.send` from a person.
+   * Whether the sender has provider credentials configured. Asked for a person's `thread.send`.
    */
   checkCredentials?: (principal: Principal, threadId: string) => Promise<string | null>;
 }
@@ -340,6 +338,8 @@ export class OrchestrationEngine {
           profileId: row.profileId,
           createdByUserId: row.createdByUserId,
           providerSessionId: row.providerSessionId,
+          credentialUserId: row.credentialUserId,
+          queuedCredentialUserId: row.queuedCredentialUserId,
           scheduledResume: row.scheduledResume,
           hasActiveChildren: command.type === "thread.cancel" && (await this.db.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.parentThreadId, row.id), eq(agentRuns.status, "running"))).limit(1)).length > 0,
         };
@@ -571,7 +571,18 @@ export async function applyProjection(
         // always failed its guard and `thread.send` never rejected a second
         // concurrent turn. Both guards start working here.
         // A newer turn: whatever idle compaction was due is not any more.
-        await tx.update(threads).set({ status: "running", idleCompactAt: null }).where(eq(threads.id, event.threadId));
+        await tx.update(threads).set({
+          status: "running",
+          idleCompactAt: null,
+          queuedCredentialUserId: null,
+          ...(event.credentialUserId ? {
+            credentialUserId: event.credentialUserId,
+            credentialSource: "member",
+            providerSessionId: sql`case when ${threads.credentialUserId} = ${event.credentialUserId} then ${threads.providerSessionId} end`,
+            sessionPrefix: sql`case when ${threads.credentialUserId} = ${event.credentialUserId} then ${threads.sessionPrefix} end`,
+            contextReading: sql`case when ${threads.credentialUserId} = ${event.credentialUserId} then ${threads.contextReading} end`,
+          } : {}),
+        }).where(eq(threads.id, event.threadId));
         // The first turn binds the thread to its backend; later ones cannot
         // move it (see `decide()`), so a set value is left alone.
         if (event.provider) {
@@ -625,7 +636,7 @@ export async function applyProjection(
 
       case "agent.session_message":
         await tx.insert(agentMessages).values({ id: event.messageId, threadId: event.threadId,
-          fromThreadId: event.fromThreadId, text: event.text, replyTo: event.replyTo, depth: event.depth }).onConflictDoNothing();
+          fromThreadId: event.fromThreadId, credentialUserId: event.credentialUserId, text: event.text, replyTo: event.replyTo, depth: event.depth }).onConflictDoNothing();
         break;
       case "agent.message_delivered":
         if (event.messageIds.length) await tx.update(agentMessages).set({ deliveredAt: sql`now()` })
@@ -734,7 +745,13 @@ export async function applyProjection(
         // `turn.started` moves it on to `running`, `turn.dequeued` back.
         const claimed = await tx
           .update(threads)
-          .set({ status: "queued", scheduledResume: null, lastActivityAt: sql`now()`, ...(!event.agentMessageIds ? { agentMessagesPaused: false } : {}) })
+          .set({
+            status: "queued",
+            scheduledResume: null,
+            lastActivityAt: sql`now()`,
+            ...(event.credentialUserId ? { queuedCredentialUserId: event.credentialUserId } : {}),
+            ...(!event.agentMessageIds ? { agentMessagesPaused: false } : {}),
+          })
           .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"])))
           .returning({ id: threads.id });
         if (claimed.length === 0) throw new ProjectionConflict("this thread already has a turn in progress");
@@ -767,7 +784,7 @@ export async function applyProjection(
         // stray one must not idle a thread whose turn is running.
         await tx
           .update(threads)
-          .set({ status: "idle" })
+          .set({ status: "idle", queuedCredentialUserId: null })
           .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["queued", "cancelling"])));
         break;
 

@@ -195,6 +195,10 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
     const current = await tasks.get(project.id, request.params.taskId);
     if (!current) return reply.code(404).send(noTask);
     const { stage, position } = parsed.data;
+    const origin = await originOf(request);
+    if (stage === "research" && stage !== current.stage && !origin) {
+      return reply.code(401).send({ error: "sign in to start research" });
+    }
 
     let task: ProjectTask | null;
     if (stage === current.stage) {
@@ -207,11 +211,10 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
       // Whatever the pipeline was doing with it is over.
       pipeline.cancel(current.id);
       task = await tasks.move(project.id, current.id, stage, position);
-      if (task && stage === "research") pipeline.enqueue(project.id, task.id);
+      if (task && stage === "research" && origin) pipeline.enqueue(project.id, task.id, origin.userId);
     }
     if (!task) return reply.code(404).send(noTask);
 
-    const origin = await originOf(request);
     await changed(project.id, task, "updated", origin);
     if (stage !== current.stage) {
       void audit({
@@ -239,6 +242,8 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
       if (current.status !== "needs_input") {
         return reply.code(409).send({ error: "this task is not waiting for an answer", task: current });
       }
+      const origin = await originOf(request);
+      if (!origin) return reply.code(401).send({ error: "sign in to submit feedback" });
       const round = {
         // With what the verifier cited, so the next round sees where.
         reason: current.verification ? verificationText(current.verification) : "",
@@ -252,9 +257,8 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
         feedback: [...current.feedback, round],
       });
       if (!task) return reply.code(404).send(noTask);
-      pipeline.enqueue(project.id, task.id);
+      pipeline.enqueue(project.id, task.id, origin.userId);
 
-      const origin = await originOf(request);
       await changed(project.id, task, "updated", origin);
       void audit({
         ...by(project.id, origin),
@@ -277,10 +281,12 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
     }
     if (pipeline.holds(current.id)) return { task: current };
 
+    const origin = await originOf(request);
+    if (!origin) return reply.code(401).send({ error: "sign in to retry this task" });
     const task = await tasks.progress(project.id, current.id, { status: "idle", lastError: null });
     if (!task) return reply.code(404).send(noTask);
-    pipeline.enqueue(project.id, task.id);
-    await changed(project.id, task, "updated", await originOf(request));
+    pipeline.enqueue(project.id, task.id, origin.userId);
+    await changed(project.id, task, "updated", origin);
     return { task };
   });
 

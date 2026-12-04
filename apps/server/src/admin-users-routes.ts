@@ -1,10 +1,13 @@
+import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { ACCOUNT_AREA_LEVELS, normalizeAccountAccess, type AccountAccess } from "@ucch/protocol";
+import { ACCOUNT_AREA_LEVELS, AssignableRole, normalizeAccountAccess, type AccountAccess } from "@ucch/protocol";
 import { z } from "zod";
-import { projects, sessions, threads, users, workspaces, type Database } from "@ucch/db";
+import { projects, sessions, threads, userRegistrationLinks, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
+import { hashPassword } from "./password.js";
 import type { AuthService } from "./auth.js";
 import { NEW_PASSWORD_MIN } from "./email-sign-in.js";
+import { toMembership } from "./workspaces.js";
 import type { StorageQuota } from "./storage-quota.js";
 
 /** One account as Settings -> Admin -> Users lists it. */
@@ -47,6 +50,7 @@ export interface AdminUserRouteDeps {
   isServerAdmin(userId: string): Promise<boolean>;
   /** An account's access or admin flag changed: drop what was read of it. */
   accessChanged?(userId: string): void;
+  workspaceAccessChanged?(userId: string, workspaceId: string): void;
   /**
    * Deletes one project and its files, as Delete project does. False when
    * a turn is still running in it.
@@ -90,11 +94,20 @@ const UserPatch = z
 const isUniqueViolation = (error: unknown): boolean =>
   typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "23505";
 
-/**
- * `/api/admin/users`: every account on the server, for its admins to add,
- * edit, suspend, give a new password, limit and delete. Not workspace
- * membership -- that stays with each workspace's own admins.
- */
+const WorkspaceAccess = z.object({
+  role: AssignableRole,
+  canCreateProject: z.boolean().nullable(),
+  canCreateSession: z.boolean().nullable(),
+}).strict().nullable();
+
+const RegistrationEmail = z.string().trim().email().max(320).transform((email) => email.toLowerCase());
+const Registration = z.object({
+  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  username: z.string().trim().min(3).max(64).regex(/^[a-z0-9][a-z0-9_.-]*$/i, "use letters, numbers, dots, underscores or hyphens").toLowerCase(),
+  password: Password,
+});
+const registrationHash = (token: string) => createHash("sha256").update(token).digest("hex");
+
 export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRouteDeps): void {
   /** The caller, when they are a server admin; otherwise the refusal is sent. */
   const admin = async (
@@ -189,6 +202,116 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
     const callerId = await admin(request, reply);
     if (!callerId) return reply;
     return { users: await list(callerId) };
+  });
+
+  app.post("/api/admin/users/registration-links", async (request, reply) => {
+    if (!(await admin(request, reply))) return reply;
+    const parsed = z.object({ email: RegistrationEmail }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "enter a valid email address" });
+    const { email } = parsed.data;
+    if (deps.adminEmails.includes(email)) {
+      return reply.code(400).send({ error: "this address is reserved for a server admin" });
+    }
+    const [existing] = await deps.db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
+    if (existing) return reply.code(409).send({ error: "an account already uses that email address" });
+
+    const token = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const values = { email, tokenHash: registrationHash(token), expiresAt };
+    await deps.db.insert(userRegistrationLinks).values(values).onConflictDoUpdate({
+      target: userRegistrationLinks.email,
+      set: values,
+    });
+    return reply.header("cache-control", "no-store").code(201).send({ token, expiresAt: expiresAt.toISOString() });
+  });
+
+  app.post("/api/auth/register", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
+    const parsed = Registration.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid registration" });
+    const { token, username, password } = parsed.data;
+    const live = and(eq(userRegistrationLinks.tokenHash, registrationHash(token)), sql`${userRegistrationLinks.expiresAt} > now()`);
+    const [link] = await deps.db.select({ email: userRegistrationLinks.email }).from(userRegistrationLinks).where(live).limit(1);
+    const expired = () => reply.code(410).send({ error: "this registration link has expired or already been used" });
+    if (!link || deps.adminEmails.includes(link.email)) return expired();
+    const passwordHash = await hashPassword(password);
+    try {
+      const registered = await deps.db.transaction(async (tx) => {
+        const [consumed] = await tx.delete(userRegistrationLinks).where(live).returning({ email: userRegistrationLinks.email });
+        if (!consumed) return false;
+        await tx.insert(users).values({
+          email: consumed.email,
+          login: username,
+          passwordUsername: username,
+          passwordHash,
+          canCreateWorkspaces: false,
+        });
+        return true;
+      });
+      if (!registered) return expired();
+      return reply.code(201).send({ ok: true });
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      return reply.code(409).send({ error: "that username or the invited email address is already in use" });
+    }
+  });
+
+  const workspaceParams = z.object({ id: z.string().uuid(), workspaceId: z.string().uuid() });
+  app.get<{ Params: { id: string } }>("/api/admin/users/:id/workspaces", async (request, reply) => {
+    if (!(await admin(request, reply))) return reply;
+    const { id } = request.params;
+    if (!z.string().uuid().safeParse(id).success) return reply.code(404).send({ error: "user not found" });
+    const [user] = await deps.db.select({ id: users.id }).from(users).where(eq(users.id, id)).limit(1);
+    if (!user) return reply.code(404).send({ error: "user not found" });
+    const rows = await deps.db.select({
+      id: workspaces.id,
+      name: workspaces.name,
+      ownerId: workspaces.ownerUserId,
+      role: workspaceMembers.role,
+      canCreateProject: workspaceMembers.canCreateProject,
+      canCreateSession: workspaceMembers.canCreateSession,
+    }).from(workspaces).leftJoin(
+      workspaceMembers,
+      and(eq(workspaceMembers.workspaceId, workspaces.id), eq(workspaceMembers.userId, id)),
+    ).orderBy(asc(workspaces.name), asc(workspaces.id));
+    return { workspaces: rows.map(({ id: workspaceId, name, ownerId, role, canCreateProject, canCreateSession }) => ({
+      id: workspaceId,
+      name,
+      membership: ownerId === id
+        ? toMembership({ role: "owner", canCreateProject: null, canCreateSession: null })
+        : role ? toMembership({ role, canCreateProject, canCreateSession }) : null,
+    })) };
+  });
+
+  app.put("/api/admin/users/:id/workspaces/:workspaceId", async (request, reply) => {
+    if (!(await admin(request, reply))) return reply;
+    const params = workspaceParams.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: "workspace or user not found" });
+    const parsed = z.object({ membership: WorkspaceAccess }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "invalid workspace permissions" });
+    const { id, workspaceId } = params.data;
+    const { membership } = parsed.data;
+    const result = await deps.db.transaction(async (tx) => {
+      const [workspace] = await tx.select({ ownerId: workspaces.ownerUserId })
+        .from(workspaces).where(eq(workspaces.id, workspaceId)).for("share");
+      const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, id)).for("key share");
+      if (!workspace || !user) return 404;
+      if (workspace.ownerId === id) return 403;
+      const target = and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, id));
+      if (membership) {
+        await tx.insert(workspaceMembers).values({ workspaceId, userId: id, ...membership }).onConflictDoUpdate({
+          target: [workspaceMembers.workspaceId, workspaceMembers.userId],
+          set: membership,
+          setWhere: sql`${workspaceMembers.role} <> 'owner'`,
+        });
+      } else {
+        await tx.delete(workspaceMembers).where(and(target, sql`${workspaceMembers.role} <> 'owner'`));
+      }
+      return 200;
+    });
+    if (result === 404) return reply.code(404).send({ error: "workspace or user not found" });
+    if (result === 403) return reply.code(403).send({ error: "the workspace owner's permissions cannot be changed" });
+    deps.workspaceAccessChanged?.(id, workspaceId);
+    return { ok: true };
   });
 
   app.post("/api/admin/users", async (request, reply) => {

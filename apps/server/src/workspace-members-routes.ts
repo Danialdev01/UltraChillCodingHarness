@@ -256,9 +256,12 @@ export function registerWorkspaceMemberRoutes(app: FastifyInstance, deps: Worksp
     if (!parsed.success) {
       return reply
         .code(400)
-        .send({ error: "send credentialPolicy (member, workspace or either), agent settings, or both" });
+        .send({ error: "send credentialPolicy (member), agent settings, or both" });
     }
     const { credentialPolicy, agent } = parsed.data;
+    if (credentialPolicy && credentialPolicy !== "member") {
+      return reply.code(400).send({ error: "AI turns use the sender’s own subscription" });
+    }
     const allowed =
       (credentialPolicy === undefined || (await members.setPolicy(request.params.id, principal.userId, credentialPolicy))) &&
       (agent === undefined || (await members.setAgentSettings(request.params.id, principal.userId, agent)));

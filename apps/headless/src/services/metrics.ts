@@ -9,7 +9,27 @@ import type { NodeMetrics } from "@ucch/protocol";
  * heartbeat, system details on request, and the update command.
  */
 
-export async function readMetrics(dataDir: string, extra: { runs: number; inflight: number; journalLag?: Record<string, number> }): Promise<NodeMetrics> {
+/** Measure CPU utilization from the change in OS counters between heartbeats. */
+export function createCpuSampler(readCpus = cpus): () => number | undefined {
+  let previous: { count: number; total: number; idle: number } | undefined;
+  return () => {
+    const cores = readCpus();
+    const sample = { count: cores.length, total: 0, idle: 0 };
+    for (const { times } of cores) {
+      sample.total += times.user + times.nice + times.sys + times.idle + times.irq;
+      sample.idle += times.idle;
+    }
+    const last = previous;
+    previous = sample;
+    if (!last || last.count !== sample.count) return undefined;
+    const total = sample.total - last.total;
+    const idle = sample.idle - last.idle;
+    if (total <= 0 || idle < 0 || idle > total) return undefined;
+    return (1 - idle / total) * 100;
+  };
+}
+
+export async function readMetrics(dataDir: string, extra: { runs: number; inflight: number; journalLag?: Record<string, number>; cpuPercent?: number }): Promise<NodeMetrics> {
   const fs = await statfs(dataDir).catch(() => null);
   return {
     diskTotal: fs ? Number(fs.blocks) * Number(fs.bsize) : 0,
@@ -18,6 +38,7 @@ export async function readMetrics(dataDir: string, extra: { runs: number; inflig
     memFree: freemem(),
     cpus: cpus().length,
     load1: loadavg()[0] ?? 0,
+    ...(extra.cpuPercent === undefined ? {} : { cpuPercent: extra.cpuPercent }),
     runs: extra.runs,
     inflight: extra.inflight,
     journalLag: extra.journalLag ?? {},

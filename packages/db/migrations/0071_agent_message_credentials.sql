@@ -1,0 +1,2 @@
+ALTER TABLE "agent_messages" ADD COLUMN "credential_user_id" uuid;--> statement-breakpoint
+ALTER TABLE "agent_messages" ADD CONSTRAINT "agent_messages_credential_user_id_users_id_fk" FOREIGN KEY ("credential_user_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;

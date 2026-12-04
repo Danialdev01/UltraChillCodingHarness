@@ -4,7 +4,7 @@ import { contextAllowed, toRef, toView, type AgentProfiles } from "./agent-profi
 import type { ProfileRef } from "./profile-ref.js";
 import { mkdir, readdir, stat } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
-import { and, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { agentDeliberations, agentRuns, events, projects, threads, turns, users, workspaces, type AgentProfile, type Database } from "@ucch/db";
 import {
   KNOWLEDGE_TOOL_NAMES,
@@ -44,7 +44,6 @@ import {
   type ContextReading,
   type SessionPrefix,
   DEFAULT_AGENT_PERMISSION_MODE,
-  effectiveCredentialSource,
   isTransient,
   isRiskyCommand,
   isOpenRouterLimit,
@@ -101,8 +100,7 @@ import { detectStack } from "./clone.js";
 import { previewContextFor } from "./preview-context.js";
 import { decryptSecret } from "./crypto.js";
 import { ensureProjectInfo, readProjectKnowledge } from "./dev-database.js";
-import { workspaceSubject, type ProviderService } from "./providers.js";
-import { toPolicy } from "./workspaces.js";
+import type { ProviderService } from "./providers.js";
 import { applyProjection, readingOf, type ReviewResult } from "./engine.js";
 import { treeFor, worktreeIdOf } from "./trees.js";
 import { TurnSnapshots } from "./turn-snapshot.js";
@@ -649,9 +647,10 @@ export class AgentTurnReactor {
   async #deliberationParent(
     threadId: string,
     asked: { provider?: ProviderId | undefined; model?: string | undefined } = {},
+    userId?: string,
   ): Promise<{ parent: DeliberationParent; thread: typeof threads.$inferSelect } | null> {
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
-    const owner = thread ? await this.#owner(thread.projectId, thread) : null;
+    const owner = thread ? await this.#owner(thread.projectId, thread, userId) : null;
     if (!thread || !owner) return null;
     const provider = resolveProvider(asked.provider, thread.provider, owner.defaultProvider, { ompEnabled: this.options.ompEnabled ?? false });
     const [last] = await this.db
@@ -677,7 +676,7 @@ export class AgentTurnReactor {
     principal: Principal | undefined,
     of: { turnId?: string | undefined; deliberationId?: string | undefined; failed?: string },
   ): Promise<void> {
-    const found = await this.#deliberationParent(threadId);
+    const found = await this.#deliberationParent(threadId, {}, principal?.userId);
     if (!found) return;
     const { parent, thread } = found;
     const by = principal ?? (await this.#internalPrincipal(thread));
@@ -694,7 +693,7 @@ export class AgentTurnReactor {
 
   /** The findings a person sent back, to the agent that answered. */
   async #peerReviewFix(command: Extract<Command, { type: "thread.peer_review_fix" }>, principal: Principal | undefined): Promise<void> {
-    const found = await this.#deliberationParent(command.threadId);
+    const found = await this.#deliberationParent(command.threadId, {}, principal?.userId);
     const [row] = await this.db.select().from(agentDeliberations).where(eq(agentDeliberations.id, command.peerReviewId)).limit(1);
     if (!found || !row || !this.#reviewer) return;
     const by = principal ?? (await this.#internalPrincipal(found.thread));
@@ -717,7 +716,7 @@ export class AgentTurnReactor {
    * Why a message's `@reviewer` or `@council` cannot run the models it
    * names, or null (`EngineOptions.checkModels`).
    */
-  async checkModels(_principal: Principal, command: Extract<Command, { type: "thread.send" | "thread.peer_review" }>): Promise<string | null> {
+  async checkModels(principal: Principal, command: Extract<Command, { type: "thread.send" | "thread.peer_review" }>): Promise<string | null> {
     let named: string[];
     if (command.type === "thread.peer_review") named = command.models ?? [];
     else {
@@ -728,7 +727,7 @@ export class AgentTurnReactor {
     }
     named = named.filter((model) => model !== SAME_MODEL);
     if (named.length === 0) return null;
-    const found = await this.#deliberationParent(command.threadId);
+    const found = await this.#deliberationParent(command.threadId, {}, principal?.userId);
     if (!found) return null; // Nor a thread: `decide` says so.
     const { parent } = found;
     const listed = await catalogue().catch(() => []);
@@ -748,38 +747,21 @@ export class AgentTurnReactor {
    * A council's deliberation, before the turn that asked for it opens: the
    * thread stays `queued` and holds no slot. Null when it was stopped.
    */
-  async #deliberate(threadId: string, text: string, options: TurnOptions, signal: AbortSignal): Promise<TurnOptions | null> {
+  async #deliberate(threadId: string, text: string, options: TurnOptions, signal: AbortSignal, userId?: string): Promise<TurnOptions | null> {
     const directive = options.directives?.council;
     if (!directive || !this.#council) return options;
-    const found = await this.#deliberationParent(threadId, options);
+    const found = await this.#deliberationParent(threadId, options, userId);
     if (!found) return options;
     const turnId = randomUUID();
     const outcome = await this.#council.run({ parent: found.parent, turnId, directive, question: text, signal });
     return outcome.kind === "cancelled" ? null : { ...options, turnId, moderator: outcome.text };
   }
 
-  /**
-   * Why a session cannot run an AI turn on a person's own subscription, or
-   * null when it can. A session billed to its starter (`member`, or `either`
-   * started on their own) needs that person to have signed in to Claude Code
-   * or Codex, or to have an OpenRouter key: with none, a message would only
-   * fail once the turn started. A session on the workspace's dedicated
-   * subscription is never refused here -- its credentials are the admins'.
-   */
-  async credentialRefusal(principal: Pick<Principal, "userId">, threadId: string): Promise<string | null> {
+  /** Checks the sender's own provider setup before opening a turn. */
+  async credentialRefusal(principal: Pick<Principal, "userId">, _threadId: string): Promise<string | null> {
     if (!this.options.providers) return null;
-    const [thread] = await this.db
-      .select({ projectId: threads.projectId, createdByUserId: threads.createdByUserId, credentialSource: threads.credentialSource })
-      .from(threads)
-      .where(eq(threads.id, threadId))
-      .limit(1);
-    if (!thread) return null; // `decide` says so.
-    const owner = await this.#owner(thread.projectId, thread);
-    if (!owner || owner.id !== owner.personId) return null;
-    if ((await this.#harnesses(owner.id)).some((harness) => harness.usable)) return null;
-    return owner.personId === principal.userId
-      ? "This session runs on your own AI subscription, and you have none set up. Sign in to Claude Code or Codex, or add an OpenRouter key, under Settings → AI Provider."
-      : "This session runs on the AI subscription of the member who started it, and they have none set up.";
+    if ((await this.#harnesses(principal.userId)).some((harness) => harness.usable)) return null;
+    return "Set up your own AI subscription in Settings → AI Provider to send messages. Sign in to Claude Code or Codex, or add an API key.";
   }
 
   /** What runs OpenRouter models: OMP with `OMP_ENABLED`, else the native loop. */
@@ -1086,7 +1068,7 @@ export class AgentTurnReactor {
     }
 
     if (command.type === "thread.aside") {
-      void this.#aside(command.threadId, command.asideId, command.question).catch(this.onError);
+      void this.#aside(command.threadId, command.asideId, command.question, principal?.userId).catch(this.onError);
       return;
     }
 
@@ -1142,7 +1124,7 @@ export class AgentTurnReactor {
         continue;
       }
       if (event.type === "thread.compaction_requested") {
-        void this.#compact(event.threadId, event.method, event.focus, { auto: event.auto === true, idle: event.idle === true }).catch(this.onError);
+        void this.#compact(event.threadId, event.method, event.focus, { auto: event.auto === true, idle: event.idle === true }, principal?.userId).catch(this.onError);
         continue;
       }
       if (event.type === "thread.handoff_requested") {
@@ -1321,7 +1303,7 @@ export class AgentTurnReactor {
     // False when the turn never ran to its end here: dequeued, or thrown.
     let reached = false;
     try {
-      const ready = await this.#deliberate(threadId, text, options, controller.signal).catch(async (error: unknown) => {
+      const ready = await this.#deliberate(threadId, text, options, controller.signal, principal?.userId).catch(async (error: unknown) => {
         await this.#dequeue(threadId, "error");
         throw error;
       });
@@ -1329,7 +1311,7 @@ export class AgentTurnReactor {
         await this.#dequeue(threadId, "cancelled");
         return;
       }
-      limited = await this.#turn(threadId, text, ready, controller, report);
+      limited = await this.#turn(threadId, text, ready, controller, report, principal?.userId);
       reached = true;
     } finally {
       // Only if it is still ours: a turn that overran its own cancellation
@@ -1458,12 +1440,12 @@ export class AgentTurnReactor {
     options: { delayMs?: number; attempts?: number; firstAttemptAt?: string } = {},
   ): Promise<boolean> {
     const [row] = await this.db
-      .select({ provider: threads.provider, projectId: threads.projectId, createdByUserId: threads.createdByUserId })
+      .select({ provider: threads.provider, projectId: threads.projectId, createdByUserId: threads.createdByUserId, credentialUserId: threads.credentialUserId })
       .from(threads)
       .where(eq(threads.id, threadId))
       .limit(1);
     if (!row?.provider) return false;
-    const by = await this.#internalPrincipal(row);
+    const by = row.credentialUserId ? await this.#internalPrincipal(row) : null;
     if (!by) return false;
     // The model the cut-off turn ran on, unless told: a CLI given none picks its own default.
     const model =
@@ -1503,14 +1485,14 @@ export class AgentTurnReactor {
    * continues at once whatever the governor would say. False with nothing
    * paused on the thread.
    */
-  async resumeNow(threadId: string): Promise<boolean> {
-    if (this.options.governor?.thaw(threadId)) {
-      const [row] = await this.db.select({ projectId: threads.projectId }).from(threads).where(eq(threads.id, threadId)).limit(1);
-      return Boolean(row);
-    }
-    const [row] = await this.db.select({ resume: threads.scheduledResume }).from(threads).where(eq(threads.id, threadId)).limit(1);
+  async resumeNow(threadId: string, userId: string): Promise<boolean> {
+    const [row] = await this.db.select({
+      payer: threads.credentialUserId,
+      resume: threads.scheduledResume,
+    }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (row?.payer === userId && this.options.governor?.thaw(threadId)) return true;
     const resume = row?.resume;
-    if (!resume || !resume.reason || resume.reason === "limit") return false;
+    if (!resume || resume.scheduledBy !== userId || !resume.reason || resume.reason === "limit") return false;
     this.#clearResume(threadId);
     await this.#resumeDue(threadId, resume.resumeId, { force: true });
     return true;
@@ -1595,11 +1577,11 @@ export class AgentTurnReactor {
    * its own harness, with no tools and nothing kept. No turn slot: it must
    * not wait behind the very turn it is asked during, and it is one call.
    */
-  async #aside(threadId: string, asideId: string, question: string): Promise<void> {
+  async #aside(threadId: string, asideId: string, question: string, userId?: string): Promise<void> {
     const signal = AbortSignal.timeout(ASIDE_TIMEOUT_MS);
     const publish = (event: DomainEvent) => this.#appendTo(threadId, [event]);
     try {
-      const answer = (await this.#answerAside(threadId, question, signal)).trim();
+      const answer = (await this.#answerAside(threadId, question, signal, userId)).trim();
       if (!answer) throw new Error("the model gave no answer");
       await publish({ type: "aside.answered", threadId, asideId, question, answer });
     } catch (error) {
@@ -1607,10 +1589,10 @@ export class AgentTurnReactor {
     }
   }
 
-  async #answerAside(threadId: string, question: string, signal: AbortSignal): Promise<string> {
+  async #answerAside(threadId: string, question: string, signal: AbortSignal, userId?: string): Promise<string> {
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
     if (!thread) throw new Error("this session is gone");
-    const owner = await this.#owner(thread.projectId, thread);
+    const owner = await this.#owner(thread.projectId, thread, userId);
     if (!owner) throw new Error("there is nobody to bill this thread to");
     const history = sinceCleared((await this.store.threadHistory(threadId)).map((row) => row.event));
     const prompt = asidePrompt(renderTranscript(history), question);
@@ -1683,6 +1665,7 @@ export class AgentTurnReactor {
         contextReading: threads.contextReading,
         projectId: threads.projectId,
         createdByUserId: threads.createdByUserId,
+        credentialUserId: threads.credentialUserId,
       })
       .from(threads)
       .where(eq(threads.id, threadId))
@@ -1703,8 +1686,8 @@ export class AgentTurnReactor {
    * creator, or the project's owner. Marked internal, which is what lets
    * `decide` take the commands only the server may send.
    */
-  async #internalPrincipal(thread: { projectId: string; createdByUserId: string | null }): Promise<Principal | null> {
-    let userId = thread.createdByUserId;
+  async #internalPrincipal(thread: { projectId: string; createdByUserId: string | null; credentialUserId?: string | null }): Promise<Principal | null> {
+    let userId = thread.credentialUserId ?? thread.createdByUserId;
     if (!userId) {
       const [project] = await this.db.select({ userId: projects.userId }).from(projects).where(eq(projects.id, thread.projectId)).limit(1);
       userId = project?.userId ?? null;
@@ -1802,6 +1785,7 @@ export class AgentTurnReactor {
         idleCompactAt: threads.idleCompactAt,
         projectId: threads.projectId,
         createdByUserId: threads.createdByUserId,
+        credentialUserId: threads.credentialUserId,
         agent: workspaces.agentSettings,
       })
       .from(threads)
@@ -1850,7 +1834,7 @@ export class AgentTurnReactor {
     });
     if (skip) return;
     const dispatch = this.options.dispatch;
-    const principal = await this.#internalPrincipal(row);
+    const principal = row.credentialUserId ? await this.#internalPrincipal(row) : null;
     if (!dispatch || !principal) return;
     const result = await dispatch(principal, { type: "thread.compact", threadId, idle: true });
     if (!result.ok) this.onError(new Error(`idle compaction of ${threadId} refused: ${result.message}`));
@@ -1885,7 +1869,7 @@ export class AgentTurnReactor {
         projectId: threads.projectId,
         parentThreadId: threads.parentThreadId,
         createdByUserId: threads.createdByUserId,
-        credentialSource: threads.credentialSource,
+        credentialUserId: threads.credentialUserId,
       })
       .from(threads)
       .innerJoin(projects, eq(projects.id, threads.projectId))
@@ -1916,10 +1900,7 @@ export class AgentTurnReactor {
       this.onError(new Error(`automatic switch of ${threadId} refused: ${result.message}`));
     }
     if (!row.projectId) return;
-    const owner = await this.#owner(row.projectId, {
-      createdByUserId: row.createdByUserId ?? null,
-      credentialSource: row.credentialSource ?? null,
-    });
+    const owner = await this.#owner(row.projectId, row, principal.userId);
     if (!owner) return;
     // The person is asked whatever else fails: waiting is always an answer.
     const options = limitOptions(
@@ -2170,6 +2151,7 @@ export class AgentTurnReactor {
     { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, turnId: namedTurnId, moderator }: TurnOptions,
     controller: AbortController,
     report: TurnReport = {},
+    userId?: string,
   ): Promise<LimitHit | undefined> {
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
     // Nothing to release: the thread, and its status, went with it.
@@ -2208,11 +2190,7 @@ export class AgentTurnReactor {
         .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
         .where(eq(projects.id, thread.projectId))
         .limit(1);
-      // Whose subscription pays, by the workspace's policy and what the
-      // thread was started on -- not whoever sent this message. Read once,
-      // before the turn opens, because the model it may name is recorded in
-      // `turn.started`.
-      owner = project ? await this.#owner(thread.projectId, thread) : null;
+      owner = project ? await this.#owner(thread.projectId, thread, userId) : null;
     } catch (error) {
       await dequeue("error");
       throw error;
@@ -2222,6 +2200,11 @@ export class AgentTurnReactor {
       return;
     }
 
+    const sameCredentialUser = thread.credentialUserId === owner.id;
+    if (subagentId && !sameCredentialUser) {
+      await dequeue("error");
+      return;
+    }
     const turnId = namedTurnId ?? randomUUID();
     report.turnId = turnId;
     const target = { projectId: thread.projectId, threadId };
@@ -2456,7 +2439,7 @@ export class AgentTurnReactor {
         // the turn records which.
         const cliModel = provider === "omp" ? resolveModel(model, owner.defaultModel, this.options.defaultModel) : model;
         await append([
-          { type: "turn.started", threadId, turnId, provider, ...(cliModel ? { model: cliModel } : {}) },
+          { type: "turn.started", threadId, turnId, provider, credentialUserId: owner.id, ...(cliModel ? { model: cliModel } : {}) },
         ]);
         ungovern = this.#govern(threadId, turnId, turnKindOf(provider), controller, append);
         // After the turn opens, so an account the project refuses shows as
@@ -2563,13 +2546,15 @@ export class AgentTurnReactor {
         // A new session starts instead, with a recap of the conversation.
         // Looked for where the CLI will look: its folder for this tree.
         let resumeToken = thread.providerSessionId;
-        if (resumeToken && !subagentId && (provider === "claude" || provider === "codex") && this.options.providers) {
+        if (resumeToken) {
           const providers = this.options.providers;
           const token = resumeToken;
-          // A check that cannot run keeps the session: resuming is the usual case.
-          const gone = await Promise.resolve()
-            .then(() => cliTranscriptExistsFor(providers.credsRoot, providers.credsDir(owner.id, provider, profile), provider, token, workspace))
-            .then((exists) => !exists, () => false);
+          let gone = !sameCredentialUser;
+          if (!gone && !subagentId && (provider === "claude" || provider === "codex") && providers) {
+            gone = await Promise.resolve()
+              .then(() => cliTranscriptExistsFor(providers.credsRoot, providers.credsDir(owner.id, provider, profile), provider, token, workspace))
+              .then((exists) => !exists, () => false);
+          }
           if (gone) {
             resumeToken = null;
             // What the agent could still see: nothing from before a clear.
@@ -2596,7 +2581,10 @@ export class AgentTurnReactor {
         // idle past its cache's life, is compacted in place first
         // (plan2 §3.4, §3.7) -- under this turn, so the divider is its own.
         // What the thread keeps of the session, as the CLI turn reads it.
-        const session = { sessionPrefix: thread.sessionPrefix ?? null, contextReading: thread.contextReading ?? null };
+        const session = {
+          sessionPrefix: sameCredentialUser ? thread.sessionPrefix : null,
+          contextReading: sameCredentialUser ? thread.contextReading : null,
+        };
         // Subagent and child turns are checked too: a child's session fills
         // up like any other. OMP is not: it compacts itself before a prompt
         // that would cross its own threshold (`contextThreshold`).
@@ -2641,7 +2629,7 @@ export class AgentTurnReactor {
                 message: prompt,
                 images: pictures.length,
                 files,
-              }).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+              }, owner.id).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
               if (handed instanceof Error) {
                 await append([
                   {
@@ -2709,7 +2697,7 @@ export class AgentTurnReactor {
       }
 
       const resolvedModel = resolveModel(model, owner.defaultModel, this.options.defaultModel);
-      await append([{ type: "turn.started", threadId, turnId, model: resolvedModel, provider }]);
+      await append([{ type: "turn.started", threadId, turnId, model: resolvedModel, provider, credentialUserId: owner.id }]);
       ungovern = this.#govern(threadId, turnId, "native", controller, append);
 
       // Checked after the turn is open, so a missing key surfaces as a failed
@@ -3043,6 +3031,7 @@ export class AgentTurnReactor {
     method: "compact" | "handoff",
     focus: string | undefined,
     flags: { auto: boolean; idle: boolean } = { auto: false, idle: false },
+    userId?: string,
   ): Promise<void> {
     const controller = new AbortController();
     this.#running.set(threadId, controller);
@@ -3086,8 +3075,11 @@ export class AgentTurnReactor {
       });
     }
     try {
-      const owner = await this.#owner(thread.projectId, thread);
+      const owner = await this.#owner(thread.projectId, thread, userId);
       if (!owner) throw new Error("there is nobody to bill this thread to");
+      if (thread.credentialUserId !== owner.id) {
+        throw new Error("Send a message on your subscription before compacting this conversation.");
+      }
       if (thread.provider === "claude" || thread.provider === "codex") {
         const provider = thread.provider;
         release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId, signal: controller.signal });
@@ -3220,7 +3212,7 @@ export class AgentTurnReactor {
       const { brief, note } = await this.#writeBrief(thread, event.focus, controller.signal, {
         provider: event.targetProvider,
         message: event.message,
-      });
+      }, principal?.userId);
       stopped();
 
       const created = await dispatch(principal, {
@@ -3228,9 +3220,6 @@ export class AgentTurnReactor {
         projectId: thread.projectId,
         title: handoffTitle(thread.title),
         worktreeOf: threadId,
-        ...(thread.credentialSource === "member" || thread.credentialSource === "workspace"
-          ? { credentialSource: thread.credentialSource }
-          : {}),
       });
       if (!created.ok) throw new Error(`could not start the new thread: ${created.message}`);
       const made = created.events.find((stored) => stored.event.type === "thread.created")?.event;
@@ -3297,6 +3286,7 @@ export class AgentTurnReactor {
     focus: string | undefined,
     signal: AbortSignal,
     target: { provider: ProviderId; model?: string | undefined; message?: string | undefined; images?: number; files?: number },
+    userId?: string,
   ): Promise<{ brief: string; note?: string }> {
     const history = await this.store.threadHistory(thread.id);
     // What the agent can still see: nothing from before a clear.
@@ -3316,7 +3306,7 @@ export class AgentTurnReactor {
     const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
     try {
-      return { brief: clip(await this.#ompBrief(thread, events, focus, signal, tokens)) };
+      return { brief: clip(await this.#ompBrief(thread, events, focus, signal, tokens, userId)) };
     } catch (error) {
       if (signal.aborted) throw new Error("Stopped.");
       failures.push(`OMP could not write it: ${reason(error)}`);
@@ -3324,7 +3314,7 @@ export class AgentTurnReactor {
     const own = thread.provider;
     if (own === "claude" || own === "codex") {
       try {
-        const brief = await this.#harnessBrief(thread, own, events, focus, signal, tokens);
+        const brief = await this.#harnessBrief(thread, own, events, focus, signal, tokens, userId);
         return { brief: clip(brief), note: `${harnessLabel(own)} wrote this brief: ${failures.join("; ")}.` };
       } catch (error) {
         if (signal.aborted) throw new Error("Stopped.");
@@ -3346,8 +3336,9 @@ export class AgentTurnReactor {
     focus: string | undefined,
     signal: AbortSignal,
     tokens: number,
+    userId?: string,
   ): Promise<string> {
-    const owner = await this.#owner(thread.projectId, thread);
+    const owner = await this.#owner(thread.projectId, thread, userId);
     if (!owner) throw new Error("there is nobody to bill this thread to");
     const providers = this.options.providers;
     if (!providers || !this.options.cliEnabled) throw new Error("OMP is disabled on this server");
@@ -3399,8 +3390,9 @@ export class AgentTurnReactor {
     focus: string | undefined,
     signal: AbortSignal,
     tokens: number,
+    userId?: string,
   ): Promise<string> {
-    const owner = await this.#owner(thread.projectId, thread);
+    const owner = await this.#owner(thread.projectId, thread, userId);
     if (!owner) throw new Error("there is nobody to bill this thread to");
     const providers = this.options.providers;
     if (!providers || !this.options.cliEnabled) throw new Error(`${harnessLabel(provider)} is disabled on this server`);
@@ -3468,7 +3460,7 @@ export class AgentTurnReactor {
         provider: toProvider,
         model: event.model,
         message: event.message,
-      });
+      }, principal?.userId);
       if (controller.signal.aborted) throw new Error("Stopped.");
       switched = {
         type: "thread.harness_switched",
@@ -3539,8 +3531,7 @@ export class AgentTurnReactor {
    * overlay, and its verdict as `review.completed`, or why not as
    * `review.failed`.
    *
-   * Billed as an OMP run: a session's review to whoever its turns bill, a
-   * checkout's to the person who asked. It takes an OMP slot, and nothing of
+   * Billed as an OMP run to the person who asked. It takes an OMP slot, and nothing of
    * the repository's tooling config runs whatever the project's trust: a
    * review reads code and needs no language server or debugger.
    */
@@ -3559,7 +3550,7 @@ export class AgentTurnReactor {
       if (!project) throw new Error("the project is gone");
       const [thread] = event.threadId ? await this.db.select().from(threads).where(eq(threads.id, event.threadId)).limit(1) : [];
       if (event.threadId && !thread) throw new Error("the session is gone");
-      const owner = await this.#owner(event.projectId, thread ?? { createdByUserId: event.requestedBy, credentialSource: null });
+      const owner = await this.#owner(event.projectId, thread, event.requestedBy);
       if (!owner) throw new Error("there is nobody to bill this review to");
       const providers = this.options.providers;
       if (!providers || !this.options.cliEnabled) throw new Error("reviews run on OMP, which is disabled on this server");
@@ -4606,11 +4597,12 @@ export class AgentTurnReactor {
    */
   async generateFromCodebase(input: {
     projectId: string;
+    userId: string;
     stack: string | null;
     ask: string;
     signal: AbortSignal;
   }): Promise<{ text: string; model: string; usage: TokenUsage; costUsd: number }> {
-    const owner = await this.#owner(input.projectId);
+    const owner = await this.#owner(input.projectId, undefined, input.userId);
     if (!owner) throw new Error("project not found");
     const apiKey = this.#decryptKey(owner.openrouterKeyEncrypted);
     const model = resolveModel(undefined, owner.defaultModel, this.options.defaultModel);
@@ -4672,9 +4664,7 @@ export class AgentTurnReactor {
    * rather than in a project: the caller brings the executor, the tools,
    * the prompt, the gate and where the events go.
    *
-   * Billed like a native turn in the workspace -- the person's own key, or
-   * the workspace's under a workspace credential policy -- on the model they
-   * picked or their default, and it takes a native turn's slot.
+   * Uses the sender’s key and selected model, and takes a native turn slot.
    */
   async runRemoteTurn(input: {
     userId: string;
@@ -4691,27 +4681,8 @@ export class AgentTurnReactor {
     publish: (event: DomainEvent) => void;
     signal: AbortSignal;
   }): Promise<{ text: string; model: string; usage: TokenUsage; costUsd: number }> {
-    const [person] = await this.db
-      .select({
-        id: users.id,
-        openrouterKeyEncrypted: accountOpenRouterKey,
-        defaultModel: users.defaultModel,
-        defaultProvider: users.defaultProvider,
-        agentPermissionMode: users.agentPermissionMode,
-      })
-      .from(users)
-      .where(eq(users.id, input.userId))
-      .limit(1);
-    if (!person) throw new Error("account not found");
-    const [workspace] = await this.db
-      .select({ policy: workspaces.credentialPolicy, workspaceKey: workspaces.openrouterKeyEncrypted })
-      .from(workspaces)
-      .where(eq(workspaces.id, input.workspaceId))
-      .limit(1);
-    let owner: TurnOwner = { ...person, personId: person.id };
-    if (workspace && effectiveCredentialSource(toPolicy(workspace.policy), null) === "workspace") {
-      owner = { ...owner, id: workspaceSubject(input.workspaceId), openrouterKeyEncrypted: workspace.workspaceKey };
-    }
+    const owner = await this.#person(input.userId);
+    if (!owner) throw new Error("account not found");
     const requested = resolveModel(input.model, owner.defaultModel, this.options.defaultModel);
     const route = await this.#nativeRoute(owner, requested);
     const [contextLength, canSeeImages] = await Promise.all([route.contextLength(), route.supportsImages()]);
@@ -4753,62 +4724,26 @@ export class AgentTurnReactor {
     }
   }
 
-  /**
-   * What a turn is billed to and configured by.
-   *
-   * `id` is the credential subject the CLI logins live under: a user id for
-   * a member's own subscription, `ws-<id>` for the workspace's dedicated
-   * one. The preferences -- model, provider, permission mode -- are always
-   * a person's: the thread's starter, or for an older thread (and for work
-   * with no thread) the project's creator.
-   *
-   * Null only when the project has no row to join, which means it was
-   * deleted between the message and this.
-   */
+  /** Automatic work follows the last turn's payer. A person's command always supplies their user ID. */
   async #owner(
     projectId: string,
-    thread?: { createdByUserId: string | null; credentialSource: string | null },
+    thread?: { createdByUserId: string | null; credentialUserId?: string | null },
+    userId?: string,
   ): Promise<TurnOwner | null> {
-    const [project] = await this.db
-      .select({
-        creator: projects.userId,
-        workspaceId: workspaces.id,
-        policy: workspaces.credentialPolicy,
-        workspaceKey: workspaces.openrouterKeyEncrypted,
-      })
-      .from(projects)
-      .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
-      .where(eq(projects.id, projectId))
-      .limit(1);
-    if (!project) return null;
+    const [project] = await this.db.select({ creator: projects.userId })
+      .from(projects).where(eq(projects.id, projectId)).limit(1);
+    return project ? this.#person(userId ?? thread?.credentialUserId ?? thread?.createdByUserId ?? project.creator) : null;
+  }
 
-    const personId = thread?.createdByUserId ?? project.creator;
-    const [person] = await this.db
-      .select({
-        id: users.id,
-        // The default named OpenRouter key, else the account's own.
-        openrouterKeyEncrypted: accountOpenRouterKey,
-        defaultModel: users.defaultModel,
-        defaultProvider: users.defaultProvider,
-        agentPermissionMode: users.agentPermissionMode,
-      })
-      .from(users)
-      .where(eq(users.id, personId))
-      .limit(1);
-    if (!person) return null;
-    const owner = { ...person, personId: person.id };
-
-    const bound = thread?.credentialSource === "workspace" || thread?.credentialSource === "member"
-      ? thread.credentialSource
-      : null;
-    if (effectiveCredentialSource(toPolicy(project.policy), bound) === "workspace") {
-      return {
-        ...owner,
-        id: workspaceSubject(project.workspaceId),
-        openrouterKeyEncrypted: project.workspaceKey,
-      };
-    }
-    return owner;
+  async #person(userId: string): Promise<TurnOwner | null> {
+    const [person] = await this.db.select({
+      id: users.id,
+      openrouterKeyEncrypted: accountOpenRouterKey,
+      defaultModel: users.defaultModel,
+      defaultProvider: users.defaultProvider,
+      agentPermissionMode: users.agentPermissionMode,
+    }).from(users).where(and(eq(users.id, userId), isNull(users.suspendedAt))).limit(1);
+    return person ? { ...person, personId: person.id } : null;
   }
 
   /**

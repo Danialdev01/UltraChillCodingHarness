@@ -4,7 +4,6 @@ import * as React from "react"
 import type { DomainEvent } from "@ucch/protocol"
 
 import type { UcchClient } from "@/lib/client"
-import { readCredentialChoice } from "@/lib/credential-choice"
 import { useCachedState } from "@/lib/queries/cached-state"
 import { projectQueries } from "@/lib/queries/project-data"
 import { useRealtime } from "@/lib/realtime"
@@ -28,13 +27,11 @@ export async function startProjectSession(
   project: { id: string; workspaceId?: string },
   options: { baseBranch?: string | null; title?: string } = {},
 ): Promise<{ threadId: string; hash: string }> {
-  const credentialSource = readCredentialChoice(project.workspaceId)
   const created = await client.dispatch({
     type: "thread.create",
     projectId: project.id,
     ...(options.title ? { title: options.title } : {}),
     ...(options.baseBranch ? { baseBranch: options.baseBranch } : {}),
-    ...(credentialSource ? { credentialSource } : {}),
   })
   const event = created[0]?.event
   if (event?.type !== "thread.created" || !event.hash) throw new Error("The session could not be started.")

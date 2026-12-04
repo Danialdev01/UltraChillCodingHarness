@@ -3,6 +3,7 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
+import { HostRail } from "@/components/host-rail"
 import { RAIL_BUTTON, RailIndicator, RailItem } from "@/components/rail-flyout"
 import { QuickActions } from "@/components/quick-actions"
 import { QuickMenu } from "@/components/quick-menu"
@@ -32,7 +33,7 @@ import { sectionVisible, useAccountAccess } from "@/lib/account-access"
 
 /**
  * Two columns: a fixed icon rail topped by the workspace's own logo, with
- * the usage gauge at its foot, and a panel whose contents follow the icon
+ * the server and usage gauges at its foot, and a panel whose contents follow the icon
  * you are on, under the workspace header and the command bar. Under both,
  * one full-width bar for the account.
  *
@@ -108,8 +109,8 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           this row rather than growing the sidebar past the viewport. */}
       <div className="flex min-h-0 flex-1 flex-row">
         {/* Column 1: the icon rail. The workspace at the top, the sections
-            and workspace settings, then the usage gauge pinned to the foot.
-            Only the sections scroll, so on a short window the gauge stays on
+            and workspace settings, then the gauges pinned to the foot.
+            Only the sections scroll, so on a short window the gauges stay on
             screen. The rail's border stops at the account bar below. */}
         {/* The width fallback is for the phone drawer: it is portalled out of
             the provider that defines --sidebar-width-icon, and an unresolved
@@ -149,6 +150,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             </SidebarMenu>
           </nav>
           <div className="mt-auto flex w-full shrink-0 flex-col items-center pt-1.5">
+            <HostRail workspaceId={activeWorkspaceId} />
             <QuotaRail />
           </div>
         </Sidebar>

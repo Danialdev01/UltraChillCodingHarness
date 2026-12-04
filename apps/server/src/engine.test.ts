@@ -142,7 +142,7 @@ describe("turn.started", () => {
     expect(statements.filter((s) => s.table === "threads")).toEqual([
       { op: "update", table: "threads", values: { status: "queued", scheduledResume: null, lastActivityAt: expect.anything(), agentMessagesPaused: false } },
       { op: "update", table: "threads", values: { title: "Hello" } },
-      { op: "update", table: "threads", values: { status: "running", idleCompactAt: null } },
+      { op: "update", table: "threads", values: { status: "running", idleCompactAt: null, queuedCredentialUserId: null } },
     ]);
   });
 
@@ -223,7 +223,7 @@ describe("thread status", () => {
 
   it("goes back to idle when a queued message is dequeued, and only then", async () => {
     const statements = await apply([{ type: "turn.dequeued", threadId: THREAD, reason: "cancelled" }]);
-    expect(statements).toEqual([{ op: "update", table: "threads", values: { status: "idle" } }]);
+    expect(statements).toEqual([{ op: "update", table: "threads", values: { status: "idle", queuedCredentialUserId: null } }]);
     // Never a running turn's thread: a stray dequeue must not free it.
     expect(rendered(wheres.get(statements[0]!)).params).toEqual([THREAD, "queued", "cancelling"]);
   });
@@ -346,7 +346,7 @@ describe("thread status", () => {
       { type: "turn.started", threadId: THREAD, turnId: TURN, provider: "claude" },
     ]);
     const updates = statements.filter((s) => s.table === "threads");
-    expect(updates[0]).toEqual({ op: "update", table: "threads", values: { status: "running", idleCompactAt: null } });
+    expect(updates[0]).toEqual({ op: "update", table: "threads", values: { status: "running", idleCompactAt: null, queuedCredentialUserId: null } });
     // A coalesce, not a literal: an already-bound thread keeps its provider.
     expect(updates[1]?.values.provider).toBeTruthy();
     expect(updates[1]?.values.provider).not.toBe("claude");

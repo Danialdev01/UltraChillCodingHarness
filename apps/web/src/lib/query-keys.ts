@@ -84,6 +84,8 @@ export const qk = {
     all: ["files"] as const,
     tree: (projectHash: string, session?: string | null) => ["files", "tree", projectHash, session ?? null] as const,
   },
+  /** How loaded the server holding a workspace is (`/api/workspaces/{id}/host`), for the rail's gauge. */
+  hostLoad: { all: ["host-load"] as const, workspace: (workspaceId: string) => ["host-load", workspaceId] as const },
   quotas: { all: ["quotas"] as const, credits: (keyId: string) => ["quotas", "credits", keyId] as const },
   /** A project's command buttons, from `.agent/commands.json`. */
   commands: {

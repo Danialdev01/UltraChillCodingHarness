@@ -119,11 +119,14 @@ export class WorkspaceMemberService {
     }
 
     const needle = identifier.trim();
-    const [user] = await this.db
+    const [user, other] = await this.db
       .select({ id: users.id })
       .from(users)
-      .where(or(sql`lower(${users.email}) = lower(${needle})`, sql`lower(${users.login}) = lower(${needle})`))
-      .limit(1);
+      .where(needle.includes("@")
+        ? sql`lower(${users.email}) = lower(${needle})`
+        : or(eq(users.passwordUsername, needle.toLowerCase()), sql`lower(${users.login}) = lower(${needle})`))
+      .limit(2);
+    if (other) return { error: "conflict", message: "more than one account matches; use their email address" };
     if (!user) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(needle)) {
         return { error: "not_found", message: "no account with that username -- add them by email address instead" };

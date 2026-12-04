@@ -248,6 +248,7 @@ export type PlanStage = z.infer<typeof PlanStage>;
 const AgentSessionMessage = z.object({
   type: z.literal("agent.session_message"),
   fromHash: z.string().nullable().optional(),
+  credentialUserId: z.string().uuid().optional(),
   threadId: z.string().uuid(),
   messageId: z.string().uuid(),
   fromThreadId: z.string().uuid(),
@@ -295,6 +296,7 @@ const UserMessage = z.object({
   subagentHandle: SubagentHandle.optional(),
   agentMessageIds: z.array(z.string().uuid()).optional(),
   threadId: z.string().uuid(),
+  credentialUserId: z.string().uuid().optional(),
   text: z.string(),
   /**
    * Attachments the model is shown as pictures rather than described to.
@@ -664,6 +666,7 @@ const TurnStarted = z.object({
    * field existed still parse; the usage breakdown counts those as unknown.
    */
   model: z.string().optional(),
+  credentialUserId: z.string().uuid().optional(),
   /**
    * The backend the turn runs under. Optional for the same reason as
    * `model`: earlier events predate it, and absent reads as `native`.

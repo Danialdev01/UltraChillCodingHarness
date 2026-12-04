@@ -698,11 +698,13 @@ export class AuthService {
     return { hasPassword: Boolean(row?.hasPassword), addedAt: row?.addedAt ?? null };
   }
 
-    async verifyCredentials(email: string, password: string): Promise<string | null> {
+  async verifyCredentials(identifier: string, password: string): Promise<string | null> {
     const [row] = await this.db
       .select({ id: users.id, passwordHash: users.passwordHash })
       .from(users)
-      .where(eq(users.email, normalizeEmail(email)))
+      .where(identifier.includes("@")
+        ? eq(users.email, normalizeEmail(identifier))
+        : eq(users.passwordUsername, identifier.trim().toLowerCase()))
       .limit(1);
 
     const valid = await verifyPassword(password, row?.passwordHash ?? null);

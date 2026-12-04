@@ -254,10 +254,7 @@ export class SubagentRunner {
         id: threads.id,
         projectId: threads.projectId,
         provider: threads.provider,
-        createdByUserId: threads.createdByUserId,
         parentThreadId: threads.parentThreadId,
-        credentialSource: threads.credentialSource,
-        creator: projects.userId,
       })
       .from(threads)
       .innerJoin(projects, eq(projects.id, threads.projectId))
@@ -301,7 +298,7 @@ export class SubagentRunner {
 
     if (signal.aborted) return { error: "the subagent was stopped" };
     const principal: Principal = {
-      userId: parent.createdByUserId ?? parent.creator,
+      userId: subject,
       sessionId: "subagent",
       scopes: ["exec"],
       internal: true,
@@ -312,7 +309,6 @@ export class SubagentRunner {
       title: request.description.slice(0, 200),
       parentThreadId,
       ...(request.readOnly ? { readOnly: true } : {}),
-      ...(parent.credentialSource === "workspace" || parent.credentialSource === "member" ? { credentialSource: parent.credentialSource } : {}),
     });
     if (!created.ok) return { error: `could not start the subagent's session: ${created.message}` };
     const made = created.events.find((stored) => stored.event.type === "thread.created")?.event;

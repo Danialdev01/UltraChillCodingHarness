@@ -1,54 +1,22 @@
 "use client"
 
 import * as React from "react"
-import { ArrowRightLeftIcon, BotIcon, FoldVerticalIcon, BrainIcon, GitForkIcon, KeyRoundIcon, ListChecksIcon, Loader2Icon, PlugIcon, SparklesIcon, TrashIcon } from "lucide-react"
-import type { CredentialPolicy, CredentialSource, ProviderId } from "@ucch/protocol"
+import { ArrowRightLeftIcon, BotIcon, FoldVerticalIcon, BrainIcon, GitForkIcon, ListChecksIcon, Loader2Icon, PlugIcon, SparklesIcon } from "lucide-react"
+import type { ProviderId } from "@ucch/protocol"
 
 import { CodeIndexSection, ProjectLinksSection } from "@/components/code-index-settings"
-import { ProviderSettings } from "@/components/provider-settings"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
 import { Button } from "@/components/ui/button"
-import { PasswordInput } from "@/components/ui/password-input"
 import { Switch } from "@/components/ui/switch"
 import { NativeSelect } from "@/components/ui/native-select"
-import { Skeleton } from "@/components/ui/skeleton"
-import { readCredentialChoice, storeCredentialChoice } from "@/lib/credential-choice"
 import type { Workspace } from "@/lib/session"
 import {
   fetchHarnessSettings,
   setAgentSettings,
-  setCredentialPolicy,
-  setWorkspaceCredential,
   type WorkspaceHarnessSettings as HarnessSettings,
 } from "@/lib/workspace-api"
-import { cn } from "@/lib/utils"
 import { SettingsSection } from "@/components/layout/settings-section"
 
-const POLICIES: { id: CredentialPolicy; title: string; blurb: string }[] = [
-  {
-    id: "member",
-    title: "Each member's own subscription",
-    blurb:
-      "Turns run on the Claude Code, Codex or OpenRouter login of whoever started the session. A member with none set up cannot send messages.",
-  },
-  {
-    id: "workspace",
-    title: "The workspace's dedicated subscription",
-    blurb: "Every member's turns run on the credentials below. Members need no login of their own.",
-  },
-  {
-    id: "either",
-    title: "Let members choose",
-    blurb: "Whoever starts a session picks their own subscription or the workspace's. The default.",
-  },
-]
-
-/**
- * Whose harness subscription the workspace's agents run on, and -- for the
- * dedicated one -- the credentials themselves: an OpenRouter key, a Claude
- * token or CLI login, a Codex login. Members can see what is configured;
- * only an owner or admin can change it.
- */
 export function WorkspaceHarnessSettings({ workspace }: { workspace: Workspace }) {
   const manages = workspace.permissions.includes("credentials.manage")
   const [settings, setSettings] = React.useState<HarnessSettings | null>(null)
@@ -62,14 +30,14 @@ export function WorkspaceHarnessSettings({ workspace }: { workspace: Workspace }
 
   return (
     <div className="flex flex-col gap-4">
-      <PolicySection
-        workspaceId={workspace.id}
-        settings={settings}
-        loadError={loadError}
-        manages={manages}
-        onChange={setSettings}
-      />
-      {settings?.credentialPolicy === "either" && <MyChoice workspaceId={workspace.id} />}
+      <SettingsSection
+        icon={BotIcon}
+        title="Harness subscription"
+        description="Each message uses the sender's AI provider account. Set up your provider in Settings → AI Provider."
+        bare
+      >
+        {loadError && <p role="alert" className="text-destructive mt-4 text-sm">{loadError}</p>}
+      </SettingsSection>
       {settings && (
         <AutoHandoffSection workspaceId={workspace.id} settings={settings} manages={manages} onChange={setSettings} />
       )}
@@ -97,185 +65,7 @@ export function WorkspaceHarnessSettings({ workspace }: { workspace: Workspace }
           <IdleCompactionSection workspaceId={workspace.id} settings={settings} manages={manages} onChange={setSettings} />
         </>
       )}
-      {settings && settings.credentialPolicy !== "member" && (
-        <SettingsSection
-          icon={BotIcon}
-          title="AI provider"
-          description={
-            <>
-              The workspace&apos;s own subscription: the Claude Code and Codex logins and the OpenRouter key that
-              {settings.credentialPolicy === "workspace" ? " every" : " a"} session on the workspace&apos;s
-              subscription runs on. Set up like your own under Settings → AI Provider, but billed to the workspace.
-            </>
-          }
-          bare
-        >
-          <div className="mt-4">
-            <ProviderSettings
-              workspaceId={workspace.id}
-              readOnly={!manages}
-              workspaceCustom={(reload) => (
-                <WorkspaceKeyRows
-                  workspaceId={workspace.id}
-                  settings={settings}
-                  manages={manages}
-                  onChange={(next) => {
-                    setSettings(next)
-                    reload()
-                  }}
-                />
-              )}
-            />
-          </div>
-        </SettingsSection>
-      )}
     </div>
-  )
-}
-
-function PolicySection({
-  workspaceId,
-  settings,
-  loadError,
-  manages,
-  onChange,
-}: {
-  workspaceId: string
-  settings: HarnessSettings | null
-  loadError: string | null
-  manages: boolean
-  onChange: (settings: HarnessSettings) => void
-}) {
-  const { busy, error, done, run } = useOutcome()
-  return (
-    <SettingsSection icon={BotIcon} title="Harness subscription" description={<>Which Claude Code, Codex or OpenRouter account pays for this workspace&apos;s agent turns.</>} bare>
-      {loadError && <p className="text-destructive mt-4 text-sm">{loadError}</p>}
-      {!settings && !loadError && (
-        <div className="mt-4 flex flex-col gap-2">
-          {POLICIES.map((p) => (
-            <Skeleton key={p.id} className="h-14 w-full max-w-xl" />
-          ))}
-        </div>
-      )}
-      {settings && (
-        <div role="radiogroup" className="mt-4 flex max-w-xl flex-col gap-2">
-          {POLICIES.map((policy) => {
-            const selected = settings.credentialPolicy === policy.id
-            return (
-              <button
-                key={policy.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                disabled={!manages || busy}
-                onClick={() =>
-                  void run(async () => {
-                    onChange(await setCredentialPolicy(workspaceId, policy.id))
-                    return "Saved."
-                  })
-                }
-                className={cn(
-                  "rounded-lg border px-4 py-3 text-left transition-colors disabled:cursor-default",
-                  selected ? "border-ucch-active bg-ucch-active/5" : "hover:bg-muted/50",
-                  !manages && !selected && "text-muted-foreground",
-                )}
-              >
-                <span className="text-sm font-medium">{policy.title}</span>
-                <span className="text-muted-foreground mt-0.5 block text-xs">{policy.blurb}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-      {!manages && settings && (
-        <p className="text-muted-foreground mt-3 text-xs">Only an owner or admin can change this.</p>
-      )}
-      <Outcome error={error} done={done} />
-    </SettingsSection>
-  )
-}
-
-/**
- * The workspace's Custom card: its one OpenRouter key, which Custom turns on
- * the workspace's subscription bill. Laid out like the account's API keys
- * card (`NativeRows`), with a single key in place of named ones.
- */
-function WorkspaceKeyRows({
-  workspaceId,
-  settings,
-  manages,
-  onChange,
-}: {
-  workspaceId: string
-  settings: HarnessSettings
-  manages: boolean
-  onChange: (settings: HarnessSettings) => void
-}) {
-  const [draft, setDraft] = React.useState("")
-  const { busy, error, done, run } = useOutcome()
-  const configured = settings.credentials.openrouter
-
-  return (
-    <>
-      <h3 className="flex items-center gap-2 border-t px-5 pt-5 pb-1 text-sm font-semibold">
-        <KeyRoundIcon className="text-muted-foreground size-4" aria-hidden />
-        Workspace OpenRouter key
-      </h3>
-      <p className="text-muted-foreground max-w-[560px] px-5 pt-1 text-xs leading-relaxed">
-        Billed for Custom turns on the workspace&apos;s subscription. Encrypted at rest and never shown again.{" "}
-        {configured ? "A key is stored." : "No key is stored."}
-      </p>
-      <div className="flex flex-col gap-2 px-5 pt-4 pb-5">
-        {manages ? (
-          <form
-            className="flex max-w-xl flex-wrap items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void run(async () => {
-                onChange(await setWorkspaceCredential(workspaceId, "openrouter", draft.trim()))
-                setDraft("")
-                return "Saved."
-              })
-            }}
-          >
-            <PasswordInput
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder={configured ? "A key is stored; paste to replace" : "sk-or-…"}
-              autoComplete="off"
-              spellCheck={false}
-              aria-label="Workspace OpenRouter key"
-              revealLabel="key"
-              wrapperClassName="min-w-64 flex-1"
-              className="font-mono text-sm"
-            />
-            <Button type="submit" variant="outline" disabled={busy || !draft.trim()}>
-              {busy && <Loader2Icon className="animate-spin" />}
-              {configured ? "Replace key" : "Save key"}
-            </Button>
-            {configured && (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    onChange(await setWorkspaceCredential(workspaceId, "openrouter", null))
-                    return "Removed."
-                  })
-                }
-              >
-                <TrashIcon />
-                Remove
-              </Button>
-            )}
-          </form>
-        ) : (
-          <p className="text-muted-foreground text-xs">Only an owner or admin can change this.</p>
-        )}
-        <Outcome error={error} done={done} />
-      </div>
-    </>
   )
 }
 
@@ -647,35 +437,5 @@ function IdleCompactionSection({
       {!manages && <p className="text-muted-foreground mt-3 text-xs">Only an owner or admin can change this.</p>}
       <Outcome error={error} done={done} />
     </SettingsSection>
-  )
-}
-
-/** Under `either`: which subscription the sessions you start here run on. */
-function MyChoice({ workspaceId }: { workspaceId: string }) {
-  const [choice, setChoice] = React.useState<CredentialSource>("member")
-  React.useEffect(() => setChoice(readCredentialChoice(workspaceId) ?? "member"), [workspaceId])
-
-  return (
-    <section className="bg-card rounded-lg border p-4">
-      <h2 className="text-sm font-medium">Your new sessions</h2>
-      <p className="text-muted-foreground mt-2 max-w-prose text-sm">
-        Which subscription the sessions you start in this workspace run on. Each one keeps the
-        subscription it started with.
-      </p>
-      <div className="mt-4 max-w-xs">
-        <NativeSelect
-          id="credential-choice"
-          value={choice}
-          onChange={(v) => {
-            const next = v === "workspace" ? "workspace" : "member"
-            setChoice(next)
-            storeCredentialChoice(workspaceId, next)
-          }}
-        >
-          <option value="member">My own subscription</option>
-          <option value="workspace">The workspace&apos;s subscription</option>
-        </NativeSelect>
-      </div>
-    </section>
   )
 }

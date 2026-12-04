@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { nodeHandlers, readMetrics } from "./metrics.js";
+import { createCpuSampler, nodeHandlers, readMetrics } from "./metrics.js";
 
 const ctx = {} as never;
 
@@ -33,5 +33,16 @@ describe("heartbeat metrics (plan10 B7)", () => {
     expect(m.diskFree).toBeGreaterThan(0);
     expect(m.memTotal).toBeGreaterThan(m.memFree * 0);
     expect(m).toMatchObject({ runs: 2, inflight: 3, journalLag: { w: 5 } });
+  });
+
+  it("measures CPU utilization across cores between samples", () => {
+    const core = (user: number, idle: number) => ({ model: "test", speed: 1000, times: { user, idle, nice: 0, sys: 0, irq: 0 } });
+    let cores = [core(0, 100), core(0, 100)];
+    const sample = createCpuSampler(() => cores);
+    expect(sample()).toBeUndefined();
+    cores = [core(40, 160), core(60, 140)];
+    expect(sample()).toBe(50);
+    cores = [core(40, 260), core(60, 240)];
+    expect(sample()).toBe(0);
   });
 });

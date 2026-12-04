@@ -19,6 +19,7 @@ import {
   WandSparklesIcon,
 } from "lucide-react"
 
+import { RegistrationLinkDialog, UserWorkspaceDialog } from "@/components/admin-user-access-dialogs"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { SettingsSection } from "@/components/layout/settings-section"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
@@ -103,6 +104,7 @@ const overLimit = (user: AdminUser) => user.storageQuotaBytes !== null && user.s
 export function AdminUsersSettings() {
   const [users, setUsers, load, loadState] = useCachedState<AdminUser[]>(qk.adminUsers.all, listAdminUsers)
   const [adding, setAdding] = React.useState(false)
+  const [inviting, setInviting] = React.useState(false)
 
   /** One row replaced by what the server sent back. */
   const replace = React.useCallback(
@@ -122,10 +124,13 @@ export function AdminUsersSettings() {
           </>
         }
         action={
-          <Button onClick={() => setAdding(true)}>
-            <UserPlusIcon />
-            Add user
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setInviting(true)}>Registration link</Button>
+            <Button onClick={() => setAdding(true)}>
+              <UserPlusIcon />
+              Add user
+            </Button>
+          </div>
         }
         plain
       >
@@ -136,6 +141,7 @@ export function AdminUsersSettings() {
         {users && <UsersTable users={users} onChanged={replace} onReload={load} />}
       </SettingsSection>
 
+      {inviting && <RegistrationLinkDialog close={() => setInviting(false)} />}
       <UserFormDialog
         open={adding}
         onOpenChange={setAdding}
@@ -262,6 +268,7 @@ function UserRow({
 }) {
   const [editing, setEditing] = React.useState(false)
   const [editingAccess, setEditingAccess] = React.useState(false)
+  const [editingWorkspaces, setEditingWorkspaces] = React.useState(false)
   const [resetting, setResetting] = React.useState(false)
   const [deleting, setDeleting] = React.useState(false)
   const [suspending, setSuspending] = React.useState(false)
@@ -385,6 +392,10 @@ function UserRow({
                 <LockKeyholeIcon className="text-muted-foreground" />
                 Access &amp; role
               </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setEditingWorkspaces(true)}>
+                <UsersRoundIcon className="text-muted-foreground" />
+                Workspace access
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={() => setResetting(true)}>
                 <KeyRoundIcon className="text-muted-foreground" />
                 Reset password
@@ -416,6 +427,7 @@ function UserRow({
       {error && <p className="text-destructive mt-2 pl-12 text-sm">{error}</p>}
 
       <UserFormDialog user={user} open={editing} onOpenChange={setEditing} onSaved={async (saved) => onChanged(saved)} />
+      {editingWorkspaces && <UserWorkspaceDialog userId={user.id} display={display} close={() => setEditingWorkspaces(false)} />}
       <AccessDialog user={user} open={editingAccess} onOpenChange={setEditingAccess} onSaved={onChanged} />
       <ResetPasswordDialog user={user} open={resetting} onOpenChange={setResetting} onDone={onReload} />
       <ConfirmDialog

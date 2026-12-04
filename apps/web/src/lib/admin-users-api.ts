@@ -1,5 +1,6 @@
 /** Settings → Admin → Users: every account on the server (`/api/admin/users`). */
 
+import type { Membership } from "@ucch/protocol"
 import type { AccountAccess } from "@ucch/protocol/plain"
 
 export interface AdminUser {
@@ -25,6 +26,16 @@ export interface AdminUser {
   storageBytes: number
   /** Null: no limit. */
   storageQuotaBytes: number | null
+}
+
+export interface AdminUserWorkspace {
+  id: string
+  name: string
+  membership: Membership | null
+}
+
+export type EditableWorkspaceMembership = Omit<Membership, "role"> & {
+  role: Exclude<Membership["role"], "owner">
 }
 
 export interface AdminUserCreate {
@@ -75,6 +86,22 @@ export async function resetAdminUserPassword(id: string, password: string): Prom
 
 export async function deleteAdminUser(id: string): Promise<void> {
   await call(`/api/admin/users/${id}`, { method: "DELETE" })
+}
+
+export async function listAdminUserWorkspaces(id: string): Promise<AdminUserWorkspace[]> {
+  return (await call<{ workspaces: AdminUserWorkspace[] }>(`/api/admin/users/${id}/workspaces`)).workspaces
+}
+
+export async function saveAdminUserWorkspace(id: string, workspaceId: string, membership: EditableWorkspaceMembership | null): Promise<void> {
+  await call(`/api/admin/users/${id}/workspaces/${workspaceId}`, { method: "PUT", body: JSON.stringify({ membership }) })
+}
+
+export async function createRegistrationLink(email: string): Promise<{ token: string; expiresAt: string }> {
+  return call("/api/admin/users/registration-links", { method: "POST", body: JSON.stringify({ email }) })
+}
+
+export async function registerWithLink(token: string, username: string, password: string): Promise<void> {
+  await call("/api/auth/register", { method: "POST", body: JSON.stringify({ token, username, password }) })
 }
 
 /** A password to hand someone: 16 characters with no look-alikes (0/O, 1/l/I). */

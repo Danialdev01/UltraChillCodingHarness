@@ -164,16 +164,30 @@ function harness(
     dispatch,
     bus,
     agent: { allowAllFor: (id) => allowed.push(id) },
-    ownerOf: async () => ({ userId: randomUUID(), defaultProvider: "native" }),
+    payerFor: async (_projectId, requestedBy) => ({ userId: requestedBy ?? randomUUID(), defaultProvider: "native" }),
     verifiesWithOmp: async () => options.omp ?? false,
     announce: async () => {},
     onError: () => {},
   });
 
-  return { pipeline, sent, titles, cancelled, allowed, now: () => current };
+  return { pipeline, sent, titles, cancelled, allowed, dispatch, now: () => current };
 }
 
 describe("TaskPipeline", () => {
+  it("runs every task turn as the member who started it", async () => {
+    const task = card();
+    const requestedBy = randomUUID();
+    const h = harness(task, (text) => text.includes("verification step")
+      ? '{"passed": true, "reason": "Verified."}'
+      : "Task progress.");
+    h.pipeline.enqueue(PROJECT, task.id, requestedBy);
+    await h.pipeline.drain();
+
+    const turns = h.dispatch.mock.calls.filter(([, command]) => command.type === "thread.send");
+    expect(turns).toHaveLength(3);
+    for (const [principal] of turns) expect(principal).toMatchObject({ userId: requestedBy });
+  });
+
   it("carries a card from Research through to Done", async () => {
     const task = card();
     const h = harness(task, (text) =>
