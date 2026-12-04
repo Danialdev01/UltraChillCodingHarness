@@ -17,6 +17,8 @@ export type LeaderCommand =
   | "search-buffer"
   | "save"
   | "find-file"
+  | "new-file"
+  | "new-folder"
   | "switch-buffer"
   | "kill-buffer"
   | "next-buffer"
@@ -65,6 +67,10 @@ export const LEADER_TREE: readonly LeaderNode[] = [
     desc: "file",
     children: [
       { key: "f", desc: "Find file", command: "find-file" },
+      // The file tree's Shift+F+N and Shift+F, for when the editor has the
+      // keys: there, Shift+F is a capital F, or vim's backward find.
+      { key: "n", desc: "New file", command: "new-file" },
+      { key: "F", desc: "New folder", command: "new-folder" },
       { key: "s", desc: "Save file", command: "save" },
     ],
   },

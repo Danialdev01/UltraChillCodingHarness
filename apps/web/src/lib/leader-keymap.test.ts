@@ -48,6 +48,12 @@ describe("leaderChildren", () => {
     expect(rows.every((r) => !r.prefix)).toBe(true)
   })
 
+  it("creates files and folders from the file menu, as the tree's Shift+F chord does", () => {
+    const bindings = leaderBindings()
+    expect(bindings).toContainEqual({ keys: "<Space>fn", command: "new-file" })
+    expect(bindings).toContainEqual({ keys: "<Space>fF", command: "new-folder" })
+  })
+
   it("is null for anything that is not a leader prefix", () => {
     expect(leaderChildren("")).toBeNull()
     expect(leaderChildren("d")).toBeNull()

@@ -74,6 +74,8 @@ export function CodeEditor() {
     openCodeChat,
     openFile,
     openSearch,
+    openFiles,
+    beginCreate,
     tree,
     dirty: dirtyFiles,
     live,
@@ -129,6 +131,13 @@ export function CodeEditor() {
           selectTab(tabs[(index + step + tabs.length) % tabs.length]!)
           return
         }
+        case "new-file":
+        case "new-folder":
+          // Named in the tree, beside the open file (the tree's selection
+          // follows the active tab), so the tree has to be on screen.
+          if (project) openFiles(project)
+          beginCreate(command === "new-file" ? "file" : "folder")
+          return
         case "search-project":
           openSearch()
           return
@@ -137,7 +146,7 @@ export function CodeEditor() {
           return
       }
     },
-    [activeTab, tabs, save, closeTab, selectTab, openSearch],
+    [activeTab, tabs, save, closeTab, selectTab, openSearch, project, openFiles, beginCreate],
   )
 
   // Once the strip overflows, the tab you just switched to may be off the end
