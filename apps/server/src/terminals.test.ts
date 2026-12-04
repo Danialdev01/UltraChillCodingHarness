@@ -361,6 +361,36 @@ describe("a login terminal", () => {
     login.closeAll();
   });
 
+  it("opens a sign-in that names no project, in the credential folder", () => {
+    const { calls, spawn } = fakeSpawn();
+    const login = new TerminalReactor(
+      {
+        workspaceRoot: root,
+        allowHostShell: true,
+        spawn,
+        projectLimit: async () => 1,
+        login: (userId) => ({ argv: ["claude", "auth", "login"], cwd: `/creds/${userId}/claude`, env: { PATH: "/usr/bin" } }),
+      },
+      () => {},
+    );
+    login.react({ type: "terminal.create", terminalId: TERMINAL, cols: 80, rows: 24, program: "claude-login" }, USER);
+    return vi.waitFor(() => {
+      expect(calls).toEqual([{ file: "claude", args: ["auth", "login"], cwd: `/creds/${USER}/claude`, env: { PATH: "/usr/bin" } }]);
+      login.closeAll();
+    });
+  });
+
+  it("refuses a shell that names no project", () => {
+    const { calls, spawn } = fakeSpawn();
+    const sink: string[] = [];
+    const shell = new TerminalReactor({ workspaceRoot: root, allowHostShell: true, spawn }, (_p, event) => {
+      if (event.type === "terminal.output") sink.push(event.data);
+    });
+    shell.react({ type: "terminal.create", terminalId: TERMINAL, cols: 80, rows: 24 }, USER);
+    expect(calls).toEqual([]);
+    expect(sink.join("")).toMatch(/not available/);
+  });
+
   it("signs in a named account in its own folder, and refuses one that is not the subject's", async () => {
     const { calls, spawn } = fakeSpawn();
     const sink: string[] = [];

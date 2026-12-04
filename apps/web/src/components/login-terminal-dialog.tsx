@@ -39,7 +39,6 @@ export type LoginTerminalStatus = "connecting" | "running" | "exited" | "error"
  */
 export function useLoginTerminal({
   program,
-  projectId,
   credentialWorkspaceId,
   profileId,
   active,
@@ -48,7 +47,6 @@ export function useLoginTerminal({
   onExited,
 }: {
   program: LoginProgram
-  projectId: string
   /** Sign in this workspace's dedicated subscription instead of your own. */
   credentialWorkspaceId?: string
   /** Which of the subject's subscription accounts to sign in; absent, its Default. */
@@ -113,7 +111,7 @@ export function useLoginTerminal({
       if (cancelled) return
       await client.dispatch({
         type: "terminal.create",
-        projectId,
+        // No project: a sign-in runs in the account's credential folder.
         terminalId: id,
         cols: 100,
         rows: 28,
@@ -144,7 +142,7 @@ export function useLoginTerminal({
       clientRef.current = null
       terminalRef.current = null
     }
-  }, [active, generation, program, projectId, credentialWorkspaceId, profileId, shared])
+  }, [active, generation, program, credentialWorkspaceId, profileId, shared])
 
   const send = React.useCallback((data: string) => {
     const id = terminalRef.current
@@ -174,14 +172,12 @@ export function useLoginTerminal({
  * (`claude-login-dialog.tsx`) built on the same `useLoginTerminal`.
  */
 export function LoginTerminalDialog({
-  projectId,
   credentialWorkspaceId,
   profileId,
   open,
   onOpenChange,
   onExited,
 }: {
-  projectId: string
   credentialWorkspaceId?: string
   profileId?: string
   open: boolean
@@ -191,7 +187,6 @@ export function LoginTerminalDialog({
 }) {
   const { output, status, error, send, resize } = useLoginTerminal({
     program: "codex-login",
-    projectId,
     credentialWorkspaceId,
     profileId,
     active: open,

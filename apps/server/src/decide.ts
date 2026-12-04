@@ -809,6 +809,20 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
     // published, and it is transient.
 
     case "terminal.create": {
+      const signIn = command.program === "claude-login" || command.program === "codex-login";
+      if (!command.projectId) {
+        // A sign-in opened from Settings: no project, since the login runs in
+        // the account's credential folder. Anyone may sign in their own
+        // account; a workspace's subscription is a credentials admin's.
+        if (!signIn) return fail("invalid", "only a sign-in terminal opens without a project");
+        if (command.credentialWorkspaceId) {
+          if (!state.workspace) return fail("not_found", "workspace not found");
+          if (!can(state.workspace.membership, "credentials.manage")) {
+            return fail("forbidden", "only a workspace admin can sign in its subscription");
+          }
+        }
+        return passthrough();
+      }
       // The only one of the four that names a project, and so the only one
       // that can be checked against its members. The reactor holds the rest:
       // a session remembers who opened it, and refuses input from anyone

@@ -21,13 +21,10 @@ export function WorkspaceSettingsPage({
   page,
   workspace,
   currentUserId,
-  projects,
 }: {
   page: WorkspaceSettingsPageId
   workspace: Workspace
   currentUserId: string
-  /** The workspace's projects: a sign-in terminal needs one to publish on. */
-  projects: { id: string; name: string }[]
 }) {
   switch (page) {
     case "general":
@@ -47,6 +44,6 @@ export function WorkspaceSettingsPage({
     case "backups":
       return <WorkspaceBackupsSettings workspace={workspace} />
     case "harness":
-      return <WorkspaceHarnessSettings workspace={workspace} projects={projects} />
+      return <WorkspaceHarnessSettings workspace={workspace} />
   }
 }

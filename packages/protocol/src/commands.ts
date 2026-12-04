@@ -411,7 +411,13 @@ const ThreadDeliberationCancel = z.object({
 
 const TerminalCreate = z.object({
   type: z.literal("terminal.create"),
-  projectId: z.string().uuid(),
+  /**
+   * The project it opens in. Left out only by a sign-in terminal
+   * (`claude-login`, `codex-login`): those run the CLI's login against the
+   * account's own credential folder, never a project's, so they belong to
+   * no project and need none to exist.
+   */
+  projectId: z.string().uuid().optional(),
   /**
    * Minted by the client, not the server.
    *

@@ -146,12 +146,10 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number |
  * label is the most any of it reveals.
  */
 export function ProviderSettings({
-  projects,
   workspaceId,
   readOnly = false,
   workspaceCustom,
 }: {
-  projects: { id: string; name: string }[]
   /**
    * Set on the workspace's Harness page: the cards are that workspace's
    * dedicated subscription rather than your own, and the account-only
@@ -172,7 +170,6 @@ export function ProviderSettings({
   const [checkedAt, setCheckedAt] = React.useState<Date | null>(null)
   const [login, setLogin] = React.useState<{ program: LoginProgram; profileId?: string } | null>(null)
   const [accounts, setAccounts] = React.useState<AgentAccount[] | null>(null)
-  const [projectId, setProjectId] = React.useState<string>(projects[0]?.id ?? "")
   const [selected, setSelected] = React.useState<ListedId | null>(null)
 
   /**
@@ -274,9 +271,6 @@ export function ProviderSettings({
           onMakeDefault={workspaceId || readOnly ? undefined : makeDefault}
           onRefresh={() => void load(true)}
           lines={{ claude: accountLine("claude", accounts), codex: accountLine("codex", accounts) }}
-          footer={
-            <SignInFooter projects={projects} projectId={projectId} onProjectChange={setProjectId} />
-          }
           renderDetail={(id, compact) => {
             const card = cards?.[id] ?? null
             if (id === "native") {
@@ -286,7 +280,7 @@ export function ProviderSettings({
             const props = {
               card,
               accounts: list,
-              canLogin: projects.length > 0 && !readOnly,
+              canLogin: !readOnly,
               readOnly,
               workspaceId,
               compact,
@@ -301,9 +295,8 @@ export function ProviderSettings({
         />
       </section>
 
-      {login?.program === "claude-login" && projectId && (
+      {login?.program === "claude-login" && (
         <ClaudeLoginDialog
-          projectId={projectId}
           credentialWorkspaceId={workspaceId}
           profileId={login.profileId}
           open
@@ -316,9 +309,8 @@ export function ProviderSettings({
           onSignedIn={() => void load(true)}
         />
       )}
-      {login?.program === "codex-login" && projectId && (
+      {login?.program === "codex-login" && (
         <LoginTerminalDialog
-          projectId={projectId}
           credentialWorkspaceId={workspaceId}
           profileId={login.profileId}
           open
@@ -482,7 +474,7 @@ function ProvidersCard({
   onSelect: (id: ListedId) => void
   onMakeDefault?: (id: ListedId) => Promise<void>
   onRefresh: () => void
-  footer: React.ReactNode
+  footer?: React.ReactNode
   lines?: Partial<Record<ListedId, string | null>>
   renderDetail: (id: ListedId, compact: boolean) => React.ReactNode
 }) {
@@ -511,7 +503,7 @@ function ProvidersCard({
           />
         ))}
         <div className="flex-1" />
-        <div className="border-t px-[18px] py-3">{footer}</div>
+        {footer && <div className="border-t px-[18px] py-3">{footer}</div>}
       </div>
 
       {/* Right: the chosen provider */}
@@ -609,49 +601,6 @@ function ListItem({
         </span>
       )}
     </button>
-  )
-}
-
-/** The list's foot: where sign-in terminals open, which needs a project to publish on. */
-function SignInFooter({
-  projects,
-  projectId,
-  onProjectChange,
-}: {
-  projects: { id: string; name: string }[]
-  projectId: string
-  onProjectChange: (id: string) => void
-}) {
-  if (projects.length === 0) {
-    return (
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        Sign-in runs in a terminal. Create a project first to open one, or paste a token.
-      </p>
-    )
-  }
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        Sign-in runs in a terminal on the server, through the CLI&apos;s own login.
-      </p>
-      {projects.length > 1 && (
-        // Which project changes nothing about the login; a terminal just has to be published somewhere.
-        <label className="text-muted-foreground flex min-w-0 items-center gap-2 text-xs">
-          <span className="shrink-0">Open in</span>
-          <select
-            value={projectId}
-            onChange={(e) => onProjectChange(e.target.value)}
-            className="border-input bg-background h-7 min-w-0 flex-1 truncate rounded-md border px-2 text-xs"
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-    </div>
   )
 }
 

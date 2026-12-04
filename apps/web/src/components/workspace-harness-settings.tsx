@@ -49,13 +49,7 @@ const POLICIES: { id: CredentialPolicy; title: string; blurb: string }[] = [
  * token or CLI login, a Codex login. Members can see what is configured;
  * only an owner or admin can change it.
  */
-export function WorkspaceHarnessSettings({
-  workspace,
-  projects,
-}: {
-  workspace: Workspace
-  projects: { id: string; name: string }[]
-}) {
+export function WorkspaceHarnessSettings({ workspace }: { workspace: Workspace }) {
   const manages = workspace.permissions.includes("credentials.manage")
   const [settings, setSettings] = React.useState<HarnessSettings | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -118,7 +112,6 @@ export function WorkspaceHarnessSettings({
         >
           <div className="mt-4">
             <ProviderSettings
-              projects={projects}
               workspaceId={workspace.id}
               readOnly={!manages}
               workspaceCustom={(reload) => (

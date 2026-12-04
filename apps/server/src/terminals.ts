@@ -291,8 +291,10 @@ export class TerminalReactor {
         const profile: Promise<ProfileRef | null | undefined> = wantsProfile
           ? (this.options.profile?.(subject, command.profileId!, provider) ?? Promise.resolve(null))
           : Promise.resolve(undefined);
-        const limit = this.options.projectLimit
-          ? this.options.projectLimit(command.projectId).catch((error: unknown) => {
+        // A sign-in opened from Settings names no project (see TerminalCreate).
+        const projectId = command.projectId ?? null;
+        const limit = this.options.projectLimit && projectId
+          ? this.options.projectLimit(projectId).catch((error: unknown) => {
               this.onError(error);
               return undefined;
             })
@@ -301,7 +303,7 @@ export class TerminalReactor {
           try {
             this.#open({
               terminalId: command.terminalId,
-              projectId: command.projectId,
+              projectId,
               userId,
               program,
               credentialSubject: subject,
@@ -323,7 +325,7 @@ export class TerminalReactor {
         void Promise.all([profile, limit])
           .then(([found, perProject]) => {
             if (found === null) {
-              this.#say(command.projectId, command.terminalId, "That account is not one of yours, or it was deleted.\r\n");
+              this.#say(projectId, command.terminalId, "That account is not one of yours, or it was deleted.\r\n");
               return;
             }
             open(found, perProject);
@@ -607,7 +609,8 @@ export class TerminalReactor {
     perProject,
   }: {
     terminalId: string;
-    projectId: string;
+    /** Null only for a sign-in, which runs in the account's credential folder. */
+    projectId: string | null;
     userId: string;
     program: TerminalProgram;
     credentialSubject?: string;
@@ -649,7 +652,7 @@ export class TerminalReactor {
       );
       return;
     }
-    const bridged = program === "shell" || program === "command" ? this.options.ompBridge : undefined;
+    const bridged = projectId && (program === "shell" || program === "command") ? this.options.ompBridge : undefined;
     if (bridged) launch.env.UCCH_OMP_MCP = bridged.path(credentialSubject, terminalId);
 
     const [file, ...args] = this.options.wrapArgv?.(launch.argv, launch.env, launch.cwd) ?? launch.argv;
@@ -685,7 +688,7 @@ export class TerminalReactor {
         if (launch.input) child.write(launch.input);
       },
     });
-    if (bridged) {
+    if (bridged && projectId) {
       session.bridge = bridged
         .open({ projectId, subject: credentialSubject, userId, terminalId, cwd: launch.cwd })
         .catch((error: unknown) => {
@@ -783,7 +786,7 @@ export class TerminalReactor {
    * box whose browser is elsewhere, and exactly what a terminal is for.
    */
   #launch(
-    projectId: string,
+    projectId: string | null,
     userId: string,
     program: TerminalProgram,
     sessionHash?: string,
@@ -793,6 +796,8 @@ export class TerminalReactor {
     if (program !== "shell" && program !== "command") {
       return this.options.login?.(userId, program, profile) ?? null;
     }
+    // A shell or a command runs in a project; only a sign-in has none.
+    if (projectId === null) return null;
     // The command line comes from the project's own file, read now: the
     // client named a button, nothing more. Read from the main checkout,
     // which is where the app's Manage dialog writes it.

@@ -22,14 +22,7 @@ import type { SettingsPageId } from "@/lib/sections"
  * `/setting/git-provider`; the application's own pages are under Admin
  * (`AdminPage`).
  */
-export function SettingsPage({
-  page,
-  projects,
-}: {
-  page: SettingsPageId
-  /** The active workspace's projects: a sign-in terminal needs one to publish on. */
-  projects: { id: string; name: string }[]
-}) {
+export function SettingsPage({ page }: { page: SettingsPageId }) {
   switch (page) {
     case "account":
       return <AccountSettings />
@@ -48,7 +41,7 @@ export function SettingsPage({
         </div>
       )
     case "ai-provider":
-      return <ProviderSettings projects={projects} />
+      return <ProviderSettings />
     case "git-provider":
       return <GitProviderSettings />
     case "activity":

@@ -1261,7 +1261,8 @@ const gateway = new WebSocketGateway(auth, engine, store, bus, {
   onDispatched: async (principal, clientId, command, result) => {
     if (!result.ok) return;
     if (command.type === "terminal.create") {
-      await markSessionUsed(command.projectId, command.sessionHash);
+      // A sign-in terminal belongs to no project, so it uses no session.
+      if (command.projectId) await markSessionUsed(command.projectId, command.sessionHash);
     } else if (command.type === "file.write") {
       await markSessionUsed(command.projectId);
     }

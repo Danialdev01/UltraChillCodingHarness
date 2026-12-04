@@ -86,14 +86,12 @@ interface Failure {
  * and the PTY, nowhere else.
  */
 export function ClaudeLoginDialog({
-  projectId,
   credentialWorkspaceId,
   profileId,
   open,
   onOpenChange,
   onSignedIn,
 }: {
-  projectId: string
   /** Sign in this workspace's dedicated subscription instead of your own. */
   credentialWorkspaceId?: string
   /** Which of the subject's subscription accounts to sign in; absent, its Default. */
@@ -115,7 +113,6 @@ export function ClaudeLoginDialog({
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl [&>*]:min-w-0"
       >
         <BrowserSignIn
-          projectId={projectId}
           credentialWorkspaceId={credentialWorkspaceId}
           profileId={profileId}
           open={open}
@@ -128,14 +125,12 @@ export function ClaudeLoginDialog({
 }
 
 function BrowserSignIn({
-  projectId,
   credentialWorkspaceId,
   profileId,
   open,
   onClose,
   onSignedIn,
 }: {
-  projectId: string
   credentialWorkspaceId?: string
   /** Which of the subject's subscription accounts to sign in; absent, its Default. */
   profileId?: string
@@ -242,7 +237,6 @@ function BrowserSignIn({
 
   const terminal = useLoginTerminal({
     program: "claude-login",
-    projectId,
     credentialWorkspaceId,
     profileId,
     active: open,

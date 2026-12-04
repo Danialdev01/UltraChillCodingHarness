@@ -789,6 +789,32 @@ describe("terminal commands", () => {
     expect(d).toMatchObject({ ok: false, error: { code: "invalid" } });
   });
 
+  describe("a sign-in opened without a project", () => {
+    const signIn = { type: "terminal.create", terminalId: "t1", cols: 80, rows: 24, program: "claude-login" } as const;
+
+    it("is accepted for the caller's own account", () => {
+      expect(run({}, signIn)).toMatchObject({ ok: true, passthrough: true });
+    });
+
+    it("refuses a shell or a command with no project", () => {
+      expect(run({}, { ...signIn, program: "shell" })).toMatchObject({ ok: false, error: { code: "invalid" } });
+      expect(run({}, { type: "terminal.create", terminalId: "t1", cols: 80, rows: 24 })).toMatchObject({
+        ok: false,
+        error: { code: "invalid" },
+      });
+    });
+
+    it("signs in a workspace's subscription only for its credentials admin", () => {
+      const forWorkspace = { ...signIn, credentialWorkspaceId: WORKSPACE };
+      expect(run({ workspace: workspace() }, forWorkspace)).toMatchObject({ ok: true });
+      expect(run({ workspace: workspace({ membership: member({ role: "member" }) }) }, forWorkspace)).toMatchObject({
+        ok: false,
+        error: { code: "forbidden" },
+      });
+      expect(run({}, forWorkspace)).toMatchObject({ ok: false, error: { code: "not_found" } });
+    });
+  });
+
   it("refuses a command terminal on the workspace's credentials", () => {
     const d = run(
       { project: project() },

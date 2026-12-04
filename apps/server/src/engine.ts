@@ -200,6 +200,9 @@ export class OrchestrationEngine {
       case "terminal.resize":
       case "terminal.close":
         return `terminal:${command.terminalId}`;
+      case "terminal.create":
+        // A sign-in terminal names no project: it queues on its own.
+        return command.projectId ? `p:${command.projectId}` : `terminal:${command.terminalId}`;
     }
     if ("projectId" in command) return `p:${command.projectId}`;
     // Every command left names a thread and nothing else.
@@ -414,7 +417,12 @@ export class OrchestrationEngine {
         };
       }
     }
-    const workspaceId = "workspaceId" in command ? command.workspaceId : state.project?.workspaceId;
+    const workspaceId =
+      "workspaceId" in command
+        ? command.workspaceId
+        : command.type === "terminal.create" && !command.projectId
+          ? command.credentialWorkspaceId // a sign-in for that workspace's subscription
+          : state.project?.workspaceId;
     if (workspaceId) {
       // The caller's membership comes with the workspace: it is what every
       // decision about a project or thread in it is checked against.
