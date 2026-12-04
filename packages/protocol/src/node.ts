@@ -240,6 +240,17 @@ export const CredentialRef = z.object({
 export type CredentialRef = z.infer<typeof CredentialRef>;
 
 /** The schemas of every method, by name. A method missing here does not exist. */
+export const JournalEntry = z.object({
+  seq: z.number().int(),
+  op: z.enum(["put", "rm", "mkdir", "link"]),
+  path: z.string().min(1).max(4096),
+  size: z.number().nonnegative(),
+  sha256: z.string().max(64),
+  mtime: z.number(),
+  mode: z.number().int().optional(),
+  target: z.string().max(4096).optional(),
+});
+
 /** A backup file's name on a node: no folders, always `.ucchws`. */
 export const BackupFileName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.ucchws$/);
 
@@ -310,11 +321,22 @@ export const NODE_METHODS = {
   "creds.forget": { params: z.object({ sessionIds: z.array(z.string().min(16).max(128)).max(10_000) }), result: z.object({ removed: z.number().int() }) },
   "creds.drop": { params: z.object({ subject: z.string().optional() }), result: z.object({ removed: z.number().int() }) },
   // main → node: replication and backups
-  "journal.since": { params: z.object({ workspaceId: z.string(), seq: z.number().int().nonnegative(), limit: z.number().int().positive().max(10_000).optional() }), result: z.object({ entries: z.array(z.unknown()), head: z.number().int() }) },
-  "journal.promote": { params: z.object({ workspaceId: z.string(), generation: z.number().int(), role: z.enum(["primary", "secondary"]) }), result: z.object({}) },
-  "journal.apply": { params: z.object({ workspaceId: z.string(), entries: z.array(z.unknown()) }), result: z.object({ seq: z.number().int() }) },
-  "journal.blob": { params: z.object({ workspaceId: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }), result: z.object({ size: z.number() }) },
-  "journal.scan": { params: z.object({ workspaceId: z.string() }), result: z.object({ root: z.string(), files: z.number().int() }) },
+  /**
+   * The change journal and replication (plan10 G1, `@ucch/workspace-fs`
+   * `Journal`). Paths are relative to the workspace root; `roots` are the
+   * workspace's top folders there, which main knows and the node does not.
+   */
+  "journal.scan": { params: z.object({ workspaceId: Id, roots: z.array(z.string().min(1).max(512)).max(10_000) }), result: z.object({ head: z.number().int(), files: z.number().int(), treeHash: z.string(), changed: z.number().int() }) },
+  "journal.since": { params: z.object({ workspaceId: Id, seq: z.number().int().nonnegative(), limit: z.number().int().positive().max(10_000).optional() }), result: z.object({ entries: z.array(JournalEntry), head: z.number().int() }) },
+  /** Streams a journaled file's bytes, while it still has that hash. */
+  "journal.blob": { params: z.object({ workspaceId: Id, path: z.string().min(1).max(4096), sha256: z.string().regex(/^[0-9a-f]{64}$/) }), result: z.object({ size: z.number() }) },
+  /** The entries, with each `put`'s bytes in order as the call's upload. */
+  "journal.apply": { params: z.object({ workspaceId: Id, entries: z.array(JournalEntry).max(10_000) }), result: z.object({ seq: z.number().int(), treeHash: z.string() }) },
+  "journal.tree": { params: z.object({ workspaceId: Id, roots: z.array(z.string().min(1).max(512)).max(10_000).optional() }), result: z.object({ treeHash: z.string(), files: z.number().int(), head: z.number().int() }) },
+  /** This node's role and generation for a workspace, from main. */
+  "journal.promote": { params: z.object({ workspaceId: Id, generation: z.number().int(), role: z.enum(["primary", "secondary"]) }), result: z.object({}) },
+  /** Deletes this node's copy and journal. Refused while the node is the workspace's primary. */
+  "journal.drop": { params: z.object({ workspaceId: Id, roots: z.array(z.string().min(1).max(512)).max(10_000) }), result: z.object({ removed: z.number().int() }) },
   /**
    * Backups another server asked this node to keep (plan10 H4), in its
    * `backups/<workspaceId>/`: `put` takes the file as its upload, `get`

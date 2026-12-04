@@ -62,6 +62,7 @@ export const qk = {
   connect: { all: ["connect"] as const },
   /** Settings → Admin → Servers (plan10 I6); `one` is a server's own page. */
   servers: { all: ["servers"] as const, one: (id: string) => ["servers", "one", id] as const },
+  placement: { all: ["placement"] as const, one: (workspaceId: string) => ["placement", workspaceId] as const },
   members: {
     all: ["members"] as const,
     list: (workspaceId: string) => ["members", "list", workspaceId] as const,

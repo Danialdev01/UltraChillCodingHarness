@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { knowledgeBases, nodeJoinTokens, nodes, projects, workspaceReplicas, workspaces, type Database } from "@ucch/db";
 import { LOCAL_NODE_ID, type NodeAvailability, type NodeCapacity, type NodeStatus, type PlacementState, type Redundancy, type ReplicaState } from "@ucch/protocol";
 
@@ -86,6 +86,19 @@ export interface NodeStore {
   removeReplica(workspaceId: string, nodeId: string): Promise<void>;
   /** The workspace a path owner belongs to. */
   workspaceOf(kind: OwnerKind, id: string): Promise<string | null>;
+  /** A workspace's top folders under the workspace root: what replication and moves copy (plan10 G1). */
+  rootsOf(workspaceId: string): Promise<string[]>;
+  /** Every workspace with a second copy: what the replication relay keeps in step. */
+  mirrored(): Promise<WorkspacePlacement[]>;
+}
+
+/** The folders under the workspace root that belong to a workspace with these projects and knowledge bases. */
+export function workspaceRoots(workspaceId: string, projectIds: readonly string[], baseIds: readonly string[]): string[] {
+  return [
+    ...projectIds.flatMap((p) => [p, `.worktrees/${p}`, `.uploads/${p}`, `.snapshots/${p}`]),
+    `.resources/${workspaceId}`,
+    ...baseIds.map((b) => `.knowledge/${b}`),
+  ];
 }
 
 export const JOIN_TOKEN_TTL_MS = 15 * 60 * 1000;
@@ -296,6 +309,17 @@ export class DrizzleNodeStore implements NodeStore {
     const [r] = await this.db.select({ w: knowledgeBases.workspaceId }).from(knowledgeBases).where(eq(knowledgeBases.id, id));
     return r?.w ?? null;
   }
+
+  async rootsOf(workspaceId: string) {
+    const ps = await this.db.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId));
+    const bs = await this.db.select({ id: knowledgeBases.id }).from(knowledgeBases).where(eq(knowledgeBases.workspaceId, workspaceId));
+    return workspaceRoots(workspaceId, ps.map((p) => p.id), bs.map((b) => b.id));
+  }
+
+  async mirrored() {
+    const rows = await this.db.select().from(workspaces).where(isNotNull(workspaces.secondaryNodeId));
+    return rows.map(toPlacement);
+  }
 }
 
 /** The store in memory: for tests, and for the in-process harness (plan10 implementation notes). */
@@ -450,6 +474,13 @@ export class MemoryNodeStore implements NodeStore {
   async workspaceOf(kind: OwnerKind, id: string) {
     if (kind === "workspace") return this.workspaces.has(id) ? id : null;
     return this.owners.get(`${kind}:${id}`) ?? null;
+  }
+  async rootsOf(workspaceId: string) {
+    const of = (kind: string) => [...this.owners].filter(([k, w]) => w === workspaceId && k.startsWith(`${kind}:`)).map(([k]) => k.slice(kind.length + 1));
+    return workspaceRoots(workspaceId, of("project"), of("kbase"));
+  }
+  async mirrored() {
+    return [...this.workspaces.values()].filter((w) => w.secondaryNodeId !== null);
   }
 }
 

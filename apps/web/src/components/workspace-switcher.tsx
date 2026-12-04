@@ -225,6 +225,7 @@ export function WorkspaceSwitcher({
             <span className="text-sidebar-foreground truncate text-[15px] leading-5 font-semibold">
               {active?.name ?? "No workspace"}
             </span>
+            <PlacementBadge state={active?.placementState} />
             <ChevronsUpDownIcon
               aria-hidden
               className="text-text-subtle group-hover/ws:text-sidebar-foreground group-aria-expanded/ws:text-sidebar-foreground size-3.5 shrink-0 transition-colors duration-150"
@@ -299,5 +300,26 @@ export function WorkspaceSwitcher({
         }}
       />
     </>
+  );
+}
+
+const PLACEMENT_BADGES: Record<string, { label: string; title: string; tone: "warning" | "danger" }> = {
+  degraded: { label: "degraded", title: "Its second copy is out of date or offline", tone: "warning" },
+  moving: { label: "moving", title: "Moving to another server", tone: "warning" },
+  failing_over: { label: "failing over", title: "Switching to its second server", tone: "warning" },
+  offline: { label: "offline", title: "Its server is offline", tone: "danger" },
+};
+
+/** Where the workspace lives is not as it should be (plan10 G2): shown beside its name. */
+function PlacementBadge({ state }: { state: string | undefined }) {
+  const badge = state ? PLACEMENT_BADGES[state] : undefined;
+  if (!badge) return null;
+  return (
+    <span
+      title={badge.title}
+      className={`shrink-0 rounded px-1 text-[10px] leading-4 font-medium ${badge.tone === "danger" ? "bg-destructive/15 text-destructive" : "bg-warning-soft text-warning"}`}
+    >
+      {badge.label}
+    </span>
   );
 }

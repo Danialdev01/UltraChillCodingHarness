@@ -98,6 +98,7 @@ const WORKSPACE_GROUPS: readonly SettingsGroup[] = [
       },
       { scope: "workspace", id: "members", keywords: "members roles invite people permissions" },
       { scope: "workspace", id: "sharing", keywords: "sharing invite link public access" },
+      { scope: "workspace", id: "placement", keywords: "placement server node move redundancy mirror second copy secondary failover switch over resync conflicts degraded" },
       { scope: "workspace", id: "backups", keywords: "backups backup export import restore schedule ucchws passphrase download retention" },
     ],
   },

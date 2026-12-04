@@ -451,7 +451,7 @@ that is the server's, bounded by code rather than left to a model
 
 ### 8.1 The single container (production)
 
-Built from the `Dockerfile` (stages `base → deps → web-build / server-build → toolchain → app`; the last stage, `app`, is the default). s6-overlay supervises:
+Built from the `Dockerfile` (stages `base → deps → web-build / server-build / headless-build → agent-base → toolchain → app`; the last stage, `app`, is the default, and `headless` is the server image of §8.4). s6-overlay supervises:
 
 | Service          | Listens            | Notes                                                                                                                                                            |
 | ---------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -481,6 +481,18 @@ Built from the `Dockerfile` (stages `base → deps → web-build / server-build 
 `.github/workflows/ci.yml` runs on every push and PR: `pnpm install --frozen-lockfile`, `pnpm typecheck` (tsc-rs), `pnpm typecheck:tsc` (the backup checker), `pnpm test`, the web build, and `apps/web/scripts/bundle-budget.mjs --check`. `image.yml` builds the `app` target on `main`, pushes `ghcr.io/<owner>/ucch:<sha>` and `:main`, and calls `DOKPLOY_DEPLOY_WEBHOOK` when that secret is set.
 
 ---
+
+
+### 8.4 Servers (headless nodes)
+
+Workspaces can live on other machines (plan 10; operator guide in [nodes.md](nodes.md)). A **node** is `apps/headless`, run from the Dockerfile's `headless` target (agent CLIs, OMP, codebase-memory-mcp, git; no web, databases or document tools) or from `apps/headless/Dockerfile.node`, which `install.sh` builds from files main serves. Main itself is the node `local`.
+
+- **Link**: the node dials `wss://<main>/api/nodes/ws` and proves its Ed25519 key against a fresh challenge. One multiplexed channel (`packages/node-link`) carries requests with streamed `in`/`out`/`err` and credit-based backpressure. Every method is in `NODE_METHODS` (`packages/protocol/src/node.ts`), schema-checked both ways; writes carry the workspace's generation as a fence.
+- **Main side** (`apps/server/src/nodes/`): `NodeRegistry` (live channels, heartbeats, metrics history), `routes.ts` (join tokens, admin API, installer scripts), `console.ts` (the admin's shell on a node), `remote-process-host.ts` / `remote-executor.ts` / `remote-terminal.ts` (agent CLIs, the native loop and terminals on the node), `bridge.ts` (OMP's scheduler socket relayed to main's `BridgeLeases`), `credential-vault.ts` (login folders sealed to the node, refresh lease), `placement.ts` (the ranking behind the server picker).
+- **Files**: every path under `WORKSPACE_ROOT` goes through `@ucch/workspace-fs/fs`, which asks `StorageResolver` which workspace owns the path (project, `.resources/<ws>`, `.knowledge/<base>`) and sends it to that workspace's node, or to the local disk for `local`. Callers do not know where files are; a lint test keeps direct `fs` imports out.
+- **Placement** (`replication.ts`, `placement-control.ts`, `run-gate.ts`): each copy of a workspace keeps a change journal (`@ucch/workspace-fs` `Journal`: scan, `since`, content-checked `apply`); `ReplicationRelay` pipes changes from the primary into the secondary every 15 s, through main. `PlacementControl` moves a workspace (backup, copy, hold runs, final copy, bump `generation`, swap), fails it over when its server is gone for 30 s, demotes the old primary on return (its unreplicated files to `.ucch-conflicts/`), and switches over when the primary stays full. The generation fence on every node write keeps an old primary from writing.
+- **Backups** (`apps/server/src/backup/`): the `.ucchws` format (`ucchws.ts`), exporter and importer, `BackupService` (schedules, targets, retention; `workspace_backups`), and the `/api/cli` endpoint behind `ucch-workspace-export|import`.
+- **Tests**: `tests/nodes/harness.ts` runs main's registry and real `HeadlessNode`s in one process over memory transports.
 
 ## 9. External integrations
 

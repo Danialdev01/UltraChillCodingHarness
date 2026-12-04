@@ -1507,6 +1507,8 @@ export const LiveResource = z.enum([
   "database_data",
   /** A workspace's members, invite links or harness subscription; `id` is the workspace. */
   "workspace_members",
+  /** Where a workspace lives changed, or a move, failover or copy made progress (plan10 D3, G); `id` is the workspace. */
+  "workspace_placement",
   /** A diagram's generation started or ended; `id` is the diagram kind. */
   "diagrams",
   /**

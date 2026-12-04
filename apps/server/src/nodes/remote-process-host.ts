@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, sep } from "node:path";
 import { asFsError, type LinkChannel } from "@ucch/node-link";
 import { NODE_PATH_TOKENS, type CredentialFile, type CredentialRef } from "@ucch/protocol";
+import type { RunGate } from "./run-gate.js";
 import type { ChildHandle, ChildSignal, ExitStatus, OutputLine, ProcessHost, RunResult, SpawnSpec } from "@ucch/providers";
 import { splitLines } from "@ucch/providers";
 import { routeOf, rootOfRoute, type RemoteTarget } from "@ucch/workspace-fs";
@@ -45,6 +46,9 @@ export interface RemoteHostOptions {
   credentials?: (nodeId: string, ref: Omit<CredentialRef, "version">, channel: LinkChannel) => Promise<CredentialRef>;
   /** A run that used a login ended on a node: the refresh lease is free (plan10 E3). */
   credentialsDone?: (nodeId: string, ref: CredentialRef) => void;
+  /** Counts runs per workspace and holds new ones during a move (plan10 D3); with `workspaceOf`. */
+  gate?: RunGate;
+  workspaceOf?: (path: string) => Promise<string | null>;
 }
 
 export interface TranslatedSpawn {
@@ -221,12 +225,23 @@ export class RoutedProcessHost implements ProcessHost {
   constructor(private readonly options: RemoteHostOptions) {}
 
   spawn(spec: SpawnSpec): ChildHandle {
+    return this.start(spec, true);
+  }
+
+  /** A run's process, or (ungated) a short command's: `run` is not held by a move. */
+  private start(spec: SpawnSpec, gated: boolean): ChildHandle {
     // `spawn` is synchronous; the route is not. A handle that forwards to
     // whichever child the route decides on.
     const q = lineQueue();
     let child: ChildHandle | null = null;
     const early: (() => void)[] = [];
+    let leave: (() => void) | null = null;
     const ready = (async () => {
+      const { gate, workspaceOf } = this.options;
+      if (gated && gate && workspaceOf) {
+        const workspaceId = await workspaceOf(spec.cwd).catch(() => null);
+        if (workspaceId) leave = gate.enter(workspaceId);
+      }
       const target = await routeOf(spec.cwd);
       if (!target) return this.options.local.spawn(spec);
       const t = await translateSpawn(spec, rootOfRoute(spec.cwd, target), this.options);
@@ -245,6 +260,10 @@ export class RoutedProcessHost implements ProcessHost {
     const exited = ready.then(
       async (c) => {
         child = c;
+        if (leave) {
+          const end = leave;
+          void c.exited.finally(end);
+        }
         for (const f of early.splice(0)) f();
         void (async () => {
           try {
@@ -257,6 +276,7 @@ export class RoutedProcessHost implements ProcessHost {
         return c.exited;
       },
       (e: unknown) => {
+        leave?.();
         q.end(new Error(`could not run ${spec.argv[0]}: ${(asFsError(e) as Error).message}`));
         return { code: null, signal: null } as ExitStatus;
       },
@@ -276,7 +296,7 @@ export class RoutedProcessHost implements ProcessHost {
       throw new Error(`could not run ${spec.argv[0]}: ${(asFsError(e) as Error).message}`);
     });
     if (!target) return this.options.local.run(spec, options);
-    const child = this.spawn(spec);
+    const child = this.start(spec, false);
     const timer = options.timeoutMs ? setTimeout(() => child.signal("SIGTERM"), options.timeoutMs) : undefined;
     const stop = () => child.signal("SIGTERM");
     options.signal?.addEventListener("abort", stop, { once: true });

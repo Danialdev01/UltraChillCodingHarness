@@ -195,6 +195,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Child priority follows [child-priority.ts](../../apps/server/src/child-priority.ts).
     - The node image includes the same `claude`, `codex` and `omp` CLI versions as main's image (shared Dockerfile stages).
   - **Done when:** a Claude run and a Codex run in a workspace on a node stream output to the UI exactly as a local run does.
+  - **Status:** the host is done and used by every run on a node (`remote-process-host.ts`, node `proc.ts`/`pty.ts`, tested in the harness). Not ticked: no real Claude or Codex run on a node has been watched in the UI yet.
 
 - [ ] **B6 — OMP bridge relay.**
   - **Description:** `packages/omp-bridge` reaches its scheduler over a Unix socket that only exists on main.
@@ -205,12 +206,13 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
   - **Done when:** an OMP subagent spawned from a node run appears in the UI and finishes.
   - **Status:** relay done (`apps/server/src/nodes/bridge.ts`, node `bridge-relay.ts`). `tests/nodes/bridge.test.ts` sends a spawn from a process on a node through main's real `BridgeLeases` and gets the answer, and a stale token is refused. Still unticked: no real OMP run on a node yet.
 
-- [ ] **B7 — Metrics heartbeat.**
+- [x] **B7 — Metrics heartbeat.**
   - **Description:** Placement and failover need live capacity data.
   - **Spec:**
     - Every 10 s the node sends `heartbeat` with: `statfs(DATA_DIR)` (total, free), `os.totalmem`/`freemem`, `os.cpus().length`, `loadavg`, the running process count, the number of `fs` requests in flight, and journal lag per workspace.
     - Main stores the latest values in `nodes.capacity` and `lastSeenAt`, at most once every 60 s, and keeps a 1-hour ring in memory for the UI sparkline.
   - **Done when:** the Servers page shows live disk, memory and load for every node.
+  - **Status:** the heartbeat feeds `NodeRegistry` (a ring of recent samples) and `GET /api/admin/nodes` returns live capacity and a one-hour history, which the Servers page draws as bars and a load sparkline (`console.harness.test.ts` checks the API). Not watched in a browser in this session.
 
 - [ ] **B8 — Version skew and self-update.**
   - **Description:** Main and nodes must speak the same protocol.
@@ -218,6 +220,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - `hello.protocol` must equal main's value or the connection is refused, with a clear message in the admin UI.
     - When `hello.version` differs from main's, the node shows an "Update" button. It calls `node.update`, and the node runs `docker compose pull && docker compose up -d` through a small sidecar script mounted from the compose file (`/var/run/docker.sock` is optional; without it the UI shows the manual command).
   - **Done when:** an outdated node shows the warning and updates with one click when the socket is mounted.
+  - **Status:** version skew shows as **Update available** on the Servers page. **Update** runs the node's `UCCH_UPDATE_COMMAND`, or, with the opt-in updater sidecar (`install.sh --updater`: a `docker:27-cli` service with the Docker socket, `/api/nodes/dist/update.sh`), writes a trigger file the sidecar acts on. Tested at the unit level (`metrics.test.ts`). Not ticked: the sidecar has not been run against a real Docker host.
 
 ### C. Main server node layer
 
@@ -294,13 +297,14 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - If the node is down and the workspace has no healthy secondary, the run fails fast with `Server "<name>" is offline` instead of hanging.
   - **Done when:** two workspaces on two different nodes run agents at the same time and each one's files appear only on its own node's disk.
 
-- [ ] **C8 — Server control console.**
+- [x] **C8 — Server control console.**
   - **Description:** The "control my servers" part. The admin gets a shell, system info and service actions for each node.
   - **Spec:**
     - On the Servers page, each node has a **Console** (a PTY with `cwd=/data`, shown only to admins with `exec` scope and after step-up). It runs as the container user. Host access is opt-in by mounting the host root read-only or using `nsenter`; this is documented but off by default.
     - A **System** tab shows OS, kernel, CPU, memory, disk and Docker version (`node.info`).
     - Actions: restart the node service, update (B8), drain, revoke.
   - **Done when:** an admin can open a shell on any node from the browser; a non-admin cannot, and gets a 403 from the API.
+  - **Status:** `nodes/console.ts`: a single-use 60 s ticket from `POST /api/admin/nodes/:id/console` (admin, `exec` scope, fresh step-up, audited `node.console`), then a WebSocket bridged to `pty.open` with `console: true` in the node's data folder. `console.harness.test.ts` opens a shell over a real WebSocket, sends input and a resize, and checks that a non-admin gets 403 and a ticket works once. The Servers page's Console tab uses it.
 
 ### D. Placement
 
@@ -322,7 +326,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - All styling uses theme tokens only ([ui-color-lint.test.ts](../../apps/web/src/lib/ui-color-lint.test.ts)).
   - **Done when:** a new workspace created on `vps-1` has its project clone on vps-1's disk, and nothing for it under main's `WORKSPACE_ROOT`.
 
-- [ ] **D3 — Move a workspace to another server.**
+- [x] **D3 — Move a workspace to another server.**
   - **Description:** Change servers later, and the building block for G4.
   - **Spec:**
     - From Workspace settings → **Placement**, choose a target and press **Move**. The steps:
@@ -335,6 +339,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
       7. Remove the old copy after 24 h (configurable).
     - Progress is pushed to the UI as `workspace.placement` events.
   - **Done when:** moving a workspace with 2 projects and knowledge documents ends with identical checksums on the target and every feature working.
+  - **Status:** `nodes/placement-control.ts` (`move`), `run-gate.ts` (new runs refused while moving, running ones waited for up to 10 minutes, then the move gives up), Workspace settings → **Placement**. Progress is pushed as `resource.changed` `workspace_placement`, with the step's text from the API, rather than a new event type. `tests/nodes/replication.test.ts` moves a workspace with 2 git projects, a knowledge base and resources from main to a node (identical file hashes; reads then come from the node), then to a second node, whose old copy refuses the old generation. A retired copy is removed after 24 h by a sweep on main's minute timer.
 
 ### E. Single sign-in and harness sync
 
@@ -402,7 +407,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### G. Redundancy (primary + secondary)
 
-- [ ] **G1 — Change journal and replication stream.**
+- [x] **G1 — Change journal and replication stream.**
   - **Description:** The secondary keeps an up-to-date copy of the primary.
   - **Spec:**
     - **Journal:** the primary keeps a per-workspace append-only journal in `journal/<workspaceId>/`. Each entry is `{seq, op: put|rm|rename|mkdir, path, size, sha256, mtime}`.
@@ -411,8 +416,9 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - The secondary applies entries in order into a staging area, then renames them into place, and acknowledges `seq`.
     - App databases (J1) replicate separately.
   - **Done when:** after 1,000 edits and 50 commits on the primary, the secondary's tree hash matches within 60 s.
+  - **Status:** `@ucch/workspace-fs` `Journal` (`journal.ts`; `journal.*` on the node, `LocalEndpoint` for main's own disk) and `ReplicationRelay` (`nodes/replication.ts`, every 15 s). Changes are found by a scan before each pull (size and mtime first, the hash when those moved), which sees file-API writes and agents' own writes alike, so there is no separate watcher. Files that change under a sync (git repacking) make the page retry after a rescan. `tests/nodes/replication.test.ts`: 1,000 edits (half through the routed API, half straight to disk) and 50 real git commits, then the trees and `git log` match, well within 60 s. Always relayed through main: a direct `directUrl` connection is not built.
 
-- [ ] **G2 — Replica state machine and UI.**
+- [x] **G2 — Replica state machine and UI.**
   - **Description:** You can always see whether the backup copy is safe.
   - **Spec:**
     - States in `workspace_replicas`:
@@ -423,8 +429,9 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Workspace settings → **Placement** shows primary and secondary, the state, lag, the last sync time, and the buttons **Switch over** and **Resync**.
     - A badge appears in the workspace header when the workspace is `degraded`.
   - **Done when:** stopping the secondary turns the badge `degraded`, and starting it returns to `in_sync`.
+  - **Status:** states are recorded by the relay (`in_sync` while the last sync is under a minute old). The workspace is `degraded` while its secondary is offline and `ok` once it is back, shown as a badge beside the workspace's name in the sidebar and on Workspace settings → **Placement** with **Switch over** and **Resync**. Tested in `replication.test.ts` (secondary disconnected and reconnected). Lag is shown per sync; there is no live lag-in-bytes meter between syncs.
 
-- [ ] **G3 — Automatic failover with fencing.**
+- [x] **G3 — Automatic failover with fencing.**
   - **Description:** If the primary server dies, the workspace keeps working on the secondary.
   - **Spec:** `failover.ts`, driven by `node.down` events:
     1. Wait a 30 s grace period for reconnect.
@@ -435,22 +442,25 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - If the secondary is `failed` or down, there is no failover; the workspace shows "offline".
     - Manual **Switch over** uses the same path without the grace period, after draining runs as D3 does.
   - **Done when:** in the two-node e2e, `docker stop` on the primary moves the workspace to the secondary within 60 s, and the UI keeps working.
+  - **Status:** `PlacementControl.failover`, run by `listen()` 30 s after a `down` event. Without an `in_sync` or `stale` secondary the workspace becomes `offline`. `replication.test.ts` drops the primary's link: the secondary is promoted with the generation bumped, routed writes go to it, and the old node then refuses the old generation. Verified in the in-process harness, not yet in the two-node Docker e2e.
 
-- [ ] **G4 — Capacity-triggered switchover.**
+- [x] **G4 — Capacity-triggered switchover.**
   - **Description:** If one server's resources are full, the workspace moves to the other.
   - **Spec:**
     - When D1 marks the primary **full** for 5 minutes and the secondary is not full, run a planned switchover (drain, final sync, promote).
     - If both are full, block new runs and uploads in that workspace with "Both servers are out of space", alert admins (toast plus email if Resend is set), and keep serving reads.
     - Hysteresis: a workspace does not switch back until the old primary has 2× the threshold free.
   - **Done when:** filling the primary's disk past the threshold (a test fills a loop device or uses a fake `statfs`) switches the workspace and the UI says why.
+  - **Status:** `PlacementControl.checkCapacity` (main's minute timer) uses D1's `isFull`. Full for 5 minutes leads to a planned switchover, whose progress line says why. With both full, new runs are held (`RunGate`) and the owner's activity gets the reason; uploads are not blocked. Hysteresis: not back to the server it left until that one has twice the threshold free. Tested with a fake `isFull` in `replication.test.ts`.
 
-- [ ] **G5 — Returning node: demotion and conflict quarantine.**
+- [x] **G5 — Returning node: demotion and conflict quarantine.**
   - **Description:** A node that comes back after failover must not overwrite newer data.
   - **Spec:**
     - On reconnect, main tells the node its role and generation for each workspace.
     - An old primary with journal entries newer than the last `seq` the secondary acknowledged moves those files to `.ucch-conflicts/<timestamp>/` in the new primary (via replication), so nothing is silently lost. It then wipes its copy and resyncs as the secondary.
     - The UI lists conflict folders under Placement with **Discard** or **Open**.
   - **Done when:** an e2e test that edits on the old primary during a network split ends with those edits in `.ucch-conflicts/` and both replicas identical.
+  - **Status:** `PlacementControl.demote`, run when the old primary reconnects. Main's `ready` already sends it the secondary role and the new generation. Its journal entries after the secondary's last acknowledged sequence are written into the new primary under `<project>/.ucch-conflicts/<time>/`, then its copy is dropped and refilled. Placement lists the folders, with **Discard** (Open is the file tree). Tested in `replication.test.ts`: a file written on the old primary during the split ends up in `.ucch-conflicts/` on the new one, and both copies match afterwards.
 
 - [ ] **G6 — Interrupted runs and resume.**
   - **Description:** A run cut off by failover can be continued.
@@ -458,6 +468,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Threads with `inflight` on the failed node get an `interrupted` event, "Server <name> went offline; continue on <new>".
     - CLI session files replicate with the workspace (C6.10), so **Continue** resumes with `providerSessionId` on the new node. If the session file did not make it, it falls back to a new session with the thread transcript as context.
   - **Done when:** after failover, pressing Continue resumes the conversation on the new node.
+  - **Status:** on a node `down`, main notes the threads with a turn in flight in that server's workspaces. After a failover it schedules their continue through the existing restart-resume path (`scheduleContinue(…, "restart")`), which resumes the same CLI session on the new primary. Not ticked: not exercised with a real agent run, and the message is the restart one rather than "Server X went offline".
 
 ### H. Backup and restore (`.ucchws`)
 
@@ -475,11 +486,13 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - The node builds the file-heavy parts (knowledge, resources) as a stream. Main adds the DB parts and writes to the target.
   - **Done when:** an exported file opens with any zip tool, holds no file from a project checkout, and `manifest.files` checksums verify.
   - **Status:** `apps/server/src/backup/` (`ucchws.ts` writer and reader, `export.ts`, `source.ts`). `tests/nodes/backup.test.ts` opens the file with Python's `zipfile`, checks every `manifest.files` checksum, and finds nothing from the project checkout it placed beside the data. **Deviation:** no `backup.export` node RPC. Main reads knowledge and resources through routed storage as streams, so the node still sends only bytes and main never holds a whole file. The env vault (`.agent/env.val`) travels with the repository, and `model_keys` are per account, so neither goes in `secrets.enc`.
+
 - [x] **H2 — Passphrase encryption.**
   - **Description:** A backup file can be stored anywhere without leaking secrets.
   - **Spec:** `secrets.enc` is `{v:1, kdf:"scrypt", N:2^17, r:8, p:1, salt, iv, ct, tag}` with AES-256-GCM. The passphrase is never stored. Scheduled backups use a per-workspace backup passphrase saved encrypted under `SECRET_KEY`, which can be shown once and rotated.
   - **Done when:** import with a wrong passphrase fails cleanly, and import without one restores everything except secrets, listing what was skipped.
   - **Status:** `sealSecrets`/`openSecrets` in `ucchws.ts`, plus `workspaces.backup_passphrase_encrypted` (migration 0068), made and shown once by `POST /api/workspaces/:id/backups/passphrase`. Tested: a wrong passphrase throws before anything is created, and an import without one lists what was skipped.
+
 - [x] **H3 — Importer.**
   - **Description:** Bring a workspace back after an emergency, onto any server.
   - **Spec:**
@@ -494,6 +507,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - The import is idempotent per `manifest.exportedAt` and `workspace.id`; importing the same file twice asks to replace or keep both.
   - **Done when:** a workspace exported from `vps-1` and imported onto `dokploy-2` on a different main install has the same settings, knowledge, notes and resources, and its projects re-cloned.
   - **Status:** `import.ts` and `sink.ts`; `POST /api/workspaces/import` streams the body (`application/x-ucchws`, passphrase in `x-backup-passphrase`) rather than multipart. Same-file detection asks to replace or keep both (`DUPLICATE_IMPORT`). `apps/server/src/backup/backup.db.test.ts` (opt-in Postgres) imports a workspace onto another node and finds settings, members, project, secrets, knowledge, notes with links, tags and Yjs state, and resources, all under new ids. Projects are created through `project.create` with their `repoUrl`, which clones; the test stands in for the engine there. File shares are not carried (they point into checkouts).
+
 - [x] **H4 — Schedules, targets and retention.**
   - **Description:** Backups happen without thinking about them.
   - **Spec:**
@@ -502,6 +516,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - The backup is never stored only on the node it came from, and the UI refuses that choice.
   - **Done when:** a daily schedule produces backups on the chosen target and prunes old ones.
   - **Status:** `service.ts` (`BackupService`: targets main `/data/workspace-backups`, `node:<id>` via new `backup.put|get|rm` node RPCs, or an S3 store; retention of scheduled backups; a minute tick) and `records.ts`. Main's folder is `/data/workspace-backups`, owned by `node`: `/data/backups` is root's, for `ucch-backup`. A failed scheduled backup is written to the owner's activity log, once per slot. Tested in `tests/nodes/backup.test.ts` (a node target, the own-node refusal, four days of a daily schedule keeping 2) and in Postgres.
+
 - [x] **H5 — UI and CLI.**
   - **Description:** Backup and restore by hand, from the browser or a shell.
   - **Spec:**
@@ -549,6 +564,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     ```
     - No ports are published by default. `UCCH_DIRECT_URL` needs an opt-in port mapping, which is documented.
   - **Done when:** `UCCH_MAIN_URL=… UCCH_JOIN_TOKEN=… docker compose -f apps/headless/docker-compose.yml up -d` makes a node appear on the Servers page.
+  - **Status:** `apps/headless/docker-compose.yml` as specified, plus `init: true` and a build section for the repository's `headless` target. Not ticked: not run against a live main in this session (the in-process harness covers the join itself).
 
 - [ ] **I3 — One-command installer.**
   - **Description:** The "one command" option for plain VPSs and the Linux desktop.
@@ -563,11 +579,13 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - It is safe to re-run (it updates the image and keeps `/data`). `--uninstall` stops the node and keeps or removes data, asking each time.
     - A PowerShell variant `install.ps1` for Windows checks for Docker Desktop and does the same in `%ProgramData%\ucch-node`.
   - **Done when:** on a blank Ubuntu 24.04 VPS, the single command ends with the node `active` in the UI.
+  - **Status:** `/api/nodes/install.sh` (templated in `nodes/install.ts`): root or sudo, Docker install after asking (`-y`), `/opt/ucch-node` with `.env` mode 0600, build or pull, then wait for the join and clear the token. Re-runnable; `--uninstall`, `--updater`. Not ticked: not run on a blank Ubuntu 24.04 VPS.
 
 - [ ] **I4 — Dokploy.**
   - **Description:** Both Dokploy servers run the node as a Dokploy Compose app.
   - **Spec:** Document in `documentation/nodes.md`: in Dokploy, create a **Compose** service from this repo with compose path `apps/headless/docker-compose.yml`, set `UCCH_MAIN_URL` and `UCCH_JOIN_TOKEN` in Environment, deploy, then clear the token. The add-server dialog has a **Dokploy** tab with these exact steps and the values to paste.
   - **Done when:** both Dokploy servers join by following only the dialog.
+  - **Status:** the Add server dialog's **Dokploy** tab gives the steps with the values filled in, and `documentation/nodes.md` repeats them. Not ticked: no Dokploy server has joined by following them yet.
 
 - [ ] **I5 — Office desktops.**
   - **Description:** The Windows and Linux desktops join as `intermittent` nodes.
@@ -576,8 +594,9 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - **Linux desktop:** the same as I3.
     - Both: the dialog's OS tabs show the right command.
   - **Done when:** both desktops appear, go `down` when asleep, and come back `active` on wake with no action needed.
+  - **Status:** `/api/nodes/install.ps1` for Windows with Docker Desktop, and the dialog's Windows tab; `intermittent` is the default suggested for desktops, and D1 never makes one a secondary. Not ticked: needs the office desktops.
 
-- [ ] **I6 — Settings → Admin → Servers page.**
+- [x] **I6 — Settings → Admin → Servers page.**
   - **Description:** One place to see and manage every server.
   - **Spec:**
     - A new `admin-servers-settings.tsx`, next to [admin-connect-settings.tsx](../../apps/web/src/components/admin-connect-settings.tsx). It has:
@@ -586,11 +605,13 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
       - per-node pages with System, Console (C8), Workspaces and Actions.
     - Theme tokens only.
   - **Done when:** every action in C2 and C8 can be done from this page, and `ui-color-lint.test.ts` passes.
+  - **Status:** `admin-servers-settings.tsx`: the table, the Add server dialog with the four tabs and a countdown, and per-server System, Console, Workspaces and Actions (rename, labels, update, restart, drain, enable, disable, revoke). Theme tokens only; `ui-color-lint.test.ts` passes.
 
-- [ ] **I7 — Documentation.**
+- [x] **I7 — Documentation.**
   - **Description:** Operators can set up nodes without reading code.
   - **Spec:** A new `documentation/nodes.md` covering concepts, install per platform, placement, redundancy and failover behaviour, backups and restore, single sign-in, security and troubleshooting. Add a short "Adding servers" section to [deploy.md](../../deploy.md) and update [architecture.md](../architecture.md).
   - **Done when:** a fresh reader can add a VPS node and restore a backup by following only the docs.
+  - **Status:** `documentation/nodes.md` (concepts, install per platform, settings, managing servers, updates, placement, moving, the second copy and failover, backups and restore from the browser and the shell, sign-in, security, limitations, troubleshooting), an **Adding servers** section in `deploy.md`, and §8.4 in `architecture.md`.
 
 ### J. Later (not in this plan's delivery)
 

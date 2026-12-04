@@ -12,8 +12,8 @@ import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import { and, desc, eq, inArray, isNull, lt, ne, notLike, or, sql } from "drizzle-orm";
-import { accountKeys, createDatabase, events as dbEvents, notes, projects, runMigrations, threads, turns, users, workspaceMembers, workspaces } from "@ucch/db";
+import { and, desc, eq, inArray, isNull, like, lt, ne, notLike, or, sql } from "drizzle-orm";
+import { accountKeys, createDatabase, events as dbEvents, notes, projects, runMigrations, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
   GITHUB_LOGIN_ACCOUNT,
@@ -113,7 +113,11 @@ import { StorageQuota } from "./storage-quota.js";
 import { registerAdminUserRoutes } from "./admin-users-routes.js";
 import { NodeRegistry } from "./nodes/registry.js";
 import { placementCandidates, registerNodeRoutes } from "./nodes/routes.js";
-import { rank } from "./nodes/placement.js";
+import { diskThreshold, isFull, rank } from "./nodes/placement.js";
+import { RunGate } from "./nodes/run-gate.js";
+import { localJournals, ReplicationRelay } from "./nodes/replication.js";
+import { PlacementControl, type PlacementProgress } from "./nodes/placement-control.js";
+import { registerPlacementRoutes } from "./nodes/placement-routes.js";
 import { applyRange, unsatisfiable } from "./http-range.js";
 import { exists as routedExists } from "@ucch/workspace-fs/fs";
 import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
@@ -281,6 +285,8 @@ const nodeRegistry: NodeRegistry = new NodeRegistry({
 });
 /** Every `fs` call on `WORKSPACE_ROOT` and every git command goes to the workspace's node (plan10 C6). */
 const storageResolver = new StorageResolver({ store: nodeStore, registry: nodeRegistry, workspaceRoot: config.WORKSPACE_ROOT });
+/** Agent runs per workspace, held while it moves (plan10 D3). */
+const runGate = new RunGate();
 storageResolver.install();
 
 /** Main's own disk, memory and load: the `local` node in the server picker (plan10 D1). */
@@ -559,6 +565,8 @@ const providerService = new ProviderService(
     bridgeSocket: join(config.CREDS_ROOT, "omp-scheduler.sock"),
     credentials: (nodeId, ref, channel) => credentialVault.ensure(nodeId, ref, channel),
     credentialsDone: (nodeId, ref) => credentialVault.runEnded(nodeId, ref),
+    gate: runGate,
+    workspaceOf: async (path) => (await storageResolver.locate(path))?.workspaceId ?? null,
   }),
   createProviders({
     claudeBin: config.CLAUDE_BIN,
@@ -4636,6 +4644,107 @@ registerBackupRoutes(app, {
   audit: async (entry) => {
     await audit.record({ projectId: null, clientId: null, ...entry });
   },
+});
+
+// -- Where workspaces live: replication, moves, failover (plan10 D3, G) -------------
+
+const placementChanged = (workspaceId: string) =>
+  bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId: null, resource: "workspace_placement", id: workspaceId });
+const replicationRelay = new ReplicationRelay({
+  store: nodeStore,
+  registry: nodeRegistry,
+  journals: localJournals(config.WORKSPACE_ROOT),
+  log: (m) => app.log.warn(m),
+  onState: (workspaceId) => placementChanged(workspaceId),
+});
+const placementProgress = new Map<string, PlacementProgress>();
+/** The threads mid-turn in each workspace when its server went down: continued after a failover (G6). */
+const cutOff = new Map<string, string[]>();
+nodeRegistry.on((e) => {
+  if (e.type !== "down") return;
+  void (async () => {
+    const running = agentTurns.runningThreads();
+    if (!running.length) return;
+    const rows = await db
+      .select({ threadId: threads.id, workspaceId: projects.workspaceId })
+      .from(threads)
+      .innerJoin(projects, eq(projects.id, threads.projectId))
+      .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+      .where(and(inArray(threads.id, running), eq(workspaces.primaryNodeId, e.nodeId)));
+    for (const r of rows) cutOff.set(r.workspaceId, [...(cutOff.get(r.workspaceId) ?? []), r.threadId]);
+  })().catch((error: unknown) => app.log.warn({ err: error }, "could not note the turns a server took down"));
+});
+const placementControl = new PlacementControl({
+  store: nodeStore,
+  registry: nodeRegistry,
+  relay: replicationRelay,
+  gate: runGate,
+  forget: (workspaceId) => storageResolver.forget(workspaceId),
+  backup: async (workspaceId, userId) => {
+    await backupService.run(workspaceId, { trigger: "pre_move", userId, target: "main" });
+  },
+  isFull: async (nodeId, factor = 1) => {
+    const candidate = (await placementCandidates(nodeStore, nodeRegistry, localCapacity)).find((c) => c.id === nodeId);
+    const capacity = candidate?.capacity ?? null;
+    if (factor > 1 && capacity && capacity.diskFree < diskThreshold(capacity) * factor) return { full: true, why: "not yet twice the free disk it needs" };
+    return isFull(capacity, nodeRegistry.state(nodeId)?.history ?? [], Date.now());
+  },
+  onProgress: (p) => {
+    placementProgress.set(p.workspaceId, p);
+    placementChanged(p.workspaceId);
+  },
+  onInterrupted: (workspaceId) => {
+    const ids = cutOff.get(workspaceId) ?? [];
+    cutOff.delete(workspaceId);
+    ids.forEach((threadId, i) => {
+      void agentTurns.scheduleContinue(threadId, "restart", {}, { delayMs: 5_000 + i * 5_000 }).catch((error: unknown) => app.log.warn({ err: error }, "could not continue a turn after failover"));
+    });
+  },
+  onBothFull: (workspaceId, why) => {
+    void (async () => {
+      const [ws] = await db.select({ name: workspaces.name, owner: workspaces.ownerUserId }).from(workspaces).where(eq(workspaces.id, workspaceId));
+      if (!ws) return;
+      await audit.record({ projectId: null, clientId: null, userId: ws.owner, action: "workspace.out_of_space", targetType: "workspace", targetId: workspaceId, summary: `Both servers of “${ws.name}” are out of space (${why}): new agent runs are on hold`, details: { why } });
+    })().catch(() => {});
+  },
+  audit: async (entry) => {
+    await audit.record({ projectId: null, clientId: null, userId: null, action: entry.action, targetType: "workspace", targetId: entry.workspaceId, summary: entry.summary, details: entry.details ?? {} });
+  },
+  log: (m) => app.log.warn(m),
+});
+placementControl.listen();
+replicationRelay.start();
+const placementTimer = setInterval(() => {
+  void placementControl.checkCapacity().catch((error: unknown) => app.log.warn({ err: error }, "capacity check failed"));
+  void (async () => {
+    const ids = (await db.select({ id: workspaceReplicas.workspaceId }).from(workspaceReplicas).where(like(workspaceReplicas.error, "retired:%"))).map((r) => r.id);
+    if (ids.length) await placementControl.sweepRetired([...new Set(ids)]);
+  })().catch((error: unknown) => app.log.warn({ err: error }, "could not remove moved copies"));
+}, 60_000);
+placementTimer.unref?.();
+app.addHook("onClose", async () => {
+  clearInterval(placementTimer);
+  replicationRelay.stop();
+  placementControl.close();
+});
+
+registerPlacementRoutes(app, {
+  store: nodeStore,
+  registry: nodeRegistry,
+  relay: replicationRelay,
+  control: placementControl,
+  workspaceRoot: config.WORKSPACE_ROOT,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  canManage: async (workspaceId, userId) => {
+    const membership = await workspaceService.membership(workspaceId, userId);
+    return Boolean(membership && can(membership, "workspace.manage"));
+  },
+  refusal: async (nodeId, role, workspaceId) => {
+    const p = await nodeStore.placementOf(workspaceId);
+    if (role === "primary") return placementRefusal(nodeId, null);
+    return p ? placementRefusal(p.primaryNodeId, nodeId) : "no such workspace";
+  },
+  lastProgress: (workspaceId) => placementProgress.get(workspaceId) ?? null,
 });
 
 await registerCliRoutes(app, {

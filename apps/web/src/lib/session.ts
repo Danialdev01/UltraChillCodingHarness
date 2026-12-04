@@ -137,6 +137,8 @@ export interface Workspace {
   ownerName: string;
   /** Whose harness subscription its turns run on. */
   credentialPolicy: CredentialPolicy;
+  /** `ok`, `moving`, `failing_over`, `degraded` or `offline` (plan10 D3, G2). */
+  placementState?: string;
 }
 
 /**

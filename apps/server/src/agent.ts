@@ -1283,6 +1283,11 @@ export class AgentTurnReactor {
     }
   }
 
+  /** The threads with a turn in flight: what a server going down cut off (plan10 G6). */
+  runningThreads(): string[] {
+    return [...this.#running.keys()];
+  }
+
   /** Whether a turn is in flight. For tests and for shutdown. */
   get activeTurns(): number {
     return this.#running.size;

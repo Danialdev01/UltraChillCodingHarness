@@ -103,6 +103,22 @@ ucch-backup
 
 It saves to `/data/backups/`. Restore with `ucch-restore /data/backups/<timestamp>`.
 
+That is the whole server. One workspace can also be backed up on its own, to
+a `.ucchws` file that imports onto any UCCH server: **Workspace settings →
+Backups**, or `ucch-workspace-export` and `ucch-workspace-import`. See
+[documentation/nodes.md](documentation/nodes.md#backups-and-restore).
+
+## Adding servers
+
+Workspaces can live on other machines (VPSs, other Dokploy servers, office
+desktops), each running a small `ucch-headless` container that dials out to
+this one. Open **Settings → Admin → Servers → Add server** and follow the tab
+for the machine: one command for Linux, a Compose service for Dokploy
+(compose path `apps/headless/docker-compose.yml`), or PowerShell for Windows
+with Docker Desktop. The server needs this app at its `https://` domain and
+no open ports. Setup, placement, updates, backups and troubleshooting are in
+[documentation/nodes.md](documentation/nodes.md).
+
 ## Remote access (optional)
 
 To reach the server from a phone or another computer without a domain of its own, or from behind NAT, turn on **Settings → Admin → Remote access**. The server runs a Cloudflare Tunnel itself, and `cloudflared` is in the image. A quick tunnel needs no setup. A named tunnel needs a token from the Cloudflare dashboard, which you can paste in the UI or set as `UCCH_CONNECT_TUNNEL_TOKEN` with `UCCH_CONNECT_MODE=named` and `UCCH_CONNECT_PUBLIC_HOSTNAME`. Setup, pairing a device with a QR code, approving new devices and the security model are in [documentation/connect.md](documentation/connect.md).

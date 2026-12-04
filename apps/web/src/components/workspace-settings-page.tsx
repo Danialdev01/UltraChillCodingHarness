@@ -2,6 +2,7 @@ import { SettledSessionsSettings } from "@/components/settled-sessions-settings"
 import { BrowserLimitSettings } from "@/components/browser-limit-settings"
 import { TerminalLimitSettings } from "@/components/terminal-limit-settings"
 import { WorkspaceBackupsSettings } from "@/components/workspace-backups-settings"
+import { WorkspacePlacementSettings } from "@/components/workspace-placement-settings"
 import { WorkspaceHarnessSettings } from "@/components/workspace-harness-settings"
 import { WorkspaceMembersSettings } from "@/components/workspace-members-settings"
 import { WorkspaceSharingSettings } from "@/components/workspace-sharing-settings"
@@ -41,6 +42,8 @@ export function WorkspaceSettingsPage({
       return <WorkspaceMembersSettings workspace={workspace} currentUserId={currentUserId} />
     case "sharing":
       return <WorkspaceSharingSettings workspace={workspace} />
+    case "placement":
+      return <WorkspacePlacementSettings workspace={workspace} />
     case "backups":
       return <WorkspaceBackupsSettings workspace={workspace} />
     case "harness":
