@@ -176,6 +176,19 @@ export function registerGitRoutes(app: FastifyInstance, deps: GitRouteDeps): voi
     return attempt(reply, () => git.diff(tree, query.data.path, query.data.scope));
   });
 
+  // A file as HEAD has it, for the editor's gutter of added, changed and
+  // deleted lines. `content` is null when HEAD has no text for it.
+  app.get<{ Params: Hash; Querystring: unknown }>("/api/projects/:hash/git/head-content", async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send(notFound);
+    const tree = await treeFor(request, project);
+    if (!tree) return reply.code(404).send({ error: "session not found" });
+    const query = CommitDiffQuery.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "path is required" });
+    if (!(await isRepo(project.id, tree))) return reply.code(409).send({ error: "not a git repository", notRepo: true });
+    return attempt(reply, async () => ({ content: await git.headContent(tree, query.data.path) }));
+  });
+
   app.get<{ Params: Hash; Querystring: unknown }>("/api/projects/:hash/git/log", async (request, reply) => {
     const project = await projectFor(request);
     if (!project) return reply.code(404).send(notFound);

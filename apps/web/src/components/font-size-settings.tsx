@@ -1,11 +1,21 @@
 "use client"
 
 import * as React from "react"
-import { ALargeSmallIcon, ChevronDownIcon, FolderTreeIcon, MinusIcon, PlusIcon, RotateCcwIcon } from "lucide-react"
+import { ALargeSmallIcon, ChevronDownIcon, ChevronsUpDownIcon, FolderTreeIcon, MinusIcon, PlusIcon, RotateCcwIcon } from "lucide-react"
 
 import { FileTypeIcon } from "@/components/file-type-icon"
 import { Button } from "@/components/ui/button"
 import { EDITOR_FONT_SIZE } from "@/lib/editor-font-size"
+import {
+  EDITOR_LINE_HEIGHT_STEP,
+  MAX_EDITOR_LINE_HEIGHT,
+  MIN_EDITOR_LINE_HEIGHT,
+  editorLineHeightPx,
+  parseEditorLineHeight,
+  readEditorLineHeight,
+  watchEditorLineHeight,
+  writeEditorLineHeight,
+} from "@/lib/editor-line-height"
 import type { FontSizePreference } from "@/lib/font-size-preference"
 import { TREE_FONT_SIZE, treeMetrics } from "@/lib/tree-font-size"
 import { SettingsSection } from "@/components/layout/settings-section"
@@ -134,6 +144,125 @@ export function FontSizeSettings() {
         </pre>
       )}
     />
+  )
+}
+
+/**
+ * The code editor's line height, as a multiple of its font size.
+ *
+ * Automatic until chosen -- the shipped look, where the line follows the
+ * font -- and the stepper starts from what automatic currently comes to, so
+ * the first press moves from what is on screen rather than jumping.
+ */
+export function LineHeightSettings() {
+  const [fontPx, setFontPx] = React.useState(EDITOR_FONT_SIZE.defaultSize)
+  const [height, setHeight] = React.useState<number | null>(null)
+  const [draft, setDraft] = React.useState("")
+
+  React.useEffect(() => {
+    setFontPx(EDITOR_FONT_SIZE.read())
+    const initial = readEditorLineHeight()
+    setHeight(initial)
+    setDraft(initial === null ? "" : initial.toFixed(1))
+    const unwatchFont = EDITOR_FONT_SIZE.watch(setFontPx)
+    const unwatchHeight = watchEditorLineHeight((next) => {
+      setHeight(next)
+      setDraft(next === null ? "" : next.toFixed(1))
+    })
+    return () => {
+      unwatchFont()
+      unwatchHeight()
+    }
+  }, [])
+
+  // What automatic comes to at the current font size, as a multiple.
+  const effective = height ?? Math.round((editorLineHeightPx(fontPx, null) / fontPx) * 10) / 10
+
+  function choose(value: number | null) {
+    const stored = writeEditorLineHeight(value)
+    setHeight(stored)
+    setDraft(stored === null ? "" : stored.toFixed(1))
+  }
+
+  function commitDraft() {
+    // Emptied: back to automatic. Not a number: put back what is in force.
+    if (draft.trim() === "") return choose(null)
+    const parsed = parseEditorLineHeight(draft)
+    if (parsed === null) setDraft(height === null ? "" : height.toFixed(1))
+    else choose(parsed)
+  }
+
+  const step = (direction: 1 | -1) => choose(Math.round((effective + direction * EDITOR_LINE_HEIGHT_STEP) * 10) / 10)
+
+  return (
+    <SettingsSection
+      icon={ChevronsUpDownIcon}
+      title={<>Editor line height</>}
+      description={
+        <>
+          How tall each line of the code editor is, as a multiple of its font size. Automatic follows the font size.
+          Between {MIN_EDITOR_LINE_HEIGHT} and {MAX_EDITOR_LINE_HEIGHT}. Applies to this browser only.
+        </>
+      }
+      bare
+    >
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div className="bg-muted/40 inline-flex items-center rounded-lg border p-0.5">
+          <button
+            type="button"
+            aria-label="Shorter"
+            disabled={effective <= MIN_EDITOR_LINE_HEIGHT}
+            onClick={() => step(-1)}
+            className="text-muted-foreground hover:text-foreground flex size-7 items-center justify-center rounded-md transition-colors disabled:opacity-40"
+          >
+            <MinusIcon className="size-3.5" />
+          </button>
+          <input
+            type="number"
+            inputMode="decimal"
+            aria-label="Line height as a multiple of the font size"
+            min={MIN_EDITOR_LINE_HEIGHT}
+            max={MAX_EDITOR_LINE_HEIGHT}
+            step={EDITOR_LINE_HEIGHT_STEP}
+            placeholder="Auto"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitDraft}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur()
+            }}
+            className="bg-background placeholder:text-muted-foreground h-7 w-14 rounded-md text-center font-mono text-xs shadow-sm outline-hidden [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          />
+          <button
+            type="button"
+            aria-label="Taller"
+            disabled={effective >= MAX_EDITOR_LINE_HEIGHT}
+            onClick={() => step(1)}
+            className="text-muted-foreground hover:text-foreground flex size-7 items-center justify-center rounded-md transition-colors disabled:opacity-40"
+          >
+            <PlusIcon className="size-3.5" />
+          </button>
+        </div>
+        <span className="text-muted-foreground text-xs">
+          × font size{height === null ? ` (automatic, ${effective.toFixed(1)})` : ""}
+        </span>
+        {height !== null && (
+          <Button variant="outline" size="sm" onClick={() => choose(null)}>
+            <RotateCcwIcon />
+            Reset to automatic
+          </Button>
+        )}
+      </div>
+
+      {/* A few lines at the chosen height and the editor's font size. */}
+      <pre
+        aria-hidden
+        className="text-muted-foreground mt-4 overflow-x-auto rounded-md border px-3 py-2 font-mono"
+        style={{ fontSize: `${fontPx}px`, lineHeight: `${editorLineHeightPx(fontPx, height)}px` }}
+      >
+        {"function answer() {\n  return compute(42)\n}"}
+      </pre>
+    </SettingsSection>
   )
 }
 

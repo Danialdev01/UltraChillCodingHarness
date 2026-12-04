@@ -4,7 +4,7 @@ import { AgentPermissionSettings } from "@/components/agent-permission-settings"
 import { ApiKeySettings } from "@/components/api-key-settings"
 import { ChatViewSettings, CreditsVisibilitySettings, WidgetPromptSettings } from "@/components/chat-view-settings"
 import { DefaultSettings } from "@/components/default-settings"
-import { FontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
+import { FontSizeSettings, LineHeightSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
 import { KeybindingSettings } from "@/components/keybinding-settings"
 import { GitProviderSettings } from "@/components/git-provider-settings"
 import { AdminUsersSettings } from "@/components/admin-users-settings"
@@ -55,6 +55,7 @@ export function SettingsPage({
           <CreditsVisibilitySettings />
           <KeybindingSettings />
           <FontSizeSettings />
+          <LineHeightSettings />
           <TreeFontSizeSettings />
         </div>
       )

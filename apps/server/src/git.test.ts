@@ -263,6 +263,35 @@ describe("diff", () => {
   });
 });
 
+describe("headContent", () => {
+  it("reads a file as HEAD has it, whatever the working copy now says", async () => {
+    await write("src/a.ts", "one\ntwo\n");
+    await commitAll("init");
+    await write("src/a.ts", "changed\n");
+    expect(await git.headContent(PROJECT, "src/a.ts")).toBe("one\ntwo\n");
+  });
+
+  it("keeps an empty file apart from a missing one", async () => {
+    await write("empty.ts", "");
+    await commitAll("init");
+    expect(await git.headContent(PROJECT, "empty.ts")).toBe("");
+    await write("new.ts", "fresh\n");
+    expect(await git.headContent(PROJECT, "new.ts")).toBeNull();
+  });
+
+  it("answers null before the first commit and for a binary file", async () => {
+    await write("a.ts", "x\n");
+    expect(await git.headContent(PROJECT, "a.ts")).toBeNull();
+    await writeFile(join(dir, "a.bin"), Buffer.from([0, 1, 2, 3, 0, 255]));
+    await commitAll("init");
+    expect(await git.headContent(PROJECT, "a.bin")).toBeNull();
+  });
+
+  it("refuses a path outside the workspace", async () => {
+    await expect(git.headContent(PROJECT, "../etc/passwd")).rejects.toBeInstanceOf(PathError);
+  });
+});
+
 describe("commit and log", () => {
   it("returns an empty page before the first commit", async () => {
     expect(await git.log(PROJECT)).toEqual({ commits: [], hasMore: false, isShallow: false });

@@ -42,11 +42,12 @@ import {
   ThumbsDownIcon,
   ThumbsUpIcon,
   UploadIcon,
+  AtSignIcon,
   UsersIcon,
   XIcon,
 } from "lucide-react";
 
-import { useFilesPanel } from "@/components/files-panel";
+import { DRAG_TYPE as TREE_DRAG_TYPE, useFilesPanel } from "@/components/files-panel";
 import {
   EffortSelect,
   ModelSelect,
@@ -182,7 +183,7 @@ import { copyText } from "@/lib/clipboard";
 import { codeChatPrompt, type CodeReference } from "@/lib/code-chat";
 import { basename, dirname } from "@/lib/files-api";
 import { flattenEntries } from "@/lib/file-tree";
-import { insertMention, mentionAt, rankEntries, type Mention } from "@/lib/file-mention";
+import { insertDroppedMentions, insertMention, mentionAt, rankEntries, type Mention } from "@/lib/file-mention";
 import {
   AGENT_MENTION_MAX,
   agentArgsAt,
@@ -1605,11 +1606,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * time it passed over a message. Only drags carrying files count -- text
    * or a link dragged within the page is left to its usual handling.
    */
-  const [dragging, setDragging] = useState(false);
+  const [dragging, setDragging] = useState<"upload" | "mention" | false>(false);
   const dragDepth = useRef(0);
   // A row dragged out of the sidebar's Resources counts too: it is attached
   // as a copy, the same as a file from the desktop.
   const carriesFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files") || carriesResource(e.dataTransfer);
+  // Rows dragged out of the project's file tree are already in the
+  // workspace, so they are not uploaded: they become `@` mentions, the same
+  // as picking them from the `@` menu.
+  const carriesTreePaths = (e: DragEvent) => e.dataTransfer.types.includes(TREE_DRAG_TYPE);
+  const dragKind = (e: DragEvent): "upload" | "mention" | null =>
+    carriesTreePaths(e) ? "mention" : carriesFiles(e) ? "upload" : null;
 
   /**
    * A Resources file dropped on the chat: fetched as a `File` and attached
@@ -2360,27 +2367,46 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       data-chat-panel=""
       className="@container relative flex min-h-0 flex-1 flex-col"
       onDragEnter={(e) => {
-        if (!carriesFiles(e)) return;
+        const kind = dragKind(e);
+        if (!kind) return;
         e.preventDefault();
         dragDepth.current += 1;
-        setDragging(true);
+        setDragging(kind);
       }}
       onDragOver={(e) => {
-        if (!carriesFiles(e)) return;
+        if (!dragKind(e)) return;
         // Without this the browser opens the file instead of dropping it here.
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
       }}
       onDragLeave={(e) => {
-        if (!carriesFiles(e)) return;
+        if (!dragKind(e)) return;
         dragDepth.current = Math.max(0, dragDepth.current - 1);
         if (dragDepth.current === 0) setDragging(false);
       }}
       onDrop={(e) => {
-        if (!carriesFiles(e)) return;
+        const kind = dragKind(e);
+        if (!kind) return;
         e.preventDefault();
         dragDepth.current = 0;
         setDragging(false);
+        if (kind === "mention") {
+          const paths = e.dataTransfer.getData(TREE_DRAG_TYPE).split("\n").filter(Boolean);
+          const folders = new Set(mentionEntries.filter((entry) => entry.kind === "folder").map((entry) => entry.path));
+          const entries = paths.map((path) => ({ path, kind: folders.has(path) ? ("folder" as const) : ("file" as const) }));
+          const box = draftRef.current;
+          const next = insertDroppedMentions(draft, box?.selectionStart ?? draft.length, entries);
+          history.current = idleCursor;
+          setDraft(next.text);
+          // Back in the box with the caret after the mentions, ready to type.
+          requestAnimationFrame(() => {
+            const el = draftRef.current;
+            if (!el) return;
+            el.focus();
+            el.setSelectionRange(next.caret, next.caret);
+          });
+          return;
+        }
         const resource = readResourceDrag(e.dataTransfer);
         if (resource) void addResource(resource);
         else void addFiles(e.dataTransfer.files);
@@ -2391,8 +2417,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       {dragging && (
         <div className="bg-background/80 pointer-events-none absolute inset-0 z-50 flex p-3 backdrop-blur-sm @md:p-4">
           <div className="border-primary bg-primary/5 text-primary flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed">
-            <UploadIcon className="size-8" />
-            <p className="text-base font-medium">Upload File Here</p>
+            {dragging === "mention" ? (
+              <>
+                <AtSignIcon className="size-8" />
+                <p className="text-base font-medium">Mention in Message</p>
+              </>
+            ) : (
+              <>
+                <UploadIcon className="size-8" />
+                <p className="text-base font-medium">Upload File Here</p>
+              </>
+            )}
           </div>
         </div>
       )}

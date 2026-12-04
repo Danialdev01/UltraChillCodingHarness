@@ -178,6 +178,30 @@ export class GitService {
     return patchResult(patch);
   }
 
+  /**
+   * A file's text as HEAD has it, for the editor's change markers: what the
+   * buffer is compared against as it is typed. Null for a file HEAD does not
+   * hold (untracked, new, or a branch with no commits yet), one too large to
+   * compare line by line, or one that is not text.
+   */
+  async headContent(projectId: GitTarget, path: string): Promise<string | null> {
+    const cwd = this.dir(projectId);
+    const rel = this.#path(path);
+    // `ls-tree -l` names the blob and its size without reading it, and
+    // answers nothing (rather than failing) for a path HEAD does not have.
+    const listed = await this.#git(cwd, ["ls-tree", "-l", "-z", "HEAD", "--", rel], {
+      read: true,
+      okExitCodes: [0, 128],
+    });
+    const entry = listed.split("\0").find(Boolean);
+    const match = entry && /^\d+ blob ([0-9a-f]+)\s+(\d+)\t/.exec(entry);
+    if (!match) return null;
+    const [, blob, size] = match;
+    if (Number(size) > MAX_PATCH_BYTES) return null;
+    const content = await this.#git(cwd, ["cat-file", "blob", blob!], { read: true });
+    return content.includes("\0") ? null : content;
+  }
+
   async log(projectId: GitTarget, options: { skip?: number; limit?: number } = {}): Promise<GitLogPage> {
     const cwd = this.dir(projectId);
     const skip = Math.max(0, options.skip ?? 0);

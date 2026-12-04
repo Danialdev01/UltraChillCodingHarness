@@ -23,7 +23,9 @@ import type { Awareness } from "y-protocols/awareness"
 import { replacement } from "@/lib/doc-sync"
 import { languageFor } from "@/lib/languages"
 import { editorSelection } from "@/lib/editor-selection"
+import { gitGutter, setGitBase } from "@/lib/git-gutter"
 import { readEditorFontSize, watchEditorFontSize } from "@/lib/editor-font-size"
+import { editorLineHeightPx, readEditorLineHeight, watchEditorLineHeight } from "@/lib/editor-line-height"
 import {
   readEditorKeybindings,
   watchEditorKeybindings,
@@ -62,7 +64,7 @@ function keybindingsFor(choice: EditorKeybindings): Extension {
 const keybindings = new Compartment()
 
 /**
- * The font size, in a slot of its own for the same reason. It is a theme
+ * The font size and line height, in a slot of their own for the same reason. It is a theme
  * rather than a style on the host element so CodeMirror remeasures its lines
  * when it changes -- the gutter and the fat cursor are sized from the font.
  */
@@ -75,14 +77,11 @@ function editableFor(readOnly: boolean): Extension {
   return [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]
 }
 
-function fontSizeFor(px: number): Extension {
-  // The line height follows the font once the font outgrows it: 24px is the
-  // shipped look at 12px, and a 20px face on a 24px line would be cramped.
-  // The leading above and below the text is then trimmed by a tenth.
-  const lineHeight = px + (Math.max(24, Math.round(px * 1.5)) - px) * 0.9
+/** The font size and the line height, which defaults to following it. */
+function fontSizeFor(px: number, lineHeight: number | null): Extension {
   return EditorView.theme({
     "&": { fontSize: `${px}px` },
-    ".cm-scroller": { lineHeight: `${lineHeight}px` },
+    ".cm-scroller": { lineHeight: `${editorLineHeightPx(px, lineHeight)}px` },
   })
 }
 
@@ -148,10 +147,12 @@ function extensions(
 
   return [
     keybindings.of(keybindingsFor(readEditorKeybindings())),
-    fontSize.of(fontSizeFor(readEditorFontSize())),
+    fontSize.of(fontSizeFor(readEditorFontSize(), readEditorLineHeight())),
     editable.of(editableFor(readOnly)),
 
     lineNumbers(),
+    // Beside the numbers: what changed since the last commit.
+    gitGutter(),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     // Vim's own selection is drawn rather than native, which is what makes
@@ -385,6 +386,7 @@ export function VimEditor({
   autoFocus = true,
   readOnly = false,
   collab,
+  gitBase = null,
   className,
 }: {
   path: string
@@ -425,6 +427,11 @@ export function VimEditor({
    * are not used, and `onChange` reports what it now holds.
    */
   collab?: EditorCollab
+  /**
+   * The file as the last commit has it, for the change bar beside the line
+   * numbers. Null, or left out, for no bar.
+   */
+  gitBase?: string | null
   className?: string
 }) {
   const host = React.useRef<HTMLDivElement>(null)
@@ -500,13 +507,24 @@ export function VimEditor({
       view.dispatch({ effects: keybindings.reconfigure(keybindingsFor(choice)) })
       attach()
     })
-    const unwatchSize = watchEditorFontSize((px) => {
-      view.dispatch({ effects: fontSize.reconfigure(fontSizeFor(px)) })
+    // Font size and line height share a compartment: the second is worked
+    // out from the first when it is automatic.
+    let px = readEditorFontSize()
+    let lineHeight = readEditorLineHeight()
+    const resize = () => view.dispatch({ effects: fontSize.reconfigure(fontSizeFor(px, lineHeight)) })
+    const unwatchSize = watchEditorFontSize((next) => {
+      px = next
+      resize()
+    })
+    const unwatchLineHeight = watchEditorLineHeight((next) => {
+      lineHeight = next
+      resize()
     })
     return () => {
       parent.removeEventListener("focusin", claim)
       unwatchKeys()
       unwatchSize()
+      unwatchLineHeight()
       detach()
       editor.current = null
       view.destroy()
@@ -553,6 +571,10 @@ export function VimEditor({
   React.useEffect(() => {
     editor.current?.dispatch({ effects: editable.reconfigure(editableFor(readOnly)) })
   }, [readOnly])
+
+  React.useEffect(() => {
+    editor.current?.dispatch({ effects: setGitBase.of(gitBase) })
+  }, [gitBase])
 
   return (
     <div className={cn("relative flex min-h-0 flex-1 flex-col", className)}>

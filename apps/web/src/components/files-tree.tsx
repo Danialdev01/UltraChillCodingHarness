@@ -353,7 +353,8 @@ function dragHandlers(
     onDragStart: (e) => {
       const paths = selectedPaths.has(full) ? [...selectedPaths] : [full]
       e.dataTransfer.setData(DRAG_TYPE, paths.join("\n"))
-      e.dataTransfer.effectAllowed = "move"
+      // Move within the tree; copy for the chat, which mentions the paths.
+      e.dataTransfer.effectAllowed = "copyMove"
       setDragging(paths)
     },
     onDragEnd: () => {

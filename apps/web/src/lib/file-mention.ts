@@ -117,3 +117,23 @@ export function insertMention(
   const next = text.slice(0, mention.start) + token + after;
   return { text: next, caret: mention.start + token.length };
 }
+
+/**
+ * The draft with paths dragged in from the file tree inserted at `caret`, as
+ * the `@` picker would have put them: `@path`, folders with a trailing
+ * slash, one space after each. A space is added before them too when the
+ * caret sits against a word, so the first `@` still opens one.
+ */
+export function insertDroppedMentions(
+  text: string,
+  caret: number,
+  entries: readonly Pick<TreeEntry, "path" | "kind">[],
+): { text: string; caret: number } {
+  if (entries.length === 0) return { text, caret };
+  const before = text.slice(0, caret);
+  const after = text.slice(caret).replace(/^ /, "");
+  const lead = before === "" || /\s$/.test(before) ? "" : " ";
+  const tokens = entries.map((e) => `@${e.path}${e.kind === "folder" ? "/" : ""} `).join("");
+  const inserted = lead + tokens;
+  return { text: before + inserted + after, caret: before.length + inserted.length };
+}

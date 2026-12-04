@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import dynamic from "next/dynamic"
+import { useQuery } from "@tanstack/react-query"
 import { FileIcon, Loader2Icon, RadioIcon, SaveIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -16,6 +17,8 @@ import { useDrawioServer } from "@/lib/drawio-server"
 import type { VimEditor as VimEditorType } from "@/components/vim-editor"
 import { FILE_FIELD, fileDocumentName, useCollabDocument, useCollabUser } from "@/lib/collab"
 import { flattenTree } from "@/lib/file-tree"
+import { fetchGitHeadContent } from "@/lib/git-api"
+import { qk } from "@/lib/query-keys"
 import { basename } from "@/lib/files-api"
 import { targetOf } from "@/lib/project-target"
 import { displayPath, isResourceTab, parseResourceTab } from "@/lib/resource-tabs"
@@ -409,6 +412,7 @@ function LiveFile({
   const { shown, failed } = useCollabDocument(name, { fresh: true, giveUpAfterMs: 5000 })
   const user = useCollabUser()
   const isLive = shown !== null
+  const gitBase = useGitBase(resource ? null : project, path)
 
   React.useEffect(() => {
     setLive(path, isLive)
@@ -420,18 +424,40 @@ function LiveFile({
   }, [shown?.provider, user])
 
   if (resource) return <VimEditor key="resource" path={path} {...props} />
-  if (!shown) return <VimEditor key="read" path={path} {...props} readOnly={!failed} />
+  if (!shown) return <VimEditor key="read" path={path} {...props} gitBase={gitBase} readOnly={!failed} />
   return (
     <VimEditor
       key={shown.generation}
       path={path}
       {...props}
+      gitBase={gitBase}
       collab={{ ytext: shown.provider.document.getText(FILE_FIELD), awareness: shown.provider.awareness }}
       // Out of touch: paused rather than kept, since a copy typed into
       // offline could not be merged back into one reopened from disk.
       readOnly={!shown.connected || shown.readOnly}
     />
   )
+}
+
+/**
+ * The file as the last commit has it, for the change bar beside the line
+ * numbers, or null for none: not a repository, or a file HEAD does not hold.
+ *
+ * Under `qk.git.all`, which the server's git events invalidate, so a commit
+ * -- here, by the agent, in a terminal -- moves the base and clears the bar.
+ */
+function useGitBase(project: { hash: string; sessionHash?: string | null } | null, path: string): string | null {
+  const hash = project?.hash ?? ""
+  const session = project?.sessionHash ?? null
+  const { data } = useQuery({
+    queryKey: qk.git.headContent(hash, session, path),
+    queryFn: () => fetchGitHeadContent(targetOf({ hash, sessionHash: session }), path),
+    enabled: project !== null,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  return data?.content ?? null
 }
 
 /**

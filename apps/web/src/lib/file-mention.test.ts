@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { insertMention, mentionAt, rankEntries } from "./file-mention.js";
+import { insertDroppedMentions, insertMention, mentionAt, rankEntries } from "./file-mention.js";
 import type { TreeEntry } from "./file-tree.js";
 
 const file = (path: string): TreeEntry => ({ path, name: path.split("/").pop()!, kind: "file" });
@@ -67,5 +67,21 @@ describe("inserting a pick", () => {
       text: "@routes/ ",
       caret: 9,
     });
+  });
+});
+
+describe("inserting files dropped from the tree", () => {
+  it("puts each path at the caret as a mention, folders with a slash", () => {
+    const next = insertDroppedMentions("look at  please", 8, [
+      { path: "src/app.ts", kind: "file" },
+      { path: "lib", kind: "folder" },
+    ]);
+    expect(next.text).toBe("look at @src/app.ts @lib/ please");
+    expect(next.caret).toBe("look at @src/app.ts @lib/ ".length);
+  });
+
+  it("keeps a word and the first mention apart", () => {
+    expect(insertDroppedMentions("see", 3, [{ path: "a.ts", kind: "file" }]).text).toBe("see @a.ts ");
+    expect(insertDroppedMentions("", 0, [{ path: "a.ts", kind: "file" }]).text).toBe("@a.ts ");
   });
 });

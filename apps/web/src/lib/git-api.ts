@@ -82,6 +82,10 @@ export const fetchGitStatus = (hash: ProjectTarget) => get<GitStatus>(hash, "sta
 export const fetchGitDiff = (hash: ProjectTarget, path: string, scope: GitDiffScope) =>
   get<GitDiff>(hash, `diff?path=${encodeURIComponent(path)}&scope=${scope}`, "Could not read the diff.")
 
+/** A file as HEAD has it; `content` is null when HEAD holds no text for it. */
+export const fetchGitHeadContent = (hash: ProjectTarget, path: string) =>
+  get<{ content: string | null }>(hash, `head-content?path=${encodeURIComponent(path)}`, "Could not read the file at HEAD.")
+
 export const fetchGitLog = (hash: ProjectTarget, skip = 0, limit = 50) =>
   get<GitLogPage>(hash, `log?skip=${skip}&limit=${limit}`, "Could not read the history.")
 
