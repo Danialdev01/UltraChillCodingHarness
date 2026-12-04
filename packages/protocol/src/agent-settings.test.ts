@@ -14,6 +14,7 @@ describe("readAgentSettings", () => {
       browser: { enabled: true, maxTabsPerSession: 5 },
         idleCompaction: { enabled: true },
         terminals: { maxPerProject: 10 },
+        newSessions: { provider: null, model: null },
         codeIndex: { enabled: true, linkProjects: true },
       });
     }
@@ -30,6 +31,7 @@ describe("readAgentSettings", () => {
       browser: { enabled: true, maxTabsPerSession: 5 },
       idleCompaction: { enabled: true },
       terminals: { maxPerProject: 10 },
+      newSessions: { provider: null, model: null },
       codeIndex: { enabled: true, linkProjects: true },
     });
     expect(readAgentSettings({ codeIndex: { enabled: false } }).codeIndex).toEqual({ enabled: false, linkProjects: true });
@@ -83,5 +85,22 @@ describe("browser tabs per session", () => {
     for (const bad of [0, 21, 2.5, "4"]) {
       expect(readAgentSettings({ browser: { maxTabsPerSession: bad } }).browser.maxTabsPerSession).toBe(5);
     }
+  });
+});
+
+describe("newSessions", () => {
+  it("leaves both to each person by default, and keeps a harness and model", () => {
+    expect(readAgentSettings({}).newSessions).toEqual({ provider: null, model: null });
+    expect(readAgentSettings({ newSessions: { provider: "claude", model: "claude-opus-5-5" } }).newSessions).toEqual({
+      provider: "claude",
+      model: "claude-opus-5-5",
+    });
+  });
+
+  it("drops a harness it does not know back to the default", () => {
+    expect(readAgentSettings({ newSessions: { provider: "gemini", model: null } }).newSessions).toEqual({
+      provider: null,
+      model: null,
+    });
   });
 });

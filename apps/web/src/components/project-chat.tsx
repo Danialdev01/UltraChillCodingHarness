@@ -109,6 +109,7 @@ import { browserMediaOf } from "@/lib/browser-media";
 import { targetOf } from "@/lib/project-target";
 import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";
 import { fetchHarnessSettings, resumeSessionNow } from "@/lib/workspace-api";
+import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults";
 import { cliContextWindow, isShowWidgetTool } from "@ucch/protocol/plain";
 import { TurnProgress } from "@/components/turn-progress";
 import { PermissionPromptCard } from "@/components/permission-prompt";
@@ -373,16 +374,19 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   /**
    * Which backend the next message goes to.
    *
-   * Three sources, narrowest first: the thread's binding once it has run,
-   * this project's last choice, then the account's default from Settings.
-   * The bound one is the only hard fact -- the server refuses a send that
-   * disagrees with it -- so it overrides the others rather than joining them.
+   * Four sources, narrowest first: the thread's binding once it has run,
+   * this project's last choice, the workspace's default for new sessions
+   * (Workspace Settings -> General), then the account's default from
+   * Settings. The bound one is the only hard fact -- the server refuses a
+   * send that disagrees with it -- so it overrides the others rather than
+   * joining them.
    */
   const providers = useProviders();
+  const workspaceDefaults = useWorkspaceSessionDefaults(project.workspaceId);
   const [boundProvider, setBoundProvider] = useState<ProviderId | null>(null);
   const [chosenProvider, setChosenProvider] = useState<ProviderId | null>(null);
   const provider: ProviderId =
-    boundProvider ?? chosenProvider ?? providers.defaultProvider ?? "native";
+    boundProvider ?? chosenProvider ?? workspaceDefaults.provider ?? providers.defaultProvider ?? "native";
   const cli = provider !== "native";
   // The subscription account: the session's own once bound to one, else
   // the person's default for this project (the account a first turn uses).
@@ -504,8 +508,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     const kept =
       catalogue.find((m) => m.id === remembered) ??
       (family ? catalogue.find((m) => m.id.startsWith(`claude-${family}-`)) : undefined);
-    setCliModel(kept?.id ?? catalogue[0]!.id);
-  }, [cli, catalogue, cliModel, cliKey]);
+    const preferred =
+      workspaceDefaults.provider === provider ? defaultModelAmong(workspaceDefaults.model, catalogue) : null;
+    setCliModel(kept?.id ?? preferred ?? catalogue[0]!.id);
+  }, [cli, catalogue, cliModel, cliKey, provider, workspaceDefaults.provider, workspaceDefaults.model]);
 
   const activeModel = cli ? cliModel : model;
 
@@ -518,21 +524,29 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * apart from "chosen, for a different project".
    */
   const modelProject = useRef<string | null>(null);
+  // The workspace's default Custom model, as the catalogue lists it.
+  const workspaceNativeModel =
+    workspaceDefaults.provider === "native" ? defaultModelAmong(workspaceDefaults.model, models) : null;
 
   useEffect(() => {
     if (modelProject.current !== project.id) {
       // A project opens on whichever model it was last talked to with, and
       // falls back to the server's default the first time.
       modelProject.current = project.id;
-      setModel(readLastModel(project.id) ?? defaultModel ?? "");
+      setModel(readLastModel(project.id) ?? workspaceNativeModel ?? defaultModel ?? "");
       const remembered = readLastProvider(project.id);
       setChosenProvider(isProviderId(remembered) ? remembered : null);
       return;
     }
     // Same project, and the catalogue arrived after the first render with
     // nothing remembered to show in the meantime.
-    if (!model && defaultModel) setModel(defaultModel);
-  }, [project.id, defaultModel, model]);
+    if (!model && (workspaceNativeModel ?? defaultModel)) setModel(workspaceNativeModel ?? defaultModel ?? "");
+    // The workspace's settings landed after the catalogue: a project with
+    // nothing remembered moves from the account default onto them.
+    else if (workspaceNativeModel && model === defaultModel && model !== workspaceNativeModel && !readLastModel(project.id)) {
+      setModel(workspaceNativeModel);
+    }
+  }, [project.id, defaultModel, model, workspaceNativeModel]);
 
   // A remembered model under a named key that has since been removed would
   // only fail the next turn; it goes back to the default instead.

@@ -42,6 +42,7 @@ import { useCachedState } from "@/lib/queries/cached-state"
 import { cn } from "@/lib/utils"
 import { qk } from "@/lib/query-keys"
 import { SettingsSection } from "@/components/layout/settings-section"
+import { WorkspaceInviteLinks } from "@/components/workspace-invite-links"
 
 export const ROLE_LABELS: Record<WorkspaceRole, string> = {
   owner: "Owner",
@@ -112,6 +113,9 @@ export function WorkspaceMembersSettings({
           }}
         />
       )}
+
+      {/* Joining by link rather than by name: the other way in. */}
+      {manages && <WorkspaceInviteLinks workspace={workspace} />}
 
       {manages && pending && pending.length > 0 && (
         <SettingsSection

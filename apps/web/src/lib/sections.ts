@@ -324,7 +324,7 @@ export function settingsPageFromPath(pathname: string): SettingsPageId | null {
 export const WORKSPACE_SETTINGS_PAGES = [
   settingsPage("general", "General", SlidersHorizontalIcon),
   settingsPage("members", "Members & roles", UsersRoundIcon),
-  settingsPage("sharing", "Sharing", Share2Icon),
+  settingsPage("sharing", "Shared files", Share2Icon),
   settingsPage("placement", "Placement", ServerIcon),
   settingsPage("backups", "Backups", ArchiveIcon),
   settingsPage("harness", "Harness subscription", BotIcon),

@@ -8,6 +8,7 @@ import { WorkspaceMembersSettings } from "@/components/workspace-members-setting
 import { WorkspaceSharingSettings } from "@/components/workspace-sharing-settings"
 import type { WorkspaceSettingsPageId } from "@/lib/sections"
 import type { Workspace } from "@/lib/session"
+import { SessionDefaultsSettings } from "@/components/session-defaults-settings"
 
 /**
  * The body of one Workspace Settings page, for the active workspace.
@@ -30,6 +31,7 @@ export function WorkspaceSettingsPage({
     case "general":
       return (
         <div className="flex flex-col gap-8">
+          <SessionDefaultsSettings workspace={workspace} />
           <TerminalLimitSettings workspace={workspace} />
           <BrowserLimitSettings workspace={workspace} />
           <SettledSessionsSettings workspace={workspace} />

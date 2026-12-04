@@ -115,6 +115,20 @@ export const WorkspaceAgentSettings = z.object({
   terminals: z
     .object({ maxPerProject: z.number().int().min(1).max(MAX_TERMINALS_PER_PROJECT).default(10) })
     .default({}),
+  /**
+   * What a new session in the workspace opens on: the harness and its model.
+   * Null for either leaves it to each person (their account default, and the
+   * harness's first model). A preselection, not a rule: the composer can
+   * still switch, and a project the person already used keeps its last
+   * choice. `model` is the harness's own id -- a CLI model, or an
+   * OpenRouter model id under Custom.
+   */
+  newSessions: z
+    .object({
+      provider: ProviderId.nullable().default(null),
+      model: z.string().trim().min(1).max(200).nullable().default(null),
+    })
+    .default({}),
 });
 export type WorkspaceAgentSettings = z.infer<typeof WorkspaceAgentSettings>;
 

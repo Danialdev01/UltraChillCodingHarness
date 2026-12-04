@@ -19,6 +19,7 @@ import type { Project } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useWorkspaceHash } from "@/lib/workspace-context"
+import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults"
 
 /** The harnesses a new session can start on, in the order the picker shows them. */
 const HARNESS_CHOICES: ProviderId[] = ["claude", "codex", "native"]
@@ -51,6 +52,8 @@ export function NewSessionDialog({
   }, [open, initialProject.id])
   const project = projects?.find((p) => p.id === projectId) ?? initialProject
   const { cards } = useProviders()
+  // What the workspace's new sessions open on (Workspace Settings -> General).
+  const workspaceDefaults = useWorkspaceSessionDefaults(project.workspaceId)
   const [provider, setProvider] = React.useState<ProviderId | null>(null)
   const [model, setModel] = React.useState("")
   const { client } = useRealtime()
@@ -90,22 +93,30 @@ export function NewSessionDialog({
     }
   }, [open, project.hash, project.defaultBranch])
 
-  // The harness this project was last used with, else the first one that
-  // can take a turn; its model likewise.
+  // The workspace's default harness for new sessions, else the one this
+  // project was last used with, else the first one that can take a turn.
+  // Its model likewise: the workspace's, else the remembered one, else the
+  // harness's first.
   React.useEffect(() => {
     if (!open || !cards) return
     const last = readLastProvider(project.id) as ProviderId | null
-    const usable = (id: ProviderId) => cards[id] && !providerBlocker(cards[id])
-    const pick = last && HARNESS_CHOICES.includes(last) && usable(last) ? last : (HARNESS_CHOICES.find(usable) ?? null)
+    const usable = (id: ProviderId | null): id is ProviderId =>
+      id !== null && HARNESS_CHOICES.includes(id) && Boolean(cards[id]) && !providerBlocker(cards[id])
+    const preferred = workspaceDefaults.provider
+    const pick = usable(preferred) ? preferred : usable(last) ? last : (HARNESS_CHOICES.find(usable) ?? null)
     setProvider(pick)
-  }, [open, cards, project.id])
+  }, [open, cards, project.id, workspaceDefaults.provider])
   const models = (provider && cards?.[provider]?.models) || []
   React.useEffect(() => {
     if (!provider) return setModel("")
+    const preferred =
+      workspaceDefaults.provider === provider ? defaultModelAmong(workspaceDefaults.model, models) : null
     const remembered = readLastModel(modelKey(project.id, provider))
-    setModel(remembered && models.some((m) => m.id === remembered) ? remembered : (models[0]?.id ?? ""))
+    setModel(
+      preferred ?? (remembered && models.some((m) => m.id === remembered) ? remembered : (models[0]?.id ?? "")),
+    )
     // `models` is read off `provider` and `cards`, which are the deps.
-  }, [provider, cards, project.id])
+  }, [provider, cards, project.id, workspaceDefaults.provider, workspaceDefaults.model])
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
