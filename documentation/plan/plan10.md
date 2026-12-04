@@ -160,7 +160,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - The node refuses to start without a mounted `/data`, the same rule as main's `ALLOW_EPHEMERAL_DATA`.
   - **Done when:** `pnpm --filter @ucch/headless build` produces a single file that starts and logs `waiting for main`.
 
-- [ ] **B2 — Identity, join and reconnect.**
+- [x] **B2 — Identity, join and reconnect.**
   - **Description:** A node joins once and stays trusted until revoked.
   - **Spec:**
     - On first boot the node generates an Ed25519 key (`node:crypto` `generateKeyPairSync('ed25519')`).
@@ -220,7 +220,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### C. Main server node layer
 
-- [ ] **C1 — `NodeRegistry` and `NodeChannel`.**
+- [x] **C1 — `NodeRegistry` and `NodeChannel`.**
   - **Description:** Main's single place to find, call and watch nodes.
   - **Spec:**
     - `NodeChannel` wraps one WS:
@@ -233,7 +233,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - The upgrade path in [ws.ts](../../apps/server/src/ws.ts) routes `/api/nodes/ws` to the node handler. It is never accepted under `DEV_AUTH_BYPASS` unless `NODES_DEV_INSECURE=1`.
   - **Done when:** unit tests cover call, stream, cancel, timeout, backpressure, and every pending call rejecting on disconnect.
 
-- [ ] **C2 — Join, approval and admin routes.**
+- [x] **C2 — Join, approval and admin routes.**
   - **Description:** Adding a server is one dialog and one command.
   - **Spec:**
     - Admin-only routes (`isServerAdmin`, scope `admin`, step-up as in [step-up.ts](../../apps/server/src/step-up.ts)):

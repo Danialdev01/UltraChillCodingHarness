@@ -109,6 +109,10 @@ import { WorkspaceService, type ProjectSummary } from "./workspaces.js";
 import { StorageService } from "./storage.js";
 import { StorageQuota } from "./storage-quota.js";
 import { registerAdminUserRoutes } from "./admin-users-routes.js";
+import { NodeRegistry } from "./nodes/registry.js";
+import { registerNodeRoutes } from "./nodes/routes.js";
+import { NODE_RELEASE } from "@ucch/protocol";
+import { DrizzleNodeStore } from "./nodes/store.js";
 import { NotesService } from "./notes.js";
 import { registerNoteRoutes } from "./notes-routes.js";
 import { registerWorkspaceNoteRoutes } from "./workspace-notes-routes.js";
@@ -4415,6 +4419,31 @@ registerAdminUserRoutes(app, {
   },
 });
 
+// -- Headless nodes (plan10 C1–C2) ------------------------------------------
+
+const nodeStore = new DrizzleNodeStore(db);
+const nodeRegistry = new NodeRegistry({
+  store: nodeStore,
+  mainVersion: NODE_RELEASE,
+  log: (message) => app.log.info(message),
+});
+app.addHook("onClose", async () => nodeRegistry.close());
+
+registerNodeRoutes(app, {
+  store: nodeStore,
+  registry: nodeRegistry,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  isAdmin: serverAdminCheck,
+  hasPassword: async (userId) => (await auth.passwordState(userId)).hasPassword,
+  stepUp: stepUpStore,
+  mainUrl: () => webOrigin(config),
+  image: config.UCCH_HEADLESS_IMAGE ?? null,
+  distDir: config.HEADLESS_DIST_DIR ?? null,
+  audit: async (entry) => {
+    await audit.record({ projectId: null, clientId: null, ...entry });
+  },
+});
+
 registerServerSettingsRoutes(app, {
   db,
   store: serverSettings,
@@ -6585,6 +6614,16 @@ app.server.on("upgrade", (request, socket, head) => {
   if (collab?.handleUpgrade(request, socket, head)) return;
 
   const url = new URL(request.url ?? "/", "http://localhost");
+  // Headless nodes (plan10 C1). Never on a DEV_AUTH_BYPASS server unless asked for.
+  if (url.pathname === "/api/nodes/ws") {
+    if (config.DEV_AUTH_BYPASS && !config.NODES_DEV_INSECURE) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nnodes are refused under DEV_AUTH_BYPASS; set NODES_DEV_INSECURE=1");
+      socket.destroy();
+      return;
+    }
+    nodeRegistry.handleUpgrade(request, socket, head);
+    return;
+  }
   // One browser tab, live, for the Browser view.
   if (url.pathname === "/browser-ws" && browserLive) return browserLive.handleUpgrade(request, socket, head);
   if (url.pathname !== "/ws") {

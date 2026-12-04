@@ -37,6 +37,9 @@ COPY packages/db/package.json packages/db/
 COPY packages/agent/package.json packages/agent/
 COPY packages/providers/package.json packages/providers/
 COPY packages/browser/package.json packages/browser/
+COPY packages/node-link/package.json packages/node-link/
+COPY packages/workspace-fs/package.json packages/workspace-fs/
+COPY apps/headless/package.json apps/headless/
 
 # --- web build ---------------------------------------------------------------
 
@@ -99,6 +102,8 @@ COPY packages/db ./packages/db
 COPY packages/agent ./packages/agent
 COPY packages/providers ./packages/providers
 COPY packages/browser ./packages/browser
+COPY packages/node-link ./packages/node-link
+COPY packages/workspace-fs ./packages/workspace-fs
 COPY apps/server ./apps/server
 RUN cd apps/server && node build.mjs
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
@@ -107,6 +112,28 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
   && cp -r apps/server/dist /out/server/dist \
   && cp -r packages/db/migrations /out/server/migrations \
   && cp -r packages/agent/doc-kit /out/server/doc-kit
+
+# --- headless node build (plan10 I1) ---------------------------------------
+
+# The node bundle: one file plus its few npm dependencies. Main's image keeps
+# a copy with the slim Dockerfile, to serve to the one-line installer.
+FROM deps AS headless-build
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile --store-dir /pnpm/store --filter @ucch/headless...
+COPY tsconfig.base.json ./
+COPY packages/protocol ./packages/protocol
+COPY packages/providers ./packages/providers
+COPY packages/node-link ./packages/node-link
+COPY packages/workspace-fs ./packages/workspace-fs
+COPY apps/headless ./apps/headless
+RUN cd apps/headless && node build.mjs
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm --filter @ucch/headless --prod deploy --legacy --store-dir /pnpm/store /out/headless \
+  && rm -rf /out/headless/src /out/headless/dist \
+  && cp -r apps/headless/dist /out/headless/dist \
+  && mkdir -p /out/node-dist \
+  && cp apps/headless/dist/headless.mjs apps/headless/Dockerfile.node /out/node-dist/ \
+  && cp apps/headless/runtime-package.json /out/node-dist/package.json
 
 # --- toolchain ---------------------------------------------------------------
 
@@ -309,6 +336,19 @@ RUN npm install -g \
   && codex --version | grep -F "${CODEX_VERSION}"
 ENV SHELL=/bin/bash
 
+# --- headless: a UCCH node (plan10 I1) -----------------------------------------
+
+# `docker build --target headless .` -- the same toolchain and agent CLIs as
+# the app, without the web app, collab, Postgres or MySQL. Placed before
+# `app` so a plain `docker build .` still builds the app.
+FROM toolchain AS headless
+WORKDIR /app
+COPY --from=headless-build /out/headless ./headless
+RUN mkdir -p /data /run/ucch && chown node:node /data /run/ucch
+USER node
+ENV DATA_DIR=/data NODE_ENV=production
+CMD ["node", "--enable-source-maps", "/app/headless/dist/headless.mjs"]
+
 # --- app: the single container ----------------------------------------------
 
 FROM toolchain AS app
@@ -343,6 +383,8 @@ COPY --from=web-build --chown=node:node /app/apps/web/public ./apps/web/public
 # when BUILD_ID is empty.
 COPY --from=web-build /app/build-id /app/BUILD_ID
 COPY --from=server-build /out/server ./server
+# What `/api/nodes/install.sh` hands a new node to build itself from (plan10 I3).
+COPY --from=headless-build /out/node-dist ./node-dist
 COPY deploy/s6/ /etc/s6-overlay/
 COPY deploy/bin/ /usr/local/bin/
 RUN chmod +x /etc/s6-overlay/scripts/* /etc/s6-overlay/s6-rc.d/*/run /usr/local/bin/ucch-*
@@ -350,6 +392,7 @@ RUN chmod +x /etc/s6-overlay/scripts/* /etc/s6-overlay/s6-rc.d/*/run /usr/local/
 # The same id the web build was given (see web-build).
 ARG BUILD_ID=""
 ENV DATA_DIR=/data \
+    HEADLESS_DIST_DIR=/app/node-dist \
     BUILD_ID=$BUILD_ID \
     S6_KILL_GRACETIME=60000 \
     S6_SERVICES_GRACETIME=60000 \

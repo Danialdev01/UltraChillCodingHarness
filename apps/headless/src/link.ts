@@ -1,7 +1,7 @@
 import { arch, hostname, platform } from "node:os";
 import WebSocket from "ws";
 import { LinkChannel, type ChannelOptions, type Transport } from "@ucch/node-link";
-import { NODE_CLOSE_PROTOCOL, NODE_CLOSE_REVOKED, NODE_PROTOCOL, type NodeFrame, type NodeOs } from "@ucch/protocol";
+import { NODE_CLOSE_PROTOCOL, NODE_CLOSE_REVOKED, NODE_PROTOCOL, NODE_RELEASE, type NodeFrame, type NodeOs } from "@ucch/protocol";
 import { nodeSocketUrl } from "./config.js";
 import { signChallenge, type NodeIdentity } from "./identity.js";
 
@@ -19,7 +19,7 @@ import { signChallenge, type NodeIdentity } from "./identity.js";
  * 4401 means revoked: the node stops for good until it is given a new token.
  */
 
-export const NODE_VERSION = "0.1.0";
+export const NODE_VERSION = NODE_RELEASE;
 
 export interface ReadyInfo {
   nodeId: string;

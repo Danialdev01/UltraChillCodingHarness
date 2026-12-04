@@ -17,6 +17,8 @@ import { z } from "zod";
  */
 
 export const NODE_PROTOCOL = 1 as const;
+/** The node runtime's release: main shows "Update" when a node reports another (plan10 B8). */
+export const NODE_RELEASE = "0.1.0";
 
 /** The context string an `auth` signature covers, so a signature can never be replayed elsewhere. */
 export const NODE_AUTH_CONTEXT = "ucch-node-v1";

@@ -1,0 +1,267 @@
+import { createPublicKey, randomBytes, verify } from "node:crypto";
+import type { IncomingMessage } from "node:http";
+import { WebSocketServer, type WebSocket } from "ws";
+import { LinkChannel, type Handlers, type Transport } from "@ucch/node-link";
+import {
+  LOCAL_NODE_ID,
+  NODE_CLOSE_PROTOCOL,
+  NODE_CLOSE_REPLACED,
+  NODE_CLOSE_REVOKED,
+  NODE_HEARTBEAT_MS,
+  NODE_MISSED_HEARTBEATS,
+  NODE_PROTOCOL,
+  NODE_TO_MAIN,
+  nodeAuthMessage,
+  type NodeFrame,
+  type NodeMethod,
+  type NodeMetrics,
+} from "@ucch/protocol";
+import type { NodeRow, NodeStore } from "./store.js";
+
+/**
+ * Main's side of every node link (plan10 C1).
+ *
+ * A node connects to `/api/nodes/ws` and proves who it is:
+ *
+ *   node → hello{nodeId, protocol}   registry checks the node exists and may connect
+ *   main → challenge{nonce}          32 fresh random bytes
+ *   node → auth{sig}                 Ed25519 over (context, nodeId, nonce)
+ *   main → ready{placements}         the node's workspaces and their generations
+ *
+ * Until `ready`, the node may call nothing. After it, the registry holds the
+ * node's `LinkChannel` for the rest of main to call, watches its heartbeats,
+ * and calls it down after `NODE_MISSED_HEARTBEATS` missed ones.
+ */
+
+export const NODE_CLOSE_AUTH = 4403;
+export const NODE_CLOSE_TIMEOUT = 4408;
+const HANDSHAKE_MS = 15_000;
+const TOUCH_EVERY_MS = 60_000;
+const RING = 360;
+
+export interface NodeLiveState {
+  channel: LinkChannel;
+  since: number;
+  lastBeat: number;
+  metrics: NodeMetrics | null;
+  history: { at: number; diskFree: number; memFree: number; load1: number }[];
+  lastTouch: number;
+  version: string;
+}
+
+export type RegistryEvent =
+  | { type: "up"; nodeId: string }
+  | { type: "down"; nodeId: string; reason: string }
+  | { type: "metrics"; nodeId: string; metrics: NodeMetrics }
+  | { type: "event"; nodeId: string; kind: string; payload: unknown };
+
+export interface NodeRegistryOptions {
+  store: NodeStore;
+  mainVersion: string;
+  /** What nodes may call on main: the bridge relay, credential write-back and lease. */
+  handlers?: (nodeId: string) => Handlers;
+  now?: () => number;
+  log?: (message: string) => void;
+}
+
+/** The public key main stored, as a key object. */
+export function nodePublicKey(raw: string) {
+  const der = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw, "base64")]);
+  return createPublicKey({ key: der, format: "der", type: "spki" });
+}
+
+export function verifyNodeSignature(publicKey: string, nonce: string, nodeId: string, sig: string): boolean {
+  try {
+    return verify(null, nodeAuthMessage(nonce, nodeId), nodePublicKey(publicKey), Buffer.from(sig, "base64"));
+  } catch {
+    return false;
+  }
+}
+
+function wsTransport(socket: WebSocket): Transport {
+  return {
+    send: (data) => socket.send(data),
+    close: (code, reason) => socket.close(code, reason),
+    onMessage: (listener) => socket.on("message", (data) => listener(data.toString())),
+    onClose: (listener) => socket.on("close", (code, reason) => listener(code, reason.toString())),
+  };
+}
+
+export class NodeRegistry {
+  private readonly live = new Map<string, NodeLiveState>();
+  private readonly listeners = new Set<(e: RegistryEvent) => void>();
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
+  private readonly sweep: ReturnType<typeof setInterval>;
+  private readonly now: () => number;
+  private readonly log: (m: string) => void;
+
+  constructor(private readonly options: NodeRegistryOptions) {
+    this.now = options.now ?? Date.now;
+    this.log = options.log ?? (() => {});
+    this.sweep = setInterval(() => this.checkHealth(), NODE_HEARTBEAT_MS / 2);
+    this.sweep.unref?.();
+  }
+
+  on(listener: (e: RegistryEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(e: RegistryEvent): void {
+    for (const l of this.listeners) {
+      try {
+        l(e);
+      } catch (error) {
+        this.log(`registry listener failed: ${String(error)}`);
+      }
+    }
+  }
+
+  /** Takes `/api/nodes/ws` upgrades; false for any other path. */
+  handleUpgrade(request: IncomingMessage, socket: NodeJS.Socket & { destroy(): void }, head: Buffer): boolean {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (url.pathname !== "/api/nodes/ws") return false;
+    this.wss.handleUpgrade(request, socket as never, head, (ws) => this.accept(wsTransport(ws)));
+    return true;
+  }
+
+  /** Runs the handshake on one connection. */
+  accept(transport: Transport): void {
+    const serves = new Set<NodeMethod>();
+    // Empty until the node proves who it is; filled in on `auth`.
+    const handlers: Handlers = {};
+    let nodeId: string | null = null;
+    let nonce: string | null = null;
+    let node: NodeRow | null = null;
+    let version = "";
+    let authed = false;
+    const handshake = setTimeout(() => {
+      if (!authed) channel.close(NODE_CLOSE_TIMEOUT, "handshake timed out");
+    }, HANDSHAKE_MS);
+    handshake.unref?.();
+
+    const refuse = (code: number, reason: string) => {
+      clearTimeout(handshake);
+      channel.close(code, reason);
+    };
+
+    const channel: LinkChannel = new LinkChannel(transport, {
+      serves,
+      handlers,
+      onFrame: (frame: NodeFrame) => {
+        void (async () => {
+          if (frame.t === "hello" && !nonce) {
+            if (frame.protocol !== NODE_PROTOCOL) return refuse(NODE_CLOSE_PROTOCOL, `main speaks node protocol ${NODE_PROTOCOL}, this node ${frame.protocol}`);
+            if (!frame.nodeId || frame.nodeId === LOCAL_NODE_ID) return refuse(NODE_CLOSE_AUTH, "join first");
+            node = await this.options.store.getNode(frame.nodeId);
+            if (!node || !node.publicKey) return refuse(NODE_CLOSE_REVOKED, "unknown node");
+            if (node.status === "revoked") return refuse(NODE_CLOSE_REVOKED, "this node was revoked");
+            if (node.status === "disabled" || node.status === "pending") return refuse(NODE_CLOSE_AUTH, `this node is ${node.status}`);
+            nodeId = frame.nodeId;
+            version = frame.version;
+            nonce = randomBytes(32).toString("base64url");
+            channel.send({ t: "challenge", nonce });
+            await this.options.store.updateNode(nodeId, { version: frame.version, os: frame.os, arch: frame.arch, hostname: frame.hostname, capabilities: frame.capabilities });
+            return;
+          }
+          if (frame.t === "auth" && nonce && nodeId && node && !authed) {
+            if (frame.nodeId !== nodeId || !verifyNodeSignature(node.publicKey!, nonce, nodeId, frame.sig)) return refuse(NODE_CLOSE_AUTH, "bad signature");
+            authed = true;
+            clearTimeout(handshake);
+            for (const m of NODE_TO_MAIN) serves.add(m);
+            Object.assign(handlers, this.options.handlers?.(nodeId) ?? {});
+            const previous = this.live.get(nodeId);
+            if (previous) previous.channel.close(NODE_CLOSE_REPLACED, "replaced by a newer connection");
+            const now = this.now();
+            this.live.set(nodeId, { channel, since: now, lastBeat: now, metrics: null, history: [], lastTouch: 0, version });
+            const placements = await this.options.store.placementsOn(nodeId);
+            channel.send({ t: "ready", nodeId, name: node.name, placements, mainVersion: this.options.mainVersion });
+            await this.options.store.touchNode(nodeId, { lastSeenAt: new Date(now) });
+            this.log(`node ${node.name} (${nodeId}) connected`);
+            this.emit({ type: "up", nodeId });
+            return;
+          }
+          refuse(NODE_CLOSE_AUTH, `unexpected ${frame.t}`);
+        })().catch((error: unknown) => refuse(1011, error instanceof Error ? error.message : "handshake failed"));
+      },
+      onHeartbeat: (metrics, at) => {
+        if (!authed || !nodeId) return;
+        const state = this.live.get(nodeId);
+        if (!state || state.channel !== channel) return;
+        const now = this.now();
+        state.lastBeat = now;
+        state.metrics = metrics;
+        state.history.push({ at, diskFree: metrics.diskFree, memFree: metrics.memFree, load1: metrics.load1 });
+        if (state.history.length > RING) state.history.shift();
+        this.emit({ type: "metrics", nodeId, metrics });
+        if (now - state.lastTouch >= TOUCH_EVERY_MS) {
+          state.lastTouch = now;
+          const { inflight: _i, journalLag: _j, ...capacity } = metrics;
+          void this.options.store.touchNode(nodeId, { lastSeenAt: new Date(now), capacity }).catch(() => {});
+        }
+      },
+      onEvent: (kind, payload) => {
+        if (authed && nodeId) this.emit({ type: "event", nodeId, kind, payload });
+      },
+      onClose: (code, reason) => {
+        clearTimeout(handshake);
+        if (!nodeId || !authed) return;
+        const state = this.live.get(nodeId);
+        if (state?.channel !== channel) return;
+        this.live.delete(nodeId);
+        this.log(`node ${nodeId} disconnected (${code}${reason ? `: ${reason}` : ""})`);
+        void this.options.store.touchNode(nodeId, { lastSeenAt: new Date(this.now()) }).catch(() => {});
+        this.emit({ type: "down", nodeId, reason: reason || String(code) });
+      },
+      defaultDeadlineMs: 60_000,
+    });
+  }
+
+  /** Calls down every node whose heartbeats stopped, even if its socket looks open. */
+  checkHealth(): void {
+    const limit = NODE_HEARTBEAT_MS * NODE_MISSED_HEARTBEATS;
+    for (const [id, state] of this.live) {
+      if (this.now() - state.lastBeat > limit) {
+        this.log(`node ${id} missed ${NODE_MISSED_HEARTBEATS} heartbeats`);
+        state.channel.close(NODE_CLOSE_TIMEOUT, "missed heartbeats");
+      }
+    }
+  }
+
+  channel(nodeId: string): LinkChannel | null {
+    const c = this.live.get(nodeId)?.channel;
+    return c?.isOpen ? c : null;
+  }
+
+  isOnline(nodeId: string): boolean {
+    return nodeId === LOCAL_NODE_ID || this.channel(nodeId) !== null;
+  }
+
+  state(nodeId: string): Omit<NodeLiveState, "channel"> | null {
+    const s = this.live.get(nodeId);
+    if (!s) return null;
+    const { channel: _c, ...rest } = s;
+    return rest;
+  }
+
+  online(): string[] {
+    return [...this.live.keys()];
+  }
+
+  /** Revokes a node for good: its socket closes with 4401 and its key is never accepted again. */
+  async revoke(nodeId: string): Promise<void> {
+    await this.options.store.updateNode(nodeId, { status: "revoked" });
+    this.live.get(nodeId)?.channel.close(NODE_CLOSE_REVOKED, "revoked");
+  }
+
+  /** Disconnects without revoking: a disabled node keeps retrying until it is enabled. */
+  disconnect(nodeId: string, reason: string): void {
+    this.live.get(nodeId)?.channel.close(NODE_CLOSE_AUTH, reason);
+  }
+
+  close(): void {
+    clearInterval(this.sweep);
+    for (const state of this.live.values()) state.channel.close(1001, "main shutting down");
+    this.wss.close();
+  }
+}

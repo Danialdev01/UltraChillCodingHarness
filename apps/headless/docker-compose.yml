@@ -1,0 +1,40 @@
+# A UCCH headless node (plan10 I2). Set UCCH_MAIN_URL and, for the first start
+# only, UCCH_JOIN_TOKEN from Settings → Admin → Servers → Add server.
+#
+#   UCCH_MAIN_URL=https://ucch.example.com UCCH_JOIN_TOKEN=ucch_join_… \
+#     docker compose -f apps/headless/docker-compose.yml up -d --build
+#
+# Dokploy: create a Compose service from this repository with this file's path.
+# The image is built from the repository's root Dockerfile (`headless` target)
+# unless UCCH_HEADLESS_IMAGE names one to pull.
+services:
+  node:
+    image: ${UCCH_HEADLESS_IMAGE:-ucch-headless:local}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: headless
+    init: true
+    restart: unless-stopped
+    environment:
+      UCCH_MAIN_URL: ${UCCH_MAIN_URL:?set UCCH_MAIN_URL to your UCCH address}
+      UCCH_JOIN_TOKEN: ${UCCH_JOIN_TOKEN:-}
+      UCCH_NODE_NAME: ${UCCH_NODE_NAME:-}
+      UCCH_DIRECT_URL: ${UCCH_DIRECT_URL:-}
+      UCCH_ALLOW_INSECURE_MAIN: ${UCCH_ALLOW_INSECURE_MAIN:-0}
+    volumes:
+      - ucch-node-data:/data
+    tmpfs:
+      - /run/ucch:mode=0700,size=64m,uid=1000,gid=1000
+  # plan10 J1: a Postgres for the workspaces' own apps. `docker compose --profile appdb up -d`.
+  appdb:
+    profiles: ["appdb"]
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${UCCH_APPDB_PASSWORD:-change-me}
+    volumes:
+      - ucch-node-appdb:/var/lib/postgresql/data
+volumes:
+  ucch-node-data:
+  ucch-node-appdb:

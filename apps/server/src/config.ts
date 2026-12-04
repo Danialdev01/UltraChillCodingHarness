@@ -434,6 +434,20 @@ const Env = z.object({
     .transform((v) => v === "true" || v === "1"),
 
   /**
+   * Headless nodes (plan10). `NODES_DEV_INSECURE` lets nodes connect to a
+   * `DEV_AUTH_BYPASS` server, which otherwise refuses them: a node trusts
+   * whatever main tells it to run.
+   */
+  NODES_DEV_INSECURE: z
+    .string()
+    .optional()
+    .transform((v) => v === "true" || v === "1"),
+  /** A registry image the node installer pulls; unset, nodes build one from what main serves. */
+  UCCH_HEADLESS_IMAGE: z.string().min(1).optional(),
+  /** Where the image keeps the node build the installer fetches (`/app/node-dist`). */
+  HEADLESS_DIST_DIR: z.string().min(1).optional(),
+
+  /**
    * The largest single file that may be uploaded (attachments, resources,
    * note images, SSH uploads). `0`, the default, means no limit. An upload is
    * held in memory before it is written, so a very large file needs that much

@@ -1,0 +1,296 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { CreateJoinToken, LOCAL_NODE_ID, NodeJoinRequest, UpdateNode, type NodeSummary } from "@ucch/protocol";
+import type { Principal } from "../auth.js";
+import { STEP_UP_TTL_MS, type StepUpStore } from "../step-up.js";
+import { installPs1, installSh, instructions, nodeCompose, type InstallContext } from "./install.js";
+import type { NodeRegistry } from "./registry.js";
+import { JOIN_TOKEN_TTL_MS, type NodeRow, type NodeStore } from "./store.js";
+
+/**
+ * Settings → Admin → Servers, and the two doors a node comes in by
+ * (plan10 C2):
+ *
+ *   admin   /api/admin/nodes...           list, mint join tokens, rename, drain, disable, revoke, update
+ *   public  /api/nodes/join               spends a join token, once
+ *   public  /api/nodes/install.sh|.ps1    the one-line installer, for an open token only
+ *   public  /api/nodes/compose.yml, dist  what the installer fetches to build the node
+ *
+ * The WebSocket itself is the registry's (`/api/nodes/ws`).
+ */
+
+export interface NodeAuditEntry {
+  userId: string | null;
+  action: "node.join" | "node.join_token" | "node.update" | "node.drain" | "node.disable" | "node.enable" | "node.revoke" | "node.self_update";
+  targetType: "node";
+  targetId: string;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface NodeRouteDeps {
+  store: NodeStore;
+  registry: NodeRegistry;
+  principal(request: FastifyRequest): Promise<(Principal & { pending?: boolean }) | null>;
+  isAdmin(userId: string): Promise<boolean>;
+  hasPassword(userId: string): Promise<boolean>;
+  stepUp: StepUpStore;
+  /** Main's origin as nodes dial it. */
+  mainUrl(): string;
+  /** A registry image for nodes to pull; null: the installer builds one from `distDir`. */
+  image: string | null;
+  /** Where the image keeps `headless.mjs`, `Dockerfile.node` and the runtime package.json. */
+  distDir: string | null;
+  audit(entry: NodeAuditEntry): Promise<void>;
+  /** The Servers page changed: tell the admins' tabs. */
+  changed?(): void;
+  now?: () => number;
+}
+
+const DIST_FILES: Record<string, { file: string; type: string }> = {
+  Dockerfile: { file: "Dockerfile.node", type: "text/plain; charset=utf-8" },
+  "package.json": { file: "package.json", type: "application/json" },
+  "headless.mjs": { file: "headless.mjs", type: "text/javascript; charset=utf-8" },
+};
+
+const REAUTH = { code: "REAUTH_REQUIRED", error: "Confirm your password to continue." };
+
+export function summarize(node: NodeRow, registry: NodeRegistry, workspaces: number): NodeSummary {
+  const live = registry.state(node.id);
+  const { inflight: _i, journalLag: _j, ...liveCapacity } = live?.metrics ?? ({} as Record<string, never>);
+  return {
+    id: node.id,
+    name: node.name,
+    hostname: node.hostname,
+    os: node.os,
+    arch: node.arch,
+    status: node.status,
+    availability: node.availability,
+    labels: node.labels,
+    version: live?.version ?? node.version,
+    capacity: live?.metrics ? (liveCapacity as NodeSummary["capacity"]) : node.capacity,
+    online: registry.isOnline(node.id),
+    lastSeenAt: (live ? new Date(live.lastBeat) : node.lastSeenAt)?.toISOString() ?? null,
+    workspaces,
+    local: node.id === LOCAL_NODE_ID,
+  };
+}
+
+export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): void {
+  const now = deps.now ?? Date.now;
+  const insecure = () => deps.mainUrl().startsWith("http://");
+
+  const admin = async (request: FastifyRequest, reply: FastifyReply): Promise<Principal | null> => {
+    const principal = await deps.principal(request);
+    if (!principal) {
+      void reply.code(401).send({ error: "unauthorized" });
+      return null;
+    }
+    if (principal.pending) {
+      void reply.code(403).send({ error: "device_pending" });
+      return null;
+    }
+    if (!(await deps.isAdmin(principal.userId))) {
+      void reply.code(403).send({ error: "only a server admin can manage servers" });
+      return null;
+    }
+    return principal;
+  };
+
+  /** Within five minutes of `POST /api/account/reauth`; an account with no password has nothing to prove. */
+  const steppedUp = async (principal: Principal): Promise<boolean> => {
+    if (!(await deps.hasPassword(principal.userId))) return true;
+    const at = await deps.stepUp.get(principal.sessionId);
+    return Boolean(at && now() - at.getTime() <= STEP_UP_TTL_MS);
+  };
+
+  const context = (token: string, name: string): InstallContext => ({ mainUrl: deps.mainUrl(), token, name, image: deps.image, insecure: insecure() });
+
+  /** The node named in the URL, a remote one unless `local` is allowed; otherwise the refusal is sent. */
+  const nodeOf = async (id: string, reply: FastifyReply, allowLocal = false): Promise<NodeRow | null> => {
+    const node = await deps.store.getNode(id);
+    if (!node) {
+      void reply.code(404).send({ error: "no such server" });
+      return null;
+    }
+    if (node.id === LOCAL_NODE_ID && !allowLocal) {
+      void reply.code(409).send({ error: "this is the main server itself" });
+      return null;
+    }
+    if (node.status === "revoked") {
+      void reply.code(409).send({ error: "this server was revoked; add it again with a new join token" });
+      return null;
+    }
+    return node;
+  };
+
+  // -- Settings → Admin → Servers --------------------------------------------
+
+  app.get("/api/admin/nodes", async (request, reply) => {
+    if (!(await admin(request, reply))) return;
+    const rows = await deps.store.listNodes();
+    const counts = await Promise.all(rows.map((n) => deps.store.workspaceCountOn(n.id)));
+    return {
+      nodes: rows.map((n, i) => summarize(n, deps.registry, counts[i]!)),
+      mainUrl: deps.mainUrl(),
+      insecure: insecure(),
+    };
+  });
+
+  app.post("/api/admin/nodes/join-tokens", async (request, reply) => {
+    const principal = await admin(request, reply);
+    if (!principal) return;
+    const parsed = CreateJoinToken.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid server" });
+    // A join token lets a machine into the fleet: the same proof as revealing a key.
+    if (!(await steppedUp(principal))) return reply.code(403).send(REAUTH);
+    const minted = await deps.store.createJoinToken({ ...parsed.data, createdBy: principal.userId, ttlMs: JOIN_TOKEN_TTL_MS });
+    if (!minted) return reply.code(429).send({ error: "Five join tokens are already open. Use one, or wait for them to expire." });
+    await deps.audit({
+      userId: principal.userId,
+      action: "node.join_token",
+      targetType: "node",
+      targetId: minted.id,
+      summary: `Created a join token for server “${parsed.data.name}”`,
+      details: { name: parsed.data.name, availability: parsed.data.availability, labels: parsed.data.labels, expiresAt: minted.expiresAt.toISOString() },
+    });
+    reply.header("cache-control", "no-store");
+    return instructions(context(minted.token, parsed.data.name), minted.expiresAt);
+  });
+
+  app.patch<{ Params: { id: string } }>("/api/admin/nodes/:id", async (request, reply) => {
+    const principal = await admin(request, reply);
+    if (!principal) return;
+    const parsed = UpdateNode.strict().safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid change" });
+    const node = await nodeOf(request.params.id, reply, true);
+    if (!node) return;
+    const patch = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
+    if (node.id === LOCAL_NODE_ID && Object.keys(patch).some((k) => k !== "name" && k !== "labels")) {
+      return reply.code(409).send({ error: "the main server's availability and address are fixed" });
+    }
+    const updated = await deps.store.updateNode(node.id, patch);
+    await deps.audit({
+      userId: principal.userId,
+      action: "node.update",
+      targetType: "node",
+      targetId: node.id,
+      summary: `Changed server “${node.name}” (${Object.keys(patch).join(", ") || "nothing"})`,
+      details: patch,
+    });
+    deps.changed?.();
+    return summarize(updated!, deps.registry, await deps.store.workspaceCountOn(node.id));
+  });
+
+  /** drain, disable and enable: a status change, and for disable a disconnect. */
+  const statusAction = (action: "drain" | "disable" | "enable") =>
+    app.post<{ Params: { id: string } }>(`/api/admin/nodes/:id/${action}`, async (request, reply) => {
+      const principal = await admin(request, reply);
+      if (!principal) return;
+      const node = await nodeOf(request.params.id, reply);
+      if (!node) return;
+      const status = action === "drain" ? "draining" : action === "disable" ? "disabled" : "active";
+      const updated = await deps.store.updateNode(node.id, { status });
+      if (action === "disable") deps.registry.disconnect(node.id, "disabled by an admin");
+      const verb = { drain: "Drained", disable: "Disabled", enable: "Enabled" }[action];
+      await deps.audit({ userId: principal.userId, action: `node.${action}`, targetType: "node", targetId: node.id, summary: `${verb} server “${node.name}”` });
+      deps.changed?.();
+      return summarize(updated!, deps.registry, await deps.store.workspaceCountOn(node.id));
+    });
+  statusAction("drain");
+  statusAction("disable");
+  statusAction("enable");
+
+  app.post<{ Params: { id: string } }>("/api/admin/nodes/:id/revoke", async (request, reply) => {
+    const principal = await admin(request, reply);
+    if (!principal) return;
+    const node = await nodeOf(request.params.id, reply);
+    if (!node) return;
+    if (!(await steppedUp(principal))) return reply.code(403).send(REAUTH);
+    await deps.registry.revoke(node.id);
+    await deps.audit({ userId: principal.userId, action: "node.revoke", targetType: "node", targetId: node.id, summary: `Revoked server “${node.name}”` });
+    deps.changed?.();
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/admin/nodes/:id/update", async (request, reply) => {
+    const principal = await admin(request, reply);
+    if (!principal) return;
+    const node = await nodeOf(request.params.id, reply);
+    if (!node) return;
+    const channel = deps.registry.channel(node.id);
+    if (!channel) return reply.code(409).send({ error: `Server “${node.name}” is offline.` });
+    const result = await channel.call("node.update", {}, { deadlineMs: 30_000 }).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+    if ("error" in result) return reply.code(502).send({ error: result.error });
+    await deps.audit({
+      userId: principal.userId,
+      action: "node.self_update",
+      targetType: "node",
+      targetId: node.id,
+      summary: result.started ? `Started an update of server “${node.name}”` : `Asked server “${node.name}” to update; it needs the command run by hand`,
+      details: result,
+    });
+    return result;
+  });
+
+  // -- What a node calls --------------------------------------------------------
+
+  app.post("/api/nodes/join", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
+    const parsed = NodeJoinRequest.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid join" });
+    const { token, ...node } = parsed.data;
+    let row: NodeRow | null;
+    try {
+      row = await deps.store.joinWithToken(token, node);
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") return reply.code(409).send({ error: "this node's key has already joined" });
+      throw error;
+    }
+    // One answer for unknown, used and expired: a guesser learns nothing.
+    if (!row) return reply.code(401).send({ error: "that join token is unknown, already used or expired" });
+    await deps.audit({
+      userId: null,
+      action: "node.join",
+      targetType: "node",
+      targetId: row.id,
+      summary: `Server “${row.name}” joined (${node.hostname}, ${node.os}/${node.arch})`,
+      details: { hostname: node.hostname, os: node.os, arch: node.arch, version: node.version, ip: request.ip },
+    });
+    deps.changed?.();
+    return { nodeId: row.id, status: row.status };
+  });
+
+  const script = (kind: "sh" | "ps1") =>
+    app.get<{ Querystring: { token?: string } }>(`/api/nodes/install.${kind}`, { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (request, reply) => {
+      const token = request.query.token ?? "";
+      const open = token ? await deps.store.findOpenToken(token) : null;
+      reply.header("cache-control", "no-store");
+      if (!open) {
+        // Still a script, so `curl … | sh` says why instead of running an HTML page.
+        const message = "This install link's join token is unknown, already used or expired. Create a new one in Settings → Admin → Servers.";
+        return reply
+          .code(410)
+          .type("text/plain; charset=utf-8")
+          .send(kind === "sh" ? `#!/bin/sh\necho ${JSON.stringify(message)} >&2\nexit 1\n` : `throw ${JSON.stringify(message)}\n`);
+      }
+      const ctx = context(token, open.name);
+      return reply.type("text/plain; charset=utf-8").send(kind === "sh" ? installSh(ctx) : installPs1(ctx));
+    });
+  script("sh");
+  script("ps1");
+
+  app.get<{ Querystring: { image?: string } }>("/api/nodes/compose.yml", async (request, reply) => {
+    const image = request.query.image === "1" ? (deps.image ?? "ucch-headless:local") : null;
+    return reply.type("text/yaml; charset=utf-8").send(nodeCompose({ image }));
+  });
+
+  app.get<{ Params: { file: string } }>("/api/nodes/dist/:file", async (request, reply) => {
+    const entry = DIST_FILES[request.params.file];
+    if (!entry) return reply.code(404).send({ error: "not found" });
+    if (!deps.distDir) return reply.code(404).send({ error: "this server has no node build to hand out; set UCCH_HEADLESS_IMAGE or run the image" });
+    const body = await readFile(join(deps.distDir, entry.file)).catch(() => null);
+    if (!body) return reply.code(404).send({ error: `${entry.file} is missing from ${deps.distDir}` });
+    return reply.type(entry.type).send(body);
+  });
+}
