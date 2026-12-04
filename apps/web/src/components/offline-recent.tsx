@@ -5,6 +5,7 @@ import { get, keys } from "idb-keyval";
 
 import { Button } from "@/components/ui/button";
 import type { Bootstrap } from "@/lib/session";
+import { readPersisted } from "@/lib/persisted-cache";
 import { projectHref } from "@/lib/sections";
 
 /** Tries the page that failed again: the offline page is served at that address. */
@@ -31,14 +32,8 @@ export async function readRecent(limit = 8): Promise<Recent | null> {
   let newest: { at: number; data: Bootstrap } | null = null;
   for (const key of await keys()) {
     if (!String(key).startsWith("ucch-cache:")) continue;
-    const raw = await get<string>(key);
-    if (typeof raw !== "string") continue;
-    let client: PersistedClient;
-    try {
-      client = JSON.parse(raw) as PersistedClient;
-    } catch {
-      continue;
-    }
+    const client = readPersisted<PersistedClient>(await get(key));
+    if (!client) continue;
     for (const query of client.clientState?.queries ?? []) {
       if (query.queryKey?.[0] !== "bootstrap") continue;
       const at = query.state?.dataUpdatedAt ?? 0;

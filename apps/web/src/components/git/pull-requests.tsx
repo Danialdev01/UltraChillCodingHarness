@@ -36,7 +36,6 @@ import {
   createPull,
   fetchPull,
   fetchPullComments,
-  fetchPulls,
   mergePull,
   pullNoun,
   pullReviewPrompt,
@@ -52,6 +51,7 @@ import {
   type PullState,
   type PullSummary,
 } from "@/lib/pulls-api"
+import { usePulls } from "@/lib/queries/pulls"
 import { qk } from "@/lib/query-keys"
 import { relativeTime } from "@/lib/stats-format"
 import { cn } from "@/lib/utils"
@@ -59,21 +59,9 @@ import { cn } from "@/lib/utils"
 import { DiffView, EmptyPane } from "./diff-view"
 import { PullStateBadge, PullStateIcon } from "./pull-state"
 
-export { PullStateBadge, PullStateIcon }
+export { PullStateBadge, PullStateIcon, usePulls }
 
 const errorText = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback)
-
-/** The project's pull requests, read through the shared query cache. */
-export function usePulls(hash: ProjectTarget, projectHash: string, state: PullListState, enabled = true) {
-  return useQuery({
-    queryKey: qk.pulls.list(projectHash, state),
-    queryFn: () => fetchPulls(hash, state),
-    enabled,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-  })
-}
 
 /**
  * The column of pull requests: open, closed or all, newest activity first.

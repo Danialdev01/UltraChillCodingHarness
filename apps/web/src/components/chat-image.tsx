@@ -65,14 +65,14 @@ export function ChatImage({ src, alt }: { src: string; alt: string }) {
 
   if (!source.path) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={source.src || undefined} alt={alt} className="my-2 max-w-full rounded" />
+    return <img src={source.src || undefined} alt={alt} loading="lazy" decoding="async" className="my-2 max-w-full rounded" />
   }
 
   return (
     <span className="my-2 inline-flex w-full max-w-xl flex-col gap-2 rounded-lg border p-2" data-testid="chat-image">
       {failed ? <span role="alert" className="text-muted-foreground p-3 text-sm">This image could not be loaded. You can ask to regenerate it.</span> : (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={source.src} alt={alt || "Generated image"} onError={() => setFailed(true)} className="max-h-[36rem] w-full rounded object-contain" />
+        <img src={source.src} alt={alt || "Generated image"} loading="lazy" decoding="async" onError={() => setFailed(true)} className="max-h-[36rem] w-full rounded object-contain" />
       )}
       <span className="flex flex-wrap items-center gap-1">
         <button type="button" onClick={() => void copy()} disabled={failed} className={buttonClass}><CopyIcon className="size-3.5" />Copy image</button>

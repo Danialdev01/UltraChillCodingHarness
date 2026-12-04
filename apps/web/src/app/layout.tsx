@@ -35,6 +35,9 @@ const sourceSerif = Source_Serif_4({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-source-serif",
+  // One heading uses it (the empty chat's greeting), so a preload on every
+  // page would fetch the whole optical-size variable font for nothing.
+  preload: false,
 });
 
 // Not on Google Fonts; the webfonts and their licence (OFL) live in the repo.

@@ -109,7 +109,7 @@ import { ChatImageHostProvider, ToolMedia } from "@/components/chat-image";
 import { browserMediaOf } from "@/lib/browser-media";
 import { targetOf } from "@/lib/project-target";
 import { insertPullMention, pullMentionAt, rankPulls, type PullMention } from "@/lib/pull-mention";
-import { usePulls } from "@/components/git/pull-requests";
+import { usePulls } from "@/lib/queries/pulls";
 import { PullStateIcon } from "@/components/git/pull-state";
 import { PullRefsProvider, PullRefText } from "@/components/pull-ref";
 import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";

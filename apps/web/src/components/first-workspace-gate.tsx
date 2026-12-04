@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 
-import { NewWorkspaceDialog } from "@/components/new-workspace-dialog"
+import { NewWorkspaceDialog } from "@/components/on-demand"
 import { useShellPathname, useTransitionRouter } from "@/lib/view-transitions"
 import { useShell } from "@/lib/workspace-context"
 

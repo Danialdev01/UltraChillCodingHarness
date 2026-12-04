@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 
 import { DashboardStats, QuotaCard } from "@/components/dashboard-stats";
-import { StatCardSkeleton } from "@/components/page-skeletons";
+import { DashboardStatsSkeleton, StatCardSkeleton } from "@/components/page-skeletons";
 import { ProjectsTable } from "@/components/projects-table";
 import {
   getOpenRouterQuota,
@@ -13,32 +13,36 @@ import { requireWorkspace } from "@/lib/workspace-route";
 /**
  * A workspace's own address, `/{ws}`: the workspace at a glance: the four numbers, then the projects behind them.
  *
- * The stats and the projects are fetched together rather than in sequence --
- * neither depends on the other, and the page is as slow as the slower of the
- * two either way.
+ * The stats stream in on their own: they are summed over the workspace's
+ * turns, while the projects usually come from the bootstrap the shell has
+ * already fetched, so the table never waits for the numbers.
  */
 export default async function DashboardPage({ params }: { params: Promise<{ workspaceHash: string }> }) {
   const { workspaceHash } = await params;
   // Also where an old `/{projectHash}` bookmark lands, and is sent on from.
   const active = await requireWorkspace(workspaceHash);
-
-  const [stats, projects] = await Promise.all([
-    getWorkspaceStats(active.id),
-    listProjects(active.id),
-  ]);
+  const projects = await listProjects(active.id);
 
   return (
     <div className="flex flex-1 flex-col gap-4 p-4">
-      <DashboardStats
-        stats={stats}
-        quotaCard={
-          <Suspense fallback={<StatCardSkeleton />}>
-            <OpenRouterQuotaCard />
-          </Suspense>
-        }
-      />
+      <Suspense fallback={<DashboardStatsSkeleton />}>
+        <WorkspaceStats workspaceId={active.id} />
+      </Suspense>
       <ProjectsTable projects={projects} />
     </div>
+  );
+}
+
+async function WorkspaceStats({ workspaceId }: { workspaceId: string }) {
+  return (
+    <DashboardStats
+      stats={await getWorkspaceStats(workspaceId)}
+      quotaCard={
+        <Suspense fallback={<StatCardSkeleton />}>
+          <OpenRouterQuotaCard />
+        </Suspense>
+      }
+    />
   );
 }
 

@@ -627,11 +627,13 @@ export const threads = pgTable(
     index("threads_last_activity_idx").on(t.projectId, t.lastActivityAt),
     // A parent's subagent sessions.
     index("threads_parent_idx").on(t.parentThreadId),
-    // `listProjects`' "is anything running" -- an EXISTS that touches only
-    // the few running threads rather than every thread of the project.
+    // The in-flight threads: `listProjects`' "is anything running" EXISTS
+    // and the workspace list's `runningCount` (running, queued, cancelling)
+    // touch only these few rows rather than every thread of the project.
+    // An `= 'running'` filter still uses it: Postgres proves it implies this.
     index("threads_running_idx")
       .on(t.projectId)
-      .where(sql`${t.status} = 'running'`),
+      .where(sql`${t.status} in ('running', 'queued', 'cancelling')`),
   ],
 );
 

@@ -30,7 +30,10 @@ export function useProjectCommands(project: Project) {
   const query = projectQueries.commands(project.hash)
   const [data, , , state] = useCachedState(query.queryKey, query.queryFn, {
     persist: query.persist,
-    refetchInterval: 5000,
+    // Realtime invalidates the list when `.agent/commands.json` changes; the
+    // slow poll only covers a change that arrived inside a burst too large to
+    // name each file (`publishMany`).
+    refetchInterval: 60_000,
   })
   const { runCommand } = useFilesPanel()
   const commands = data?.commands ?? []

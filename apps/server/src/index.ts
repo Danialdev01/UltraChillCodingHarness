@@ -3649,12 +3649,23 @@ const SESSION_COLUMNS = {
  * session whose threads were all settled more than a week ago, which is a
  * project, files and all. Run whenever the workspace is loaded, by whoever
  * loads it. A session with a turn in flight is left for the next load.
+ *
+ * At most once every `PURGE_INTERVAL_MS` per workspace: the sessions list,
+ * the project list and the workspace lookup all call this, on every load and
+ * every warmup, and retention is measured in days -- a session that expired
+ * in the last few minutes can wait for the next run. When a run is due the
+ * caller still waits for it, so a list never shows what it is deleting.
  */
+const PURGE_INTERVAL_MS = 5 * 60 * 1000;
 const purgingWorkspaces = new Map<string, Promise<void>>();
+const purgedAt = new Map<string, number>();
 
 function purgeExpiredSessions(workspaceId: string): Promise<void> {
   const inFlight = purgingWorkspaces.get(workspaceId);
   if (inFlight) return inFlight;
+  const last = purgedAt.get(workspaceId);
+  if (last !== undefined && Date.now() - last < PURGE_INTERVAL_MS) return Promise.resolve();
+  purgedAt.set(workspaceId, Date.now());
   const next = purgeExpiredSessionsNow(workspaceId)
     .catch((error) => app.log.error({ err: error, workspaceId }, "could not delete expired sessions"))
     .finally(() => purgingWorkspaces.delete(workspaceId));

@@ -2,9 +2,11 @@
 
 import * as React from "react"
 import { QueryClient, type Query } from "@tanstack/react-query"
-import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client"
+import { PersistQueryClientProvider, type PersistedClient } from "@tanstack/react-query-persist-client"
 import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister"
 import { del, get, keys, set } from "idb-keyval"
+
+import { readPersisted } from "@/lib/persisted-cache"
 
 /**
  * The app's one client-side data cache.
@@ -37,11 +39,20 @@ function makeClient(): QueryClient {
   })
 }
 
-/** IndexedDB, guarded: a private window or blocked storage just means no persistence. */
+/**
+ * IndexedDB, guarded: a private window or blocked storage just means no persistence.
+ *
+ * The persisted client is stored as an object, not a JSON string: IndexedDB
+ * keeps structured clones, so a save skips a `JSON.stringify` of every
+ * persisted list and tree (and a restore the matching parse). A value that
+ * cannot be cloned is stored as JSON instead, as it always used to be, and
+ * `readPersisted` (`lib/persisted-cache.ts`) takes either form -- so caches
+ * written before this change still restore.
+ */
 const storage = {
   getItem: async (key: string) => {
     try {
-      return (await get<string>(key)) ?? null
+      return ((await get(key)) ?? null) as string | null
     } catch {
       return null
     }
@@ -50,7 +61,11 @@ const storage = {
     try {
       await set(key, value)
     } catch {
-      // Out of quota or blocked: the in-memory cache still works.
+      try {
+        await set(key, JSON.stringify(value))
+      } catch {
+        // Out of quota or blocked: the in-memory cache still works.
+      }
     }
   },
   removeItem: async (key: string) => {
@@ -86,7 +101,22 @@ export function QueryProvider({
 }) {
   const client = getQueryClient()
   const persister = React.useMemo(
-    () => createAsyncStoragePersister({ storage, key: cacheKeyFor(userId), throttleTime: 1000 }),
+    () =>
+      createAsyncStoragePersister({
+        storage,
+        key: cacheKeyFor(userId),
+        // Every cache event (a poll's fetch status included) schedules a
+        // save; one every few seconds is plenty for a cache that only has
+        // to survive a reload.
+        throttleTime: 5000,
+        // Typed as strings by the persister; the storage above takes objects.
+        serialize: (client) => client as unknown as string,
+        deserialize: (stored) => {
+          const client = readPersisted<PersistedClient>(stored)
+          if (!client) throw new Error("unreadable persisted cache")
+          return client
+        },
+      }),
     [userId],
   )
   return (
