@@ -117,6 +117,7 @@ import { rank } from "./nodes/placement.js";
 import { applyRange, unsatisfiable } from "./http-range.js";
 import { exists as routedExists } from "@ucch/workspace-fs/fs";
 import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
+import { bridgeHandlers } from "./nodes/bridge.js";
 import { LOCAL_NODE_ID, NODE_RELEASE, type NodeCapacity } from "@ucch/protocol";
 import { DrizzleNodeStore } from "./nodes/store.js";
 import { StorageResolver } from "./nodes/storage.js";
@@ -268,7 +269,7 @@ const nodeRegistry: NodeRegistry = new NodeRegistry({
   store: nodeStore,
   mainVersion: NODE_RELEASE,
   boxKey: credentialVault.box.publicKey,
-  handlers: (nodeId) => ({ ...credentialVault.handlers(nodeId) }),
+  handlers: (nodeId) => ({ ...credentialVault.handlers(nodeId), ...bridgeHandlers(join(config.CREDS_ROOT, "omp-scheduler.sock")) }),
   log: (message) => console.log(`[nodes] ${message}`),
 });
 /** Every `fs` call on `WORKSPACE_ROOT` and every git command goes to the workspace's node (plan10 C6). */

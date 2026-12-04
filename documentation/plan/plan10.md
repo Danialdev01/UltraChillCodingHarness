@@ -203,6 +203,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Each JSON line is forwarded as a `req` with method `bridge.line` carrying the `UCCH_BRIDGE_TOKEN` lease, and main's [bridge-leases.ts](../../apps/server/src/bridge-leases.ts) answers as if the line came from the local socket.
     - Bridge `spawn` requests then go through main's scheduler, which runs them on the same node.
   - **Done when:** an OMP subagent spawned from a node run appears in the UI and finishes.
+  - **Status:** relay done (`apps/server/src/nodes/bridge.ts`, node `bridge-relay.ts`). `tests/nodes/bridge.test.ts` sends a spawn from a process on a node through main's real `BridgeLeases` and gets the answer, and a stale token is refused. Still unticked: no real OMP run on a node yet.
 
 - [ ] **B7 — Metrics heartbeat.**
   - **Description:** Placement and failover need live capacity data.
