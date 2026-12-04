@@ -37,6 +37,8 @@ export interface ConnectServiceDeps {
   adminCanSignIn: () => Promise<boolean>;
   /** How many sessions arrived through the tunnel or a pairing link. */
   remoteSessionCount: () => Promise<number>;
+  /** Turned off for this build: the tunnel never starts, at boot or on request. */
+  disabled?: boolean;
 }
 
 export class ConnectRefusedError extends Error {
@@ -46,6 +48,7 @@ export class ConnectRefusedError extends Error {
 }
 
 export const REFUSAL_TEXT: Record<ConnectRefusal | "not_configured", string> = {
+  disabled: "Remote access is turned off on this server for now.",
   dev_auth_bypass:
     "DEV_AUTH_BYPASS is on, so anyone reaching this server is signed in. Turn it off before exposing the server.",
   test_environment: "The tunnel does not run in a test environment.",
@@ -116,6 +119,7 @@ export class ConnectService {
 
   /** Why the tunnel may not run here, or null. Checked before every start. */
   async refusal(): Promise<ConnectRefusal | null> {
+    if (this.deps.disabled) return "disabled";
     if (this.deps.env.DEV_AUTH_BYPASS) return "dev_auth_bypass";
     if (this.deps.env.NODE_ENV === "test") return "test_environment";
     if (!(await this.deps.adminCanSignIn())) return "no_admin_login";
@@ -177,7 +181,7 @@ export class ConnectService {
 
   /** At boot: brings the saved tunnel back, unless it may not run. Returns why not, if it did not. */
   async resume(): Promise<string | null> {
-    if (this.settings.mode === "off") return null;
+    if (this.settings.mode === "off" || this.deps.disabled) return null;
     try {
       await this.start();
       return null;

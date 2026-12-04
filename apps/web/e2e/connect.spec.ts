@@ -18,7 +18,8 @@ async function signedIn(page: Page, baseURL: string, path: string) {
   await page.goto(path);
 }
 
-test("an admin finds Remote access under Admin, and it will not start under DEV_AUTH_BYPASS", async ({ page, baseURL }) => {
+// Remote access is hidden and disabled for now (sections.ts, index.ts).
+test.skip("an admin finds Remote access under Admin, and it will not start under DEV_AUTH_BYPASS", async ({ page, baseURL }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await signedIn(page, baseURL!, "/setting/account");

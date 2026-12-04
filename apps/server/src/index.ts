@@ -346,6 +346,9 @@ const connect = new ConnectService({
   env: config,
   adminCanSignIn: () => adminCanSignIn(db, config.SERVER_ADMIN_EMAILS),
   remoteSessionCount: () => auth.remoteSessionCount(),
+  // Hidden and off for now: the tunnel refuses to start, and Settings does
+  // not list Remote access. Remove this to bring it back.
+  disabled: true,
 });
 await connect.load();
 const pairings = new PairingService(db);

@@ -80,7 +80,7 @@ export interface TunnelStatus {
 }
 
 /** Why the tunnel will not start on this server. */
-export type ConnectRefusal = "dev_auth_bypass" | "test_environment" | "no_admin_login";
+export type ConnectRefusal = "disabled" | "dev_auth_bypass" | "test_environment" | "no_admin_login";
 
 export interface ConnectView {
   status: TunnelStatus;

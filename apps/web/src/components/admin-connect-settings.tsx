@@ -226,6 +226,7 @@ function StatusSection({ view, put }: { view: ConnectView; put: (view: ConnectVi
 }
 
 const REFUSAL: Record<NonNullable<ConnectView["refusal"]>, string> = {
+  disabled: "Remote access is turned off on this server for now.",
   dev_auth_bypass:
     "DEV_AUTH_BYPASS is on, so anyone reaching this server would be signed in. Remote access stays off until it is turned off.",
   test_environment: "Remote access does not run in a test environment.",

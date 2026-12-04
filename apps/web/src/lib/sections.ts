@@ -5,7 +5,6 @@ import {
   ChartColumnIcon,
   DatabaseIcon,
   GitBranchIcon,
-  GlobeIcon,
   HomeIcon,
   KeyRoundIcon,
   LayersIcon,
@@ -250,7 +249,8 @@ export const SETTINGS_PAGES = [
   settingsPage("usage", "Usage", ChartColumnIcon),
   settingsPage("integrations", "Integrations", PlugIcon),
   settingsPage("users", "Users", UsersRoundIcon),
-  settingsPage("remote-access", "Remote access", GlobeIcon),
+  // "remote-access" (UCCH Connect, AdminConnectSettings) is hidden for now;
+  // the server refuses to start the tunnel too (`disabled` in index.ts).
   settingsPage("activity", "Activity", ActivityIcon),
   settingsPage("theme", "Appearance", PaletteIcon),
 ] as const satisfies readonly SettingsPage[];
