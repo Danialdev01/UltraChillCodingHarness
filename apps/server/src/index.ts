@@ -204,6 +204,9 @@ import { devServersFromConfig, ensureProjectInfo, refreshIndexFiles, renderDefau
 import { probe } from "./database-probe.js";
 import { GitService } from "./git.js";
 import { registerGitRoutes } from "./git-routes.js";
+import { pullContextOf } from "./git-hosts/pull-context.js";
+import { pullHost } from "./git-hosts/pulls.js";
+import { describePull, pullRequestsBlock } from "./pull-mentions.js";
 import { registerReviewRoutes } from "./review-routes.js";
 import { FILE_READS, GitCache } from "./git-cache.js";
 import { registerPublicRoutes } from "./public-routes.js";
@@ -790,6 +793,7 @@ const agentTurns = new AgentTurnReactor(
     webGuidance: webGuidanceFor(config)?.command ?? null,
     previewUrl: (hash, port) => projectUrl(hash, port, config.ROOT_DOMAIN, config.PUBLIC_SCHEME, config.PUBLIC_PREVIEW_PORT),
     knowledge,
+    pullRequests: (projectId, userId, numbers) => pullRequestsFor(projectId, userId, numbers),
     heavyJobs: new HeavyJobGate(config.DOC_JOBS_MAX, documents.kitDir),
     wrapArgv: wrapChild,
     runtimePath: (cwd) => runtimes.pathFor(cwd),
@@ -5282,6 +5286,20 @@ registerGitRoutes(app, {
   credentialsFor: ownerCredentials,
   worktreeIdOf: (tree) => worktreeIdOf(config.WORKSPACE_ROOT, tree),
   remoteChanged: (projectId, url) => workspaceService.setRepoUrl(projectId, url),
+  pullContextFor: async (request, project, remoteUrl) => {
+    const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+    if (!principal) return null;
+    const [row] = await db
+      .select({ ownerId: projects.userId, gitAccountId: projects.gitAccountId })
+      .from(projects)
+      .where(eq(projects.id, project.id))
+      .limit(1);
+    return pullContextOf(remoteUrl, [
+      // The caller's own account first, so what they write is theirs.
+      { sources: await gitAuthSources(principal.userId), preferred: row?.ownerId === principal.userId ? row.gitAccountId : null },
+      ...(row && row.ownerId !== principal.userId ? [{ sources: await gitAuthSources(row.ownerId), preferred: row.gitAccountId }] : []),
+    ], hostFetch);
+  },
   announce: async (projectId, events) => {
     await store
       .append({ projectId, threadId: null }, events)
@@ -5763,6 +5781,41 @@ async function githubLoginToken(userId: string): Promise<{ token: string } | nul
  * the one they meant to grant, and the login token is a fallback that makes
  * GitHub work out of the box without anybody configuring anything.
  */
+/**
+ * The pull requests a message names, for its turn (`pull-mentions.ts`): read
+ * from the project's `origin` with the sender's git account, else the
+ * owner's. Null when there is no remote, no covering account, or none exists.
+ */
+async function pullRequestsFor(projectId: string, userId: string, numbers: number[]): Promise<string | null> {
+  const url = await gitService.remoteUrl(projectId).catch(() => null);
+  if (!url) return null;
+  const [row] = await db
+    .select({ ownerId: projects.userId, gitAccountId: projects.gitAccountId })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const ctx = pullContextOf(url, [
+    { sources: await gitAuthSources(userId), preferred: row?.ownerId === userId ? row.gitAccountId : null },
+    ...(row && row.ownerId !== userId ? [{ sources: await gitAuthSources(row.ownerId), preferred: row.gitAccountId }] : []),
+  ], hostFetch);
+  if (!ctx) return null;
+  const host = pullHost(ctx.provider);
+  const described = (
+    await Promise.all(
+      numbers.map(async (number) => {
+        try {
+          const [pull, comments] = await Promise.all([host.get(ctx, number), host.comments(ctx, number).catch(() => [])]);
+          return describePull(pull, comments);
+        } catch {
+          // `#3` may be an issue, or nothing: only pull requests are described.
+          return null;
+        }
+      }),
+    )
+  ).filter((text): text is string => text !== null);
+  return described.length > 0 ? pullRequestsBlock(ctx.repo, described) : null;
+}
+
 async function gitAuthSources(userId: string): Promise<(GitAuthSource & { name: string })[]> {
   const [saved, signIn] = await Promise.all([gitAccountStore.sources(userId), githubLoginToken(userId)]);
   if (!signIn) return saved;

@@ -668,3 +668,40 @@ describe("setRemoteUrl and removeRemote", () => {
     await expect(git.removeRemote(PROJECT)).rejects.toThrow(GitError);
   });
 });
+
+describe("merge", () => {
+  beforeEach(async () => {
+    await write("a.ts", "one\n");
+    await commitAll("init");
+    await sh(["switch", "-q", "-c", "feature"]);
+    await write("f.ts", "feature\n");
+    await commitAll("feature work");
+    await sh(["switch", "-q", "main"]);
+  });
+
+  it("merges a branch in with a merge commit, reporting the paths it brought", async () => {
+    const result = await git.merge(PROJECT, "feature", AUTHOR);
+    expect(result).toEqual({ conflicts: false, changed: [{ path: "f.ts", change: "added" }] });
+    const parents = (await sh(["rev-list", "--parents", "-n", "1", "HEAD"])).trim().split(" ");
+    expect(parents).toHaveLength(3);
+  });
+
+  it("squashes a branch into one ordinary commit", async () => {
+    await git.merge(PROJECT, "feature", AUTHOR, { squash: true });
+    expect((await sh(["log", "-1", "--format=%s"])).trim()).toBe("Squashed merge of feature");
+    expect((await sh(["rev-list", "--parents", "-n", "1", "HEAD"])).trim().split(" ")).toHaveLength(2);
+    expect((await git.status(PROJECT)).files).toEqual([]);
+  });
+
+  it("leaves a conflict for the resolver", async () => {
+    await write("f.ts", "main's own\n");
+    await commitAll("clash");
+    const result = await git.merge(PROJECT, "feature", AUTHOR);
+    expect(result.conflicts).toBe(true);
+    expect((await git.status(PROJECT)).mergeInProgress).toBe(true);
+  });
+
+  it("refuses a name that reads as an option", async () => {
+    await expect(git.merge(PROJECT, "--abort", AUTHOR)).rejects.toThrow(GitRefError);
+  });
+});

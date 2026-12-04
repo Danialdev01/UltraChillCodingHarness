@@ -18,6 +18,8 @@ import { isFenceClosed } from "@/lib/widget-frame"
 import { useWidgetHost } from "@/lib/widget-host"
 import { streamingCut } from "@/lib/streaming-markdown"
 import { isWidgetLanguage, parseWidgetFence } from "@ucch/protocol/plain"
+import { PullRef } from "@/components/pull-ref"
+import { PULL_HREF, remarkPullRefs } from "@/lib/remark-pull-refs"
 
 /**
  * Model prose, rendered as the Markdown it is written in.
@@ -39,6 +41,8 @@ import { isWidgetLanguage, parseWidgetFence } from "@ucch/protocol/plain"
  * with the app's own colour tokens, which a generic prose stylesheet sized
  * for an article does not.
  */
+const REMARK_PLUGINS = [remarkGfm, remarkBreaks, remarkPullRefs]
+
 const COMPONENTS: Components = {
   h1: ({ children }) => (
     <h1 className="mt-5 mb-2 border-b pb-1 text-lg font-semibold first:mt-0">{children}</h1>
@@ -68,6 +72,8 @@ const COMPONENTS: Components = {
   li: ({ children }) => <li className="leading-relaxed">{children}</li>,
 
   a: ({ href, children }) => {
+    // `#123` in prose: a pull request, with its card on hover.
+    if (href?.startsWith(PULL_HREF)) return <PullRef number={Number(href.slice(PULL_HREF.length))} />
     // A citation of a project file opens it here; it is not a URL.
     const file = parseFileHref(href)
     if (file) {
@@ -204,6 +210,7 @@ export function FileLink({
  * scheme and drop it), anything else through the default filter.
  */
 function urlTransform(url: string): string {
+  if (/^ucch-pull:\d+$/.test(url)) return url
   return parseFileHref(url) ? url : defaultUrlTransform(url)
 }
 
@@ -315,7 +322,7 @@ export const Markdown = React.memo(function Markdown({
           short list without blank lines between the items means those lines
           to stay where it put them. */}
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkBreaks]}
+        remarkPlugins={REMARK_PLUGINS}
         components={COMPONENTS}
         urlTransform={urlTransform}
       >

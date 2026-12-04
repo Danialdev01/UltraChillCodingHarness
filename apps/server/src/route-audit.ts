@@ -410,6 +410,41 @@ const TABLE: Record<string, Describe> = {
     summary: `Resolved a conflict${str(b?.path) ? ` in ${str(b?.path)}` : ""}`,
   }),
   "POST /api/projects/:hash/git/merge/abort": () => ({ action: "git.merge_abort", targetType: "git", summary: "Aborted the merge" }),
+  "POST /api/projects/:hash/git/merge": (_p, b) => ({
+    action: "git.merge",
+    targetType: "branch",
+    targetId: str(b?.branch) ?? null,
+    summary: `Merged ${str(b?.branch) ?? "a branch"}${b?.squash === true ? " (squashed)" : ""}`,
+  }),
+  "POST /api/projects/:hash/git/pulls": (_p, b) => ({
+    action: "git.pull_request_create",
+    targetType: "pull_request",
+    summary: `Opened a pull request ${quoted(b?.title, "")}`.trim(),
+  }),
+  "POST /api/projects/:hash/git/pulls/:number/comments": (p) => ({
+    action: "git.pull_request_comment",
+    targetType: "pull_request",
+    targetId: p.number ?? null,
+    summary: `Commented on pull request #${p.number ?? "?"}`,
+  }),
+  "POST /api/projects/:hash/git/pulls/:number/reviews": (p, b) => ({
+    action: "git.pull_request_review",
+    targetType: "pull_request",
+    targetId: p.number ?? null,
+    summary: `${b?.event === "approve" ? "Approved" : b?.event === "request_changes" ? "Requested changes on" : "Reviewed"} pull request #${p.number ?? "?"}`,
+  }),
+  "POST /api/projects/:hash/git/pulls/:number/merge": (p, b) => ({
+    action: "git.pull_request_merge",
+    targetType: "pull_request",
+    targetId: p.number ?? null,
+    summary: `Merged pull request #${p.number ?? "?"}${str(b?.method) && b?.method !== "merge" ? ` (${str(b?.method)})` : ""}`,
+  }),
+  "POST /api/projects/:hash/git/pulls/:number/state": (p, b) => ({
+    action: b?.state === "closed" ? "git.pull_request_close" : "git.pull_request_reopen",
+    targetType: "pull_request",
+    targetId: p.number ?? null,
+    summary: `${b?.state === "closed" ? "Closed" : "Reopened"} pull request #${p.number ?? "?"}`,
+  }),
 
   // -- Account and settings --------------------------------------------------
   "PUT /api/account/name": () => account("account.name", "Changed the display name"),

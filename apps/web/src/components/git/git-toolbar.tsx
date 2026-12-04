@@ -10,6 +10,7 @@ import {
   CloudUploadIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  GitMergeIcon,
   HistoryIcon,
   Loader2Icon,
   PlusIcon,
@@ -34,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Switch } from "@/components/ui/switch"
 import { relativeTime } from "@/lib/stats-format"
 import { cn } from "@/lib/utils"
 
@@ -59,6 +61,7 @@ export function GitToolbar({
   onPull,
   onPush,
   onAddRemote,
+  onMerge,
   review,
   projectRepo,
   inSession = false,
@@ -74,6 +77,8 @@ export function GitToolbar({
   onPull(): void
   onPush(): void
   onAddRemote(): void
+  /** Merges another branch into the current one; squashed into one commit when asked. */
+  onMerge?(branch: string, squash: boolean): void
   /** OMP's code review (OM7.8): of the working tree, or of the branch since `base`. */
   review?: { running: boolean; base: string | null; onReview(scope: "uncommitted" | "branch"): void }
   /** In a session: the branch the project's own repository is on. */
@@ -125,6 +130,12 @@ export function GitToolbar({
           </>
         }
       />
+      {onMerge && (
+        <>
+          <div className="bg-border w-px" />
+          <MergeMenu status={status} branches={branches} busy={busy} defaultBranch={defaultBranch} onMerge={onMerge} />
+        </>
+      )}
       {review && (
         <>
           <div className="bg-border w-px" />
@@ -215,6 +226,92 @@ function ReviewMenu({ status, review }: { status: GitStatus; review: NonNullable
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/**
+ * Merges a branch -- local, a remote one, or a session's -- into the one
+ * checked out. A conflict lands in the Changes list with the resolver.
+ */
+function MergeMenu({
+  status,
+  branches,
+  busy,
+  defaultBranch,
+  onMerge,
+}: {
+  status: GitStatus
+  branches: GitBranchList | null
+  busy: string | null
+  defaultBranch: string | null
+  onMerge(branch: string, squash: boolean): void
+}) {
+  const [open, setOpen] = React.useState(false)
+  const [squash, setSquash] = React.useState(false)
+  const current = status.branch
+  const local = (branches?.local ?? []).filter((b) => b.name !== current)
+  const remote = branches?.remote ?? []
+  const blocked = status.detached || status.unborn || status.mergeInProgress || status.rebaseInProgress
+  const pick = (name: string) => {
+    setOpen(false)
+    onMerge(name, squash)
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <ToolbarButton
+            data-testid="merge-menu"
+            icon={busy === "Merge" ? <Loader2Icon className="animate-spin" /> : <GitMergeIcon />}
+            title="Merge"
+            subtitle={blocked ? (status.unborn ? "No commits yet" : status.detached ? "Not on a branch" : "Finish the merge first") : `Into ${current ?? "this branch"}`}
+            disabled={busy !== null || blocked}
+            trailing={<ChevronDownIcon className="text-muted-foreground size-3.5" />}
+          />
+        }
+      />
+      <PopoverContent side="bottom" align="start" sideOffset={4} className="w-80 p-0">
+        <Command>
+          <CommandInput placeholder={`Merge a branch into ${current ?? "this branch"}…`} />
+          <label className="flex items-center justify-between gap-3 border-b px-3 py-2 text-xs">
+            <span className="grid leading-tight">
+              <span className="font-medium">Squash</span>
+              <span className="text-muted-foreground">One commit instead of the branch's history</span>
+            </span>
+            <Switch checked={squash} onCheckedChange={setSquash} aria-label="Squash the merge" />
+          </label>
+          <CommandList>
+            <CommandEmpty>No branch matches that.</CommandEmpty>
+            {local.length > 0 && (
+              <CommandGroup heading="Branches">
+                {local.map((branch) => (
+                  <CommandItem key={branch.name} value={branch.name} onSelect={() => pick(branch.name)}>
+                    <GitBranchIcon />
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="truncate">{isSessionBranch(branch.name) ? `${branch.name} (session)` : branch.name}</span>
+                      {branch.name === defaultBranch && <DefaultBadge />}
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+            {remote.length > 0 && (
+              <>
+                <CommandSeparator />
+                <CommandGroup heading="Remote branches">
+                  {remote.map((branch) => (
+                    <CommandItem key={branch.name} value={branch.name} onSelect={() => pick(branch.name)}>
+                      <CloudUploadIcon />
+                      <span className="truncate">{branch.name}</span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </>
+            )}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
   )
 }
 

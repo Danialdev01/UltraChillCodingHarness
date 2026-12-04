@@ -5,6 +5,7 @@ import type { GitCommitFile, ReviewFinding, ReviewRecord } from "@ucch/protocol"
 import { GitBranchIcon, Loader2Icon, ShieldCheckIcon, XIcon } from "lucide-react"
 
 import { useFilesPanel } from "@/components/files-panel"
+import { PullRefsProvider } from "@/components/pull-ref"
 import { FileTypeIcon } from "@/components/file-type-icon"
 import { CodeLinesSkeleton, GitSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
@@ -25,6 +26,7 @@ import {
   gitCreateBranch,
   gitDiscard,
   gitFetch,
+  gitMerge,
   gitPull,
   gitPush,
   gitResolve,
@@ -46,6 +48,7 @@ import { ConnectRemoteDialog } from "./connect-remote-dialog"
 import { DiffView, EmptyPane } from "./diff-view"
 import { GitToolbar } from "./git-toolbar"
 import { HistoryList } from "./history-list"
+import { CreatePullDialog, PullList, PullPane } from "./pull-requests"
 import { ReviewBanner } from "./review-banner"
 import { scopeFor, useGitState } from "./use-git-state"
 import { useReviews } from "./use-reviews"
@@ -76,7 +79,9 @@ export function GitView({
   const git = useGitState(project)
   const reviews = useReviews(project, session ? { id: session.id, worktree: !!project.sessionHash } : null)
   const { openFile, setMode } = useFilesPanel()
-  const [tab, setTab] = React.useState<"changes" | "history">("changes")
+  const [tab, setTab] = React.useState<Tab>("changes")
+  const [pull, setPull] = React.useState<number | null>(null)
+  const [creatingPull, setCreatingPull] = React.useState(false)
   const [discarding, setDiscarding] = React.useState<string[] | "all" | null>(null)
   const [connecting, setConnecting] = React.useState(false)
   const hash = targetOf(project)
@@ -136,6 +141,14 @@ export function GitView({
           git.clearError()
           setConnecting(true)
         }}
+        onMerge={async (branch, squash) => {
+          const result = await git.mutate("Merge", () => gitMerge(hash, branch, squash))
+          if (result?.conflicts) {
+            setTab("changes")
+            const file = result.status.files.find((file) => file.conflicted)
+            if (file) git.select({ kind: "change", path: file.path, scope: scopeFor(file) })
+          }
+        }}
         projectRepo={git.projectRepo}
         inSession={!!project.sessionHash}
         sessionBranch={project.sessionHash ? (session?.branch ?? null) : null}
@@ -194,10 +207,10 @@ export function GitView({
       <div className="flex min-h-0 flex-1">
         <Tabs
           value={tab}
-          onValueChange={(value) => setTab(value as "changes" | "history")}
+          onValueChange={(value) => setTab(value as Tab)}
           className="flex w-72 shrink-0 flex-col gap-0 border-r sm:w-80"
         >
-          <TabsList className="grid w-full grid-cols-2 rounded-none border-b bg-transparent p-0">
+          <TabsList className="grid w-full grid-cols-3 rounded-none border-b bg-transparent p-0">
             <TabsTab value="changes" className="rounded-none">
               Changes
               {status.files.length > 0 && (
@@ -208,6 +221,9 @@ export function GitView({
             </TabsTab>
             <TabsTab value="history" className="rounded-none">
               History
+            </TabsTab>
+            <TabsTab value="pulls" className="rounded-none" data-testid="pulls-tab">
+              Pull requests
             </TabsTab>
           </TabsList>
           <TabsPanel value="changes" className="flex min-h-0 flex-1 flex-col">
@@ -243,9 +259,38 @@ export function GitView({
               busy={git.busy !== null}
             />
           </TabsPanel>
+          <TabsPanel value="pulls" className="flex min-h-0 flex-1 flex-col">
+            {tab === "pulls" && (
+              <PullList
+                hash={hash}
+                projectHash={project.hash}
+                selected={pull}
+                onSelect={setPull}
+                onCreate={() => setCreatingPull(true)}
+              />
+            )}
+          </TabsPanel>
         </Tabs>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className={cn("min-h-0 min-w-0 flex-1 flex-col", tab === "pulls" ? "flex" : "hidden")}>
+          {tab === "pulls" &&
+            (pull === null ? (
+              <EmptyPane title="Select a pull request to review it." />
+            ) : (
+              <PullRefsProvider target={hash} projectHash={project.hash}>
+              <PullPane
+                key={pull}
+                hash={hash}
+                projectHash={project.hash}
+                number={pull}
+                busy={git.busy !== null}
+                onCheckout={(branch) => void git.mutate("Switch branch", () => gitCheckout(hash, `origin/${branch}`, true))}
+                {...(onFixWithAI ? { onAskAgent: onFixWithAI } : {})}
+              />
+              </PullRefsProvider>
+            ))}
+        </div>
+        <div className={cn("min-h-0 min-w-0 flex-1 flex-col", tab === "pulls" ? "hidden" : "flex")}>
           {git.selection?.kind === "commit" && git.commit ? (
             <CommitPane
               commit={git.commit}
@@ -274,6 +319,17 @@ export function GitView({
           </div>
         </div>
       </div>
+
+      <CreatePullDialog
+        hash={hash}
+        projectHash={project.hash}
+        open={creatingPull}
+        onOpenChange={setCreatingPull}
+        status={status}
+        branches={git.branches}
+        defaultBranch={project.defaultBranch ?? null}
+        onCreated={(created) => setPull(created.number)}
+      />
 
       <ConnectRemoteDialog
         open={connecting}
@@ -321,6 +377,8 @@ export function GitView({
 }
 
 const NO_FINDINGS: readonly ReviewFinding[] = []
+
+type Tab = "changes" | "history" | "pulls"
 
 /** A commit's message and the files it touched, above the diff of one of them. */
 function CommitPane({

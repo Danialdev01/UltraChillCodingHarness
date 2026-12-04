@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { pullRefsOf } from "./pull-mentions.js";
 import { RoutedExecutor } from "./nodes/remote-executor.js";
 import { contextAllowed, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
 import type { ProfileRef } from "./profile-ref.js";
@@ -231,6 +232,13 @@ export interface AgentOptions {
    * (`thread.send`'s `knowledge`). Absent, such a message runs as usual.
    */
   knowledge?: KnowledgeService;
+  /**
+   * The pull requests a message names as `#123`, written out for the
+   * agent: title, state, branches, description, files and the latest
+   * comments, read with `userId`'s git account. Null when the project has no
+   * host the account reaches, or none of them exists.
+   */
+  pullRequests?: (projectId: string, userId: string, numbers: number[]) => Promise<string | null>;
   /**
    * Where the native loop's document renders wait for one another: one gate
    * for the whole server, so `DOC_JOBS_MAX` holds across every turn.
@@ -2431,6 +2439,20 @@ export class AgentTurnReactor {
         await append([{ type: "context.injected", threadId, source: "knowledge", content: turnKnowledge.prompt }]);
       }
 
+      // `#123` in the message: the pull requests it means, read off the
+      // project's host, so the agent starts from what the person sees.
+      const pullRefs = pullRefsOf(text);
+      const turnPulls =
+        pullRefs.length > 0 && this.options.pullRequests
+          ? await this.options.pullRequests(thread.projectId, owner.id, pullRefs).catch((error: unknown) => {
+              this.onError(error);
+              return null;
+            })
+          : null;
+      if (turnPulls) {
+        await append([{ type: "context.injected", threadId, source: "project_context", content: turnPulls }]);
+      }
+
       if (provider !== "native") {
         // A CLI provider names its own models; the OpenRouter defaults are
         // not for it. What the composer sent, or nothing -- the CLI's own.
@@ -2507,6 +2529,7 @@ export class AgentTurnReactor {
         }
 
         if (turnKnowledge) prompt = `${turnKnowledge.prompt}\n\n${prompt}`;
+        if (turnPulls) prompt = `${turnPulls}\n\n${prompt}`;
 
         // A message asking for a visual is told, right there, to answer with
         // a widget: the standing prompt alone loses to a history of building
@@ -2759,6 +2782,7 @@ export class AgentTurnReactor {
           // Plan mode rides in the system prompt here: the history is the log.
           ...(plan ? [(await this.#planPrompt(threadId, plan, "")).trim()] : []),
           ...(turnKnowledge ? [turnKnowledge.prompt] : []),
+          ...(turnPulls ? [turnPulls] : []),
           ...(moderator ? [moderator] : []),
         ].filter(Boolean).join("\n\n") || undefined,
         stack: project.stack,

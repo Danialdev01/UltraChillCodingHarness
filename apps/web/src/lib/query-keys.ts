@@ -80,6 +80,13 @@ export const qk = {
   },
   /** A tree's code reviews (OM7.8): the checkout's, or a session worktree's. */
   reviews: (projectHash: string, session?: string | null) => ["reviews", projectHash, session ?? null] as const,
+  /** The project's pull requests on its host: a list by state, one by number, its comments. */
+  pulls: {
+    all: (projectHash: string) => ["pulls", projectHash] as const,
+    list: (projectHash: string, state: string) => ["pulls", projectHash, "list", state] as const,
+    one: (projectHash: string, number: number) => ["pulls", projectHash, "one", number] as const,
+    comments: (projectHash: string, number: number) => ["pulls", projectHash, "comments", number] as const,
+  },
   files: {
     all: ["files"] as const,
     tree: (projectHash: string, session?: string | null) => ["files", "tree", projectHash, session ?? null] as const,

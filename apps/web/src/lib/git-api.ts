@@ -138,3 +138,6 @@ export const gitResolve = (hash: ProjectTarget, path: string, strategy: GitResol
   post<GitStatus>(hash, "resolve", { path, strategy }, "Could not resolve the file.")
 
 export const gitAbortMerge = (hash: ProjectTarget) => post<GitStatus>(hash, "merge/abort", {}, "Could not abort the merge.")
+
+export const gitMerge = (hash: ProjectTarget, branch: string, squash = false) =>
+  post<GitSyncResult>(hash, "merge", { branch, squash }, `Could not merge ${branch}.`)

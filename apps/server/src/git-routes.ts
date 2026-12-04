@@ -19,6 +19,8 @@ import type { GitCache, GitRead } from "./git-cache.js";
 import { GitError, RepoUrlError } from "./git-exec.js";
 import { GitRefError, type GitAuthor, type GitChangedPath, type GitService, type GitTarget } from "./git.js";
 import type { ProjectSummary } from "./workspaces.js";
+import { GitHostError } from "./git-hosts/types.js";
+import { pullHost, type PullContext } from "./git-hosts/pulls.js";
 
 type ProjectRequest = { cookies: Record<string, string | undefined>; params: { hash: string }; query?: unknown };
 type Headers = Record<string, string | string[] | undefined>;
@@ -49,9 +51,36 @@ export interface GitRouteDeps {
   announce(projectId: string, events: DomainEvent[]): Promise<void>;
   /** Records where the code now lives: on adding, moving or removing `origin`. */
   remoteChanged(projectId: string, url: string | null): Promise<void>;
+  /**
+   * The host account pull requests are read and written with for `origin`:
+   * the caller's own when one covers it, else the project owner's. Null when
+   * no connected account covers the remote.
+   */
+  pullContextFor?(request: ProjectRequest, project: ProjectSummary, remoteUrl: string): Promise<PullContext | null>;
 }
 
 const Sha = z.string().regex(/^[0-9a-f]{4,40}$/);
+const PullNumber = z.coerce.number().int().min(1).max(10_000_000);
+const PullListQuery = z.object({ state: z.enum(["open", "closed", "all"]).default("open") });
+const PullCommentBody = z.object({
+  body: z.string().trim().min(1, "write a comment first").max(65_000),
+  path: z.string().min(1).max(4096).optional(),
+  line: z.number().int().min(1).optional(),
+});
+const PullReviewBody = z.object({
+  event: z.enum(["approve", "request_changes", "comment"]),
+  body: z.string().trim().max(65_000).default(""),
+});
+const PullMergeBody = z.object({ method: z.enum(["merge", "squash", "rebase"]).default("merge") });
+const PullStateBody = z.object({ state: z.enum(["open", "closed"]) });
+const PullCreateBody = z.object({
+  head: z.string().min(1).max(255),
+  base: z.string().min(1).max(255),
+  title: z.string().trim().min(1, "a title is required").max(256),
+  body: z.string().max(65_000).default(""),
+  draft: z.boolean().default(false),
+});
+const GitMergeBody = z.object({ branch: z.string().min(1).max(255), squash: z.boolean().default(false) });
 const DiffQuery = z.object({ path: z.string().min(1), scope: GitDiffScope.default("worktree") });
 const CommitDiffQuery = z.object({ path: z.string().min(1) });
 /** A page of the log when the view does not say. */
@@ -444,6 +473,179 @@ export function registerGitRoutes(app: FastifyInstance, deps: GitRouteDeps): voi
       await git.resolve(tree, body.data.path, body.data.strategy);
       await fileEvents(project.id, tree, [{ path: body.data.path, change: "modified" }]);
       return fresh(project.id, tree);
+    });
+  });
+
+  app.post<{ Params: Hash; Body: unknown }>("/api/projects/:hash/git/merge", async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send(notFound);
+    const tree = await treeFor(request, project);
+    if (!tree) return reply.code(404).send({ error: "session not found" });
+    const body = GitMergeBody.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: "a branch to merge is required" });
+    return attempt(reply, async () => {
+      const { author } = await credentialsFor(project.id);
+      const { conflicts, changed } = await git
+        .merge(tree, body.data.branch, author, { squash: body.data.squash })
+        .finally(() => cache.invalidate(project.id));
+      await fileEvents(project.id, tree, changed);
+      return { conflicts, status: await fresh(project.id, tree) };
+    });
+  });
+
+  // ---- pull requests --------------------------------------------------------
+
+  type PullParams = { hash: string; number: string };
+
+  /**
+   * The project, and the host context its `origin` is reached with, or the
+   * refusal already sent: no remote, or no connected account covering it.
+   */
+  async function pullTarget(
+    request: ProjectRequest,
+    reply: FastifyReply,
+  ): Promise<{ project: ProjectSummary; ctx: PullContext } | null> {
+    const project = await projectFor(request);
+    if (!project) {
+      void reply.code(404).send(notFound);
+      return null;
+    }
+    const url = await git.remoteUrl(project.id).catch(() => null);
+    if (!url) {
+      void reply.code(409).send({ error: "This project has no remote, so it has no pull requests.", noRemote: true });
+      return null;
+    }
+    const ctx = await deps.pullContextFor?.(request, project, url);
+    if (!ctx) {
+      void reply.code(409).send({
+        error: "No connected git account covers this project's remote. Add one in Settings → Git Provider.",
+        noAccount: true,
+      });
+      return null;
+    }
+    return { project, ctx };
+  }
+
+  /** Runs a host call, turning its refusals into their status. */
+  async function hosted<T>(reply: FastifyReply, work: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof GitHostError) {
+        void reply.code(error.status).send({ error: error.message });
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  const pullNumber = (params: PullParams, reply: FastifyReply): number | null => {
+    const parsed = PullNumber.safeParse(params.number);
+    if (!parsed.success) {
+      void reply.code(404).send({ error: "no such pull request" });
+      return null;
+    }
+    return parsed.data;
+  };
+
+  app.get<{ Params: Hash; Querystring: unknown }>("/api/projects/:hash/git/pulls", async (request, reply) => {
+    const query = PullListQuery.safeParse(request.query ?? {});
+    if (!query.success) return reply.code(400).send({ error: "state is open, closed or all" });
+    const target = await pullTarget(request, reply);
+    if (!target) return reply;
+    return hosted(reply, async () => ({
+      provider: target.ctx.provider,
+      repo: target.ctx.repo,
+      pulls: await pullHost(target.ctx.provider).list(target.ctx, query.data.state),
+    }));
+  });
+
+  app.post<{ Params: Hash; Body: unknown }>("/api/projects/:hash/git/pulls", async (request, reply) => {
+    const body = PullCreateBody.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "head, base and title are required" });
+    const target = await pullTarget(request, reply);
+    if (!target) return reply;
+    return hosted(reply, async () => reply.code(201).send({ pull: await pullHost(target.ctx.provider).create(target.ctx, body.data) }));
+  });
+
+  app.get<{ Params: PullParams }>("/api/projects/:hash/git/pulls/:number", async (request, reply) => {
+    const number = pullNumber(request.params, reply);
+    if (number === null) return reply;
+    const target = await pullTarget(request, reply);
+    if (!target) return reply;
+    return hosted(reply, async () => ({ pull: await pullHost(target.ctx.provider).get(target.ctx, number) }));
+  });
+
+  app.get<{ Params: PullParams }>("/api/projects/:hash/git/pulls/:number/comments", async (request, reply) => {
+    const number = pullNumber(request.params, reply);
+    if (number === null) return reply;
+    const target = await pullTarget(request, reply);
+    if (!target) return reply;
+    return hosted(reply, async () => ({ comments: await pullHost(target.ctx.provider).comments(target.ctx, number) }));
+  });
+
+  app.post<{ Params: PullParams; Body: unknown }>("/api/projects/:hash/git/pulls/:number/comments", async (request, reply) => {
+    const number = pullNumber(request.params, reply);
+    if (number === null) return reply;
+    const body = PullCommentBody.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "write a comment first" });
+    const target = await pullTarget(request, reply);
+    if (!target) return reply;
+    return hosted(reply, async () => {
+      const host = pullHost(target.ctx.provider);
+      let at: { path: string; line: number; commit: string } | null = null;
+      if (body.data.path && body.data.line) {
+        // A line comment is pinned to the head the person was looking at.
+        const pull = await host.get(target.ctx, number);
+        if (!pull.headSha) throw new GitHostError("the pull request has no head commit to comment on", 409);
+        at = { path: body.data.path, line: body.data.line, commit: pull.headSha };
+      }
+      await host.comment(target.ctx, number, body.data.body, at);
+      return reply.code(201).send({ ok: true });
+    });
+  });
+
+  app.post<{ Params: PullParams; Body: unknown }>("/api/projects/:hash/git/pulls/:number/reviews", async (request, reply) => {
+    const number = pullNumber(request.params, reply);
+    if (number === null) return reply;
+    const body = PullReviewBody.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: "a review is approve, request_changes or comment" });
+    if (body.data.event !== "approve" && !body.data.body) return reply.code(400).send({ error: "say what should change" });
+    const target = await pullTarget(request, reply);
+    if (!target) return reply;
+    return hosted(reply, async () => {
+      await pullHost(target.ctx.provider).review(target.ctx, number, body.data.event, body.data.body);
+      return reply.code(201).send({ ok: true });
+    });
+  });
+
+  app.post<{ Params: PullParams; Body: unknown }>("/api/projects/:hash/git/pulls/:number/merge", async (request, reply) => {
+    const number = pullNumber(request.params, reply);
+    if (number === null) return reply;
+    const body = PullMergeBody.safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: "merge, squash or rebase" });
+    const target = await pullTarget(request, reply);
+    if (!target) return reply;
+    return hosted(reply, async () => {
+      const host = pullHost(target.ctx.provider);
+      await host.merge(target.ctx, number, body.data.method);
+      // The remote moved: the view's remote-tracking branches are stale.
+      cache.invalidate(target.project.id);
+      return { pull: await host.get(target.ctx, number) };
+    });
+  });
+
+  app.post<{ Params: PullParams; Body: unknown }>("/api/projects/:hash/git/pulls/:number/state", async (request, reply) => {
+    const number = pullNumber(request.params, reply);
+    if (number === null) return reply;
+    const body = PullStateBody.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: "state is open or closed" });
+    const target = await pullTarget(request, reply);
+    if (!target) return reply;
+    return hosted(reply, async () => {
+      const host = pullHost(target.ctx.provider);
+      await host.setState(target.ctx, number, body.data.state);
+      return { pull: await host.get(target.ctx, number) };
     });
   });
 

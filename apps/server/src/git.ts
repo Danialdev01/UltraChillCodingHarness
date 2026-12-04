@@ -433,6 +433,41 @@ export class GitService {
     }));
   }
 
+  /**
+   * Merges another branch -- local, or `origin/x` -- into the current one.
+   * Like a pull, a conflict is an outcome: the tree holds the markers and the
+   * view shows the resolver.
+   */
+  merge(
+    projectId: GitTarget,
+    branch: string,
+    author: GitAuthor,
+    options: { squash?: boolean } = {},
+  ): Promise<{ conflicts: boolean; changed: GitChangedPath[] }> {
+    return this.#serial(projectId, (cwd) => withSharedAgentFilesAside(cwd, this.#runner(cwd), async () => {
+      const ref = this.#refName(branch);
+      const before = await this.#head(cwd);
+      if (!before) throw new GitRefError("this repository has no commits to merge into yet");
+      const args = options.squash ? ["merge", "--squash", "--", ref] : ["merge", "--no-ff", "--no-edit", "--", ref];
+      try {
+        await this.#git(cwd, [...identity(author), ...args]);
+        // A squash stages the result; it becomes one commit of its own.
+        if (options.squash && (await this.#git(cwd, ["diff", "--cached", "--name-only"])).trim()) {
+          await this.#git(cwd, [...identity(author), "commit", "--no-verify", "-m", `Squashed merge of ${branch}`]);
+        }
+      } catch (error) {
+        if (!(error instanceof GitError) || error.exitCode !== 1 || !(await this.#conflicted(cwd))) throw error;
+      }
+      const conflicts = await this.#conflicted(cwd);
+      const changed = conflicts
+        ? parseNameStatusZ(await this.#git(cwd, ["diff", "HEAD", "--name-status", "-z", "--"]))
+            .slice(0, MAX_CHANGED_PATHS)
+            .map((f): GitChangedPath => ({ path: f.path, change: f.status === "D" ? "deleted" : f.status === "A" ? "added" : "modified" }))
+        : await this.#changedBetween(cwd, before, await this.#head(cwd));
+      return { conflicts, changed };
+    }));
+  }
+
   /** Pushes the current branch, publishing it when it has no upstream yet. */
   // TODO: decide whether Publish should push a session's own `ucch/*`
   // branch at all. It is how `origin/ucch/*` refs reach the remote (and every

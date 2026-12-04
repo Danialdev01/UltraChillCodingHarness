@@ -107,6 +107,10 @@ import { generationKind } from "@/lib/generation";
 import { ChatImageHostProvider, ToolMedia } from "@/components/chat-image";
 import { browserMediaOf } from "@/lib/browser-media";
 import { targetOf } from "@/lib/project-target";
+import { insertPullMention, pullMentionAt, rankPulls, type PullMention } from "@/lib/pull-mention";
+import { usePulls } from "@/components/git/pull-requests";
+import { PullStateIcon } from "@/components/git/pull-state";
+import { PullRefsProvider, PullRefText } from "@/components/pull-ref";
 import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";
 import { fetchHarnessSettings, resumeSessionNow } from "@/lib/workspace-api";
 import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults";
@@ -222,7 +226,11 @@ import { useAccountAccess } from "@/lib/account-access";
 import { useRunCheck } from "@/lib/use-run-check";
 
 /** Which menu the composer has open, and the word it was opened by. */
-type ComposerMenuState = { kind: "mention"; mention: Mention } | { kind: "slash"; slash: Slash } | { kind: "agent"; args: AgentArgs };
+type ComposerMenuState =
+  | { kind: "mention"; mention: Mention }
+  | { kind: "slash"; slash: Slash }
+  | { kind: "agent"; args: AgentArgs }
+  | { kind: "pull"; mention: PullMention };
 
 /**
  * The conversation view for one project -- or, given `session`, for that one
@@ -1283,6 +1291,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     () => (menu?.kind === "mention" ? rankEntries(mentionEntries, menu.mention.query) : []),
     [menu, mentionEntries],
   );
+  // `#`: the project's pull requests, read once the menu first opens.
+  const [pullsWanted, setPullsWanted] = useState(false);
+  useEffect(() => {
+    if (menu?.kind === "pull") setPullsWanted(true);
+  }, [menu]);
+  const pullTarget = useMemo(() => targetOf(project), [project]);
+  const pullsQuery = usePulls(pullTarget, project.hash, "all", pullsWanted);
+  const pullResults = useMemo(
+    () => (menu?.kind === "pull" && pullsQuery.data ? rankPulls(pullsQuery.data.pulls, menu.mention.query) : []),
+    [menu, pullsQuery.data],
+  );
   // The menu Escape closed. React's `onSelect` fires on keyup too, so without
   // this the caret, still in the `@word`, would open it straight back.
   const dismissedMenu = useRef<string | null>(null);
@@ -1297,7 +1316,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // Inside `@reviewer(…)`: the model step, before a file mention could claim the word.
       const args = slash ? null : agentArgsAt(el.value, caret);
       const mention = slash || args ? null : mentionAt(el.value, caret);
-      next = slash ? { kind: "slash", slash } : args ? { kind: "agent", args } : mention ? { kind: "mention", mention } : null;
+      const pull = slash || args || mention ? null : pullMentionAt(el.value, caret);
+      next = slash
+        ? { kind: "slash", slash }
+        : args
+          ? { kind: "agent", args }
+          : mention
+            ? { kind: "mention", mention }
+            : pull
+              ? { kind: "pull", mention: pull }
+              : null;
     }
     const key = next && JSON.stringify(next);
     if (key && key === dismissedMenu.current) next = null;
@@ -2143,6 +2171,23 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         })),
       ];
     }
+    if (menu.kind === "pull") {
+      const { mention } = menu;
+      return pullResults.map((pull) => ({
+        row: {
+          key: `pull:${pull.number}`,
+          icon: <PullStateIcon state={pull.state} draft={pull.draft} className="size-4 shrink-0" />,
+          label: `#${pull.number} ${pull.title}`,
+          detail: `${pull.head} → ${pull.base}`,
+        },
+        pick: () => {
+          const el = draftRef.current;
+          if (!el) return;
+          const next = insertPullMention(draft, mention, el.selectionStart, pull.number);
+          replaceDraft(next.text, next.caret);
+        },
+      }));
+    }
     if (menu.kind === "mention") {
       const { mention } = menu;
       const agents = matchAgentMentions(mention.query).map((agent) => ({
@@ -2509,6 +2554,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               <WidgetHostProvider value={widgetHost}>
               <DeliberationHost.Provider value={deliberationHost}>
               <ChatImageHostProvider value={{ target: targetOf(project), busy: running || sending || worktreeBlocked || !threadId, send: dispatchMessage }}>
+              <PullRefsProvider target={pullTarget} projectHash={project.hash}>
               {messages.map((message, i) => (
                 <Message
                   key={i}
@@ -2524,6 +2570,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   viewMode={viewMode}
                 />
               ))}
+              </PullRefsProvider>
               </ChatImageHostProvider>
               </DeliberationHost.Provider>
               </WidgetHostProvider>
@@ -2751,7 +2798,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               submit();
             }}
           >
-            {menu && (
+            {menu && (menu.kind !== "pull" || menuItems.length > 0) && (
               <ComposerMenu
                 id={menuListId}
                 rows={menuItems.map((item) => item.row)}
@@ -3564,7 +3611,7 @@ const Message = memo(function Message({
             </div>
           ) : (
             <p className="bg-ucch-active-bg text-foreground max-w-[92%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap @md:max-w-[85%]">
-              {message.text}
+              <PullRefText text={message.text} />
             </p>
           ))}
 
