@@ -425,6 +425,8 @@ export interface ProjectSession {
   handoffFromThreadId?: string | null;
   /** A subagent's session: the session whose agent started it. Never one a person picks from a list. */
   parentThreadId?: string | null;
+  /** Designer mode is on for it (`/design`): sticky until turned off. */
+  design?: boolean;
   createdAt: string;
 }
 

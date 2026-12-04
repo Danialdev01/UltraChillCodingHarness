@@ -549,6 +549,8 @@ export const threads = pgTable(
     inflight: jsonb("inflight").$type<InflightText>(),
     /** "Don't ask again" on the offer to compact a stale session before it resumes (plan2 §3.7). */
     resumeCompactPromptOff: boolean("resume_compact_prompt_off").notNull().default(false),
+    /** Designer mode (`/design`): on until turned off, every message a design turn. */
+    design: boolean("design").notNull().default(false),
     /** Who started the thread; whose own subscription a `member` thread bills. */
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",

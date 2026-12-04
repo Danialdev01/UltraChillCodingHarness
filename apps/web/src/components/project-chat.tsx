@@ -29,6 +29,7 @@ import {
   GaugeIcon,
   HandIcon,
   Loader2Icon,
+  PaletteIcon,
   PaperclipIcon,
   PencilIcon,
   MicIcon,
@@ -369,7 +370,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * subscription that is already open (`openThread`), and an open file the
    * model rewrote is reread underneath the editor.
    */
-  const { noteChanged, tree } = useFilesPanel();
+  const { noteChanged, tree, setMode: setView } = useFilesPanel();
   const noteChangedRef = useRef(noteChanged);
   noteChangedRef.current = noteChanged;
 
@@ -443,6 +444,14 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     setMode(null);
     setPlanning((current) => !current);
   }, []);
+  /**
+   * Designer mode (`/design`): the session's, not the message's. It stays on
+   * across messages and reloads until turned off, and every message sent
+   * while it is on is a design turn -- unless that message asks for plan,
+   * research or documentation, which win for that one message. Kept on the
+   * thread (`thread.update`), so every window on it agrees.
+   */
+  const [designOn, setDesignOn] = useState(session?.design ?? false);
 
   const chooseProvider = useCallback(
     (id: ProviderId) => {
@@ -731,16 +740,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // workspace's session, which is a project of its own -- the
       // conversation is the project's newest thread, so a reload continues
       // where it left off; only create when there is none.
-      let opened: { id: string; provider?: string | null; profileId?: string | null } | undefined;
+      let opened: { id: string; provider?: string | null; profileId?: string | null; design?: boolean } | undefined;
       if (sessionId) {
-        opened = { id: sessionId, provider: sessionProvider, profileId: session?.profileId ?? null };
+        opened = { id: sessionId, provider: sessionProvider, profileId: session?.profileId ?? null, design: session?.design ?? false };
       } else {
         const response = await fetch(`/api/projects/${project.hash}/threads`, {
           credentials: "include",
         });
         const listed = response.ok
           ? ((await response.json()) as {
-              threads: Array<{ id: string; title?: string; provider?: string | null; profileId?: string | null; parentThreadId?: string | null }>
+              threads: Array<{ id: string; title?: string; provider?: string | null; profileId?: string | null; parentThreadId?: string | null; design?: boolean }>
             }).threads
           : [];
         // The newest conversation, passing over the Tasks board's own
@@ -762,6 +771,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // locked rather than offering a switch the server would refuse.
       setBoundProvider(isProviderId(opened?.provider) ? opened.provider : null);
       setBoundProfileId(opened?.profileId ?? null);
+      setDesignOn(opened?.design ?? false);
       await openThread(client, id);
       if (!cancelled) setHistoryLoaded(true);
     })().catch(() => {
@@ -788,6 +798,26 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * stays there. A project session's page does not follow: it is the
    * conversation its address names, and a new one has an address of its own.
    */
+  // Designer mode turned on or off here or in another window on this thread.
+  useEffect(() => {
+    const client = sharedClient;
+    if (!client || !threadId) return;
+    return client.onEvent(({ event }) => {
+      if (event.type === "thread.updated" && event.threadId === threadId && event.design !== undefined) {
+        setDesignOn(event.design);
+      }
+    });
+  }, [sharedClient, threadId]);
+  const toggleDesign = useCallback(() => {
+    const client = clientRef.current;
+    if (!client || !threadId) return;
+    const next = !designOn;
+    setDesignOn(next);
+    // The board is where the work shows: opening it is what turning on means.
+    if (next) setView("design");
+    client.dispatch({ type: "thread.update", threadId, design: next }).catch(() => setDesignOn(!next));
+  }, [designOn, setView, threadId]);
+
   const threadIdRef = useRef<string | null>(null);
   threadIdRef.current = threadId;
   const newestRef = useRef<string | null>(null);
@@ -1391,7 +1421,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         // model would otherwise ride along to one that cannot use it.
         ...(effortLevels ? { effort: sentEffort } : {}),
         provider,
-        ...(stage ? { plan: stage } : mode ? { mode } : {}),
+        ...(stage ? { plan: stage } : mode ? { mode } : designOn ? { mode: "design" as const } : {}),
         // The workspace's knowledge bases picked in the composer.
         ...(knowledge ? { knowledge } : {}),
       });
@@ -1400,7 +1430,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // Your own message is the one thing you always want to see land.
       scrollToEnd();
     },
-    [cli, cliModel, effortLevels, knowledge, model, mode, planning, provider, scrollToEnd, sentEffort, threadId],
+    [cli, cliModel, designOn, effortLevels, knowledge, model, mode, planning, provider, scrollToEnd, sentEffort, threadId],
   );
 
   const invalidate = useInvalidate();
@@ -2260,6 +2290,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 },
                 pick: () => (done(), toggleMode("documentation")),
               };
+            case "design":
+              return {
+                row: { ...row, icon: icon(PaletteIcon), detail: `Designer mode is ${designOn ? "on" : "off"}` },
+                pick: () => (done(), toggleDesign()),
+              };
             case "attach":
               return { row: { ...row, icon: icon(PaperclipIcon) }, pick: () => (done(), fileRef.current?.click()) };
             case "harness":
@@ -3074,6 +3109,21 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               {/* The mode, shown where it was switched on. A toggle buried
                   in a menu needs something visible saying it is still on,
                   and this is also the fastest way to turn it off. */}
+              {designOn && (
+                <button
+                  type="button"
+                  onClick={toggleDesign}
+                  disabled={!threadId}
+                  title={`Designer mode: every message designs on the Design board${mode || planning ? " (this one is " + (planning ? "a plan" : MODE_LABEL[mode!].toLowerCase()) + " instead)" : ""}. Click to turn off.`}
+                  data-testid="design-mode"
+                  className="bg-ucch-active-bg text-foreground hover:text-muted-foreground flex h-7 items-center gap-1 rounded-full py-1 pr-1.5 pl-2 text-xs transition-colors disabled:opacity-60"
+                >
+                  <PaletteIcon className="size-3.5" />
+                  Design
+                  <XIcon className="size-3 opacity-70" />
+                  <span className="sr-only">Turn Designer mode off</span>
+                </button>
+              )}
               {planning && (
                 <button
                   type="button"
@@ -4331,10 +4381,12 @@ function isProviderId(value: unknown): value is ProviderId {
 const MODE_LABEL: Record<MessageMode, string> = {
   research: "Research",
   documentation: "Documentation",
+  design: "Design",
 };
 const MODE_ICON: Record<MessageMode, typeof TelescopeIcon> = {
   research: TelescopeIcon,
   documentation: FileTextIcon,
+  design: PaletteIcon,
 };
 
 /**

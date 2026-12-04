@@ -118,6 +118,7 @@ import { contextLengthFor, openRouterBase, streamCompletion, supportsImages } fr
 import { describeGenerated, generateImage, ImageGenerationError } from "./image-generation.js";
 import { stagedImageDescriber } from "./describe-image.js";
 import { documentationPrompt } from "./documents.js";
+import { designInstructions, designPrompt, listDesigns } from "./design.js";
 import type { KnowledgeService } from "./knowledge.js";
 import { briefedPrompt, EMPTY_BRIEF, researchAsk } from "./research.js";
 import { DeltaCoalescer, isDelta } from "./delta-coalescer.js";
@@ -2528,13 +2529,22 @@ export class AgentTurnReactor {
           ]);
         }
 
+        // Designer mode on any CLI: the rules and the designs already in the
+        // worktree ride with the message, as a documentation turn's do.
+        if (mode === "design") {
+          prompt = designPrompt(text, await listDesigns(workspace));
+          await append([
+            { type: "context.injected", threadId, source: "design", content: prompt.slice(text.trim().length).trim() },
+          ]);
+        }
+
         if (turnKnowledge) prompt = `${turnKnowledge.prompt}\n\n${prompt}`;
         if (turnPulls) prompt = `${turnPulls}\n\n${prompt}`;
 
         // A message asking for a visual is told, right there, to answer with
         // a widget: the standing prompt alone loses to a history of building
         // files, pages or Claude Code mods instead.
-        if (widgetsOn(readAgentSettings(project.agent)) && !thread.parentThreadId && asksForWidget(text)) {
+        if (mode !== "design" && widgetsOn(readAgentSettings(project.agent)) && !thread.parentThreadId && asksForWidget(text)) {
           prompt = `${prompt}\n\n${WIDGET_TURN_NUDGE}`;
           await append([{ type: "context.injected", threadId, source: "system_prompt", content: WIDGET_TURN_NUDGE }]);
         }
@@ -2784,6 +2794,9 @@ export class AgentTurnReactor {
           ...(turnKnowledge ? [turnKnowledge.prompt] : []),
           ...(turnPulls ? [turnPulls] : []),
           ...(moderator ? [moderator] : []),
+          // Designer mode: no tools of its own -- files, browser and images
+          // are the standard set -- so only its rules.
+          ...(mode === "design" ? [designInstructions(await listDesigns(workspace))] : []),
         ].filter(Boolean).join("\n\n") || undefined,
         stack: project.stack,
         ...(this.options.webGuidance ? { webGuidance: this.options.webGuidance } : {}),
@@ -2791,7 +2804,7 @@ export class AgentTurnReactor {
         // The preset and the mode travel together: each mode's prompt
         // describes its own tools, and only its preset offers them. A plan
         // draft reads only.
-        preset: plan === "draft" || thread.readOnly ? "readonly" : (mode ?? "standard"),
+        preset: plan === "draft" || thread.readOnly ? "readonly" : mode === "research" || mode === "documentation" ? mode : "standard",
         ...(mode === "research" ? { mode, research: this.options.research } : {}),
         ...(mode === "documentation" ? { mode, documents: this.options.documents } : {}),
         // The workspace's "Allow interactive widgets": the prompt section
@@ -3984,7 +3997,7 @@ export class AgentTurnReactor {
       }
       // The mode's tools and rules (solution §3.7); the guard hook reads it
       // too, to keep a documentation turn's writes under docs/.
-      const preset: OmpPreset = input.mode ?? "standard";
+      const preset: OmpPreset = input.mode === "research" || input.mode === "documentation" ? input.mode : "standard";
       const resolved = await this.options.providers.resolve(input.ownerId, provider, {
         ...(openrouterKey ? { openrouterKey, ompPreset: preset } : {}),
         ...(input.profile ? { profile: input.profile } : {}),

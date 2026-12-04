@@ -41,6 +41,7 @@ export const MAX_TERMINALS_PER_PROJECT = 50;
 /** The most the tabs-per-session setting (`WorkspaceAgentSettings.browser`) may be set to. */
 export const MAX_BROWSER_TABS_PER_SESSION = 20;
 export * from "./widgets.js";
+export * from "./design.js";
 export * from "./git-providers.js";
 export * from "./context-budget.js";
 export * from "./attachments.js";

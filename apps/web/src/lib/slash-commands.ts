@@ -27,6 +27,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "plan", description: "Plan first: questions, then a plan to approve before anything changes" },
   { name: "research", description: "Turn research mode on or off" },
   { name: "documentation", description: "Turn documentation mode on or off" },
+  { name: "design", description: "Turn Designer mode on or off: posters and pages on the Design board" },
   { name: "attach", description: "Attach files from your computer" },
   { name: "compact", description: "Fold older turns into a summary now", takesArg: "focus" },
   { name: "handoff", description: "Hand over: replace the context with a brief of the work so far", takesArg: "focus" },

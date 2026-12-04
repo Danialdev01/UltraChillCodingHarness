@@ -1336,6 +1336,7 @@ async function auditCommand(
         command.title !== undefined ? `renamed it to "${command.title}"` : null,
         command.pinned !== undefined ? (command.pinned ? "pinned it" : "unpinned it") : null,
         command.archived !== undefined ? (command.archived ? "archived it" : "restored it") : null,
+        command.design !== undefined ? (command.design ? "turned Designer mode on" : "turned Designer mode off") : null,
       ].filter(Boolean);
       entry = thread("session.update", `Changed a session: ${what.join(", ")}`);
       break;
@@ -6693,6 +6694,7 @@ app.get<{ Params: { hash: string } }>("/api/projects/:hash/threads", async (requ
       // out of every list a person picks sessions from.
       parentThreadId: threads.parentThreadId,
       pinned: threads.pinned,
+      design: threads.design,
       archivedAt: threads.archivedAt,
       lastActivityAt: threads.lastActivityAt,
       createdByUserId: threads.createdByUserId,

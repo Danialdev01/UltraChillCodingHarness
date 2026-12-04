@@ -7,7 +7,7 @@ import { FrameworkSuggestion } from "@/components/framework-settings"
 import { ChatDock, ChatPortal } from "@/components/chat-dock"
 import { useCurrentProject, useFilesPanel, type ViewMode } from "@/components/files-panel"
 import type { DocLocation } from "@/components/notes/notes-workspace"
-import { BrowserViewSkeleton, CodeLinesSkeleton, NotesSkeleton } from "@/components/page-skeletons"
+import { BrowserViewSkeleton, CodeLinesSkeleton, DesignViewSkeleton, NotesSkeleton } from "@/components/page-skeletons"
 import { ProjectChat, type BrowserReference } from "@/components/project-chat"
 import { SessionContextCard } from "@/components/session-context-card"
 import { useProject } from "@/lib/queries/project"
@@ -23,6 +23,11 @@ const TerminalView = dynamic(
 )
 const GitView = dynamic(() => import("@/components/git/git-view").then((m) => m.GitView), {
   ssr: false,
+})
+// The board itself (tldraw) is split again inside it, on first open of a design.
+const DesignView = dynamic(() => import("@/components/design/design-view").then((m) => m.DesignView), {
+  ssr: false,
+  loading: () => <DesignViewSkeleton />,
 })
 // The file and documentation views bring Yjs and the collab client.
 const CodeEditor = dynamic(() => import("@/components/code-editor").then((m) => m.CodeEditor), {
@@ -132,6 +137,8 @@ export function ProjectWorkspace({ project: seed, session }: { project: Project;
         />
       )}
 
+      {mode === "design" && <DesignView project={project} />}
+
       {mode === "git" && <GitView project={project} session={session ?? null} onFixWithAI={(text) => {
         setGitRepair((previous) => ({ token: (previous?.token ?? 0) + 1, text }))
         setMode("chat")
@@ -141,7 +148,7 @@ export function ProjectWorkspace({ project: seed, session }: { project: Project;
 }
 
 /** The views worth a link: a file view needs a file open, so it is not one. */
-const LINKED_VIEWS: ReadonlySet<ViewMode> = new Set(["docs", "terminal", "git", "browser"])
+const LINKED_VIEWS: ReadonlySet<ViewMode> = new Set(["docs", "terminal", "git", "browser", "design"])
 
 /**
  * Keeps the view in the URL's `?view=` so a reload or a shared link opens

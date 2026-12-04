@@ -177,6 +177,8 @@ const ThreadUpdated = z.object({
   title: z.string().optional(),
   pinned: z.boolean().optional(),
   archived: z.boolean().optional(),
+  /** Designer mode turned on or off for the session: it stays until turned off. */
+  design: z.boolean().optional(),
 });
 
 /**
@@ -233,9 +235,11 @@ export type MessageImage = z.infer<typeof MessageImage>;
  *
  * An enum rather than a boolean per mode, so the modes cannot both be on:
  * `research` runs the research pipeline, `documentation` the document
- * pipeline -- read, edit, render and check PDF, DOCX and DOC files.
+ * pipeline -- read, edit, render and check PDF, DOCX and DOC files, and
+ * `design` Designer mode -- posters and pages on the session's Design board
+ * (`design.ts`).
  */
-export const MessageMode = z.enum(["research", "documentation"]);
+export const MessageMode = z.enum(["research", "documentation", "design"]);
 export type MessageMode = z.infer<typeof MessageMode>;
 
 /**
@@ -507,6 +511,7 @@ const ContextInjected = z.object({
     "compaction",
     "research",
     "documentation",
+    "design",
     "omp_bridge",
     "knowledge",
   ]),

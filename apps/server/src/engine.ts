@@ -630,6 +630,7 @@ export async function applyProjection(
         if (event.title !== undefined) set.title = event.title;
         if (event.pinned !== undefined) set.pinned = event.pinned;
         if (event.archived !== undefined) set.archivedAt = event.archived ? new Date() : null;
+        if (event.design !== undefined) set.design = event.design;
         await tx.update(threads).set(set).where(eq(threads.id, event.threadId));
         break;
       }

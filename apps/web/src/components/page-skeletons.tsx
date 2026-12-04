@@ -789,3 +789,29 @@ export function BrowserViewSkeleton() {
     </div>
   )
 }
+
+/** The Design board before tldraw and the design arrive: the toolbar over an empty artboard. */
+export function DesignCanvasSkeleton() {
+  return (
+    <div className="relative flex min-h-0 flex-1 items-center justify-center">
+      <Skeleton className="absolute top-3 left-1/2 h-10 w-96 -translate-x-1/2 rounded-xl" />
+      <Skeleton className="aspect-[4/5] h-2/3 rounded-sm" />
+    </div>
+  )
+}
+
+/** The whole Design view: its list of designs down the left, the board beside it. */
+export function DesignViewSkeleton() {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1">
+      <div className="flex w-56 shrink-0 flex-col gap-2 border-r p-2">
+        <div className="flex h-9 items-center justify-between px-1">
+          <Skeleton className="h-3.5 w-16" />
+          <Skeleton className="size-6 rounded-md" />
+        </div>
+        <ListRowsSkeleton rows={3} className="flex flex-col gap-3 px-2 py-1" />
+      </div>
+      <DesignCanvasSkeleton />
+    </div>
+  )
+}

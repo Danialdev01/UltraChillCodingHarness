@@ -372,6 +372,13 @@ describe("thread.update", () => {
     expect(r).toEqual({ ok: true, events: [{ type: "thread.updated", threadId: THREAD, title: "Fix the build", archived: false }] });
   });
 
+  it("turns Designer mode on and off for the session", () => {
+    for (const design of [true, false]) {
+      const d = run({ project: project(), thread: thread() }, { type: "thread.update", threadId: THREAD, design });
+      expect(d).toEqual({ ok: true, events: [{ type: "thread.updated", threadId: THREAD, design }] });
+    }
+  });
+
   it("refuses an update that changes nothing", () => {
     expect(run({ project: project(), thread: thread() }, { type: "thread.update", threadId: THREAD })).toMatchObject({
       ok: false,

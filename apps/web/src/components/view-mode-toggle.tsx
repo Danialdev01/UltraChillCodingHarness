@@ -8,6 +8,7 @@ import {
   GitBranchIcon,
   GlobeIcon,
   MessageSquareIcon,
+  PaletteIcon,
   SquareTerminalIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -31,6 +32,8 @@ const FILES: Mode = { id: "file", label: "Files", icon: FolderTreeIcon }
 const DOCS: Mode = { id: "docs", label: "Docs", icon: BookOpenIcon }
 const TERMINAL: Mode = { id: "terminal", label: "Terminal", icon: SquareTerminalIcon }
 const GIT: Mode = { id: "git", label: "Changes", icon: GitBranchIcon }
+/** The session's designs on a board (Designer mode, `/design`). */
+const DESIGN: Mode = { id: "design", label: "Design", icon: PaletteIcon }
 /**
  * The agents' shared browser, live: the project's, so sessions have it too.
  * Not a tab: a toggle beside the Files button (`BrowserButton`), and an
@@ -44,16 +47,16 @@ export const BROWSER: Mode = { id: "browser", label: "Browser", icon: GlobeIcon 
  * repeated that. Its place goes to the project's documentation, read
  * without leaving the session.
  */
-const MODES = [CHAT, DOCS, TERMINAL, GIT]
+const MODES = [CHAT, DOCS, TERMINAL, GIT, DESIGN]
 
 /**
  * A session is a chat with a working directory: no Git tab, and no project
  * whose documentation there would be to read.
  */
-const SESSION_MODES = [CHAT, FILES, TERMINAL]
+const SESSION_MODES = [CHAT, FILES, TERMINAL, DESIGN]
 
 /** Every view, for naming the one on screen when it has no tab of its own. */
-const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, BROWSER]
+const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, DESIGN, BROWSER]
 
 /**
  * Which of the project's views is on screen: a segmented control in the

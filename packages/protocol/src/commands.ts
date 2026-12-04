@@ -198,6 +198,8 @@ const ThreadUpdate = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   pinned: z.boolean().optional(),
   archived: z.boolean().optional(),
+  /** Designer mode for the session, sticky until turned off (`design.ts`). */
+  design: z.boolean().optional(),
 });
 
 /**

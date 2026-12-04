@@ -505,6 +505,13 @@
       "when": 1796374365155,
       "tag": "0071_agent_message_credentials",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796390360501,
+      "tag": "0072_designer_mode",
+      "breakpoints": true
     }
   ]
 }

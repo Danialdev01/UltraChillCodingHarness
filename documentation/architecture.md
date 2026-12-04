@@ -371,6 +371,29 @@ Three things were left out on purpose:
 
 The chat opens a `[name:line](relative/path:line)` citation in the file viewer at that line (`apps/web/src/lib/file-href.ts`, `markdown.tsx`).
 
+### Designer mode
+
+`/design`, or the composer's Design chip, turns Designer mode on for a session. It stays on until it is turned off. It is a `thread.update { design }` stored in `threads.design` and served with the thread, so it survives reloads and every window on the thread agrees. While it is on, each message is sent with `mode: "design"`. A message that asks for plan, research or documentation is that mode instead, for that one message only.
+
+**The design file.** A design is a file in the session's worktree, `designs/<name>.design.json`. It uses a small format of UCCH's own (`packages/protocol/src/design.ts`):
+- A `frame` is an artboard, with optional auto-layout.
+- `rect`, `ellipse`, `text`, `image` and `line` nodes take any CSS colour.
+- An `html` node is a standalone HTML file rendered at the node's size.
+
+Positions are absolute, so a model can write them without arithmetic. The file is read leniently (`parseDesign`): a slip by the model drops one node, never the board. Because designs are files, they are versioned with the branch and show up in Changes.
+
+**What the AI is told.** `DESIGN_RULES` describes the format and the frame sizes. The CLIs get it after the message (`apps/server/src/design.ts`, `designPrompt`), logged as `context.injected { source: "design" }`. The native loop gets it in its system prompt. Both get it with the list of designs already in the worktree. No tools are added: harnesses edit the file with their own file tools.
+
+**The board.** The session's Design view (`apps/web/src/components/design/`) is a tldraw editor with tldraw's own UI hidden. It holds custom shapes only (`design-shapes.tsx`), because tldraw's built-in shapes take a fixed palette.
+- `lib/design-doc.ts` maps the file to board shapes and back. It also holds the auto-layout maths.
+- The toolbar adds frames, shapes, text, images (uploaded to `designs/assets/`) and template layouts (`lib/design-templates.ts`).
+- The inspector edits the selection.
+- Edits are saved into the same file with `ifVersion`. A conflict takes the newer file.
+
+**HTML parts.** These are shown in a `sandbox="allow-scripts"` `srcdoc` frame, which has an opaque origin. The page fetches their relative images and inlines them as data URLs, and puts a CSP first (`lib/design-html.ts`).
+
+**Seeing the AI's edits.** The board reloads on `file.changed`. The server's watcher drops changes to a path for 2 s after writing that path itself (`ECHO_MS`). So after its own save the board re-reads the file once that window has passed.
+
 ### Native Codex sub-agent visibility
 
 Codex workers normalize into the same `agent.subagent_started`, progress,

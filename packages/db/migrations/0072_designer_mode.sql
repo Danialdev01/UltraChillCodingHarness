@@ -1,0 +1,1 @@
+ALTER TABLE "threads" ADD COLUMN "design" boolean DEFAULT false NOT NULL;
