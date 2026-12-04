@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectRoot, sessionTree, treeFor, worktreeIdOf } from "./trees.js";
+import { projectRoot, sessionTree, treeFor, worktreeIdOf } from "./layout.js";
 
 const ROOT = "/w";
 const PROJECT = "55555555-5555-5555-5555-555555555555";

@@ -33,6 +33,37 @@ importers:
         specifier: ^8.18.0
         version: 8.21.3
 
+  apps/headless:
+    dependencies:
+      '@lydell/node-pty':
+        specifier: 1.2.0-beta.15
+        version: 1.2.0-beta.15
+      '@ucch/node-link':
+        specifier: workspace:*
+        version: link:../../packages/node-link
+      '@ucch/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@ucch/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
+      '@ucch/workspace-fs':
+        specifier: workspace:*
+        version: link:../../packages/workspace-fs
+      ws:
+        specifier: ^8.18.0
+        version: 8.21.3
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+    devDependencies:
+      '@types/ws':
+        specifier: ^8.5.13
+        version: 8.18.1
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+
   apps/server:
     dependencies:
       '@aws-sdk/client-s3':
@@ -68,12 +99,18 @@ importers:
       '@ucch/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@ucch/node-link':
+        specifier: workspace:*
+        version: link:../../packages/node-link
       '@ucch/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
       '@ucch/providers':
         specifier: workspace:*
         version: link:../../packages/providers
+      '@ucch/workspace-fs':
+        specifier: workspace:*
+        version: link:../../packages/workspace-fs
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(gel@2.2.0)(mysql2@3.24.4(@types/node@22.20.1))(postgres@3.4.9)
@@ -405,6 +442,12 @@ importers:
         specifier: ^0.31.11
         version: 0.31.11
 
+  packages/node-link:
+    dependencies:
+      '@ucch/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/omp-bridge:
     dependencies:
       '@modelcontextprotocol/sdk':
@@ -435,6 +478,15 @@ importers:
 
   packages/providers:
     dependencies:
+      '@ucch/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/workspace-fs:
+    dependencies:
+      '@ucch/node-link':
+        specifier: workspace:*
+        version: link:../node-link
       '@ucch/protocol':
         specifier: workspace:*
         version: link:../protocol

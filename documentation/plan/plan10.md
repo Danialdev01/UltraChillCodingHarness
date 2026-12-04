@@ -141,7 +141,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### B. Headless node runtime (`apps/headless`)
 
-- [ ] **B1 — Package skeleton and config.**
+- [x] **B1 — Package skeleton and config.**
   - **Description:** A small Node 22 service with no web UI.
   - **Spec:**
     - `apps/headless/package.json` (`@ucch/headless`), bundled with esbuild in the way [build.mjs](../../apps/server/build.mjs) does it, into `dist/headless.mjs`.
@@ -170,7 +170,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - A `revoked` close code (4401) makes the node wipe `creds-cache/` and stop retrying until it gets a new join token.
   - **Done when:** killing main's process or the network and bringing it back reconnects the node within 30 s, and a revoked node stops and wipes its credential cache.
 
-- [ ] **B3 — RPC dispatcher, allowlist and path jail.**
+- [x] **B3 — RPC dispatcher, allowlist and path jail.**
   - **Description:** The node does only what the protocol lists, and only inside its own data.
   - **Spec:**
     - `rpc.ts` validates every `req` against the A1 schemas and rejects unknown methods with `EUNSUPPORTED`.

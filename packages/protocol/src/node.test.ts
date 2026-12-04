@@ -65,7 +65,7 @@ describe("node methods", () => {
   });
 
   it("keeps node → main methods out of the main → node set, and fences writes", () => {
-    expect(MAIN_TO_NODE.has("bridge.line")).toBe(false);
+    expect(MAIN_TO_NODE.has("bridge.connect")).toBe(false);
     expect(MAIN_TO_NODE.has("creds.writeback")).toBe(false);
     expect(MAIN_TO_NODE.has("fs.write")).toBe(true);
     for (const m of FENCED_METHODS) expect(m in NODE_METHODS).toBe(true);

@@ -1,0 +1,27 @@
+{
+  "name": "@ucch/headless",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "build": "node build.mjs",
+    "start:dist": "node --enable-source-maps dist/headless.mjs",
+    "typecheck": "bash ../../scripts/typecheck.sh",
+    "typecheck:tsc": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@lydell/node-pty": "1.2.0-beta.15",
+    "@ucch/node-link": "workspace:*",
+    "@ucch/protocol": "workspace:*",
+    "@ucch/providers": "workspace:*",
+    "@ucch/workspace-fs": "workspace:*",
+    "ws": "^8.18.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.13",
+    "esbuild": "0.28.2"
+  }
+}

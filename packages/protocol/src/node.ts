@@ -127,6 +127,8 @@ const Req = z.object({
   params: z.unknown(),
   /** The workspace generation this write was made under: the fence of plan10 G3. */
   generation: z.number().int().optional(),
+  /** The workspace the generation belongs to. */
+  workspaceId: z.string().max(64).optional(),
   deadlineMs: z.number().int().positive().max(24 * 60 * 60 * 1000).optional(),
 });
 
@@ -193,6 +195,19 @@ const RelPath = z
 
 const Env = z.record(z.string().max(256), z.string().max(128 * 1024));
 
+/**
+ * Placeholders main writes into a spawn's argv, env and cwd where a path is on
+ * main's disk; the node puts its own path in their place. Main's paths mean
+ * nothing on a node: its workspace root, a run's private folder, a
+ * materialised login and the bridge socket are all somewhere else there.
+ */
+export const NODE_PATH_TOKENS = {
+  root: "@@UCCH_ROOT@@",
+  run: "@@UCCH_RUN@@",
+  creds: "@@UCCH_CREDS@@",
+  bridge: "@@UCCH_BRIDGE@@",
+} as const;
+
 export const FsEntry = z.object({
   name: z.string(),
   type: z.enum(["file", "dir", "symlink", "other"]),
@@ -228,6 +243,11 @@ export const NODE_METHODS = {
   "fs.rm": { params: z.object({ path: RelPath, recursive: z.boolean().optional(), force: z.boolean().optional() }), result: z.object({}) },
   "fs.rename": { params: z.object({ from: RelPath, to: RelPath }), result: z.object({}) },
   "fs.du": { params: z.object({ path: RelPath }), result: z.object({ bytes: z.number() }) },
+  "fs.realpath": { params: z.object({ path: RelPath }), result: z.object({ path: z.string() }) },
+  "fs.copy": { params: z.object({ from: RelPath, to: RelPath, exclusive: z.boolean().optional() }), result: z.object({}) },
+  "fs.chmod": { params: z.object({ path: RelPath, mode: z.number().int() }), result: z.object({}) },
+  "fs.utimes": { params: z.object({ path: RelPath, atimeMs: z.number(), mtimeMs: z.number() }), result: z.object({}) },
+  "fs.link": { params: z.object({ from: RelPath, to: RelPath }), result: z.object({}) },
   "fs.watch": { params: z.object({ path: RelPath, watchId: Id }), result: z.object({}) },
   "fs.unwatch": { params: z.object({ watchId: Id }), result: z.object({}) },
   // main → node: git, processes, terminals
@@ -240,22 +260,26 @@ export const NODE_METHODS = {
       argv: z.array(z.string().max(128 * 1024)).min(1).max(1024),
       cwd: RelPath,
       env: Env,
-      stdin: z.enum(["pipe", "ignore"]).default("pipe"),
-      /** Per-run files written before the spawn, relative to the run's private directory: MCP config, instructions. */
+      /** Written to the child first; with `holdStdin`, later lines come on the call's `in` stream. */
+      stdin: z.string().max(16 * 1024 * 1024).optional(),
+      holdStdin: z.boolean().optional(),
+      /** Per-run files written before the spawn under `@@UCCH_RUN@@`: MCP config, instructions, settings. */
       overlay: z.array(CredentialFile).max(256).optional(),
       credential: CredentialRef.optional(),
       runId: Id,
     }),
-    result: z.object({ pid: z.number().int() }),
+    /** The call lasts as long as the process: it settles with the exit status. */
+    result: z.object({ pid: z.number().int().nullable(), code: z.number().int().nullable(), signal: z.string().nullable() }),
   },
-  "proc.signal": { params: z.object({ runId: Id, signal: z.enum(["SIGINT", "SIGTERM", "SIGKILL", "SIGHUP"]) }), result: z.object({}) },
+  "proc.signal": { params: z.object({ runId: Id, signal: z.enum(["SIGINT", "SIGTERM", "SIGKILL", "SIGHUP", "SIGSTOP", "SIGCONT"]) }), result: z.object({ found: z.boolean() }) },
   "pty.open": {
     params: z.object({ ptyId: Id, argv: z.array(z.string()).min(1).max(256), cwd: RelPath, env: Env, cols: z.number().int().positive().max(1000), rows: z.number().int().positive().max(1000) }),
-    result: z.object({ pid: z.number().int() }),
+    /** Like `proc.spawn`, the call lasts as long as the terminal: its output is the `out` stream. */
+    result: z.object({ pid: z.number().int().nullable(), code: z.number().int().nullable(), signal: z.number().int().nullable() }),
   },
-  "pty.input": { params: z.object({ ptyId: Id, data: z.string().max(1024 * 1024) }), result: z.object({}) },
-  "pty.resize": { params: z.object({ ptyId: Id, cols: z.number().int().positive().max(1000), rows: z.number().int().positive().max(1000) }), result: z.object({}) },
-  "pty.close": { params: z.object({ ptyId: Id }), result: z.object({}) },
+  "pty.input": { params: z.object({ ptyId: Id, data: z.string().max(1024 * 1024) }), result: z.object({ found: z.boolean() }) },
+  "pty.resize": { params: z.object({ ptyId: Id, cols: z.number().int().positive().max(1000), rows: z.number().int().positive().max(1000) }), result: z.object({ found: z.boolean() }) },
+  "pty.close": { params: z.object({ ptyId: Id }), result: z.object({ found: z.boolean() }) },
   // main → node: credentials
   "creds.put": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({}) },
   "creds.drop": { params: z.object({ subject: z.string().optional() }), result: z.object({ removed: z.number().int() }) },
@@ -271,7 +295,12 @@ export const NODE_METHODS = {
   "node.update": { params: z.object({}), result: z.object({ started: z.boolean(), command: z.string() }) },
   "node.restart": { params: z.object({}), result: z.object({}) },
   // node → main
-  "bridge.line": { params: z.object({ token: z.string().max(512), line: z.string().max(4 * 1024 * 1024) }), result: z.object({ line: z.string().nullable() }) },
+  /**
+   * One connection to main's scheduler socket, relayed byte for byte: the
+   * call's `in` stream is what the bridge wrote, `out` is main's answer, and
+   * the call lasts as long as the connection -- which, there, is the lease.
+   */
+  "bridge.connect": { params: z.object({}), result: z.object({}) },
   "creds.writeback": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({ accepted: z.boolean(), version: z.number().int() }) },
   "creds.lease": { params: z.object({ subject: z.string(), provider: z.string(), dirName: z.string() }), result: z.object({ granted: z.boolean(), until: z.number().int(), version: z.number().int() }) },
 } as const;
@@ -280,13 +309,16 @@ export type NodeMethod = keyof typeof NODE_METHODS;
 export type NodeParams<M extends NodeMethod> = z.input<(typeof NODE_METHODS)[M]["params"]>;
 export type NodeResult<M extends NodeMethod> = z.infer<(typeof NODE_METHODS)[M]["result"]>;
 
+/** Methods a node calls on main. */
+export const NODE_TO_MAIN: readonly NodeMethod[] = ["bridge.connect", "creds.writeback", "creds.lease"];
+
 /** Methods only main may call. A node calling one of them is refused. */
 export const MAIN_TO_NODE = new Set<NodeMethod>(
-  (Object.keys(NODE_METHODS) as NodeMethod[]).filter((m) => !["bridge.line", "creds.writeback", "creds.lease"].includes(m)),
+  (Object.keys(NODE_METHODS) as NodeMethod[]).filter((m) => !NODE_TO_MAIN.includes(m)),
 );
 
 /** Methods that change workspace bytes: they must carry the workspace's `generation`. */
-export const FENCED_METHODS = new Set<NodeMethod>(["fs.write", "fs.mkdir", "fs.rm", "fs.rename", "journal.apply"]);
+export const FENCED_METHODS = new Set<NodeMethod>(["fs.write", "fs.mkdir", "fs.rm", "fs.rename", "fs.copy", "fs.chmod", "fs.utimes", "fs.link", "journal.apply"]);
 
 export function isNodeMethod(name: string): name is NodeMethod {
   return Object.prototype.hasOwnProperty.call(NODE_METHODS, name);
