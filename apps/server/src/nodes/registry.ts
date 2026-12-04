@@ -1,7 +1,7 @@
 import { createPublicKey, randomBytes, verify } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
-import { LinkChannel, type Handlers, type Transport } from "@ucch/node-link";
+import { LinkChannel, boxKeyMessage, type Handlers, type Transport } from "@ucch/node-link";
 import {
   LOCAL_NODE_ID,
   NODE_CLOSE_PROTOCOL,
@@ -47,6 +47,8 @@ export interface NodeLiveState {
   history: { at: number; diskFree: number; memFree: number; load1: number }[];
   lastTouch: number;
   version: string;
+  /** The node's X25519 key, signed with its identity key: what logins are sealed for (plan10 E1). */
+  boxKey: string | null;
 }
 
 export type RegistryEvent =
@@ -58,6 +60,8 @@ export type RegistryEvent =
 export interface NodeRegistryOptions {
   store: NodeStore;
   mainVersion: string;
+  /** Main's X25519 key for this process: nodes seal write-backs for it (plan10 E2). */
+  boxKey?: string;
   /** What nodes may call on main: the bridge relay, credential write-back and lease. */
   handlers?: (nodeId: string) => Handlers;
   now?: () => number;
@@ -68,6 +72,15 @@ export interface NodeRegistryOptions {
 export function nodePublicKey(raw: string) {
   const der = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw, "base64")]);
   return createPublicKey({ key: der, format: "der", type: "spki" });
+}
+
+/** Whether the node vouched for this box key with its identity key. */
+export function verifyBoxKey(publicKey: string, nodeId: string, boxKey: string, sig: string): boolean {
+  try {
+    return verify(null, boxKeyMessage(nodeId, boxKey), nodePublicKey(publicKey), Buffer.from(sig, "base64"));
+  } catch {
+    return false;
+  }
 }
 
 export function verifyNodeSignature(publicKey: string, nonce: string, nodeId: string, sig: string): boolean {
@@ -134,6 +147,7 @@ export class NodeRegistry {
     let nonce: string | null = null;
     let node: NodeRow | null = null;
     let version = "";
+    let boxKey: string | null = null;
     let authed = false;
     const handshake = setTimeout(() => {
       if (!authed) channel.close(NODE_CLOSE_TIMEOUT, "handshake timed out");
@@ -159,6 +173,7 @@ export class NodeRegistry {
             if (node.status === "disabled" || node.status === "pending") return refuse(NODE_CLOSE_AUTH, `this node is ${node.status}`);
             nodeId = frame.nodeId;
             version = frame.version;
+            boxKey = frame.boxKey && frame.boxSig && verifyBoxKey(node.publicKey, frame.nodeId, frame.boxKey, frame.boxSig) ? frame.boxKey : null;
             nonce = randomBytes(32).toString("base64url");
             channel.send({ t: "challenge", nonce });
             await this.options.store.updateNode(nodeId, { version: frame.version, os: frame.os, arch: frame.arch, hostname: frame.hostname, capabilities: frame.capabilities });
@@ -173,9 +188,9 @@ export class NodeRegistry {
             const previous = this.live.get(nodeId);
             if (previous) previous.channel.close(NODE_CLOSE_REPLACED, "replaced by a newer connection");
             const now = this.now();
-            this.live.set(nodeId, { channel, since: now, lastBeat: now, metrics: null, history: [], lastTouch: 0, version });
+            this.live.set(nodeId, { channel, since: now, lastBeat: now, metrics: null, history: [], lastTouch: 0, version, boxKey });
             const placements = await this.options.store.placementsOn(nodeId);
-            channel.send({ t: "ready", nodeId, name: node.name, placements, mainVersion: this.options.mainVersion });
+            channel.send({ t: "ready", nodeId, name: node.name, placements, mainVersion: this.options.mainVersion, ...(this.options.boxKey ? { mainBoxKey: this.options.boxKey } : {}) });
             await this.options.store.touchNode(nodeId, { lastSeenAt: new Date(now) });
             this.log(`node ${node.name} (${nodeId}) connected`);
             this.emit({ type: "up", nodeId });

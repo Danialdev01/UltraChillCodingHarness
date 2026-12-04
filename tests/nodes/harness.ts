@@ -5,11 +5,12 @@ import { LinkChannel, memoryTransportPair } from "../../packages/node-link/src/i
 import { MAIN_TO_NODE, NODE_PROTOCOL, type NodeFrame } from "../../packages/protocol/src/index.js";
 import { setStorageRouter } from "../../packages/workspace-fs/src/index.js";
 import type { NodeConfig } from "../../apps/headless/src/config.js";
-import { loadOrCreateIdentity, signChallenge } from "../../apps/headless/src/identity.js";
+import { loadOrCreateIdentity, signBoxKey, signChallenge } from "../../apps/headless/src/identity.js";
 import { CAPABILITIES, HeadlessNode, type HeadlessNodeOptions } from "../../apps/headless/src/node.js";
 import { NodeRegistry } from "../../apps/server/src/nodes/registry.js";
 import { StorageResolver } from "../../apps/server/src/nodes/storage.js";
 import { JOIN_TOKEN_TTL_MS, MemoryNodeStore } from "../../apps/server/src/nodes/store.js";
+import { CredentialVault, MemoryVaultStore } from "../../apps/server/src/nodes/credential-vault.js";
 
 /**
  * Main and N headless nodes in one process (plan10 implementation notes):
@@ -33,8 +34,13 @@ export interface Harness {
   store: MemoryNodeStore;
   registry: NodeRegistry;
   resolver: StorageResolver;
+  /** Main's login vault over `credsRoot` (plan10 E). */
+  vault: CredentialVault;
+  vaultStore: MemoryVaultStore;
   /** Main's `WORKSPACE_ROOT`. */
   mainRoot: string;
+  /** Main's `CREDS_ROOT`. */
+  credsRoot: string;
   nodes: HarnessNode[];
   addNode(name: string, options?: HeadlessNodeOptions & { availability?: "always_on" | "intermittent" }): Promise<HarnessNode>;
   close(): Promise<void>;
@@ -65,8 +71,18 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
   const base = await mkdtemp(join(tmpdir(), "ucch-harness-"));
   const mainRoot = join(base, "main", "workspaces");
   await mkdir(mainRoot, { recursive: true });
+  const credsRoot = join(base, "main", "creds");
+  await mkdir(credsRoot, { recursive: true });
   const store = new MemoryNodeStore(options.now);
-  const registry = new NodeRegistry({ store, mainVersion: "0.1.0", ...(options.now ? { now: options.now } : {}), ...(options.handlers ? { handlers: options.handlers } : {}) });
+  const vaultStore = new MemoryVaultStore();
+  const vault: CredentialVault = new CredentialVault({ credsRoot, store: vaultStore, boxKeyOf: (id) => registry.state(id)?.boxKey ?? null });
+  const registry: NodeRegistry = new NodeRegistry({
+    store,
+    mainVersion: "0.1.0",
+    boxKey: vault.box.publicKey,
+    ...(options.now ? { now: options.now } : {}),
+    handlers: (nodeId) => ({ ...vault.handlers(nodeId), ...options.handlers?.(nodeId) }),
+  });
   const resolver = new StorageResolver({ store, registry, workspaceRoot: mainRoot });
   resolver.install();
   const nodes: HarnessNode[] = [];
@@ -78,6 +94,7 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
     for (const dir of [config.workspaceRoot, config.credsCacheDir, config.journalDir, config.stateDir, config.runDir, config.backupsDir]) await mkdir(dir, { recursive: true });
     await node.placements.load();
     const identity = await loadOrCreateIdentity(config.identityDir);
+    node.identity = identity;
     const minted = (await store.createJoinToken({ name, availability: nodeOptions.availability ?? "always_on", labels: [], createdBy: "admin", ttlMs: JOIN_TOKEN_TTL_MS }))!;
     const row = (await store.joinWithToken(minted.token, { publicKey: identity.publicKey, hostname: name, os: "linux", arch: "x64", version: "0.1.0", capabilities: CAPABILITIES }))!;
     const handlers = node.handlers();
@@ -95,6 +112,7 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
             if (frame.t === "challenge") channel.send({ t: "auth", nodeId: row.id, sig: signChallenge(identity, frame.nonce, row.id) });
             else if (frame.t === "ready") {
               node.placements.replaceAll(frame.placements);
+              node.mainBoxKey = frame.mainBoxKey ?? null;
               node.attach(channel);
               current = channel;
               resolve();
@@ -106,7 +124,7 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
           },
         });
         registry.accept(mainSide);
-        channel.send({ t: "hello", nodeId: row.id, protocol: NODE_PROTOCOL, version: "0.1.0", os: "linux", arch: "x64", hostname: name, capabilities: CAPABILITIES });
+        channel.send({ t: "hello", nodeId: row.id, protocol: NODE_PROTOCOL, version: "0.1.0", os: "linux", arch: "x64", hostname: name, capabilities: CAPABILITIES, boxKey: identity.box.publicKey, boxSig: signBoxKey(identity, row.id) });
       });
 
     await connect();
@@ -133,7 +151,10 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
     store,
     registry,
     resolver,
+    vault,
+    vaultStore,
     mainRoot,
+    credsRoot,
     nodes,
     addNode,
     async close() {

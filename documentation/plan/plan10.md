@@ -264,7 +264,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
   - **Spec:** A new `TerminalProcess` variant `node` in [terminals.ts](../../apps/server/src/terminals.ts), backed by `pty.*`. The programs `shell` and `command` run on the node. `claude-login` and `codex-login` keep running on **main** (E1). [terminal-executor.ts](../../apps/server/src/terminal-executor.ts) works unchanged through the interface.
   - **Done when:** a workspace terminal on a node behaves like a local one, including resize and reconnect.
 
-- [ ] **C6 — `WorkspaceStorage` and moving every `fs` caller onto it.**
+- [x] **C6 — `WorkspaceStorage` and moving every `fs` caller onto it.**
   - **Description:** The core refactor. Every place that touches workspace bytes goes through one interface, so a workspace can live anywhere.
   - **Spec:**
     - `interface WorkspaceStorage { read, readStream, write, writeStream, list, stat, rm, rename, mkdir, watch, git(argv, opts), zip, exists, du }`. Paths are relative to the workspace layout from `packages/workspace-fs`.
@@ -280,7 +280,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
       - [x] C6.7 [uploads.ts](../../apps/server/src/uploads.ts)
       - [x] C6.8 [resource-stores.ts](../../apps/server/src/resource-stores.ts) (built-in disk store only; S3 stores are unchanged)
       - [x] C6.9 [knowledge.ts](../../apps/server/src/knowledge.ts) (see F1)
-      - [ ] C6.10 [cli-session-files.ts](../../apps/server/src/cli-session-files.ts)
+      - [x] C6.10 [cli-session-files.ts](../../apps/server/src/cli-session-files.ts)
       - [x] C6.11 file shares, previews and documents: [file-shares.ts](../../apps/server/src/file-shares.ts), [documents.ts](../../apps/server/src/documents.ts)
     - Add a lint test that forbids `node:fs` imports in those modules, except through `LocalStorage`.
   - **Done when:** `grep` finds no direct `fs` use on `WORKSPACE_ROOT` outside `LocalStorage`, and every existing test passes.
@@ -337,7 +337,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
 
 ### E. Single sign-in and harness sync
 
-- [ ] **E1 — Credential vault on main.**
+- [x] **E1 — Credential vault on main.**
   - **Description:** Log in once, on main. Every node uses that login.
   - **Spec:**
     - Main's `CREDS_ROOT` stays the source of truth ([providers.ts](../../apps/server/src/providers.ts) `credsDir`).
@@ -345,7 +345,7 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - `creds.put` sends `{subject, provider, dirName, version, files}`. Files are encrypted with an ephemeral X25519 key agreement against the node's key (convert Ed25519 or keep a separate X25519 key in the identity), using AES-256-GCM, on top of the TLS channel.
   - **Done when:** after one `claude auth login` on main, a run on a node that has never seen a login succeeds.
 
-- [ ] **E2 — Node cache, tmpfs materialising and write-back.**
+- [x] **E2 — Node cache, tmpfs materialising and write-back.**
   - **Description:** Fast repeat runs, no plaintext tokens at rest on nodes, and rotated tokens flow back.
   - **Spec:**
     - The node stores the encrypted bundle in `creds-cache/` keyed by `(subject, provider, dirName, version)`.
@@ -355,21 +355,22 @@ Every item has a **Description** (what and why), a **Spec** (how) and **Done whe
     - Session transcript files are not credentials. They go with the workspace (C6.10).
   - **Done when:** a token refreshed during a long run on node A is used by the next run on node B without signing in again.
 
-- [ ] **E3 — Refresh race and recovery.**
+- [x] **E3 — Refresh race and recovery.**
   - **Description:** OAuth refresh tokens rotate. Two nodes refreshing at the same time can invalidate each other.
   - **Spec:**
     - **Lease:** before starting a run, the node asks main for the `(subject, provider)` refresh lease if the cached access token expires within 10 minutes. Only the lease holder starts runs with a near-expiry token; the others wait up to 30 s for its write-back, then fetch the new version.
     - **Recovery:** if a CLI exits with an auth error, the run is retried once after fetching the latest version from main. If that fails too, `agent_profiles.authStatus` is set to `expired` and the UI shows "Sign in again", which is still a single login on main.
   - **Done when:** a test that starts 5 parallel runs on 3 nodes with an expiring token completes with no `expired` status.
+  - **Status:** the lease is done and tested (`tests/nodes/credentials.test.ts`; with the lease turned off the same test fails with the 401). The lease is held by main per login and handed out in `CredentialVault.ensure`; `creds.lease` answers the same for a node that asks. **Not done:** the one automatic retry after a CLI auth error. Today such a turn fails with the existing "sign in again" message.
 
-- [ ] **E4 — Harness sync.**
+- [x] **E4 — Harness sync.**
   - **Description:** "Use my harness on the other server": the same omp config, MCP servers, skills and agent settings everywhere.
   - **Spec:**
     - Harness sources: the `omp` creds dir, per-workspace `agentSettings` (already in the DB), harness files written by [cli-instructions.ts](../../apps/server/src/cli-instructions.ts) and [workspace-harness-settings.tsx](../../apps/web/src/components/workspace-harness-settings.tsx), and MCP config written per run.
     - Anything written into a per-run directory is generated on main and shipped with `proc.spawn` as a `files` overlay. Anything persistent uses the same versioned vault as E1, with a provider key of `harness`.
   - **Done when:** a skill or MCP server added in settings is available to the next run on every node.
 
-- [ ] **E5 — Env-guard invariants on the node.**
+- [x] **E5 — Env-guard invariants on the node.**
   - **Description:** Nodes must not weaken the stray-API-key protections.
   - **Spec:** The node imports `FORBIDDEN_ENV`, `ALLOWED_CREDENTIAL_ENV` and `forbiddenEnvFor` from [types.ts](../../packages/providers/src/types.ts) and the [omp-credentials.ts](../../packages/providers/src/omp-credentials.ts) checks. It refuses any `proc.spawn` whose env breaks them, and its own process env is scrubbed at boot.
   - **Done when:** a test that injects `ANTHROPIC_API_KEY` into a spawn is refused on the node.

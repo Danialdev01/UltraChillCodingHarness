@@ -43,6 +43,8 @@ export interface RemoteHostOptions {
   bridgeSocket: string | null;
   /** Makes sure the node holds the login at its current version; returns the reference with that version. */
   credentials?: (nodeId: string, ref: Omit<CredentialRef, "version">, channel: LinkChannel) => Promise<CredentialRef>;
+  /** A run that used a login ended on a node: the refresh lease is free (plan10 E3). */
+  credentialsDone?: (nodeId: string, ref: CredentialRef) => void;
 }
 
 export interface TranslatedSpawn {
@@ -233,7 +235,12 @@ export class RoutedProcessHost implements ProcessHost {
           ? await this.options.credentials(target.nodeId, t.credential, target.channel)
           : { ...t.credential, version: 0 }
         : null;
-      return remoteChild(target.channel, target, t, spec, credential);
+      const c = remoteChild(target.channel, target, t, spec, credential);
+      if (credential && this.options.credentialsDone) {
+        const done = this.options.credentialsDone;
+        void c.exited.finally(() => done(target.nodeId, credential));
+      }
+      return c;
     })();
     const exited = ready.then(
       async (c) => {

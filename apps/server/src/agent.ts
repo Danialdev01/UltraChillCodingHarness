@@ -108,7 +108,7 @@ import { treeFor, worktreeIdOf } from "./trees.js";
 import { TurnSnapshots } from "./turn-snapshot.js";
 import type { Principal } from "./auth.js";
 import type { EngineResult } from "./engine.js";
-import { cliTranscriptExists } from "./cli-session-files.js";
+import { cliTranscriptExistsFor } from "./cli-session-files.js";
 import { conversationRecap, exchangesOf } from "./thread-transcript.js";
 import { buildHandoffBrief, handoffMessage, handoffPrompt, handoffTitle, renderTranscript, type BriefAsker } from "./omp-handoff.js";
 import { messageText, RETAIN_PROMPT, retainStdin } from "./omp-memory.js";
@@ -2563,7 +2563,7 @@ export class AgentTurnReactor {
           const token = resumeToken;
           // A check that cannot run keeps the session: resuming is the usual case.
           const gone = await Promise.resolve()
-            .then(() => cliTranscriptExists(providers.credsDir(owner.id, provider, profile), provider, token, workspace))
+            .then(() => cliTranscriptExistsFor(providers.credsRoot, providers.credsDir(owner.id, provider, profile), provider, token, workspace))
             .then((exists) => !exists, () => false);
           if (gone) {
             resumeToken = null;

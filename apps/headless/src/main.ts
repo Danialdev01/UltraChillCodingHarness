@@ -1,12 +1,15 @@
 import { loadNodeConfig } from "./config.js";
 import { JoinError } from "./link.js";
 import { HeadlessNode } from "./node.js";
+import { scrubProcessEnv } from "./services/proc.js";
 
 /**
  * The headless node's entry point (plan10 B1). Configuration comes from the
  * environment; see `config.ts` and apps/headless/README.md.
  */
 async function main(): Promise<void> {
+  const scrubbed = scrubProcessEnv();
+  if (scrubbed.length) console.warn(`[ucch-node] removed ${scrubbed.join(", ")} from the node's environment: runs use the login on main`);
   const config = loadNodeConfig();
   await HeadlessNode.checkDataDir(config);
   console.log(`[ucch-node] waiting for main at ${config.mainUrl}`);

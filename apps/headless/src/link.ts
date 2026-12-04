@@ -3,7 +3,7 @@ import WebSocket from "ws";
 import { LinkChannel, type ChannelOptions, type Transport } from "@ucch/node-link";
 import { NODE_CLOSE_PROTOCOL, NODE_CLOSE_REVOKED, NODE_PROTOCOL, NODE_RELEASE, type NodeFrame, type NodeOs } from "@ucch/protocol";
 import { nodeSocketUrl } from "./config.js";
-import { signChallenge, type NodeIdentity } from "./identity.js";
+import { signBoxKey, signChallenge, type NodeIdentity } from "./identity.js";
 
 /**
  * The node's connection to main (plan10 B2).
@@ -25,6 +25,8 @@ export interface ReadyInfo {
   nodeId: string;
   name: string;
   placements: { workspaceId: string; role: "primary" | "secondary"; generation: number }[];
+  /** Main's X25519 key for this connection's write-backs (plan10 E2). */
+  mainBoxKey: string | null;
 }
 
 export interface MainLinkOptions {
@@ -137,7 +139,7 @@ export class MainLink {
           this.attempt = 0;
           this.current = channel;
           this.log(`connected to main as "${frame.name}"`);
-          this.options.onReady({ nodeId: frame.nodeId, name: frame.name, placements: frame.placements }, channel);
+          this.options.onReady({ nodeId: frame.nodeId, name: frame.name, placements: frame.placements, mainBoxKey: frame.mainBoxKey ?? null }, channel);
         }
       },
       onClose: (code, reason) => {
@@ -155,7 +157,7 @@ export class MainLink {
     });
 
     socket.on("open", () => {
-      channel.send({ t: "hello", nodeId, protocol: NODE_PROTOCOL, version: NODE_VERSION, os: nodeOs(), arch: arch(), hostname: hostname(), capabilities: this.options.capabilities });
+      channel.send({ t: "hello", nodeId, protocol: NODE_PROTOCOL, version: NODE_VERSION, os: nodeOs(), arch: arch(), hostname: hostname(), capabilities: this.options.capabilities, boxKey: this.options.identity.box.publicKey, boxSig: signBoxKey(this.options.identity, nodeId) });
     });
     socket.on("error", (e) => this.log(`link error: ${e.message}`));
   }

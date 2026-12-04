@@ -5,7 +5,8 @@ import { MAIN_TO_NODE, NODE_HEARTBEAT_MS } from "@ucch/protocol";
 import { fsHandlers, watchHandlers } from "@ucch/workspace-fs";
 import { BridgeRelay } from "./bridge-relay.js";
 import type { NodeConfig } from "./config.js";
-import { forgetNodeId, loadOrCreateIdentity, saveNodeId } from "./identity.js";
+import { forgetNodeId, loadOrCreateIdentity, saveNodeId, type NodeIdentity } from "./identity.js";
+import { NodeCredentials } from "./services/creds.js";
 import { MainLink, NODE_VERSION } from "./link.js";
 import { gitHandlers } from "./services/git.js";
 import { readMetrics, nodeHandlers } from "./services/metrics.js";
@@ -33,7 +34,7 @@ export interface HeadlessNodeOptions {
   maxDelayMs?: number;
 }
 
-export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics"];
+export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds"];
 
 export class HeadlessNode {
   readonly placements: PlacementState;
@@ -42,6 +43,11 @@ export class HeadlessNode {
   private beat: ReturnType<typeof setInterval> | null = null;
   private proc: ReturnType<typeof procHandlers> | null = null;
   private readonly log: (m: string) => void;
+  /** The node's keys, loaded at start (or given by a test harness). */
+  identity: NodeIdentity | null = null;
+  /** Main's box key for this connection: write-backs are sealed for it. */
+  mainBoxKey: string | null = null;
+  readonly creds: NodeCredentials;
 
   constructor(
     readonly config: NodeConfig,
@@ -49,6 +55,16 @@ export class HeadlessNode {
   ) {
     this.placements = new PlacementState(config.stateDir);
     this.log = options.log ?? ((m) => console.log(`[ucch-node] ${m}`));
+    this.creds = new NodeCredentials({
+      cacheDir: config.credsCacheDir,
+      liveDir: join(config.runDir, "creds"),
+      sessionsDir: join(config.stateDir, "cli-sessions"),
+      root: config.workspaceRoot,
+      box: () => this.identity?.box ?? null,
+      mainBoxKey: () => this.mainBoxKey,
+      channel: () => this.channel,
+      log: this.log,
+    });
   }
 
   /** Refuses to run on a container's throwaway layer: the node's data must survive a restart. */
@@ -99,13 +115,14 @@ export class HeadlessNode {
       bridgeSocket: this.bridgeSocket,
       maxRuns: this.config.maxRuns,
       host: new HostProcessHost({ wrapArgv: this.wrapper() }),
-      ...(this.options.credentials ? { credentials: this.options.credentials(this) } : {}),
+      credentials: this.options.credentials ? this.options.credentials(this) : this.creds,
     }));
     return {
       ...fsHandlers(this.config.workspaceRoot, { ...(this.options.onFsChange ? { onChange: this.options.onFsChange } : {}) }),
       ...watches,
       ...gitHandlers(this.config.workspaceRoot),
       ...proc,
+      ...this.creds.handlers(),
       ...ptyHandlers({ root: this.config.workspaceRoot, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }),
       ...nodeHandlers({ version: NODE_VERSION, updateCommand: this.config.updateCommand, restart: () => process.exit(0) }),
       ...this.options.extraHandlers?.(this),
@@ -116,8 +133,10 @@ export class HeadlessNode {
     for (const dir of [this.config.workspaceRoot, this.config.credsCacheDir, this.config.journalDir, this.config.stateDir, this.config.runDir, this.config.backupsDir]) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
     }
+    // Logins decrypted before a crash: nothing uses them now.
+    await rm(join(this.config.runDir, "creds"), { recursive: true, force: true });
     await this.placements.load();
-    const identity = await loadOrCreateIdentity(this.config.identityDir);
+    const identity = (this.identity = await loadOrCreateIdentity(this.config.identityDir));
     const handlers = this.handlers();
     this.link = new MainLink({
       mainUrl: this.config.mainUrl,
@@ -134,10 +153,12 @@ export class HeadlessNode {
       onJoined: (nodeId) => saveNodeId(this.config.identityDir, nodeId),
       onReady: (info, channel) => {
         this.placements.replaceAll(info.placements);
+        this.mainBoxKey = info.mainBoxKey;
         void this.heartbeat(channel);
       },
       onDown: () => this.log("lost the link to main; retrying"),
       onRevoked: async () => {
+        await rm(join(this.config.runDir, "creds"), { recursive: true, force: true });
         await rm(this.config.credsCacheDir, { recursive: true, force: true });
         await mkdir(this.config.credsCacheDir, { recursive: true, mode: 0o700 });
         await forgetNodeId(this.config.identityDir);

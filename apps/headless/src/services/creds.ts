@@ -1,0 +1,249 @@
+import { createHash } from "node:crypto";
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { NodeCallError, credentialAad, open, seal, type BoxKeyPair, type Handlers, type LinkChannel } from "@ucch/node-link";
+import { NODE_PATH_TOKENS, type CredentialFile, type CredentialRef } from "@ucch/protocol";
+import { cliTranscriptExists } from "@ucch/providers/cli-transcripts";
+import type { CredentialMaterialiser } from "./proc.js";
+
+/**
+ * Logins on a node (plan10 E1, E2).
+ *
+ * - `creds.put` stores the bundle main sealed for this node's box key, as
+ *   it came: `creds-cache/` holds ciphertext only. One version per login.
+ * - A run that references the login gets it decrypted into a private folder
+ *   under the run directory (tmpfs in the image). Runs of the same login on
+ *   this node share the folder, so a token one refreshes is the token the
+ *   others use.
+ * - When the last of them ends, files that changed are sealed for main and
+ *   sent back with `creds.writeback`, and the folder is wiped.
+ *
+ * CLI session transcripts are not part of a login: `projects/` and
+ * `sessions/` in the folder point at a persistent per-login folder in the
+ * node's state, so a resumed session finds its transcript (plan10 C6.10).
+ */
+
+/** Folders the CLIs keep their session transcripts in; never shipped, kept on the node. */
+export const SESSION_DIRS = ["projects", "sessions"] as const;
+
+/** The largest file a write-back sends; tokens and settings are small. */
+const WRITEBACK_FILE_MAX = 4 * 1024 * 1024;
+
+export interface CredsOptions {
+  cacheDir: string;
+  /** Where logins are decrypted: tmpfs, 0700. */
+  liveDir: string;
+  /** Where CLI transcripts persist across runs. */
+  sessionsDir: string;
+  /** The workspace root: what `@@UCCH_ROOT@@` in a transcript's cwd stands for. */
+  root: string;
+  box: () => BoxKeyPair | null;
+  mainBoxKey: () => string | null;
+  channel: () => LinkChannel | null;
+  log?: (message: string) => void;
+}
+
+type Key = Pick<CredentialRef, "subject" | "provider" | "dirName">;
+
+function keyOf(ref: Key): string {
+  return createHash("sha256").update(`${ref.subject}\0${ref.provider}\0${ref.dirName}`).digest("hex").slice(0, 32);
+}
+
+function sha(data: Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function inside(dir: string, path: string): string {
+  const full = resolve(dir, path);
+  if (!full.startsWith(dir + sep)) throw new NodeCallError("EJAIL", `credential file outside its folder: ${path}`);
+  return full;
+}
+
+interface Live {
+  dir: string;
+  ref: CredentialRef;
+  /** Content hash of each file as it was materialised. */
+  hashes: Map<string, string>;
+  runs: Set<string>;
+}
+
+export class NodeCredentials implements CredentialMaterialiser {
+  private readonly live = new Map<string, Live>();
+  /** One acquire or release at a time per login. */
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  constructor(private readonly options: CredsOptions) {}
+
+  private async locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(key) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    this.locks.set(
+      key,
+      next.catch(() => {}),
+    );
+    return next;
+  }
+
+  private cachePath(ref: Key): string {
+    return join(this.options.cacheDir, keyOf(ref));
+  }
+
+  /** The cached version of a login, or null. */
+  async cachedVersion(ref: Key): Promise<number | null> {
+    const names = await readdir(this.cachePath(ref)).catch(() => [] as string[]);
+    const versions = names.map((n) => /^(\d+)\.sealed$/.exec(n)?.[1]).filter(Boolean).map(Number);
+    return versions.length ? Math.max(...versions) : null;
+  }
+
+  handlers(): Handlers {
+    return {
+      "creds.put": async (p: CredentialRef & { sealed: string }) => {
+        const box = this.options.box();
+        if (!box) throw new NodeCallError("EUNSUPPORTED", "this node has no box key");
+        // Refuse a bundle this node cannot open now rather than at the next run.
+        open(p.sealed, box, credentialAad(p));
+        const dir = this.cachePath(p);
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        const tmp = join(dir, `.${p.version}.tmp`);
+        await writeFile(tmp, p.sealed, { mode: 0o600 });
+        await rename(tmp, join(dir, `${p.version}.sealed`));
+        for (const name of await readdir(dir)) {
+          if (name !== `${p.version}.sealed`) await rm(join(dir, name), { force: true });
+        }
+        await writeFile(join(dir, "ref.json"), JSON.stringify({ subject: p.subject, provider: p.provider, dirName: p.dirName }), { mode: 0o600 });
+        return {};
+      },
+      "creds.transcript": async (p: Key & { sessionId: string; cwd?: string }) => {
+        const home = join(this.options.sessionsDir, keyOf(p));
+        const cwd = p.cwd?.split(NODE_PATH_TOKENS.root).join(this.options.root);
+        return { exists: await cliTranscriptExists(home, p.provider, p.sessionId, cwd) };
+      },
+      "creds.forget": async (p: { sessionIds: string[] }) => ({ removed: await this.forgetSessions(p.sessionIds) }),
+      "creds.drop": async (p: { subject?: string }) => {
+        let removed = 0;
+        for (const name of await readdir(this.options.cacheDir).catch(() => [] as string[])) {
+          const dir = join(this.options.cacheDir, name);
+          if (p.subject) {
+            const ref = await readFile(join(dir, "ref.json"), "utf8")
+              .then((t) => JSON.parse(t) as Key)
+              .catch(() => null);
+            if (ref?.subject !== p.subject) continue;
+          }
+          await rm(dir, { recursive: true, force: true });
+          removed++;
+        }
+        return { removed };
+      },
+    };
+  }
+
+  private async decrypt(ref: CredentialRef): Promise<CredentialFile[]> {
+    const box = this.options.box();
+    if (!box) throw new NodeCallError("EUNSUPPORTED", "this node has no box key");
+    const sealed = await readFile(join(this.cachePath(ref), `${ref.version}.sealed`), "utf8").catch(() => null);
+    if (!sealed) throw new NodeCallError("ENOENT", `login ${ref.provider} v${ref.version} is not cached on this node`);
+    return JSON.parse(open(sealed, box, credentialAad(ref)).toString("utf8")) as CredentialFile[];
+  }
+
+  async acquire(ref: CredentialRef, runId: string): Promise<string> {
+    const key = keyOf(ref);
+    return this.locked(key, async () => {
+      const current = this.live.get(key);
+      // Shared while in use: a newer version waits for the folder to empty,
+      // since the folder may already hold a token newer than main's.
+      if (current) {
+        current.runs.add(runId);
+        return current.dir;
+      }
+      const files = await this.decrypt(ref);
+      const dir = join(this.options.liveDir, key);
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await chmod(dir, 0o700).catch(() => {});
+      const hashes = new Map<string, string>();
+      for (const f of files) {
+        const path = inside(dir, f.path);
+        const data = Buffer.from(f.data, "base64");
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+        await writeFile(path, data, { mode: f.mode ?? 0o600 });
+        hashes.set(f.path, sha(data));
+      }
+      const persistent = join(this.options.sessionsDir, key);
+      for (const name of SESSION_DIRS) {
+        await mkdir(join(persistent, name), { recursive: true, mode: 0o700 });
+        await rm(join(dir, name), { recursive: true, force: true });
+        await symlink(join(persistent, name), join(dir, name));
+      }
+      this.live.set(key, { dir, ref, hashes, runs: new Set([runId]) });
+      return dir;
+    });
+  }
+
+  async release(ref: CredentialRef, runId: string): Promise<void> {
+    const key = keyOf(ref);
+    await this.locked(key, async () => {
+      const current = this.live.get(key);
+      if (!current) return;
+      current.runs.delete(runId);
+      if (current.runs.size > 0) return;
+      this.live.delete(key);
+      try {
+        await this.writeBack(current);
+      } catch (error) {
+        this.options.log?.(`could not write a refreshed ${current.ref.provider} login back: ${(error as Error).message}`);
+      } finally {
+        await rm(current.dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  /** Files that changed while the login was in use, or appeared at its top level. */
+  private async changed(current: Live): Promise<CredentialFile[]> {
+    const out: CredentialFile[] = [];
+    const candidates = new Set(current.hashes.keys());
+    for (const name of await readdir(current.dir).catch(() => [] as string[])) candidates.add(name);
+    for (const rel of candidates) {
+      if ((SESSION_DIRS as readonly string[]).includes(rel.split("/")[0]!)) continue;
+      const path = join(current.dir, rel);
+      const info = await lstat(path).catch(() => null);
+      if (!info?.isFile() || info.size > WRITEBACK_FILE_MAX) continue;
+      const data = await readFile(path);
+      if (current.hashes.get(rel) === sha(data)) continue;
+      out.push({ path: relative(current.dir, path), data: data.toString("base64"), mode: info.mode & 0o777 });
+    }
+    return out;
+  }
+
+  private async writeBack(current: Live): Promise<void> {
+    const files = await this.changed(current);
+    if (files.length === 0) return;
+    const channel = this.options.channel();
+    const mainKey = this.options.mainBoxKey();
+    if (!channel || !mainKey) throw new Error("not connected to main");
+    const sealed = seal(Buffer.from(JSON.stringify(files)), mainKey, credentialAad(current.ref));
+    const result = (await channel.call("creds.writeback", { ...current.ref, sealed })) as { accepted: boolean; version: number };
+    this.options.log?.(`${current.ref.provider} login write-back ${result.accepted ? `accepted as v${result.version}` : "refused: main has a newer one"}`);
+  }
+
+  /** Every transcript (file or folder) named by one of `ids`, in every login's session folders. */
+  private async forgetSessions(ids: readonly string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    let removed = 0;
+    const sweep = async (dir: string, depth: number): Promise<void> => {
+      for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        const path = join(dir, entry.name);
+        if (ids.some((id) => entry.name.includes(id))) {
+          await rm(path, { recursive: true, force: true });
+          removed++;
+        } else if (entry.isDirectory() && depth < 5) await sweep(path, depth + 1);
+      }
+    };
+    await sweep(this.options.sessionsDir, 0);
+    return removed;
+  }
+
+  /** In use right now, for tests. */
+  liveCount(): number {
+    return this.live.size;
+  }
+}

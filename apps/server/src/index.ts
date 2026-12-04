@@ -114,6 +114,8 @@ import { registerAdminUserRoutes } from "./admin-users-routes.js";
 import { NodeRegistry } from "./nodes/registry.js";
 import { placementCandidates, registerNodeRoutes } from "./nodes/routes.js";
 import { rank } from "./nodes/placement.js";
+import { exists as routedExists } from "@ucch/workspace-fs/fs";
+import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
 import { LOCAL_NODE_ID, NODE_RELEASE, type NodeCapacity } from "@ucch/protocol";
 import { DrizzleNodeStore } from "./nodes/store.js";
 import { StorageResolver } from "./nodes/storage.js";
@@ -254,9 +256,18 @@ const bus = new EventBus();
 // -- Headless nodes (plan10): where each workspace's bytes and processes are --
 
 const nodeStore = new DrizzleNodeStore(db);
-const nodeRegistry = new NodeRegistry({
+/** One login on main, used on every node (plan10 E). */
+const credentialVault = new CredentialVault({
+  credsRoot: config.CREDS_ROOT,
+  store: new DrizzleVaultStore(db),
+  boxKeyOf: (nodeId) => nodeRegistry.state(nodeId)?.boxKey ?? null,
+  log: (message) => console.log(`[nodes] ${message}`),
+});
+const nodeRegistry: NodeRegistry = new NodeRegistry({
   store: nodeStore,
   mainVersion: NODE_RELEASE,
+  boxKey: credentialVault.box.publicKey,
+  handlers: (nodeId) => ({ ...credentialVault.handlers(nodeId) }),
   log: (message) => console.log(`[nodes] ${message}`),
 });
 /** Every `fs` call on `WORKSPACE_ROOT` and every git command goes to the workspace's node (plan10 C6). */
@@ -537,6 +548,8 @@ const providerService = new ProviderService(
     local: new HostProcessHost({ wrapArgv: wrapChild }),
     credsRoot: config.CREDS_ROOT,
     bridgeSocket: join(config.CREDS_ROOT, "omp-scheduler.sock"),
+    credentials: (nodeId, ref, channel) => credentialVault.ensure(nodeId, ref, channel),
+    credentialsDone: (nodeId, ref) => credentialVault.runEnded(nodeId, ref),
   }),
   createProviders({
     claudeBin: config.CLAUDE_BIN,
@@ -3530,6 +3543,16 @@ async function deleteThreadsCompletely(threadId: string, onlyIfEmpty?: boolean):
   await removeCliSessionFiles(config.CREDS_ROOT, gone.sessionIds).catch((error) =>
     app.log.error({ err: error, threadId }, "could not delete a session's CLI transcripts"),
   );
+  // Runs on headless nodes kept theirs there (plan10 C6.10).
+  const ids = [...gone.sessionIds].filter((id) => id.length >= 16);
+  if (ids.length) {
+    for (const nodeId of nodeRegistry.online()) {
+      void nodeRegistry
+        .channel(nodeId)
+        ?.call("creds.forget", { sessionIds: ids })
+        .catch((error: unknown) => app.log.warn({ err: error, nodeId }, "could not delete a session's CLI transcripts on a node"));
+    }
+  }
   return true;
 }
 
@@ -6821,7 +6844,8 @@ void (async () => {
 void (async () => {
   const rows = await db.select({ id: projects.id, baseBranch: projects.defaultBranch }).from(projects);
   for (const row of rows) {
-    if (!existsSync(join(config.WORKSPACE_ROOT, row.id, ".git"))) continue;
+    // Routed: a project on a headless node is checked there (and skipped while it is offline).
+    if (!(await routedExists(join(config.WORKSPACE_ROOT, row.id, ".git")).catch(() => false))) continue;
     try {
       if (await projectGit.branchExists(row.id, row.baseBranch)) continue;
       const detected = await projectGit.detectBaseBranch(row.id);
@@ -6842,7 +6866,7 @@ void (async () => {
   const rows = await db.select({ id: projects.id, name: projects.name }).from(projects);
   for (const row of rows) {
     const dir = join(config.WORKSPACE_ROOT, row.id);
-    if (!existsSync(join(dir, ".git"))) continue;
+    if (!(await routedExists(join(dir, ".git")).catch(() => false))) continue;
     await ensureProjectInfo(dir, (description) => renderDefaultInfo(row.name, description)).catch((err: unknown) =>
       app.log.warn({ err, projectId: row.id }, "could not write .agent/index.md"),
     );

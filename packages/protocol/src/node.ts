@@ -98,6 +98,9 @@ const Hello = z.object({
   arch: z.string().max(32),
   hostname: z.string().max(253),
   capabilities: z.array(z.string().max(64)).max(64).default([]),
+  /** base64 X25519 key logins are sealed for (plan10 E1), and the node's Ed25519 signature over it. */
+  boxKey: z.string().max(64).optional(),
+  boxSig: z.string().max(256).optional(),
 });
 
 const Challenge = z.object({ t: z.literal("challenge"), nonce: z.string().min(16).max(256) });
@@ -118,6 +121,8 @@ const Ready = z.object({
     .array(z.object({ workspaceId: z.string(), role: z.enum(["primary", "secondary"]), generation: z.number().int() }))
     .default([]),
   mainVersion: z.string().max(64),
+  /** base64 X25519 key a node seals write-backs for (plan10 E2); new each time main starts. */
+  mainBoxKey: z.string().max(64).optional(),
 });
 
 // -- Calls --------------------------------------------------------------------
@@ -284,6 +289,13 @@ export const NODE_METHODS = {
   "pty.close": { params: z.object({ ptyId: Id }), result: z.object({ found: z.boolean() }) },
   // main → node: credentials
   "creds.put": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({}) },
+  /** Whether a CLI transcript the node keeps can be resumed (plan10 C6.10); `cwd` may hold node placeholders. */
+  "creds.transcript": {
+    params: z.object({ subject: z.string().max(128), provider: z.string().max(64), dirName: z.string().max(128), sessionId: z.string().max(128), cwd: z.string().max(4096).optional() }),
+    result: z.object({ exists: z.boolean() }),
+  },
+  /** Removes the transcripts of deleted sessions from every login folder the node keeps. */
+  "creds.forget": { params: z.object({ sessionIds: z.array(z.string().min(16).max(128)).max(10_000) }), result: z.object({ removed: z.number().int() }) },
   "creds.drop": { params: z.object({ subject: z.string().optional() }), result: z.object({ removed: z.number().int() }) },
   // main → node: replication and backups
   "journal.since": { params: z.object({ workspaceId: z.string(), seq: z.number().int().nonnegative(), limit: z.number().int().positive().max(10_000).optional() }), result: z.object({ entries: z.array(z.unknown()), head: z.number().int() }) },

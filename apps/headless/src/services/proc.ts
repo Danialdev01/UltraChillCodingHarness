@@ -1,7 +1,7 @@
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { NodeCallError, type Handlers } from "@ucch/node-link";
-import { FORBIDDEN_ENV, HostProcessHost, type ChildHandle, type ChildSignal } from "@ucch/providers";
+import { FORBIDDEN_ENV, HostProcessHost, forbiddenEnvFor, isOmpCredentialEnv, type ChildHandle, type ChildSignal, isCliProviderId } from "@ucch/providers";
 import type { CredentialFile, CredentialRef } from "@ucch/protocol";
 import { jail } from "@ucch/workspace-fs";
 import { NODE_PATH_TOKENS } from "@ucch/protocol";
@@ -46,11 +46,26 @@ export interface ProcOptions {
   onRunsChanged?: (running: number) => void;
 }
 
-/** Credential env vars main may set; any other forbidden key is refused. */
-export function refuseForbiddenEnv(env: Record<string, string>): void {
-  for (const name of FORBIDDEN_ENV) {
-    if (name in env) throw new NodeCallError("EACCES", `refused: ${name} must not reach a CLI that bills a subscription login`);
+/**
+ * The stray-key guard of plan10 E5, as main applies it: no API key may ride
+ * along with a subscription login. For omp only the keys it is allowed
+ * (`ALLOWED_CREDENTIAL_ENV`) pass; for any other process none do.
+ */
+export function refuseForbiddenEnv(env: Record<string, string>, provider?: string): void {
+  const bad = provider && isCliProviderId(provider) ? forbiddenEnvFor(provider, env) : FORBIDDEN_ENV.find((name) => name in env);
+  if (bad) throw new NodeCallError("EACCES", `refused: ${bad} must not reach a CLI that bills a subscription login`);
+}
+
+/** Clears API keys from the node's own environment at boot: nothing it starts can inherit them. */
+export function scrubProcessEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  const removed: string[] = [];
+  for (const name of Object.keys(env)) {
+    if ((FORBIDDEN_ENV as readonly string[]).includes(name) || isOmpCredentialEnv(name)) {
+      delete env[name];
+      removed.push(name);
+    }
   }
+  return removed;
 }
 
 function overlayPath(runDir: string, file: string): string {
@@ -92,7 +107,7 @@ export function procHandlers(options: ProcOptions): Handlers & { running(): numb
         const paths: NodePaths = { root: options.root, run: runDir, creds, bridge: options.bridgeSocket };
         const argv = substituteAll(p.argv, paths);
         const env = substituteAll(p.env, paths);
-        refuseForbiddenEnv(env);
+        refuseForbiddenEnv(env, p.credential?.provider);
         for (const v of [...argv, ...Object.values(env)]) {
           const token = unfilled(v);
           if (token) throw new NodeCallError("EINVAL", `nothing on this node fills ${token}`);

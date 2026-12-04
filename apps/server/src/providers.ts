@@ -143,6 +143,11 @@ export class ProviderService {
    * (`profile`) or the Default one. OMP has no accounts, only the one
    * folder, billed to an API key.
    */
+  /** Where every login folder lives: `CREDS_ROOT`. */
+  get credsRoot(): string {
+    return this.config.CREDS_ROOT;
+  }
+
   credsDir(userId: string, id: CliProviderId, profile?: ProfileRef | null): string {
     return join(this.config.CREDS_ROOT, userId, id === "omp" || !profile ? id : profile.dirName);
   }

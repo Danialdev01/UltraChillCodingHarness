@@ -8,7 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing.ts",
-    "./child-priority": "./src/child-priority.ts"
+    "./child-priority": "./src/child-priority.ts",
+    "./cli-transcripts": "./src/cli-transcripts.ts"
   },
   "scripts": {
     "typecheck": "bash ../../scripts/typecheck.sh",
