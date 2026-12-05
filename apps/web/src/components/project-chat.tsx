@@ -3,6 +3,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type Ref } from "react";
 import {
   AlertCircleIcon,
+  CircleCheckBigIcon,
   ArrowDownIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -201,7 +202,7 @@ import {
   type AgentArgs,
 } from "@/lib/composer-mention";
 import { parseDirectives } from "@ucch/protocol/plain";
-import { asideQuestion, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
+import { asideQuestion, isBareCommand, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
 import { downloadChatExport } from "@/lib/chat-export";
 import { PlanReadyCard } from "@/components/plan-ready";
 import { KnowledgeBaseSelect, KnowledgeModeSubmenu, useKnowledgeChoice } from "@/components/knowledge/knowledge-picker";
@@ -215,7 +216,15 @@ import { ServerError } from "@/lib/client";
 import { createComposerSync, type ComposerSync } from "@/lib/composer-sync";
 import { isOwnChange, othersAt, usePresence, usePresenceLocation, useProjectEvents, useRealtime } from "@/lib/realtime";
 import { isTaskThreadTitle } from "@/lib/tasks-api";
-import { keepSession, removeWhenLeft } from "@/lib/project-sessions";
+import {
+  keepSession,
+  removeWhenLeft,
+  SettleConflictError,
+  settleProjectSession,
+  settleWorkspaceSession,
+  startProjectSession,
+} from "@/lib/project-sessions";
+import { createProject, NEW_SESSION_NAME } from "@/lib/create-project";
 import { projectHref, settingsPageHref } from "@/lib/sections";
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -1926,16 +1935,89 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     }
   }, [exporting, project.hash, threadId]);
 
+  /**
+   * `/fresh`: the session's context emptied, nothing carried over -- no
+   * summary, no brief. The chat stays on screen above a "context cleared"
+   * rule; the agent's next turn opens a new session on the same harness
+   * and model, and sees only what comes after it.
+   */
+  const freshContext = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client || !threadId) return;
+    setError(null);
+    try {
+      await client.dispatch({ type: "thread.clear_context", threadId });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [threadId]);
+
+  /**
+   * `/settle`: this session settled -- in a project, its work committed and
+   * merged into the base branch, as the sidebar's Settle does; in a session
+   * workspace, marked settled -- and the next one started in the same
+   * project, opening on this one's harness and model. A merge conflict
+   * stops it before anything new is made.
+   */
+  const [settling, setSettling] = useState(false);
+  const settleAndContinue = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client || !threadId || settling) return;
+    const sessionWorkspace = project.workspaceKind === "session";
+    if (!sessionWorkspace && !session?.hash) return;
+    setSettling(true);
+    setError(null);
+    // What the next session's composer opens on (`model-preference.ts`).
+    const remember = (projectId: string) => {
+      rememberLastProvider(projectId, provider);
+      if (activeModel) rememberLastModel(cli ? `${projectId}:${provider}` : projectId, activeModel);
+    };
+    try {
+      if (sessionWorkspace) {
+        if (!project.workspaceId) throw new Error("This session's workspace is not known yet.");
+        await settleWorkspaceSession(project.hash);
+        const created = await createProject({ workspaceId: project.workspaceId, name: NEW_SESSION_NAME });
+        remember(created.projectId);
+        invalidate(qk.sessions.all);
+        if (project.workspaceHash) transitionRouter.push(projectHref(project.workspaceHash, "project", created.hash));
+        return;
+      }
+      await settleProjectSession(project.hash, session!.hash);
+      remember(project.id);
+      const created = await startProjectSession(client, project, {
+        baseBranch: project.defaultBranch ?? session?.baseBranch ?? null,
+      });
+      invalidate(qk.sessions.all, qk.git.all);
+      if (project.workspaceHash) transitionRouter.push(projectHref(project.workspaceHash, "project", project.hash, created.hash));
+    } catch (e) {
+      setError(
+        e instanceof SettleConflictError
+          ? `Not settled: merging into ${e.baseBranch ?? "the base branch"} conflicts in ${e.conflicts.join(", ")}. Resolve it, then settle again.`
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      );
+    } finally {
+      setSettling(false);
+    }
+  }, [threadId, settling, project, session, provider, activeModel, cli, invalidate, transitionRouter]);
+
   /** What Enter and the arrow button do with the box. */
   const submit = useCallback(() => {
     const question = asideQuestion(draft);
     if (isExportChat(draft)) {
       replaceDraft("", 0);
       void exportChat();
+    } else if (isBareCommand(draft, "fresh") && threadId && !running) {
+      replaceDraft("", 0);
+      void freshContext();
+    } else if (isBareCommand(draft, "settle") && threadId && !running) {
+      replaceDraft("", 0);
+      void settleAndContinue();
     } else if (question) void ask(question);
     else if (running) void steer();
     else void send();
-  }, [ask, draft, exportChat, running, send, steer]);
+  }, [ask, draft, exportChat, freshContext, running, send, settleAndContinue, steer, threadId]);
 
   /**
    * Compact and Hand off (solution §5.3), for a thread on OMP between
@@ -2350,6 +2432,37 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             }
             case "btw":
               return { row: { ...row, icon: icon(MessageCircleQuestionIcon) }, pick: step };
+            case "fresh": {
+              const why = !hasRun ? "Only on a thread that has run" : running ? "Wait for the agent to finish" : null;
+              return why
+                ? { row: { ...row, icon: icon(EraserIcon), disabled: true, detail: why }, pick: () => {} }
+                : { row: { ...row, icon: icon(EraserIcon) }, pick: () => (done(), void freshContext()) };
+            }
+            case "settle": {
+              const why = !threadId
+                ? "Only in a session"
+                : running
+                  ? "Wait for the agent to finish"
+                  : project.workspaceKind !== "session" && !session?.hash
+                    ? "Only in a session"
+                    : settling
+                      ? "Settling…"
+                      : null;
+              return why
+                ? { row: { ...row, icon: icon(CircleCheckBigIcon), disabled: true, detail: why }, pick: () => {} }
+                : {
+                    row: {
+                      ...row,
+                      icon: icon(CircleCheckBigIcon),
+                      // Settling a session with no branch of its own removes it: there is nothing to merge.
+                      detail:
+                        project.workspaceKind !== "session" && !session?.branch
+                          ? `Removes this session (no branch to merge) · next on ${providerLabel(provider)}`
+                          : `Merges into ${project.defaultBranch ?? "the base branch"} · next on ${providerLabel(provider)}`,
+                    },
+                    pick: () => (done(), void settleAndContinue()),
+                  };
+            }
             case "export-chat":
               return !threadId
                 ? { row: { ...row, icon: icon(DownloadIcon), disabled: true, detail: "Only in a session" }, pick: () => {} }

@@ -1362,6 +1362,9 @@ async function auditCommand(
     case "thread.fork":
       entry = thread("chat.fork", "Forked the conversation");
       break;
+    case "thread.clear_context":
+      entry = thread("chat.clear_context", "Started the conversation's context afresh");
+      break;
     case "thread.compact":
       entry = thread("chat.compact", "Compacted the conversation", command.focus ? { focus: command.focus } : undefined);
       break;

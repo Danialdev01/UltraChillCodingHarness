@@ -41,7 +41,7 @@ import { cn } from "@/lib/utils"
 import { gitRepairPrompt } from "@/lib/git-repair"
 import { usePresenceLocation } from "@/lib/realtime"
 
-import { ChangesList, StatusBadge } from "./changes-list"
+import { ChangesList, newlyChanged, StatusBadge } from "./changes-list"
 import { CommitForm } from "./commit-form"
 import { ConflictBanner } from "./conflict-banner"
 import { ConnectRemoteDialog } from "./connect-remote-dialog"
@@ -85,6 +85,36 @@ export function GitView({
   const [discarding, setDiscarding] = React.useState<string[] | "all" | null>(null)
   const [connecting, setConnecting] = React.useState(false)
   const hash = targetOf(project)
+
+  // Every change starts selected: a file the agent or anyone else changes
+  // is staged the first time it shows, ready to commit; unchecking one
+  // keeps it out (`newlyChanged`). Per checkout, so a session's branch and
+  // the main one keep their own.
+  const seen = React.useRef<{ checkout: string; paths: Set<string> } | null>(null)
+  const files = git.status?.files
+  const busy = git.busy !== null
+  const mutate = git.mutate
+  const checkout = `${project.hash}:${project.sessionHash ?? ""}`
+  React.useEffect(() => {
+    if (!files || busy) return
+    const key = `ucch:git-seen:${checkout}`
+    let current = seen.current
+    if (current?.checkout !== checkout) {
+      let stored: unknown = []
+      try {
+        stored = JSON.parse(sessionStorage.getItem(key) ?? "[]")
+      } catch {}
+      current = seen.current = { checkout, paths: new Set(Array.isArray(stored) ? (stored as string[]) : []) }
+    }
+    const fresh = newlyChanged(files, current.paths)
+    // Kept for the tab, so a reload does not tick again what was unticked.
+    try {
+      sessionStorage.setItem(key, JSON.stringify([...current.paths]))
+    } catch {}
+    if (fresh.length > 0) void mutate("Stage", () => gitStage(hash, fresh))
+    // `hash` follows `checkout`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files, busy, checkout, mutate])
 
   const open = (path: string) => {
     openFile(path)

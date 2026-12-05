@@ -463,6 +463,18 @@ describe("thread.cancel", () => {
   });
 });
 
+describe("thread.clear_context", () => {
+  it.each(["claude", "codex", "omp", "native"] as const)("empties an idle %s thread's context, nothing carried over", (provider) => {
+    const d = run({ project: project(), thread: thread({ provider, providerSessionId: "s-1" }) }, { type: "thread.clear_context", threadId: THREAD });
+    expect(d).toEqual({ ok: true, events: [{ type: "thread.context_cleared", threadId: THREAD }] });
+  });
+
+  it.each(["queued", "running", "cancelling"] as const)("refuses while the thread is %s", (status) => {
+    const d = run({ project: project(), thread: thread({ provider: "claude", status }) }, { type: "thread.clear_context", threadId: THREAD });
+    expect(d).toMatchObject({ ok: false, error: { code: "conflict" } });
+  });
+});
+
 describe("thread.compact and thread.handoff", () => {
   it.each([
     ["thread.compact", "compact"],

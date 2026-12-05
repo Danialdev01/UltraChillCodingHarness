@@ -277,6 +277,17 @@ const ThreadFork = z.object({
  * waiting for its context to fill (solution §5.3). `focus` is what the
  * summary should keep, handed to OMP as its `customInstructions`.
  */
+/**
+ * Empties an idle thread's context with nothing carried over: no summary,
+ * no brief (`/fresh`). The chat above stays on screen; the agent sees none
+ * of it. The thread keeps its harness and model -- its next turn opens a
+ * fresh session on them (`thread.context_cleared`).
+ */
+const ThreadClearContext = z.object({
+  type: z.literal("thread.clear_context"),
+  threadId: z.string().uuid(),
+});
+
 const ThreadCompact = z.object({
   type: z.literal("thread.compact"),
   threadId: z.string().uuid(),
@@ -557,6 +568,7 @@ export const Command = z.discriminatedUnion("type", [
   ThreadRevert,
   ThreadFork,
   ThreadCompact,
+  ThreadClearContext,
   ThreadHandoff,
   ThreadHandoffTo,
   ThreadSwitchHarness,

@@ -248,6 +248,8 @@ export const REQUIRED_SCOPE: Record<CommandType, Scope> = {
   // Both run the model on the thread's session, billed as a turn is.
   "thread.compact": "exec",
   "thread.handoff": "exec",
+  // Ends the provider's session; nothing runs.
+  "thread.clear_context": "write",
   // Writes the brief on OMP, then starts a turn on the new thread.
   "thread.handoff_to": "exec",
   // Writes the brief on OMP, then (with a message) starts a turn.

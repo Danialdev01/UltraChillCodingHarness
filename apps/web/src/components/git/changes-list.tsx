@@ -103,6 +103,24 @@ export function ChangesList({
   )
 }
 
+/**
+ * The changed files to stage on their own: ones not seen before that are
+ * not staged yet. Changes start checked; a file someone unchecks stays
+ * unchecked, because it has been seen. `seen` is updated in place: what is
+ * no longer changed is forgotten, so its next change starts checked again.
+ */
+export function newlyChanged(files: readonly GitFileStatus[], seen: Set<string>): string[] {
+  const now = new Set(files.map((f) => f.path))
+  for (const path of seen) if (!now.has(path)) seen.delete(path)
+  const fresh: string[] = []
+  for (const file of files) {
+    if (seen.has(file.path)) continue
+    seen.add(file.path)
+    if (!file.conflicted && !isStaged(file)) fresh.push(file.path)
+  }
+  return fresh
+}
+
 /** Staged as far as the checkbox is concerned: some of it is in the index. */
 function isStaged(file: GitFileStatus): boolean {
   return !file.untracked && file.index !== "."

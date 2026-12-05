@@ -31,6 +31,8 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "attach", description: "Attach files from your computer" },
   { name: "compact", description: "Fold older turns into a summary now", takesArg: "focus" },
   { name: "handoff", description: "Hand over: replace the context with a brief of the work so far", takesArg: "focus" },
+  { name: "fresh", description: "Start the context afresh: the chat stays, the agent forgets it" },
+  { name: "settle", description: "Settle this session and start the next on the same harness and model" },
   // Unlike the rest it is sent: answered on the side, while the agent works or not.
   { name: "btw", description: "Ask a quick side question without interrupting the agent", takesArg: "question" },
   { name: "export-chat", description: "Download this chat as Markdown: every message, tool call, subagent and context reading" },
@@ -88,5 +90,10 @@ export function asideQuestion(draft: string): string | null {
 
 /** Whether the draft is `/export-chat` and nothing else: run, never sent. */
 export function isExportChat(draft: string): boolean {
-  return draft.trim() === "/export-chat";
+  return isBareCommand(draft, "export-chat");
+}
+
+/** Whether the draft is `/{name}` and nothing else: a command that runs on Enter. */
+export function isBareCommand(draft: string, name: string): boolean {
+  return draft.trim() === `/${name}`;
 }

@@ -629,6 +629,16 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       ]);
     }
 
+    case "thread.clear_context": {
+      const thread = requireThread(state, ctx, "project.write");
+      if ("error" in thread) return thread.decision;
+      // The running turn owns the session until it ends.
+      if (thread.value.status !== "idle" && thread.value.status !== "error") {
+        return fail("conflict", "this thread is busy; wait for the agent to finish, or stop it, first");
+      }
+      return ok([{ type: "thread.context_cleared", threadId: thread.value.id }]);
+    }
+
     case "thread.compact":
     case "thread.handoff": {
       const thread = requireThread(state, ctx, "project.write");
