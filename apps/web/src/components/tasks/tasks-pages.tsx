@@ -262,7 +262,7 @@ export function MyTasksPage({ view }: { view: TaskView }) {
   const invalidate = useInvalidate()
   const [openId, setOpen] = useOpenTask()
   const [error, setError] = React.useState<string | null>(null)
-  const [starting, setStarting] = React.useState<Task | null>(null)
+  const [starting, setStarting] = React.useState<Task[] | null>(null)
   const move = useMover(setTasks, setError)
   const meta = VIEWS[view]
   const loading = tasks === null && !state.error
@@ -285,7 +285,7 @@ export function MyTasksPage({ view }: { view: TaskView }) {
         loading ? (
           <TaskColumnsSkeleton />
         ) : (
-          <TasksBoard tasks={tasks} onOpen={setOpen} onMove={move} onStart={setStarting} />
+          <TasksBoard tasks={tasks} onOpen={setOpen} onMove={move} onStart={(task) => setStarting([task])} onStartMany={setStarting} />
         )
       ) : loading ? (
         <TaskRowsSkeleton />
@@ -310,12 +310,12 @@ export function MyTasksPage({ view }: { view: TaskView }) {
         onCreated={created}
         onView={(task) => setOpen(task)}
       />
-      {starting && sessionProject(starting) && (
+      {starting?.[0] && sessionProject(starting[0]) && (
         <NewSessionDialog
-          project={sessionProject(starting)!}
+          project={sessionProject(starting[0])!}
           open
           onOpenChange={(open) => !open && setStarting(null)}
-          task={starting}
+          tasks={starting}
         />
       )}
     </div>
@@ -338,7 +338,7 @@ export function WorkspaceTasksPage({ workspaceHash }: { workspaceHash: string })
   const invalidate = useInvalidate()
   const [openId, setOpen] = useOpenTask()
   const [error, setError] = React.useState<string | null>(null)
-  const [starting, setStarting] = React.useState<Task | null>(null)
+  const [starting, setStarting] = React.useState<Task[] | null>(null)
   const move = useMover(setTasks, setError)
   const projects = useQuery({
     queryKey: qk.projects.list(workspace?.id ?? ""),
@@ -424,7 +424,7 @@ export function WorkspaceTasksPage({ workspaceHash }: { workspaceHash: string })
         loading ? (
           <TaskColumnsSkeleton />
         ) : (
-          <TasksBoard tasks={tasks} onOpen={setOpen} onMove={move} onStart={setStarting} showWorkspace={false} />
+          <TasksBoard tasks={tasks} onOpen={setOpen} onMove={move} onStart={(task) => setStarting([task])} onStartMany={setStarting} showWorkspace={false} />
         )
       ) : loading ? (
         <TaskRowsSkeleton />
@@ -454,12 +454,12 @@ export function WorkspaceTasksPage({ workspaceHash }: { workspaceHash: string })
         onCreated={created}
         onView={(task) => setOpen(task)}
       />
-      {starting && sessionProject(starting) && (
+      {starting?.[0] && sessionProject(starting[0]) && (
         <NewSessionDialog
-          project={sessionProject(starting)!}
+          project={sessionProject(starting[0])!}
           open
           onOpenChange={(open) => !open && setStarting(null)}
-          task={starting}
+          tasks={starting}
         />
       )}
     </div>

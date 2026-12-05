@@ -16,6 +16,7 @@ import {
   BugIcon,
   CompassIcon,
   ListChecksIcon,
+  ListTodoIcon,
   MessageCircleQuestionIcon,
   CheckIcon,
   CodeIcon,
@@ -215,7 +216,8 @@ import type { Project, ProjectSession } from "@/lib/session";
 import { ServerError } from "@/lib/client";
 import { createComposerSync, type ComposerSync } from "@/lib/composer-sync";
 import { isOwnChange, othersAt, usePresence, usePresenceLocation, useProjectEvents, useRealtime } from "@/lib/realtime";
-import { isTaskThreadTitle } from "@/lib/tasks-api";
+import { isTaskThreadTitle, listWorkspaceTasks, plannedTasks, type Task } from "@/lib/tasks-api";
+import { TASK_PRIORITY_LABELS } from "@ucch/protocol";
 import {
   keepSession,
   removeWhenLeft,
@@ -1206,6 +1208,23 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   }, [sharedClient]);
   useEffect(() => setAsides([]), [threadId]);
 
+  /**
+   * `/list`: the project's planned tasks -- on the board, not started yet --
+   * in a card above the box. Read in the browser; nothing is sent.
+   */
+  const [plannedList, setPlannedList] = useState<{ tasks?: Task[]; error?: string } | null>(null);
+  const listPlanned = useCallback(async () => {
+    if (!project.workspaceHash) return;
+    setPlannedList({});
+    try {
+      const tasks = await listWorkspaceTasks(project.workspaceHash, project.hash);
+      setPlannedList({ tasks: plannedTasks(tasks) });
+    } catch (e) {
+      setPlannedList({ error: e instanceof Error ? e.message : String(e) });
+    }
+  }, [project.workspaceHash, project.hash]);
+  useEffect(() => setPlannedList(null), [project.hash]);
+
   useLayoutEffect(() => {
     const at = deltaAt.current;
     if (at === null) return;
@@ -2011,13 +2030,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     } else if (isBareCommand(draft, "fresh") && threadId && !running) {
       replaceDraft("", 0);
       void freshContext();
+    } else if (isBareCommand(draft, "list") && project.workspaceHash) {
+      replaceDraft("", 0);
+      void listPlanned();
     } else if (isBareCommand(draft, "settle") && threadId && !running) {
       replaceDraft("", 0);
       void settleAndContinue();
     } else if (question) void ask(question);
     else if (running) void steer();
     else void send();
-  }, [ask, draft, exportChat, freshContext, running, send, settleAndContinue, steer, threadId]);
+  }, [ask, draft, exportChat, freshContext, listPlanned, project.workspaceHash, running, send, settleAndContinue, steer, threadId]);
 
   /**
    * Compact and Hand off (solution §5.3), for a thread on OMP between
@@ -2438,6 +2460,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 ? { row: { ...row, icon: icon(EraserIcon), disabled: true, detail: why }, pick: () => {} }
                 : { row: { ...row, icon: icon(EraserIcon) }, pick: () => (done(), void freshContext()) };
             }
+            case "list":
+              return !project.workspaceHash
+                ? { row: { ...row, icon: icon(ListTodoIcon), disabled: true, detail: "Only in a workspace's project" }, pick: () => {} }
+                : { row: { ...row, icon: icon(ListTodoIcon) }, pick: () => (done(), void listPlanned()) };
             case "settle": {
               const why = !threadId
                 ? "Only in a session"
@@ -2832,6 +2858,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         {/* As wide as the thread above it: one reading column, prose and
             composer on the same edges, so the eye never re-finds the margin. */}
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+          {/* The plan's progress sits at the top, above the live turn strip:
+              it is the longer-lived context the strip's activity belongs to. */}
+          {threadId && <SessionProgressChip projectHash={project.hash} threadId={threadId} running={running} />}
           {/* Above the box rather than inside it: it is about the turn, not
               about what is being typed, and it must not move the composer
               when it appears and goes. */}
@@ -2882,7 +2911,6 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               onReply={replyChoice}
             />
           )}
-          {threadId && <SessionProgressChip projectHash={project.hash} threadId={threadId} running={running} />}
           {frozen && threadId && (
             <PausedCard reason={frozen} frozen onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})} />
           )}
@@ -2927,6 +2955,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               inside the field rather than beside it. `focus-within` puts the
               ring up when the textarea inside takes focus, which is the only
               thing that ever does. */}
+          {plannedList && project.workspaceHash && (
+            <div className="pb-1.5">
+              <PlannedTasksCard list={plannedList} workspaceHash={project.workspaceHash} onDismiss={() => setPlannedList(null)} />
+            </div>
+          )}
           {asides.length > 0 && (
             <div className="flex flex-col gap-1.5 pb-1.5" data-testid="aside-cards">
               {asides.map((aside) => (
@@ -4216,6 +4249,79 @@ function AsideCard({
           </p>
         ) : (
           <Markdown>{aside.answer!}</Markdown>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * `/list`: the project's planned tasks, above the box. Each opens on the
+ * workspace's task board; gone once dismissed (or the page is left).
+ */
+function PlannedTasksCard({
+  list,
+  workspaceHash,
+  onDismiss,
+}: {
+  list: { tasks?: Task[]; error?: string };
+  workspaceHash: string;
+  onDismiss: () => void;
+}) {
+  const pending = list.tasks === undefined && list.error === undefined;
+  return (
+    <div className="bg-muted relative rounded-xl border px-3 py-2 text-sm" data-testid="planned-card" data-pending={pending || undefined}>
+      <div className="text-muted-foreground flex items-center gap-1.5 pr-6 text-xs">
+        <ListTodoIcon className="size-3.5 shrink-0" />
+        <span className="font-medium">Planned</span>
+        {list.tasks && <span>· {list.tasks.length === 1 ? "1 task" : `${list.tasks.length} tasks`} waiting to start</span>}
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        className="text-muted-foreground hover:text-foreground absolute top-1.5 right-1.5 rounded p-0.5"
+        title="Dismiss"
+        data-testid="planned-dismiss"
+      >
+        <XIcon className="size-3.5" />
+        <span className="sr-only">Dismiss</span>
+      </button>
+      <div className="mt-1 max-h-72 overflow-y-auto">
+        {pending ? (
+          <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
+            <Loader2Icon className="size-3 animate-spin" />
+            Loading the planned tasks…
+          </p>
+        ) : list.error !== undefined ? (
+          <p role="alert" className="text-danger text-xs">
+            {list.error}
+          </p>
+        ) : list.tasks!.length === 0 ? (
+          <p className="text-muted-foreground text-xs">Nothing planned for this project.</p>
+        ) : (
+          <ol className="flex flex-col gap-0.5">
+            {list.tasks!.map((task, i) => (
+              <li key={task.id}>
+                <TransitionLink
+                  href={`/task/${workspaceHash}?task=${encodeURIComponent(task.id)}`}
+                  className="hover:bg-background/60 flex items-baseline gap-2 rounded-md px-1.5 py-1"
+                  data-testid="planned-task"
+                >
+                  <span className="text-muted-foreground w-4 shrink-0 text-right text-xs tabular-nums">{i + 1}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{task.title}</span>
+                    {task.description.trim() && task.description.trim() !== "." && (
+                      <span className="text-muted-foreground line-clamp-1 text-xs">{task.description.trim()}</span>
+                    )}
+                  </span>
+                  {task.priority !== 0 && (
+                    <span className="text-muted-foreground shrink-0 text-xs">{TASK_PRIORITY_LABELS[task.priority]}</span>
+                  )}
+                  {task.status !== "idle" && <span className="text-muted-foreground shrink-0 text-xs">{task.status.replace("_", " ")}</span>}
+                </TransitionLink>
+              </li>
+            ))}
+          </ol>
         )}
       </div>
     </div>

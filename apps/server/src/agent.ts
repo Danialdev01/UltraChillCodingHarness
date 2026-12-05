@@ -51,8 +51,10 @@ import {
   isUcchAgentTool,
   limitFallback,
   planDraftPrompt,
+  planRoundOf,
   planRunPrompt,
   proposedPlanIn,
+  type PlanRound,
   type PlanStage,
   UCCH_AGENT_ARGS,
   UCCH_AGENT_DESCRIPTION,
@@ -1704,8 +1706,9 @@ export class AgentTurnReactor {
    * with no plan to find is sent as it is.
    */
   async #planPrompt(threadId: string, plan: PlanStage, text: string): Promise<string> {
-    if (plan === "draft") return planDraftPrompt(text);
-    const found = latestProposedPlan((await this.store.threadHistory(threadId)).map((row) => row.event));
+    const history = (await this.store.threadHistory(threadId)).map((row) => row.event);
+    if (plan === "draft") return planDraftPrompt(text, planRoundIn(history));
+    const found = latestProposedPlan(history);
     return found ? planRunPrompt(found, text) : text;
   }
 
@@ -3923,8 +3926,9 @@ export class AgentTurnReactor {
       /** The composer mode. Only OMP reads it: the CLIs' prompt already carries it. */
       mode?: MessageMode;
       /**
-       * A plan-mode draft: nothing may change. Claude Code runs in its plan
-       * permission mode, Codex in a read-only sandbox, and OMP asks the
+       * A plan-mode draft: nothing may change. Claude Code runs without its
+       * edit tools (not in its own plan mode: `claudeArgv`), Codex in a
+       * read-only sandbox, and OMP asks the
        * person before anything but a read.
        */
       readOnly?: boolean;
@@ -5188,6 +5192,15 @@ export function sinceCleared<E extends { type: string }>(events: readonly E[]): 
     if (events[i]!.type === "thread.context_cleared") return events.slice(i + 1);
   }
   return [...events];
+}
+
+/**
+ * The round of the plan draft just sent (`planRoundOf`), from the thread's
+ * own messages since its context was last cleared: a subagent's follow-up
+ * is not part of the conversation, and a cleared one is not seen.
+ */
+export function planRoundIn(events: readonly DomainEvent[]): PlanRound {
+  return planRoundOf(sinceCleared(events).flatMap((event) => (event.type === "user.message" && !event.subagentId ? [event] : [])));
 }
 
 /**

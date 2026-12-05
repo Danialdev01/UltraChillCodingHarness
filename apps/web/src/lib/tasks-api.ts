@@ -88,6 +88,11 @@ export function listWorkspaceTasks(workspaceHash: string, projectHash?: string |
   return list(query.toString())
 }
 
+/** A project's tasks waiting to be started (`/list`): the Planned column, top to bottom. */
+export function plannedTasks(tasks: readonly Task[]): Task[] {
+  return tasks.filter((task) => task.stage === "planned").sort((a, b) => a.position - b.position)
+}
+
 export async function fetchTask(id: string): Promise<Task> {
   const response = await fetch(`/api/tasks/${id}`, { credentials: "include" })
   if (!response.ok) await fail(response, "Could not load the task.")
@@ -190,14 +195,36 @@ export function taskThreadHref(ws: string, hash: string, threadId: string): stri
 
 /** The first message of a session opened to work on a task: its plan, and what it points at. */
 export function taskPrompt(task: Task): string {
-  const parts = [`# Task: ${task.title}`]
+  return taskSection(task, `# Task: ${task.title}`, "##")
+}
+
+function taskSection(task: Task, heading: string, sub: string): string {
+  const parts = [heading]
   if (task.description.trim()) parts.push(task.description.trim())
-  if (task.research?.trim()) parts.push(`## Draft plan from research\n${task.research.trim()}`)
+  if (task.research?.trim()) parts.push(`${sub} Draft plan from research\n${task.research.trim()}`)
   const refs = task.references.map((ref) =>
     ref.kind === "url" ? `- ${ref.url}` : ref.kind === "file" ? `- @${ref.path}` : `- Attached: ${ref.name}`,
   )
-  if (refs.length > 0) parts.push(`## References\n${refs.join("\n")}`)
+  if (refs.length > 0) parts.push(`${sub} References\n${refs.join("\n")}`)
   return parts.join("\n\n")
+}
+
+/**
+ * The first message of one session opened on several tasks (the Planned
+ * board's multi-select): each task's plan, numbered, to be done in order.
+ * One task is the same message `taskPrompt` writes.
+ */
+export function tasksPrompt(tasks: readonly Task[]): string {
+  if (tasks.length === 1) return taskPrompt(tasks[0]!)
+  const intro = `# Tasks (${tasks.length})\n\nWork through these tasks in this one session, in order. Finish each before starting the next.`
+  return [intro, ...tasks.map((task, i) => taskSection(task, `## ${i + 1}. ${task.title}`, "###"))].join("\n\n")
+}
+
+/** The name of a session opened on these tasks. */
+export function tasksSessionTitle(tasks: readonly Task[]): string {
+  const first = tasks[0]?.title ?? ""
+  const title = tasks.length > 1 ? `${first} (+${tasks.length - 1} more)` : first
+  return title.slice(0, 200)
 }
 
 /** A workspace's projects, for the task's Project picker: any workspace, not only the open one. */

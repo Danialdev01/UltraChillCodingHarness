@@ -67,11 +67,12 @@ describe("explainClaudeError", () => {
 });
 
 describe("claudeArgv", () => {
-  it("plans read-only in Claude Code's plan mode, without its plan and question tools", () => {
+  it("plans read-only without Claude Code's plan mode, its edit, plan and question tools held back", () => {
     const argv = claudeArgv({ bin: "claude", caps, readOnly: true });
-    expect(argv.join(" ")).toContain("--permission-mode plan");
+    expect(argv.join(" ")).toContain("--permission-mode default");
+    expect(argv.join(" ")).not.toContain("--permission-mode plan");
     const at = argv.indexOf("--disallowedTools");
-    expect(argv.slice(at + 1, at + 4)).toEqual(["ExitPlanMode", "AskUserQuestion", "EnterPlanMode"]);
+    expect(argv.slice(at + 1, at + 7)).toEqual(["Edit", "Write", "NotebookEdit", "ExitPlanMode", "AskUserQuestion", "EnterPlanMode"]);
     expect(claudeArgv({ bin: "claude", caps })).not.toContain("--disallowedTools");
   });
 

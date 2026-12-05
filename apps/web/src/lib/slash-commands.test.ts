@@ -59,3 +59,10 @@ describe("/export-chat", () => {
     expect(isExportChat("see /export-chat")).toBe(false);
   });
 });
+
+describe("/list", () => {
+  it("is a command with no argument that runs on Enter", () => {
+    expect(matchCommands(SLASH_COMMANDS, "li")).toEqual([expect.objectContaining({ name: "list" })]);
+    expect(SLASH_COMMANDS.find((c) => c.name === "list")?.takesArg).toBeUndefined();
+  });
+});

@@ -22,6 +22,7 @@ import {
   AgentTurnReactor,
   claudePromptNeedsPerson,
   latestProposedPlan,
+  planRoundIn,
   ompInstructions,
   resolveModel,
   resolveProvider,
@@ -2341,6 +2342,18 @@ describe("latestProposedPlan", () => {
       delta(c, "Which database? Postgres or SQLite?"),
     ];
     expect(latestProposedPlan(events)).toBe("1. second");
+  });
+});
+
+describe("planRoundIn", () => {
+  const T = "22222222-2222-4222-8222-222222222222";
+  const msg = (extra: Record<string, unknown> = {}) => ({ type: "user.message", threadId: T, text: "x", ...extra }) as DomainEvent;
+  it("is a follow-up only after a draft the agent can still see, not a subagent's message", () => {
+    expect(planRoundIn([msg({ plan: "draft" })])).toBe("first");
+    expect(planRoundIn([msg({ plan: "draft" }), msg({ plan: "draft" })])).toBe("followup");
+    expect(planRoundIn([msg({ plan: "draft" }), msg({ subagentId: "s" }), msg({ plan: "draft" })])).toBe("followup");
+    expect(planRoundIn([msg({ plan: "draft" }), msg(), msg({ plan: "draft" })])).toBe("first");
+    expect(planRoundIn([msg({ plan: "draft" }), { type: "thread.context_cleared", threadId: T } as DomainEvent, msg({ plan: "draft" })])).toBe("first");
   });
 });
 

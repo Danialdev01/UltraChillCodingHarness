@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { PlayIcon } from "lucide-react"
+import { PlayIcon, XIcon } from "lucide-react"
 import { BOARD_STAGES, TASK_STAGE_LABELS } from "@ucch/protocol/plain"
 import type { Task, TaskStage } from "@ucch/protocol"
 
@@ -42,15 +42,19 @@ export function TasksBoard({
   onOpen,
   onMove,
   onStart,
+  onStartMany,
   showWorkspace = true,
 }: {
   tasks: readonly Task[] | null
   onOpen: (task: Task) => void
   onMove: (task: Task, stage: TaskStage, position: number) => void
   onStart: (task: Task) => void
+  /** Several planned tasks of one project, picked with their checkboxes, run in one session. */
+  onStartMany?: (tasks: Task[]) => void
   showWorkspace?: boolean
 }) {
   const me = useMe()
+  const [picked, setPicked] = React.useState<readonly string[]>([])
   const [dragId, setDragId] = React.useState<string | null>(null)
   const [dropAt, setDropAt] = React.useState<{ stage: TaskStage; index: number } | null>(null)
 
@@ -62,6 +66,28 @@ export function TasksBoard({
   }, [tasks])
 
   const dragged = tasks?.find((t) => t.id === dragId) ?? null
+
+  /** A card a session can be started on from here: the person's own, planned, filed under a project. */
+  const startable = React.useCallback(
+    (task: Task) =>
+      task.stage === "planned" &&
+      task.project !== null &&
+      task.assignee?.kind === "user" &&
+      task.assignee.userId === me?.userId,
+    [me?.userId],
+  )
+
+  // In the Planned column's order; a card that moved on, or went, drops out.
+  const selection = React.useMemo(
+    () => (columns.get("planned") ?? []).filter((t) => picked.includes(t.id) && startable(t)),
+    [columns, picked, startable],
+  )
+  // One session is in one project: the first pick decides which.
+  const selectionProject = selection[0]?.project?.id ?? null
+
+  function togglePick(task: Task, on: boolean) {
+    setPicked((current) => (on ? [...current.filter((id) => id !== task.id), task.id] : current.filter((id) => id !== task.id)))
+  }
 
   const refuses = (task: Task | null, stage: TaskStage) =>
     task !== null && task.stage !== stage && task.assignee?.kind === "agent" && AGENT_ONLY.has(stage)
@@ -131,9 +157,41 @@ export function TasksBoard({
               <span className="text-muted-foreground text-xs">{list.length}</span>
               <span className="text-muted-foreground ml-auto min-w-0 truncate text-[11px]">{HINTS[stage]}</span>
             </header>
+            {stage === "planned" && onStartMany && selection.length > 0 && (
+              <div
+                role="toolbar"
+                aria-label="Selected tasks"
+                className="bg-ucch-active-bg mx-2 mb-2 flex items-center gap-1.5 rounded-lg px-2 py-1.5"
+              >
+                <span className="text-ucch-active min-w-0 flex-1 truncate text-xs font-medium">
+                  {selection.length} selected · {selection[0]!.project!.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartMany(selection)
+                    setPicked([])
+                  }}
+                  className="bg-ucch-active text-background hover:bg-ucch-active/90 focus-visible:ring-ring inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium outline-none focus-visible:ring-2"
+                >
+                  <PlayIcon className="size-3" /> {selection.length > 1 ? "Run in one session" : "Start session"}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Clear the selection"
+                  onClick={() => setPicked([])}
+                  className="text-ucch-active hover:bg-ucch-active/10 focus-visible:ring-ring inline-flex size-7 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2"
+                >
+                  <XIcon className="size-3.5" />
+                </button>
+              </div>
+            )}
             <div className="flex min-h-24 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
               {list.map((task) => {
                 const mine = task.assignee?.kind === "user" && task.assignee.userId === me?.userId
+                const pickable = Boolean(onStartMany) && startable(task)
+                const isPicked = pickable && selection.some((t) => t.id === task.id)
+                const otherProject = pickable && selectionProject !== null && task.project?.id !== selectionProject
                 const draggable = task.status !== "running"
                 return (
                   <div
@@ -153,23 +211,41 @@ export function TasksBoard({
                       "bg-card hover:border-foreground/30 grid gap-2 rounded-lg border p-3 shadow-xs transition-colors",
                       draggable && "cursor-grab active:cursor-grabbing",
                       task.id === dragId && "bg-muted border-dashed shadow-none",
+                      isPicked && "border-ucch-active ring-ucch-active ring-1",
                       task.status === "needs_input" && "border-warning",
                       task.status === "failed" && "border-danger",
                     )}
                   >
-                    <button
-                      type="button"
-                      onClick={() => onOpen(task)}
-                      className="focus-visible:ring-ring grid gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2"
-                    >
-                      <span className="flex items-start gap-2">
-                        <PriorityIcon priority={task.priority} className="mt-0.5" />
-                        <span className="line-clamp-3 min-w-0 flex-1 text-sm font-medium break-words">{task.title}</span>
-                        <AssigneeMark task={task} />
-                      </span>
-                      <PlaceChips task={task} showWorkspace={showWorkspace} />
-                      <TaskStatusLine task={task} />
-                    </button>
+                    <div className="flex items-start gap-2">
+                      {pickable && (
+                        <input
+                          type="checkbox"
+                          checked={isPicked}
+                          disabled={otherProject}
+                          onChange={(event) => togglePick(task, event.target.checked)}
+                          aria-label={`Select “${task.title}” to run in one session`}
+                          title={
+                            otherProject
+                              ? "Only tasks of the same project run in one session"
+                              : "Select to run several tasks in one session"
+                          }
+                          className="accent-ucch-active mt-0.5 size-3.5 shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onOpen(task)}
+                        className="focus-visible:ring-ring grid min-w-0 flex-1 gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2"
+                      >
+                        <span className="flex items-start gap-2">
+                          <PriorityIcon priority={task.priority} className="mt-0.5" />
+                          <span className="line-clamp-3 min-w-0 flex-1 text-sm font-medium break-words">{task.title}</span>
+                          <AssigneeMark task={task} />
+                        </span>
+                        <PlaceChips task={task} showWorkspace={showWorkspace} />
+                        <TaskStatusLine task={task} />
+                      </button>
+                    </div>
                     {mine && task.stage === "planned" && (
                       <button
                         type="button"

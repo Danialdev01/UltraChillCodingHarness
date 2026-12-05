@@ -131,10 +131,15 @@ export function claudeArgv(input: {
    */
   mcpConfigPath?: string;
   /**
-   * A plan-mode draft: Claude Code's own `plan` permission mode, which
-   * refuses edits. Its plan tools are held back: the plan is written in the
-   * answer for the chat to offer, and questions are asked there too, so
-   * neither stalls the turn on a prompt the chat would have to fake.
+   * A plan-mode draft (or a sealed reviewer): read-only, with the edit tools
+   * held back and anything else that would change the workspace asked of
+   * the person. Not Claude Code's own `plan` permission mode: its reminder
+   * outranks every other instruction and steers the model to write the plan
+   * to a file under ~/.claude/plans and end on ExitPlanMode or
+   * AskUserQuestion -- tools a headless turn cannot offer -- so the plan
+   * never reached the chat and the questions were skipped. Its plan tools
+   * are held back too: the plan and the questions go in the answer
+   * (`PLAN_DRAFT_RULES`), for the chat to show and offer.
    */
   readOnly?: boolean;
   /** A knowledge-only turn: Claude Code's own web tools are held back. */
@@ -165,7 +170,7 @@ export function claudeArgv(input: {
     // `-p` starts at manual on every plan, so a mode must be named. Edits in
     // the workspace are the point; nothing here ever ships bypassPermissions.
     "--permission-mode",
-    input.readOnly ? "plan" : input.permissionMode === "strict" ? "default" : "acceptEdits",
+    input.readOnly || input.permissionMode === "strict" ? "default" : "acceptEdits",
     // Anything acceptEdits does not cover -- a shell command, a fetch -- is
     // asked over stdio as a `control_request`, and the person answers it
     // from the chat. Without this the CLI denies it on its own and the
@@ -288,8 +293,11 @@ export async function probeClaude(
   });
 }
 
-/** The tools a plan-mode draft runs without (`claudeArgv`'s `readOnly`). */
-export const CLAUDE_PLAN_HELD_BACK = ["ExitPlanMode", "AskUserQuestion", "EnterPlanMode"] as const;
+/**
+ * The tools a plan-mode draft runs without (`claudeArgv`'s `readOnly`): the
+ * ones that write files, and the CLI's own plan and question tools.
+ */
+export const CLAUDE_PLAN_HELD_BACK = ["Edit", "Write", "NotebookEdit", "ExitPlanMode", "AskUserQuestion", "EnterPlanMode"] as const;
 
 /** The tools a knowledge-only turn runs without (`claudeArgv`'s `noWeb`). */
 export const CLAUDE_WEB_TOOLS = ["WebSearch", "WebFetch"] as const;

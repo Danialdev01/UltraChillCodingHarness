@@ -403,6 +403,7 @@ export function PopoverSelect<T extends string>({
   disabled,
   labelledBy,
   searchable,
+  searchPlaceholder = "Search…",
   emptyText = "Nothing matches that.",
   popoverClassName,
   triggerClassName,
@@ -417,6 +418,8 @@ export function PopoverSelect<T extends string>({
   disabled?: boolean;
   labelledBy: string;
   searchable?: boolean;
+  /** The filter box's placeholder, when `searchable`. */
+  searchPlaceholder?: string;
   emptyText?: string;
   popoverClassName?: string;
   triggerClassName?: string;
@@ -447,7 +450,7 @@ export function PopoverSelect<T extends string>({
 
       <PopoverContent className={cn("w-(--anchor-width) min-w-56 p-0", popoverClassName)}>
         <Command>
-          {searchable && <CommandInput placeholder="Search…" />}
+          {searchable && <CommandInput placeholder={searchPlaceholder} />}
           <CommandList className="max-h-64">
             {searchable && <CommandEmpty>{emptyText}</CommandEmpty>}
             <CommandGroup heading={heading}>

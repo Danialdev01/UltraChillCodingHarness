@@ -13,7 +13,7 @@ import { getHarness } from "@/lib/harnesses"
 import { readLastModel, readLastProvider, rememberLastModel, rememberLastProvider } from "@/lib/model-preference"
 import { startProjectSession } from "@/lib/project-sessions"
 import { qk } from "@/lib/query-keys"
-import { startTask, taskPrompt, type Task } from "@/lib/tasks-api"
+import { startTask, tasksPrompt, tasksSessionTitle, type Task } from "@/lib/tasks-api"
 import { useInvalidate } from "@/lib/use-invalidate"
 import { providerBlocker, type ProviderCard, type ProviderId } from "@/lib/providers-api"
 import { useRealtime, useToast } from "@/lib/realtime"
@@ -43,6 +43,7 @@ export function NewSessionDialog({
   open,
   onOpenChange,
   task,
+  tasks: manyTasks,
 }: {
   project: Project
   /** The workspace's projects, to pick another; absent, the session is in `project`. */
@@ -55,7 +56,14 @@ export function NewSessionDialog({
    * harness and model picked here.
    */
   task?: Task
+  /**
+   * Several tasks, all in `project`, worked on in this one session: each is
+   * linked to it, and the first message is their plans, numbered.
+   */
+  tasks?: readonly Task[]
 }) {
+  const work = manyTasks && manyTasks.length > 0 ? manyTasks : task ? [task] : []
+  const several = work.length > 1
   const [projectId, setProjectId] = React.useState(initialProject.id)
   React.useEffect(() => {
     if (open) setProjectId(initialProject.id)
@@ -143,14 +151,14 @@ export function NewSessionDialog({
       }
       const session = await startProjectSession(client, project, {
         baseBranch: branch,
-        ...(task ? { title: task.title.slice(0, 200) } : {}),
+        ...(work.length > 0 ? { title: tasksSessionTitle(work) } : {}),
       })
-      if (task) {
-        await startTask(task.id, session.threadId)
+      if (work.length > 0) {
+        for (const t of work) await startTask(t.id, session.threadId)
         await client.dispatch({
           type: "thread.send",
           threadId: session.threadId,
-          text: taskPrompt(task),
+          text: tasksPrompt(work),
           ...(provider ? { provider } : {}),
           ...(provider && model ? { model } : {}),
         })
@@ -177,16 +185,18 @@ export function NewSessionDialog({
       onOpenChange={onOpenChange}
       busy={pending}
       icon={GitBranchIcon}
-      title={task ? "Start working on the task" : "New session"}
+      title={several ? `Start working on ${work.length} tasks` : work.length > 0 ? "Start working on the task" : "New session"}
       description={
-        task
+        several
+          ? `One session in ${project.name}, on its own branch, that starts with the ${work.length} tasks' plans, in order, as its first message.`
+          : work.length > 0
           ? `A session in ${project.name}, on its own branch, that starts with the task's plan as its first message.`
           : `A conversation of its own in ${project.name}, on its own branch and worktree, running alongside the others.`
       }
       onSubmit={(event) => void submit(event)}
       footer={
         <FormDialogFooter busy={pending} disabled={!ready} hint="Forks a new branch from the base" hintIcon={GitForkIcon}>
-          {pending ? "Starting…" : task ? "Start and send the plan" : "Start session"}
+          {pending ? "Starting…" : several ? "Start and send the plans" : work.length > 0 ? "Start and send the plan" : "Start session"}
         </FormDialogFooter>
       }
     >
@@ -200,7 +210,9 @@ export function NewSessionDialog({
             icon={FolderIcon}
             disabled={pending}
             labelledBy="new-session-project-label"
-            searchable={projects.length > 8}
+            searchable
+            searchPlaceholder="Search projects…"
+            emptyText="No project matches that."
           />
         </FormField>
       )}
