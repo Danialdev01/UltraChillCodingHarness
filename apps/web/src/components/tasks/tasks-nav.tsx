@@ -23,8 +23,8 @@ import { useShell } from "@/lib/workspace-context"
 
 const VIEWS = [
   { href: "/task", title: "Inbox", icon: InboxIcon },
-  { href: "/task/planned", title: "Planned", icon: CalendarClockIcon },
   { href: "/task/ongoing", title: "Ongoing", icon: SquareKanbanIcon },
+  { href: "/task/planned", title: "Planned", icon: CalendarClockIcon },
 ] as const
 
 /**

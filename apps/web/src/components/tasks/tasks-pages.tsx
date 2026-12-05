@@ -18,6 +18,7 @@ import type { Task, TaskStage } from "@ucch/protocol"
 
 import { NewSessionDialog } from "@/components/on-demand"
 import { TaskColumnsSkeleton, TaskRowsSkeleton } from "@/components/page-skeletons"
+import { PopoverSelect } from "@/components/form-dialog"
 import { Button } from "@/components/ui/button"
 import { useCachedState } from "@/lib/queries/cached-state"
 import { qk } from "@/lib/query-keys"
@@ -308,19 +309,23 @@ export function WorkspaceTasksPage({ workspaceHash }: { workspaceHash: string })
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <TasksHeader icon={LayersIcon} title={workspace?.name ?? "Workspace"} count={tasks?.length ?? null}>
-        <select
-          aria-label="Project"
+        <span id="task-filter-project" className="sr-only">
+          Project
+        </span>
+        <PopoverSelect
           value={projectHash ?? ""}
-          onChange={(e) => go({ project: e.target.value || null })}
-          className="border-input bg-background focus-visible:ring-ring h-7 max-w-44 truncate rounded-md border px-2 text-xs outline-none focus-visible:ring-2"
-        >
-          <option value="">All projects</option>
-          {(projects.data ?? []).map((p) => (
-            <option key={p.hash} value={p.hash}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "All projects" },
+            ...(projects.data ?? []).map((p) => ({ value: p.hash, label: p.name })),
+          ]}
+          onChange={(hash) => go({ project: hash || null })}
+          icon={FolderIcon}
+          heading="Projects"
+          searchable={(projects.data?.length ?? 0) > 6}
+          labelledBy="task-filter-project"
+          triggerClassName="h-7 w-44 text-xs"
+          popoverClassName="w-56"
+        />
         <div role="group" aria-label="Layout" className="flex rounded-md border">
           {(["list", "board"] as const).map((l) => (
             <button
