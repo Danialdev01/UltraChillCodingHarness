@@ -12,6 +12,7 @@ import {
   useEditor,
   useValue,
   type Geometry2d,
+  type Editor,
   type RecordProps,
   type TLResizeInfo,
   type TLShape,
@@ -55,9 +56,25 @@ export interface DesignAssets {
   imageUrl(src: string): string
   /** The HTML part, ready for a sandboxed frame; null while it loads or when it cannot. */
   useHtml(src: string): { html: string | null; error: string | null }
+  /** An image as a data URL, for an export to embed. */
+  imageDataUrl(src: string): Promise<string>
+  /** The HTML part drawn at `w`×`h` (by the server's browser), as a data URL. */
+  htmlSnapshot(src: string, w: number, h: number, pixelRatio: number): Promise<string>
 }
 
 export const DesignAssetsContext = React.createContext<DesignAssets | null>(null)
+
+/**
+ * An export in progress on an editor: what the shapes' `toSvg`, which runs
+ * outside React, reaches the worktree with, and where it notes what it
+ * could not draw.
+ */
+export interface DesignExportRun {
+  assets: DesignAssets
+  pixelRatio: number
+  problems: Set<string>
+}
+export const DESIGN_EXPORTS = new WeakMap<Editor, DesignExportRun>()
 
 function useAssets(): DesignAssets {
   const assets = React.useContext(DesignAssetsContext)
@@ -330,6 +347,20 @@ export class DesignImageUtil extends BaseBoxShapeUtil<ImageShape> {
   override getIndicatorPath(shape: ImageShape) {
     return rectPath(shape.props.w, shape.props.h)
   }
+
+  override async toSvg(shape: ImageShape) {
+    const { w, h, src } = shape.props
+    const run = DESIGN_EXPORTS.get(this.editor)
+    if (!src) return <rect width={w} height={h} fill={DEFAULTS.rectFill} />
+    try {
+      const href = run ? await run.assets.imageDataUrl(src) : src
+      // `slice` covers the box and is clipped to it, as `object-fit: cover` is on the board.
+      return <image href={href} width={w} height={h} preserveAspectRatio="xMidYMid slice" />
+    } catch (error) {
+      run?.problems.add(error instanceof Error ? error.message : `Could not load ${src}`)
+      return <rect width={w} height={h} fill={DEFAULTS.rectFill} />
+    }
+  }
 }
 
 function ImageBody({ shape }: { shape: ImageShape }) {
@@ -383,9 +414,19 @@ export class DesignHtmlUtil extends BaseBoxShapeUtil<HtmlShape> {
     return rectPath(shape.props.w, shape.props.h)
   }
 
-  override toSvg(shape: HtmlShape) {
-    // A sandboxed frame cannot be painted into an export; the box and its
-    // file stand in for it.
+  override async toSvg(shape: HtmlShape) {
+    // A sandboxed frame cannot be painted into an export: the server's
+    // browser draws the part, and the box stands in when it cannot.
+    const { w, h, src } = shape.props
+    const run = DESIGN_EXPORTS.get(this.editor)
+    if (run && src) {
+      try {
+        const href = await run.assets.htmlSnapshot(src, w, h, run.pixelRatio)
+        return <image href={href} width={w} height={h} preserveAspectRatio="none" />
+      } catch (error) {
+        run.problems.add(error instanceof Error ? error.message : `Could not draw ${src}`)
+      }
+    }
     return (
       <g>
         <rect width={shape.props.w} height={shape.props.h} fill={DEFAULTS.rectFill} />

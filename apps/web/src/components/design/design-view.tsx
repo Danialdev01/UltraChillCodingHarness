@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NativeSelect } from "@/components/ui/native-select"
 import { designFiles } from "@/lib/design-files"
-import { prepareDesignHtml } from "@/lib/design-html"
+import { imageDataUrl, loadDesignHtml, snapshotDesignHtml, worktreePath } from "@/lib/design-export"
 import {
   FileConflictError,
   fetchFileVersion,
@@ -48,15 +48,6 @@ const RECHECK_AFTER_SAVE_MS = 2_500
 /** "designs/spring-sale.design.json" → "spring-sale". */
 function shortName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1).replace(/\.design\.json$/, "")
-}
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(blob)
-  })
 }
 
 interface Open {
@@ -230,7 +221,9 @@ export function DesignView({ project }: { project: Project }) {
   htmlRevisionsRef.current = htmlRevisions
   const assets = React.useMemo<DesignAssets>(
     () => ({
-      imageUrl: (src) => (/^(https?:|data:)/i.test(src) ? src : rawFileUrl(target, src.replace(/^\.?\//, ""))),
+      imageUrl: (src) => (/^(https?:|data:)/i.test(src) ? src : rawFileUrl(target, worktreePath(src))),
+      imageDataUrl: (src) => imageDataUrl(target, src),
+      htmlSnapshot: (src, w, h, pixelRatio) => snapshotDesignHtml(target, src, w, h, pixelRatio),
       // A hook, called from each HTML shape's body.
       // eslint-disable-next-line react-hooks/rules-of-hooks
       useHtml: (src) => useDesignHtml(target, src, htmlRevisionsRef.current[src] ?? 0),
@@ -322,14 +315,7 @@ function useDesignHtml(target: ReturnType<typeof targetOf>, src: string, revisio
   const key = `${src}#${revision}`
   React.useEffect(() => {
     let cancelled = false
-    const path = src.replace(/^\.?\//, "")
-    fetchFileVersion(target, path)
-      .then(({ content }) =>
-        prepareDesignHtml(content, path, async (asset) => {
-          const response = await fetch(rawFileUrl(target, asset), { credentials: "include" })
-          return response.ok ? blobToDataUrl(await response.blob()) : null
-        }),
-      )
+    loadDesignHtml(target, src)
       .then((html) => !cancelled && setState({ key, html, error: null }))
       .catch((error: unknown) => !cancelled && setState({ key, html: null, error: error instanceof Error ? error.message : `Could not load ${src}` }))
     return () => {

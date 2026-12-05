@@ -237,7 +237,7 @@ Everything stateful lives under **`/data`**: `postgres/`, `mysql/`, `workspaces/
 
 1. **Projects → Create Project** → `ucch`.
 2. Inside it: **Create Service → Application**. **Provider**: this repository, branch `main`. **Build Type**: **Dockerfile**, path `Dockerfile`, context `.`. The last stage, `app`, is the default; leave **Docker Build Stage** empty or set it to `app`.
-   Optional **Build-time Arguments**, compiled into the image (changing one needs a rebuild, not a restart): `NEXT_PUBLIC_TLDRAW_LICENSE_KEY` (the notes whiteboard's licence), `BUILD_ID` (any build name, e.g. a commit sha: open tabs offer to reload when it changes), `NEXT_PUBLIC_PWA=1` (the service worker).
+   Optional **Build-time Arguments**, compiled into the image (changing one needs a rebuild, not a restart): `NEXT_PUBLIC_TLDRAW_LICENSE_KEY` (tldraw's licence, for the notes whiteboard and the Design board; required on an https domain, where tldraw hides the board a few seconds after it opens without one. tldraw.dev offers a free hobby key for non-commercial use), `BUILD_ID` (any build name, e.g. a commit sha: open tabs offer to reload when it changes), `NEXT_PUBLIC_PWA=1` (the service worker).
 3. **Environment**: paste [`.env.example`](.env.example) and set **`ROOT_DOMAIN`**. That is the only required value. Setting `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD` for your first login is recommended.
 4. **Domains**: add `ROOT_DOMAIN` → container port **3000**, HTTPS on, certificate Let's Encrypt.
 5. **Advanced → Volumes**: a volume mounted at **`/data`**.

@@ -5,6 +5,7 @@ import {
   CircleIcon,
   DownloadIcon,
   FrameIcon,
+  Loader2Icon,
   HandIcon,
   ImageIcon,
   LayoutTemplateIcon,
@@ -18,7 +19,6 @@ import {
 import {
   Tldraw,
   createShapeId,
-  exportAs,
   useValue,
   type Editor,
   type TLShape,
@@ -28,8 +28,9 @@ import {
 import "tldraw/tldraw.css"
 
 import type { DesignDoc } from "@ucch/protocol/plain"
-import { DesignAssetsContext, DESIGN_SHAPE_UTILS, type DesignAssets } from "@/components/design/design-shapes"
+import { DESIGN_EXPORTS, DesignAssetsContext, DESIGN_SHAPE_UTILS, type DesignAssets } from "@/components/design/design-shapes"
 import { DesignInspector } from "@/components/design/design-inspector"
+import { TldrawLicenseNotice } from "@/components/tldraw-license-notice"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import {
@@ -43,7 +44,10 @@ import {
   type BoardShape,
   type DesignShapeType,
 } from "@/lib/design-doc"
+import { downloadBlob, exportFileName } from "@/lib/design-export"
+import { jpegsToPdf } from "@/lib/design-pdf"
 import { DESIGN_TEMPLATES } from "@/lib/design-templates"
+import { useToast } from "@/lib/realtime"
 import { cn } from "@/lib/utils"
 
 const DESIGN_TYPES = new Set<string>(DESIGN_SHAPE_TYPES)
@@ -177,9 +181,10 @@ export function DesignCanvas({ doc, revision, dark, assets, onChange, pickImage 
           licenseKey={process.env.NEXT_PUBLIC_TLDRAW_LICENSE_KEY}
           autoFocus
         />
-        {editor && <Toolbar editor={editor} pickImage={pickImage} />}
+        {editor && <Toolbar editor={editor} pickImage={pickImage} assets={assets} title={doc.title} />}
         {editor && <DesignInspector editor={editor} onApplyLayout={(id) => applyLayout(editor, id)} />}
         {editor && <Shortcuts editor={editor} />}
+        <TldrawLicenseNotice />
       </div>
     </DesignAssetsContext.Provider>
   )
@@ -204,7 +209,78 @@ function takenIds(editor: Editor): Set<string> {
   return new Set([...editor.getCurrentPageShapeIds()].map(nodeId))
 }
 
-function Toolbar({ editor, pickImage }: { editor: Editor; pickImage(): Promise<string | null> }) {
+type ExportFormat = "png" | "jpeg" | "pdf"
+
+/** Exports are drawn at twice their size, sharp on a high-density screen or in print. */
+const EXPORT_PIXEL_RATIO = 2
+
+/**
+ * The selection, or every frame, as a file: one picture for PNG and JPG;
+ * for PDF a page per frame (the selection is one page). HTML parts are drawn
+ * by the server's browser (`DesignHtmlUtil.toSvg`).
+ */
+async function exportDesign(editor: Editor, assets: DesignAssets, title: string, format: ExportFormat): Promise<string[]> {
+  const selected = editor.getSelectedShapeIds()
+  const frames = editor
+    .getCurrentPageShapesSorted()
+    .filter((s) => s.type === "design-frame" && s.parentId === editor.getCurrentPageId())
+    .map((s) => s.id)
+  const ids = selected.length ? selected : frames
+  if (!ids.length) throw new Error("There is nothing on the board to export.")
+  const onlyFrames = ids.every((id) => editor.getShape(id)?.type === "design-frame")
+  const run = { assets, pixelRatio: EXPORT_PIXEL_RATIO, problems: new Set<string>() }
+  DESIGN_EXPORTS.set(editor, run)
+  try {
+    const render = (shapes: TLShapeId[], as: "png" | "jpeg") =>
+      editor.toImage(shapes, {
+        format: as,
+        pixelRatio: EXPORT_PIXEL_RATIO,
+        // A frame is the artboard: exactly its edges. Loose shapes get a margin.
+        padding: onlyFrames ? 0 : 32,
+        // JPEG has no transparency; a PNG keeps it where no frame fills.
+        background: as === "jpeg",
+        darkMode: false,
+        quality: 0.92,
+      })
+    const name = exportFileName(title)
+    if (format === "pdf") {
+      const groups = selected.length ? [ids] : ids.map((id) => [id])
+      const pages = []
+      for (const group of groups) {
+        const { blob } = await render(group, "jpeg")
+        const bitmap = await createImageBitmap(blob)
+        pages.push({
+          jpeg: new Uint8Array(await blob.arrayBuffer()),
+          width: bitmap.width / EXPORT_PIXEL_RATIO,
+          height: bitmap.height / EXPORT_PIXEL_RATIO,
+          pixels: { width: bitmap.width, height: bitmap.height },
+        })
+        bitmap.close()
+      }
+      downloadBlob(jpegsToPdf(pages), `${name}.pdf`)
+    } else {
+      const { blob } = await render(ids, format)
+      downloadBlob(blob, `${name}.${format === "jpeg" ? "jpg" : "png"}`)
+    }
+    return [...run.problems]
+  } finally {
+    DESIGN_EXPORTS.delete(editor)
+  }
+}
+
+function Toolbar({
+  editor,
+  pickImage,
+  assets,
+  title,
+}: {
+  editor: Editor
+  pickImage(): Promise<string | null>
+  assets: DesignAssets
+  title: string
+}) {
+  const toast = useToast()
+  const [exporting, setExporting] = React.useState(false)
   const tool = useValue("tool", () => editor.getCurrentToolId() as Tool, [editor])
   const canUndo = useValue("undo", () => editor.getCanUndo(), [editor])
   const canRedo = useValue("redo", () => editor.getCanRedo(), [editor])
@@ -253,13 +329,15 @@ function Toolbar({ editor, pickImage }: { editor: Editor; pickImage(): Promise<s
     editor.zoomToSelection({ animation: { duration: 200 } })
   }
 
-  const exportSelection = (format: "png" | "svg") => {
-    const selected = editor.getSelectedShapeIds()
-    const ids = selected.length
-      ? selected
-      : editor.getCurrentPageShapesSorted().filter((s) => s.type === "design-frame" && s.parentId === editor.getCurrentPageId()).map((s) => s.id)
-    if (!ids.length) return
-    void exportAs(editor, ids, { format, name: "design" })
+  const exportAs = (format: ExportFormat) => {
+    if (exporting) return
+    setExporting(true)
+    exportDesign(editor, assets, title, format)
+      .then((problems) => {
+        if (problems.length) toast({ tone: "error", title: "Exported, with parts missing", description: problems.join(" · ") })
+      })
+      .catch((error: unknown) => toast({ tone: "error", title: "Could not export the design", description: error instanceof Error ? error.message : undefined }))
+      .finally(() => setExporting(false))
   }
 
   const button = (label: string, icon: React.ReactNode, onClick: () => void, active = false, disabled = false) => (
@@ -323,15 +401,17 @@ function Toolbar({ editor, pickImage }: { editor: Editor; pickImage(): Promise<s
       {button("Redo", <Redo2Icon className="size-4" />, () => editor.redo(), false, !canRedo)}
       <DropdownMenu>
         <DropdownMenuTrigger
-          title="Export the selection, or every frame"
-          className="hover:bg-muted aria-expanded:bg-muted grid size-8 place-items-center rounded-md transition-colors"
+          title={exporting ? "Exporting…" : "Export the selection, or every frame"}
+          disabled={exporting}
+          className="hover:bg-muted aria-expanded:bg-muted grid size-8 place-items-center rounded-md transition-colors disabled:opacity-60"
         >
-          <DownloadIcon className="size-4" />
+          {exporting ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
           <span className="sr-only">Export</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={() => exportSelection("png")}>Export PNG</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => exportSelection("svg")}>Export SVG</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => exportAs("png")}>Export PNG</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => exportAs("jpeg")}>Export JPG</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => exportAs("pdf")}>Export PDF</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

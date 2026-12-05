@@ -392,6 +392,10 @@ Positions are absolute, so a model can write them without arithmetic. The file i
 
 **HTML parts.** These are shown in a `sandbox="allow-scripts"` `srcdoc` frame, which has an opaque origin. The page fetches their relative images and inlines them as data URLs, and puts a CSP first (`lib/design-html.ts`).
 
+**Export.** The toolbar exports the selection, or every frame, as PNG, JPG or PDF. PNG and JPG are one picture. A PDF has one page per frame, or one page for a selection, written by `lib/design-pdf.ts` (JPEGs embedded as-is, no library). Pictures are drawn at 2× through tldraw's `toImage`. Each shape's `toSvg` embeds its content: images are fetched as data URLs, and HTML parts are drawn by the server's Chromium. That route is `POST /api/projects/:hash/design/snapshot`, using `BrowserManager.renderHtml`. Pages there may fetch only https and inline data, through the browser's usual refusal rules. `toSvg` reaches the worktree through `DESIGN_EXPORTS`, which is set for the length of an export. Without a browser (`BROWSER_ENABLED=false`), a part exports as a placeholder and the toast says why.
+
+**tldraw licence.** A production build served over https from a host other than localhost needs `NEXT_PUBLIC_TLDRAW_LICENSE_KEY`. Without it tldraw hides the board (here and in notes) five seconds after it opens. `TldrawLicenseNotice` says so on the board.
+
 **Seeing the AI's edits.** The board reloads on `file.changed`. The server's watcher drops changes to a path for 2 s after writing that path itself (`ECHO_MS`). So after its own save the board re-reads the file once that window has passed.
 
 ### Native Codex sub-agent visibility
