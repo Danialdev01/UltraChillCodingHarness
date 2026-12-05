@@ -744,7 +744,6 @@ const PlanField = React.forwardRef<
         onBlur={() => flushRef.current()}
         onExitTop={onExitTop}
       />
-      <p className="text-muted-foreground text-xs">/ for blocks · Markdown supported</p>
     </div>
   )
 })

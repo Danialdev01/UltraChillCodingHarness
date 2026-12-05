@@ -466,7 +466,6 @@ function NewTaskBody({
             </section>
             <div className="grid gap-1 border-t pt-5">
               {planField}
-              <p className="text-muted-foreground px-1 text-xs">Markdown supported</p>
             </div>
             <ReferencesEditor
               projectHash={draft.values.project?.hash ?? null}
