@@ -112,6 +112,13 @@ export type BrowserInputEvent =
 
 const MAX_LOGS = 300;
 const LOCK_WAIT_MS = 60_000;
+/** `renderHtml`: the largest side drawn, the sharpest scale, and how long a page gets. */
+const MAX_RENDER_SIDE = 8000;
+const MAX_RENDER_PIXEL_RATIO = 3;
+const RENDER_TIMEOUT_MS = 15_000;
+const RENDER_SETTLE_MS = 300;
+
+const clamp = (n: number, min: number, max: number) => (Number.isFinite(n) ? Math.min(Math.max(n, min), max) : min);
 
 export const PRIVATE_PREFIX = "private-";
 
@@ -624,6 +631,47 @@ export class BrowserManager {
       const context = await browser.newContext();
       try {
         return await fn(await context.newPage());
+      } finally {
+        await context.close().catch(() => {});
+      }
+    } finally {
+      this.#scratches--;
+    }
+  }
+
+  /**
+   * A standalone HTML document drawn at `width`×`height` CSS pixels, as a
+   * PNG: how a design's HTML part gets into an export. The page runs its
+   * scripts and loads https images and fonts, through the same refusal as
+   * every other page; nothing but https and inline data is fetched.
+   */
+  async renderHtml(projectId: string, html: string, size: { width: number; height: number; pixelRatio?: number }): Promise<Buffer> {
+    const width = Math.round(clamp(size.width, 1, MAX_RENDER_SIDE));
+    const height = Math.round(clamp(size.height, 1, MAX_RENDER_SIDE));
+    const pixelRatio = clamp(size.pixelRatio ?? 1, 0.25, MAX_RENDER_PIXEL_RATIO);
+    if (this.#closed) throw new BrowserError("The browser is shutting down.");
+    this.#scratches++;
+    try {
+      const browser = await this.#launch();
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: pixelRatio });
+      try {
+        const refuse = this.options.refuse;
+        await context.route("**/*", async (route) => {
+          const url = new URL(route.request().url());
+          if (url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "about:") return route.continue();
+          if (url.protocol !== "https:") return route.abort("blockedbyclient");
+          const reason = refuse ? await refuse(url, projectId).catch((e: unknown) => String(e)) : null;
+          return reason ? route.abort("blockedbyclient") : route.continue();
+        });
+        const page = await context.newPage();
+        await page.setContent(html, { waitUntil: "load", timeout: RENDER_TIMEOUT_MS }).catch((error: unknown) => {
+          // A slow web font or photo: draw what arrived rather than nothing.
+          if (!(error instanceof Error && /timeout/i.test(error.message))) throw error;
+        });
+        await page.evaluate(() => document.fonts.ready.then(() => undefined)).catch(() => {});
+        // Scripts that lay out or animate in on load.
+        await page.waitForTimeout(RENDER_SETTLE_MS);
+        return await page.screenshot({ type: "png", clip: { x: 0, y: 0, width, height }, timeout: RENDER_TIMEOUT_MS });
       } finally {
         await context.close().catch(() => {});
       }

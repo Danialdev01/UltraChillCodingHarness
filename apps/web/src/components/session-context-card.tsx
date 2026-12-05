@@ -18,6 +18,7 @@ import {
   AppWindowIcon,
   GlobeIcon,
   Loader2Icon,
+  PaletteIcon,
   PanelRightOpenIcon,
   SearchIcon,
   SquareKanbanIcon,
@@ -48,7 +49,9 @@ import { projectPageHref } from "@/lib/sections"
 import type { Project, ProjectSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
-import { useProjectEvents } from "@/lib/realtime"
+import { useProjectEvents, useRealtime } from "@/lib/realtime"
+import { designFiles } from "@/lib/design-files"
+import { projectQueries } from "@/lib/queries/project-data"
 import { useActiveWorkspace, useWorkspaceHash } from "@/lib/workspace-context"
 
 const COLLAPSED_KEY = "ucch:context-card-collapsed"
@@ -195,6 +198,7 @@ function CardBody({
             {project.previewPort ? `:${project.previewPort}` : "off"}
           </span>
         </Row>
+        <DesignRow project={project} session={session} onOpen={() => setMode("design")} />
         {browser?.available && (
           <Row icon={AppWindowIcon} onClick={() => setMode("browser")} title="Browser tabs open in this session, and the most it may have">
             <span>Browser</span>
@@ -362,6 +366,53 @@ function CardBody({
       )}
     </div>
   )
+}
+
+/**
+ * The Design board, under the preview: only once there is something to
+ * design -- Designer mode on for this session (`/design`), or a design
+ * already in its tree. Otherwise the row would be a door to an empty room.
+ */
+function DesignRow({
+  project,
+  session,
+  onOpen,
+}: {
+  project: Project & { sessionHash?: string | null }
+  session?: ProjectSession | null
+  onOpen: () => void
+}) {
+  const designOn = useDesignMode(session)
+  // The tree the files panel shares. It follows file events only while the
+  // Files view is open, so the card rereads it when a minute stale -- a
+  // design made in a design turn shows anyway, Designer mode being on.
+  const { queryKey, queryFn } = projectQueries.filesTree(targetOf(project))
+  const { data } = useQuery({ queryKey, queryFn, staleTime: 60_000, meta: { persist: true } })
+  const count = data ? designFiles(data.tree).length : 0
+  if (!designOn && count === 0) return null
+  return (
+    <Row icon={PaletteIcon} onClick={onOpen} title="Open the Design board">
+      <span>View design</span>
+      <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums" data-testid="design-count">
+        {count > 0 ? `${count} ${count === 1 ? "design" : "designs"}` : "on"}
+      </span>
+    </Row>
+  )
+}
+
+/** Whether Designer mode is on for the session, following changes from any window. */
+function useDesignMode(session?: ProjectSession | null): boolean {
+  const threadId = session?.id ?? null
+  const [on, setOn] = React.useState(session?.design ?? false)
+  React.useEffect(() => setOn(session?.design ?? false), [threadId, session?.design])
+  const { client } = useRealtime()
+  React.useEffect(() => {
+    if (!client || !threadId) return
+    return client.onEvent(({ event }) => {
+      if (event.type === "thread.updated" && event.threadId === threadId && event.design !== undefined) setOn(event.design)
+    })
+  }, [client, threadId])
+  return on
 }
 
 /**

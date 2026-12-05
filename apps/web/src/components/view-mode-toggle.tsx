@@ -32,7 +32,10 @@ const FILES: Mode = { id: "file", label: "Files", icon: FolderTreeIcon }
 const DOCS: Mode = { id: "docs", label: "Docs", icon: BookOpenIcon }
 const TERMINAL: Mode = { id: "terminal", label: "Terminal", icon: SquareTerminalIcon }
 const GIT: Mode = { id: "git", label: "Changes", icon: GitBranchIcon }
-/** The session's designs on a board (Designer mode, `/design`). */
+/**
+ * The session's designs on a board (Designer mode, `/design`). Not a tab:
+ * the session details card opens it once there is a design to show.
+ */
 const DESIGN: Mode = { id: "design", label: "Design", icon: PaletteIcon }
 /**
  * The agents' shared browser, live: the project's, so sessions have it too.
@@ -47,13 +50,13 @@ export const BROWSER: Mode = { id: "browser", label: "Browser", icon: GlobeIcon 
  * repeated that. Its place goes to the project's documentation, read
  * without leaving the session.
  */
-const MODES = [CHAT, DOCS, TERMINAL, GIT, DESIGN]
+const MODES = [CHAT, DOCS, TERMINAL, GIT]
 
 /**
  * A session is a chat with a working directory: no Git tab, and no project
  * whose documentation there would be to read.
  */
-const SESSION_MODES = [CHAT, FILES, TERMINAL, DESIGN]
+const SESSION_MODES = [CHAT, FILES, TERMINAL]
 
 /** Every view, for naming the one on screen when it has no tab of its own. */
 const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, DESIGN, BROWSER]

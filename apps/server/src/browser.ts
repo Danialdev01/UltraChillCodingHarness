@@ -156,7 +156,37 @@ export function registerBrowserRoutes(app: FastifyInstance, deps: BrowserRouteDe
     await deps.browser.humanClose(project.id, request.params.session, tab);
     return { ok: true };
   });
+
+  /**
+   * A design's HTML part drawn as a PNG, for the Design view's exports: the
+   * board shows a part in a sandboxed frame, which the page cannot paint
+   * into an image. The page sends the document it already prepared (local
+   * assets inlined, the CSP in its head).
+   */
+  app.post<{ Params: Hash }>("/api/projects/:hash/design/snapshot", { bodyLimit: DESIGN_SNAPSHOT_BODY_BYTES }, async (request, reply) => {
+    const project = await deps.projectFor(request);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    if (!deps.browser) return reply.code(409).send({ error: deps.unavailable ?? "no browser on this server" });
+    const parsed = DesignSnapshot.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "html, width and height are required" });
+    try {
+      const { html, width, height, pixelRatio } = parsed.data;
+      const png = await deps.browser.renderHtml(project.id, html, { width, height, pixelRatio });
+      return reply.type("image/png").header("cache-control", "no-store").send(png);
+    } catch (error) {
+      return reply.code(error instanceof BrowserError ? 400 : 500).send(failure(error));
+    }
+  });
 }
+
+/** Room for a part's inlined assets (`MAX_INLINED_BYTES` on the page) as JSON. */
+const DESIGN_SNAPSHOT_BODY_BYTES = 20 * 1024 * 1024;
+const DesignSnapshot = z.object({
+  html: z.string().min(1),
+  width: z.number().finite().min(1).max(8000),
+  height: z.number().finite().min(1).max(8000),
+  pixelRatio: z.number().finite().min(0.25).max(3).default(1),
+});
 
 // ---- live view -------------------------------------------------------------------
 

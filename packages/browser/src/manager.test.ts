@@ -402,6 +402,46 @@ describe.skipIf(!executable)("BrowserManager", () => {
   }, 60_000);
 });
 
+describe.skipIf(!executable)("BrowserManager.renderHtml", () => {
+  it("draws a document at its size and scale, with its scripts run and plain http refused", async () => {
+    let hits = 0;
+    const local = createServer((_req, res) => {
+      hits++;
+      res.end("x");
+    });
+    await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
+    const port = (local.address() as { port: number }).port;
+    const m = new BrowserManager({ executablePath: executable!, stateDir });
+    try {
+      const html = `<!doctype html><html><body style="margin:0"><div id="box" style="width:100%;height:100vh"></div>
+<img src="http://127.0.0.1:${port}/a.png"><script>document.getElementById("box").style.background="rgb(255,0,0)"</script></body></html>`;
+      const png = await m.renderHtml("p1", html, { width: 40, height: 30, pixelRatio: 2 });
+      expect([...png.subarray(1, 4)].map((c) => String.fromCharCode(c)).join("")).toBe("PNG");
+      // IHDR: the width and height at the pixel ratio.
+      expect(png.readUInt32BE(16)).toBe(80);
+      expect(png.readUInt32BE(20)).toBe(60);
+      const red = await m.scratch((page) =>
+        page.evaluate(async (data) => {
+          const img = new Image();
+          img.src = data;
+          await img.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const ctx = canvas.getContext("2d")!;
+          ctx.drawImage(img, 0, 0);
+          return [...ctx.getImageData(10, 10, 1, 1).data];
+        }, `data:image/png;base64,${png.toString("base64")}`),
+      );
+      expect(red.slice(0, 3)).toEqual([255, 0, 0]);
+      expect(hits).toBe(0);
+    } finally {
+      await m.close();
+      local.close();
+    }
+  }, 60_000);
+});
+
 describe("addressOf", () => {
   it("fills in the scheme: https, or http on this machine", () => {
     expect(addressOf("example.com/a")).toBe("https://example.com/a");

@@ -4,14 +4,18 @@ import * as React from "react"
 import { Tldraw, getSnapshot, loadSnapshot, type Editor, type TLEditorSnapshot } from "tldraw"
 import "tldraw/tldraw.css"
 
+import { TldrawLicenseNotice } from "@/components/tldraw-license-notice"
+
 /**
  * The whiteboard itself, in its own module so the whole of tldraw is loaded
  * only when a page has one -- it is larger than the rest of the editor put
  * together.
  *
- * Without a licence key tldraw draws a small "made with tldraw" badge. The
- * key is a build-time public value (`NEXT_PUBLIC_TLDRAW_LICENSE_KEY`), unset
- * in development.
+ * The licence key is a build-time public value
+ * (`NEXT_PUBLIC_TLDRAW_LICENSE_KEY`), unset in development. Without one
+ * tldraw draws a small "made with tldraw" badge in development, over http
+ * and on localhost; on a production site over https it hides the board a
+ * few seconds after it opens, which `TldrawLicenseNotice` explains.
  */
 export function TldrawFrame({
   snapshot,
@@ -49,11 +53,14 @@ export function TldrawFrame({
   )
 
   return (
-    <Tldraw
-      onMount={onMount}
-      colorScheme={dark ? "dark" : "light"}
-      licenseKey={process.env.NEXT_PUBLIC_TLDRAW_LICENSE_KEY}
-      autoFocus={false}
-    />
+    <div className="relative size-full">
+      <Tldraw
+        onMount={onMount}
+        colorScheme={dark ? "dark" : "light"}
+        licenseKey={process.env.NEXT_PUBLIC_TLDRAW_LICENSE_KEY}
+        autoFocus={false}
+      />
+      <TldrawLicenseNotice />
+    </div>
   )
 }
