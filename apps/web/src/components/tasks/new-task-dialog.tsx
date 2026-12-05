@@ -49,6 +49,7 @@ import {
   type TaskFieldsPatch,
 } from "./properties"
 import { ReferencePills, ReferencesEditor, uploadReferences, withReferences } from "./task-references"
+import { TaskPlanEditor, type TaskPlanEditorHandle } from "./task-plan-editor"
 
 /** What New task holds before it is created: kept in the tab's session so a close is not a loss. */
 export interface TaskDraft {
@@ -169,7 +170,7 @@ function NewTaskBody({
   const mac = useIsMac()
   const root = React.useRef<HTMLDivElement>(null)
   const titleRef = React.useRef<HTMLTextAreaElement>(null)
-  const planRef = React.useRef<HTMLTextAreaElement>(null)
+  const planRef = React.useRef<TaskPlanEditorHandle>(null)
   const fileInput = React.useRef<HTMLInputElement>(null)
   const linkRef = React.useRef<HTMLInputElement>(null)
 
@@ -374,23 +375,29 @@ function NewTaskBody({
         }
       }}
       placeholder="Task title"
-      className="placeholder:text-text-subtle focus-visible:ring-ring field-sizing-content w-full resize-none rounded-md bg-transparent px-1 py-0.5 text-xl leading-tight font-semibold outline-none focus-visible:ring-2"
+      className="placeholder:text-text-subtle field-sizing-content w-full resize-none bg-transparent text-2xl leading-tight font-semibold outline-none"
     />
   )
 
+  // The same editor as the task panel's plan: `/` for blocks, Markdown in and out.
   const planField = (
-    <textarea
-      ref={planRef}
-      aria-label="Plan"
-      value={draft.plan}
-      maxLength={TASK_DESCRIPTION_MAX}
-      onChange={(e) => setDraft((d) => ({ ...d, plan: e.target.value }))}
-      placeholder={expanded ? "Add a plan — what to do, the context it needs, and how to tell it is done…" : "Add a plan…"}
+    <div
       className={cn(
-        "placeholder:text-text-subtle focus-visible:ring-ring field-sizing-content w-full resize-none rounded-md bg-transparent px-1 py-1 text-sm leading-relaxed outline-none focus-visible:ring-2",
-        expanded ? "min-h-[calc(6lh+0.5rem)]" : "min-h-[calc(2lh+0.5rem)] max-h-[calc(12lh+0.5rem)] overflow-y-auto",
+        "[&_.ucch-note-editor]:text-sm",
+        expanded
+          ? "[&_.ucch-note-editor]:min-h-[9rem]"
+          : "max-h-[min(40vh,18rem)] overflow-y-auto [&_.ucch-note-editor]:min-h-[3.25rem]",
       )}
-    />
+    >
+      <TaskPlanEditor
+        ref={planRef}
+        value={draft.plan}
+        placeholder="Add a plan…"
+        onChange={(markdown) => setDraft((d) => ({ ...d, plan: markdown.slice(0, TASK_DESCRIPTION_MAX) }))}
+        onExitTop={() => titleRef.current?.focus()}
+        blockHandles={expanded}
+      />
+    </div>
   )
 
   const createButton = (
@@ -426,7 +433,7 @@ function NewTaskBody({
       onKeyDown={onKeyDown}
       aria-labelledby="new-task-heading"
       className={cn(
-        "flex max-h-[min(90vh,52rem)] w-full flex-col gap-0 overflow-hidden rounded-xl border p-0 shadow-xl sm:max-w-none",
+        "flex max-h-[min(90vh,52rem)] w-full flex-col gap-0 rounded-xl border p-0 shadow-xl sm:max-w-none",
         expanded ? "h-[min(90vh,52rem)] w-[min(720px,94vw)] max-sm:h-dvh max-sm:max-h-dvh max-sm:max-w-full max-sm:rounded-none" : "w-[min(780px,94vw)] max-w-[94vw]",
       )}
     >
@@ -475,7 +482,7 @@ function NewTaskBody({
           </div>
         ) : (
           <>
-            <div className="grid min-h-0 gap-1 overflow-y-auto px-5 py-1">
+            <div className="grid gap-2 px-5 pt-1">
               {titleField}
               {planField}
             </div>

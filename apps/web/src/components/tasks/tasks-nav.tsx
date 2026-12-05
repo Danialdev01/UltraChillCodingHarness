@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { usePathname } from "next/navigation"
-import { CalendarClockIcon, ChevronRightIcon, InboxIcon, LayersIcon, PlusIcon, SquareKanbanIcon } from "lucide-react"
+import { CalendarClockIcon, ChevronRightIcon, InboxIcon, LayersIcon, SquareKanbanIcon } from "lucide-react"
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import {
@@ -44,12 +44,6 @@ export function TasksNav({ onNavigate }: { onNavigate?: () => void }) {
     <SidebarGroup className="px-0 py-1">
       <SidebarGroupContent>
         <SidebarMenu className="gap-0.5 px-2">
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={onNavigate} render={<TransitionLink href="/task?new=1" />}>
-              <PlusIcon />
-              <span>New task</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
           {VIEWS.map((view) => (
             <SidebarMenuItem key={view.href}>
               <SidebarMenuButton isActive={pathname === view.href} onClick={onNavigate} render={<TransitionLink href={view.href} />}>

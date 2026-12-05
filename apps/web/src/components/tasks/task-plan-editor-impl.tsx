@@ -24,6 +24,8 @@ export interface TaskPlanEditorProps {
   readOnly?: boolean
   /** Arrow up at the very start goes back to the title. */
   onExitTop?(): void
+  /** The drag handles beside each block; off where there is no room for them. */
+  blockHandles?: boolean
 }
 
 /**
@@ -38,7 +40,7 @@ const NOT_IN_A_TASK = ["page", "image", "whiteboard", "drawio", "columns2", "col
  * is kept as Markdown, which is what the agent reads.
  */
 export const TaskPlanEditorImpl = React.forwardRef<TaskPlanEditorHandle, TaskPlanEditorProps>(function TaskPlanEditorImpl(
-  { value, onChange, onBlur, placeholder, readOnly, onExitTop },
+  { value, onChange, onBlur, placeholder, readOnly, onExitTop, blockHandles = true },
   ref,
 ) {
   const [slash, setSlash] = React.useState<SlashMenuState | null>(null)
@@ -83,6 +85,8 @@ export const TaskPlanEditorImpl = React.forwardRef<TaskPlanEditorHandle, TaskPla
       editorProps: {
         attributes: { class: "ucch-note-editor", spellcheck: "true", "aria-label": "Plan", role: "textbox", "aria-multiline": "true" },
         handleKeyDown: (view, event) => {
+          // ⌘/Ctrl+Enter is the page's (create, or mark as planned), not a line break here.
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) return true
           // Esc leaves the plan (the panel stays open; a second Esc closes it).
           if (event.key === "Escape" && !slashOpen.current) {
             ;(view.dom as HTMLElement).blur()
@@ -136,7 +140,7 @@ export const TaskPlanEditorImpl = React.forwardRef<TaskPlanEditorHandle, TaskPla
     <div className="relative">
       {editor && <NoteBubbleMenu editor={editor} />}
       <EditorContent editor={editor} />
-      {editor && !readOnly && <BlockHandles editor={editor} hover={hover} hidden={slash !== null} />}
+      {editor && !readOnly && blockHandles && <BlockHandles editor={editor} hover={hover} hidden={slash !== null} />}
       <SlashMenu state={slash} keydown={slashKeydown} />
     </div>
   )
