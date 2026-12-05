@@ -34,6 +34,7 @@ export * from "./frameworks.js";
 export * from "./model-routing.js";
 export * from "./agent-directives.js";
 export * from "./model-profiles.js";
+export * from "./skills.js";
 
 /** The most the per-project terminal setting (`WorkspaceAgentSettings.terminals`) may be set to. */
 export const MAX_TERMINALS_PER_PROJECT = 50;

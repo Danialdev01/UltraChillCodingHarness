@@ -1658,7 +1658,10 @@ describe("automatic switch on a usage limit (OM4.6)", () => {
         Promise.resolve(
           fields && "agent" in fields
             ? [{ agent: agentSettings, projectId: PROJECT, parentThreadId: null, createdByUserId: USER, credentialSource: null }]
-            : (rows.shift() ?? []),
+            : // The owner's skills (`enabledSkills`): none, and out of the turn's own rows.
+              fields && "description" in fields && "name" in fields
+              ? []
+              : (rows.shift() ?? []),
         );
       const chain: Record<string, unknown> = {};
       for (const step of ["from", "innerJoin", "where", "orderBy"]) chain[step] = () => chain;

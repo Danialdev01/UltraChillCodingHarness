@@ -135,6 +135,7 @@ import { registerNoteRoutes } from "./notes-routes.js";
 import { registerWorkspaceNoteRoutes } from "./workspace-notes-routes.js";
 import { registerEnvRoutes } from "./env-routes.js";
 import { registerAccountKeyRoutes } from "./account-keys-routes.js";
+import { registerSkillRoutes } from "./skills-routes.js";
 import { gitAuthFor, type GitAuthFor, type GitAuthSource } from "./git-auth.js";
 import { DbGitAccounts, GITHUB_URL, checkTokenLive } from "./git-accounts.js";
 import { registerGitAccountRoutes } from "./git-accounts-routes.js";
@@ -4456,6 +4457,11 @@ registerGitAccountRoutes(app, {
 
 /** One store for every route that asks for a fresh password (keys, remote access, pairing). */
 const stepUpStore = new DbStepUpStore(db);
+
+registerSkillRoutes(app, {
+  db,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+});
 
 registerAccountKeyRoutes(app, {
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),

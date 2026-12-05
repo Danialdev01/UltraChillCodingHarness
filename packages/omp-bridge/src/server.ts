@@ -12,6 +12,7 @@ import { BRIDGE_TOOLS } from "./tools/index.js";
 import { showWidget } from "./tools/widget.js";
 import { registerBrowserTools } from "./tools/browser.js";
 import { imageGenerate } from "./tools/images.js";
+import { useSkill } from "./tools/skills.js";
 
 /**
  * The bridge as an MCP server: OMP's tools, offered to Claude Code and Codex
@@ -39,6 +40,7 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
     ...(config.knowledge ? knowledgeTools : []),
     ...(config.codeIndex ? codeIndexTools : []),
     ...(config.images ? [imageGenerate] : []),
+    ...(config.skills ? [useSkill] : []),
   ];
 
   if (config.ompTools) server.registerTool(

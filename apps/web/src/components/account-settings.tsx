@@ -45,6 +45,7 @@ import { qk } from "@/lib/query-keys"
 import { useInvalidate } from "@/lib/use-invalidate"
 import { SettingsSection } from "@/components/layout/settings-section"
 import { PairDeviceDialog } from "@/components/pair-device-dialog"
+import { SkillsSection } from "@/components/skills-section"
 import { approveDevice } from "@/lib/connect-api"
 
 /**
@@ -87,6 +88,7 @@ export function AccountSettings() {
       <EmailSection account={account} onSaved={refresh} />
       <PasswordSection account={account} onSaved={refresh} />
       <DevicesSection />
+      <SkillsSection />
     </>
   )
 }

@@ -126,3 +126,27 @@ describe("the live preview in a session's messages", () => {
     expect(next.messagePrefix).toBeNull();
   });
 });
+
+describe("a session's skills", () => {
+  const one = "<skills>\nUse them.\n- commit: Use for commits\n</skills>";
+  const two = "<skills>\nUse them.\n- commit: Use for commits\n- review: Use for reviews\n</skills>";
+  const tools = { ...TOOLS, skills: true };
+
+  it("keeps the first catalog in the fixed text and tells a resumed turn what changed", () => {
+    const first = planSessionPrefix({ stored: null, resumeToken: null, build: { ...BUILD, skillTools: true, skills: one }, tools });
+    expect(first.instructions).toContain(one);
+    expect(first.prefix.skills).toBe(one);
+    const stored = { ...first.prefix, sessionId: "s1" };
+
+    const same = planSessionPrefix({ stored, resumeToken: "s1", build: { ...BUILD, skillTools: true, skills: one }, tools });
+    expect(same.reused).toBe(true);
+    expect(same.messagePrefix).toBeNull();
+
+    const changed = planSessionPrefix({ stored, resumeToken: "s1", build: { ...BUILD, skillTools: true, skills: two }, tools });
+    expect(changed.reused).toBe(true);
+    expect(changed.instructions).toBe(first.instructions);
+    expect(changed.messagePrefix).toContain("+ review: Use for reviews");
+    expect(changed.prefix.skills).toBe(two);
+  });
+});
+

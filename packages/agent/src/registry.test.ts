@@ -228,3 +228,27 @@ describe("web gate", () => {
     expect(toolsFor("research", { web: false }).map((t) => t.name)).not.toContain("research_search");
   });
 });
+
+describe("use_skill", () => {
+  const skills = async (name: string) => (name === "commit" ? "Write it well." : null);
+
+  it("is offered only where the server binds the owner's skills, on every preset but minimal", () => {
+    for (const preset of ["readonly", "standard", "research", "documentation"] as const) {
+      expect(toolsFor(preset).map((t) => t.name)).not.toContain("use_skill");
+      expect(toolsFor(preset, { skills }).map((t) => t.name)).toContain("use_skill");
+    }
+    expect(toolsFor("minimal", { skills }).map((t) => t.name)).not.toContain("use_skill");
+  });
+
+  it("sits at the end of ALL, so adding it moved no other tool", () => {
+    expect(ALL.at(-1)?.name).toBe("use_skill");
+  });
+
+  it("answers with the skill, and refuses one that is not enabled", async () => {
+    const useSkill = toolByName("standard", "use_skill", { skills })!;
+    const ctx = { skills } as unknown as Parameters<typeof useSkill.run>[1];
+    expect(await useSkill.run({ name: "commit" }, ctx)).toMatchObject({ content: "Write it well." });
+    expect(await useSkill.run({ name: "gone" }, ctx)).toMatchObject({ isError: true });
+  });
+});
+

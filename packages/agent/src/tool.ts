@@ -37,6 +37,12 @@ export interface ToolContext {
    * how far the one call has got. Absent withholds the tool.
    */
   images?: ImageGenerator;
+  /**
+   * The turn owner's enabled skills, for `use_skill`: a skill's
+   * instructions by name, or null when there is no such enabled skill.
+   * Bound by the server to the turn's owner. Absent withholds the tool.
+   */
+  skills?: (name: string) => Promise<string | null>;
   projectId: string;
   threadId: string;
   turnId: string;

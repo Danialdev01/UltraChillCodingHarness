@@ -84,7 +84,7 @@ import {
   type TokenUsage,
   type WorkspaceAgentSettings,
 } from "@ucch/protocol";
-import { IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX } from "@ucch/protocol/plain";
+import { IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, USE_SKILL_TOOL, skillCatalog } from "@ucch/protocol/plain";
 import {
   OMP_BRIDGE_READ_TOOLS,
   ompBridgeToolName,
@@ -141,6 +141,7 @@ import { ChoiceWaiters, accountBlocker, harnessAvailability, harnessLabel, limit
 import { AgentMessaging, COLLABORATION_GUIDE } from "./agent-messaging.js";
 import type { AgentKnowledge } from "./agent-knowledge.js";
 import { KNOWLEDGE_TOOLS_GUIDE, type KnowledgeCatalog } from "./knowledge-catalog.js";
+import { enabledSkills, loadSkill } from "./skills.js";
 import { assembleCliInstructions, planSessionPrefix } from "./cli-instructions.js";
 export { ompInstructions } from "./cli-instructions.js";
 import { SubagentRunner, type SubagentCall, type SubagentRequest } from "./subagents.js";
@@ -901,7 +902,17 @@ export class AgentTurnReactor {
     return browser.call({ projectId: thread.projectId, agentId: thread.id, worktree }, op, args, signal);
   }
 
-  async collaboration(holder: { threadId: string; turnId?: string }, name: string, args: Record<string, unknown>) {
+  async collaboration(holder: { threadId: string; turnId?: string; ownerId?: string }, name: string, args: Record<string, unknown>) {
+    // A Claude Code or Codex turn's skill, from its bridge: the skills of
+    // the person the turn's token was issued for, enabled ones only.
+    if (name === USE_SKILL_TOOL) {
+      const skill = typeof args.name === "string" ? args.name.trim() : "";
+      if (!skill) return { error: "name is empty: use a name from <skills>" };
+      const ownerId = holder.ownerId ?? (await this.#threadOwnerId(holder.threadId));
+      if (!ownerId) return { error: "the session is gone" };
+      const body = await loadSkill(this.db, ownerId, skill);
+      return body === null ? { error: `there is no enabled skill called ${JSON.stringify(skill)}; use a name from <skills>` } : { text: body };
+    }
     // A Claude Code turn's picture, from its bridge: the same generator a
     // native turn's `image_generate` calls.
     if (name === IMAGE_GENERATE_TOOL) {
@@ -930,6 +941,28 @@ export class AgentTurnReactor {
     }
     if (!this.messaging) return { error: "project messaging is unavailable" };
     return this.messaging.call(holder.threadId, name, args);
+  }
+
+  /** Whose turn a thread's is, for a call that came without it. */
+  async #threadOwnerId(threadId: string): Promise<string | null> {
+    const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    const owner = thread ? await this.#owner(thread.projectId, thread) : null;
+    return owner?.id ?? null;
+  }
+
+  /**
+   * The person's enabled skills for one turn: the catalog its prompt
+   * carries, and the loader `use_skill` answers from. Null when nothing is
+   * enabled, so the turn carries neither -- and never fails a turn.
+   */
+  async #skillsFor(userId: string): Promise<{ catalog: string; load: (name: string) => Promise<string | null> } | null> {
+    try {
+      const catalog = skillCatalog(await enabledSkills(this.db, userId));
+      return catalog ? { catalog, load: (name) => loadSkill(this.db, userId, name) } : null;
+    } catch (error) {
+      this.onError(error);
+      return null;
+    }
   }
 
   /** The code tools' callback, bound for the registry; undefined when the server has no code index. */
@@ -2803,6 +2836,10 @@ export class AgentTurnReactor {
       // The code index: not for a sealed (read-only) session.
       const code = thread.readOnly ? { on: false, map: null } : await this.#codeIndexFor(thread.projectId, "native");
       if (code.on) await this.#tagCodeIndexTurn(turnId);
+      // The owner's enabled skills: the catalog every turn, the bodies only
+      // through `use_skill`. Not for a sealed session, which answers its
+      // brief and nothing else.
+      const skills = thread.readOnly ? null : await this.#skillsFor(owner.id);
 
       await runTurn({
         projectId: thread.projectId,
@@ -2820,6 +2857,7 @@ export class AgentTurnReactor {
           ...(this.messaging && !thread.readOnly ? [COLLABORATION_GUIDE, !thread.parentThreadId ? UCCH_AGENT_GUIDE : ""] : []),
           ...(this.#knowledge ? [KNOWLEDGE_TOOLS_GUIDE, catalog?.system ?? "", catalog?.note ?? ""] : []),
           ...(code.on ? [CODE_INDEX_RULES, code.map ?? ""] : []),
+          ...(skills ? [skills.catalog] : []),
           // A subagent's own session reports to its parent (plan1 §2.2).
           ...(thread.parentThreadId ? [UCCH_SUBAGENT_RULES] : []),
           // Plan mode rides in the system prompt here: the history is the log.
@@ -2851,6 +2889,7 @@ export class AgentTurnReactor {
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
           ...(code.on && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
           ...(this.#images && !thread.readOnly ? { images: this.#images } : {}),
+          ...(skills ? { skills: skills.load } : {}),
         },
         contextLength,
         supportsImages: canSeeImages,
@@ -3970,19 +4009,26 @@ export class AgentTurnReactor {
         : provider === "codex" && !input.preview
           ? this.#browserToolset(input.agentSettings, input.threadId)
           : "full" as const;
-      const [knowledge, workspaceKnowledge, code, browserOffer] = await Promise.all([
+      // The owner's enabled skills: the catalog, and `use_skill` on the
+      // bridge or among OMP's host tools. Not for a sealed turn.
+      const skillsReady = input.sealed ? null : this.#skillsFor(input.ownerId);
+      const [knowledge, workspaceKnowledge, code, browserOffer, skills] = await Promise.all([
         workspaceReady,
         workspaceKnowledgeReady,
         codeReady,
         browserOfferReady,
+        skillsReady,
       ]);
+      // A resumed session keeps the tool list it started with: one that
+      // started without skills gets them in its next session.
+      const skillTools = !input.sealed && (stored ? stored.tools.skills === true : skills !== null);
       const codeIndexTools = code.on;
       if (codeIndexTools) await this.#tagCodeIndexTurn(input.turnId);
       // Pictures through the bridge for Claude Code alone: Codex draws with
       // its subscription's own image generation (codex-images.ts).
       const imageTools = provider === "claude" && Boolean(this.#images) && !input.sealed && !input.readOnly;
-      if (provider !== "omp" && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools)) {
-        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools });
+      if (provider !== "omp" && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools)) {
+        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools });
       }
       // UCCH's rules, the guides for the tools this turn really has, and the
       // runtime info (`cli-instructions.ts`). Logged part by part, as the
@@ -4008,6 +4054,9 @@ export class AgentTurnReactor {
         codeIndexMap: code.map,
         // OMP has it among its host tools; Claude Code on the bridge.
         imageTools: provider === "omp" ? Boolean(this.#images) && !input.sealed : imageTools && Boolean(bridge),
+        // OMP has `use_skill` among its host tools; Claude Code and Codex on the bridge.
+        skillTools: provider === "omp" ? skills !== null : skillTools && Boolean(bridge),
+        skills: skills?.catalog ?? null,
         threadId: input.threadId,
         webGuidance: this.options.webGuidance ?? null,
         // OMP has the browser as host tools; Claude Code and Codex on the bridge.
@@ -4024,7 +4073,7 @@ export class AgentTurnReactor {
           stored: kept?.sessionPrefix ?? null,
           resumeToken: input.resumeToken,
           build: { ...build, provider: session },
-          tools: { omp: ompTools, subagents: offersSubagents, messaging, widgets, ...(browserTools ? { browser: true } : {}), ...(knowledgeTools ? { knowledge: true } : {}), ...(codeIndexTools ? { codeIndex: true } : {}) },
+          tools: { omp: ompTools, subagents: offersSubagents, messaging, widgets, ...(browserTools ? { browser: true } : {}), ...(knowledgeTools ? { knowledge: true } : {}), ...(codeIndexTools ? { codeIndex: true } : {}), ...(skillTools ? { skills: true } : {}) },
         });
         instructions = plan.instructions;
         injected = input.compaction ? [] : plan.injected;
@@ -4032,7 +4081,7 @@ export class AgentTurnReactor {
         // A compaction tells the session nothing new: the notes it last saw stay the ones to diff from.
         prefix =
           input.compaction && stored
-            ? { ...plan.prefix, knowledge: stored.knowledge, knowledgeSha256: stored.knowledgeSha256, workspaceKnowledge: stored.workspaceKnowledge ?? null, preview: stored.preview ?? null }
+            ? { ...plan.prefix, knowledge: stored.knowledge, knowledgeSha256: stored.knowledgeSha256, workspaceKnowledge: stored.workspaceKnowledge ?? null, preview: stored.preview ?? null, ...(stored.skills !== undefined ? { skills: stored.skills } : {}) }
             : plan.prefix;
       } else {
         ({ instructions, injected } = assembleCliInstructions({ ...build, provider, fresh: true }));
@@ -4054,7 +4103,7 @@ export class AgentTurnReactor {
         const providers = this.options.providers;
         const browserOn = !input.sealed && this.#browserOn(input.agentSettings);
         const hostTools = input.sealed ? [] : [
-          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}) }),
+          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}), ...(skills ? { skills: skills.load } : {}) }),
           ...(offersSubagents ? [UCCH_AGENT_HOST_TOOL] : []),
         ];
         // The session's bank and the ones it may recall, under the subject that pays.
@@ -4099,6 +4148,7 @@ export class AgentTurnReactor {
               advertised: new Set(hostTools.map((tool) => tool.name)),
               apiKey: openrouterKey!,
               browser: browserOn,
+              ...(skills ? { skills: skills.load } : {}),
             }),
         };
       }
@@ -4375,7 +4425,7 @@ export class AgentTurnReactor {
       trusted?: boolean;
     },
     /** What the bridge carries: OMP's tools (the workspace's bridge), `ucch_agent`, `show_widget`, in any mix. */
-    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean },
+    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean },
   ): Promise<(Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp"> & { omp: boolean; dispose(): Promise<void> }) | null> {
     const options = this.options.ompBridge;
     const providers = this.options.providers;
@@ -4390,7 +4440,7 @@ export class AgentTurnReactor {
         openrouterKey = null;
       }
     }
-    if (!openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images) return null;
+    if (!openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images && !offer.skills) return null;
     // A bridge for `ucch_agent` alone is offered to every Claude Code and
     // Codex turn, so a server without the bundle must not hand the CLI an
     // MCP server it cannot start.
@@ -4441,6 +4491,7 @@ export class AgentTurnReactor {
         knowledge: offer.knowledge === true,
         codeIndex: offer.codeIndex === true,
         images: offer.images === true,
+        skills: offer.skills === true,
         widgets: offer.widgets === true,
         browser: offer.browser === true ? "full" : (offer.browser ?? false),
         worktree: input.workspace,
@@ -4525,6 +4576,8 @@ export class AgentTurnReactor {
       apiKey: string;
       /** The browser tools were advertised: the registry must offer them too, or `runTool` cannot find them. */
       browser?: boolean;
+      /** `use_skill` was advertised: the owner's skills, bound the same way. */
+      skills?: RegistryOptions["skills"];
     },
   ): Promise<HostToolResult> {
     // OMP only calls what it was offered; this keeps it so if it ever does not.
@@ -4550,6 +4603,7 @@ export class AgentTurnReactor {
           // Only what was advertised runs (checked above), so binding it here offers nothing new.
           ...(this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
           ...(this.#images ? { images: this.#images } : {}),
+          ...(input.skills ? { skills: input.skills } : {}),
         },
         ...(input.browser ? { browser: this.#browserFor(input.projectId, input.threadId, input.workspace) } : {}),
         executor: new RoutedExecutor(input.workspace, {
@@ -5010,6 +5064,8 @@ export function widgetsOn(settings: WorkspaceAgentSettings | undefined | null): 
 export function claudePromptNeedsPerson(mode: AgentPermissionMode, toolName: string, input: unknown): boolean {
   // Draws a widget in the chat and does nothing else: never worth asking about.
   if (toolName === ompBridgeToolName(SHOW_WIDGET_TOOL)) return false;
+  // Reads the person's own instructions, nothing of the workspace: never asked either.
+  if (toolName === ompBridgeToolName(USE_SKILL_TOOL)) return false;
   // The shared browser asks as a native turn's browser tools do: by what each one is.
   const browserOp = toolName.startsWith(ompBridgeToolName("browser_")) ? toolName.slice(ompBridgeToolName("").length) : null;
   if (browserOp && isBrowserOp(browserOp)) return needsApproval(mode, { kind: browserSpec(browserOp).permission });

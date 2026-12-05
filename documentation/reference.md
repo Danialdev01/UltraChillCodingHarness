@@ -46,6 +46,12 @@ Every `/api` route except `auth/*`, `public/*` (rate-limited per address), `inte
 | DELETE | `/api/account/keys/:provider` | remove a stored key | `account-keys-routes.ts` |
 | POST | `/api/account/reauth` | password step-up for this session, five minutes; 5 tries / 10 min | `account-keys-routes.ts` |
 | POST | `/api/account/keys/:provider/reveal` | one key in the clear after a step-up; logged to Activity; 10 / 10 min | `account-keys-routes.ts` |
+| GET | `/api/account/skills` | the account's skills, without their instructions | `skills-routes.ts` |
+| GET | `/api/account/skills/:id` | one skill with its instructions, for the editor | `skills-routes.ts` |
+| POST | `/api/account/skills` | add a skill: `{name, description, body}`, or `{skillMd, fileName}` to import a SKILL.md; 50 at most | `skills-routes.ts` |
+| PUT | `/api/account/skills/:id` | edit name, description, instructions | `skills-routes.ts` |
+| PATCH | `/api/account/skills/:id/enabled` | turn a skill on or off | `skills-routes.ts` |
+| DELETE | `/api/account/skills/:id` | delete a skill | `skills-routes.ts` |
 | POST | `/api/ws-ticket` | single-use ticket for the `/ws` upgrade | `index.ts:1230` |
 
 ### Workspaces and members
@@ -564,6 +570,19 @@ Native loop tools (`packages/agent/src/tools`), by preset (`registry.ts`):
 | `current_time`, `ping` | coding | the time; ping a hostname or IPv4 |
 | `research_search`, `research_read`, `research_browse` | research | Sonar search, Crawl4AI read, Browser Use browse |
 | `doc_read`, `doc_inspect`, `doc_edit`, `doc_render`, `doc_diagram`, `doc_chart`, `doc_check`, `doc_skill` | documentation | the document pipeline |
+| `use_skill` | all but minimal | load one of the turn owner's enabled skills (bound only when they have one) |
+
+### Skills
+
+People keep skills in Settings → Account → Skills (`user_skills`). Each one has a name, a one-line description of when to use it, and Markdown instructions. Loading is progressive, so a skill costs one line until it is used:
+
+- **Catalog.** Every turn whose owner has a skill enabled carries `<skills>`, one `- name: description` line per enabled skill, sorted by name (`skillCatalog` in `@ucch/protocol`, read by `#skillsFor` in `agent.ts`). With nothing enabled, the turn gets neither the catalog nor the tool.
+- **`use_skill`.** The model calls it with a name when a task matches. It returns that skill's instructions, and only while the skill is still enabled (`loadSkill` in `skills.ts`). Each harness reaches it differently:
+  - Native turns: from the registry.
+  - OMP: as a host tool.
+  - Claude Code and Codex: on the bridge as `mcp__omp__use_skill`. The bridge always loads it, never asks permission for it, and the server answers it over the scheduler socket for the lease's owner.
+- **Claude Code and Codex sessions** keep the catalog they started with in their fixed prefix (`SessionPrefix.skills`). Later changes reach them as a `<skills_update>` diff on the next message (`skillCatalogUpdate`). A session that started without skills gets the tool in its next session, the same way the other bridge tools behave.
+- Sealed turns, from Reviewer and Council, get no skills.
 
 ---
 

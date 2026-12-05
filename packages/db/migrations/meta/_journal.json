@@ -519,6 +519,13 @@
       "when": 1796393551782,
       "tag": "0073_active_threads_index",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1796438862285,
+      "tag": "0074_user_skills",
+      "breakpoints": true
     }
   ]
 }

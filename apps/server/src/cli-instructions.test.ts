@@ -241,3 +241,24 @@ describe("the assembled instructions", () => {
     });
   }
 });
+
+describe("the skills catalog", () => {
+  const CATALOG = "<skills>\nSkills the user enabled.\n- commit: Use for commits\n</skills>";
+
+  it("is handed beside use_skill on every harness, and only with it", () => {
+    for (const provider of ["claude", "codex", "omp"] as const) {
+      expect(assemble({ provider, bridge: { omp: false }, skills: CATALOG }).instructions ?? "").not.toContain(CATALOG);
+      expect(assemble({ provider, bridge: { omp: false }, skillTools: true, skills: CATALOG }).instructions ?? "").toContain(CATALOG);
+    }
+  });
+
+  it("needs the bridge on Claude Code and Codex, where the tool is", () => {
+    expect(assemble({ provider: "claude", bridge: null, skillTools: true, skills: CATALOG }).instructions ?? "").not.toContain(CATALOG);
+  });
+
+  it("marks the session's tools, so a session that gains them starts a new prefix", () => {
+    const base = { omp: false, subagents: false, messaging: false, widgets: false };
+    expect(sessionTools({ ...base, skills: true })).not.toBe(sessionTools(base));
+  });
+});
+

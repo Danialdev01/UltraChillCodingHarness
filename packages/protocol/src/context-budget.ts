@@ -191,9 +191,13 @@ export interface SessionPrefix {
     knowledge?: boolean;
     /** The `code_*` tools (plan7 §5). Optional, so a row stored before them still parses. */
     codeIndex?: boolean;
+    /** `use_skill`: the owner had skills enabled when the session started. Optional, like `codeIndex`. */
+    skills?: boolean;
   };
   /** The workspace knowledge catalog the session last saw (in `text`, or a later diff), for the next diff. */
   workspaceKnowledge?: string | null;
+  /** The skills catalog the session last saw (in `text`, or a later diff), for the next diff. */
+  skills?: string | null;
   /**
    * The bridge the text was written for: null when none opened (no bundle,
    * nothing to carry), `omp` when OMP's tools were on it. A turn that opens

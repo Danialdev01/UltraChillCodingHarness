@@ -19,6 +19,7 @@ import {
   type CliProviderId,
   type MessageMode,
   type ReasoningEffort,
+  skillCatalogUpdate,
   type SessionPrefix,
 } from "@ucch/protocol";
 import { ompBridgeGuide } from "@ucch/providers";
@@ -130,6 +131,10 @@ export interface CliInstructionsInput {
   codeIndexTools?: boolean;
   /** `image_generate` is on the turn: on the bridge (Claude Code), or OMP's host tools. */
   imageTools?: boolean;
+  /** `use_skill` is on the turn: on the bridge (Claude Code, Codex), or OMP's host tools. */
+  skillTools?: boolean;
+  /** The owner's skills catalog (`skillCatalog`, `<skills>`), or null when none is enabled. */
+  skills?: string | null;
   /** The workspace's projects (`<workspace_projects>`, `buildWorkspaceMap`), or null for a workspace of one. */
   codeIndexMap?: string | null;
   /** The thread: names its progress file (plan6 §5). */
@@ -190,6 +195,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.codeIndexTools ? CODE_INDEX_RULES : null,
       input.codeIndexTools ? (input.codeIndexMap ?? null) : null,
       input.imageTools ? IMAGE_TOOL_GUIDE : null,
+      input.skillTools ? (input.skills ?? null) : null,
       webGuidance,
       widgetRules,
       runtime,
@@ -252,6 +258,12 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   if (map) {
     parts.push(map);
     injected.push({ source: "project_context", content: map });
+  }
+  // The person's skills, beside the tool that loads them: on the bridge.
+  const skills = bridge && input.skillTools ? (input.skills ?? null) : null;
+  if (skills) {
+    parts.push(skills);
+    injected.push({ source: "omp_bridge", content: skills });
   }
   if (widgetRules) {
     parts.push(widgetRules);
@@ -358,7 +370,7 @@ export interface SessionPrefixPlan {
 export function sessionTools(tools: SessionPrefix["tools"]): string {
   // The browser is appended only when on, so a session stored before it
   // existed keeps its text.
-  return `${tools.omp ? 1 : 0}${tools.subagents ? 1 : 0}${tools.messaging ? 1 : 0}${tools.widgets ? 1 : 0}${tools.browser ? "b" : ""}${tools.knowledge ? "k" : ""}${tools.codeIndex ? "c" : ""}`;
+  return `${tools.omp ? 1 : 0}${tools.subagents ? 1 : 0}${tools.messaging ? 1 : 0}${tools.widgets ? 1 : 0}${tools.browser ? "b" : ""}${tools.knowledge ? "k" : ""}${tools.codeIndex ? "c" : ""}${tools.skills ? "s" : ""}`;
 }
 
 /**
@@ -400,9 +412,11 @@ export function planSessionPrefix(input: SessionPrefixInput): SessionPrefixPlan 
     const changed = stored.knowledgeSha256 !== knowledgeSha256;
     const catalogNow = build.knowledgeTools && build.bridge ? (build.workspaceKnowledge ?? null) : null;
     const catalogNote = input.tools.knowledge ? catalogDiff(stored.workspaceKnowledge ?? "", catalogNow ?? "") : null;
+    const skillsNow = build.skillTools && build.bridge ? (build.skills ?? null) : null;
+    const skillsNote = input.tools.skills ? skillCatalogUpdate(stored.skills ?? null, skillsNow) : null;
     const previewChanged = preview !== (stored.preview ?? null);
     const previewNote = previewChanged ? (preview ?? PREVIEW_STOPPED_NOTE) : null;
-    const messagePrefix = [changed ? knowledgeUpdate(stored.knowledge, knowledge) : null, catalogNote, previewNote].filter(Boolean).join("\n\n") || null;
+    const messagePrefix = [changed ? knowledgeUpdate(stored.knowledge, knowledge) : null, catalogNote, skillsNote, previewNote].filter(Boolean).join("\n\n") || null;
     const resend = provider === "codex" && stored.resend === true;
     const instructions = provider === "claude" || resend ? stored.text : null;
     const injected: CliInstructions["injected"] = [
@@ -423,6 +437,7 @@ export function planSessionPrefix(input: SessionPrefixInput): SessionPrefixPlan 
         knowledge,
         knowledgeSha256,
         ...(input.tools.knowledge ? { workspaceKnowledge: catalogNow } : {}),
+        ...(input.tools.skills ? { skills: skillsNow } : {}),
         ...(provider === "codex" ? { model, effort } : {}),
         resend: false,
         preview,
@@ -448,6 +463,7 @@ export function planSessionPrefix(input: SessionPrefixInput): SessionPrefixPlan 
     resend: false,
     preview,
     ...(input.tools.knowledge ? { workspaceKnowledge: build.knowledgeTools && build.bridge ? (build.workspaceKnowledge ?? null) : null } : {}),
+    ...(input.tools.skills ? { skills: build.skillTools && build.bridge ? (build.skills ?? null) : null } : {}),
   };
   // A resumed Codex session read its instructions on its first turn: the
   // text is kept for the turn after a compaction, not sent again now.

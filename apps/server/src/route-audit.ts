@@ -453,6 +453,12 @@ const TABLE: Record<string, Describe> = {
   "PUT /api/account/avatar": () => account("account.avatar", "Changed the avatar"),
   "DELETE /api/account/devices/:id": () => account("account.devices", "Signed out a device"),
   "POST /api/account/devices/sign-out-others": () => account("account.devices", "Signed out every other device"),
+  "POST /api/account/skills": (_p, b) =>
+    account("account.skills", typeof b?.skillMd === "string" ? "Imported a skill" : `Added skill ${quoted(b?.name, "")}`.trim()),
+  "PUT /api/account/skills/:id": (_p, b) => account("account.skills", `Changed skill ${quoted(b?.name, "")}`.trim()),
+  "PATCH /api/account/skills/:id/enabled": (_p, b) =>
+    account("account.skills", b?.enabled === false ? "Turned a skill off" : "Turned a skill on"),
+  "DELETE /api/account/skills/:id": () => account("account.skills", "Deleted a skill"),
   "PUT /api/settings/agent-permission-mode": () => account("settings.permissions", "Changed the agent permission mode"),
   "PUT /api/settings/default-model": () => account("settings.model", "Changed the default model"),
   "PUT /api/settings/default-provider": () => account("settings.provider", "Changed the default provider"),

@@ -72,6 +72,8 @@ export interface BridgeConfig {
   codeIndex?: boolean;
   /** `image_generate` is offered (`UCCH_BRIDGE_IMAGES=1`): answered by the server, which holds the key. */
   images?: boolean;
+  /** `use_skill` is offered (`UCCH_BRIDGE_SKILLS=1`): answered by the server, from the turn owner's skills. */
+  skills?: boolean;
   /**
    * `show_widget` is offered (`UCCH_WIDGETS=1`): the workspace allows
    * interactive widgets. It runs nothing; the chat draws the call's input.
@@ -136,6 +138,7 @@ export function readBridgeConfig(env: NodeJS.ProcessEnv, cwd: string = process.c
     knowledge: env.UCCH_BRIDGE_KNOWLEDGE === "1",
     codeIndex: env.UCCH_BRIDGE_CODE_INDEX === "1",
     images: env.UCCH_BRIDGE_IMAGES === "1",
+    skills: env.UCCH_BRIDGE_SKILLS === "1",
     widgets: env.UCCH_WIDGETS === "1",
     browser: env.UCCH_BROWSER === "1" || env.UCCH_BROWSER === "full" ? "full" : env.UCCH_BROWSER === "entry" ? "entry" : false,
   };

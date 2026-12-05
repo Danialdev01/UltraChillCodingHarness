@@ -25,6 +25,7 @@ import { BROWSER_ENTRY, BROWSER_TOOL_NAMES, type BrowserToolset } from "@ucch/br
 import { webFetch, webSearch } from "./tools/web.js";
 import { showWidget } from "./tools/widget.js";
 import { imageGenerate } from "./tools/images.js";
+import { useSkill } from "./tools/skills.js";
 
 /**
  * Every tool, in the one order that exists.
@@ -87,6 +88,10 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // Image generation. At the end for the reason above; offered only where
   // the server binds it (`RegistryOptions.images`).
   imageGenerate,
+  // The person's skills. At the end for the reason above; offered only
+  // where the server binds them (`RegistryOptions.skills`), on every preset
+  // but `minimal`.
+  useSkill,
 ]);
 
 /**
@@ -168,7 +173,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.images)}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.images)}:${Boolean(options.skills)}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -271,6 +276,12 @@ export interface RegistryOptions {
    * and `documentation` (a document's illustrations).
    */
   images?: ToolContext["images"];
+  /**
+   * The turn owner's skills, bound by the server when they have any
+   * enabled. Absent withholds `use_skill`. A read, on every preset but
+   * `minimal`.
+   */
+  skills?: ToolContext["skills"];
 }
 
 /** `RegistryOptions.browser`, with the old boolean read as "full". */
@@ -307,6 +318,8 @@ export function selectPreset(
         return preset === "standard" || preset === "ptc" || preset === "documentation";
       }
       if (CODE_INDEX_TOOL_NAMES.includes(tool.name)) return Boolean(options.codeIndex) && preset !== "minimal";
+      // A read that only the person's own instructions answer: every preset but `minimal`.
+      if (tool.name === useSkill.name) return Boolean(options.skills) && preset !== "minimal";
       if (tool.name === imageGenerate.name) {
         return Boolean(options.images) && (preset === "standard" || preset === "ptc" || preset === "documentation");
       }

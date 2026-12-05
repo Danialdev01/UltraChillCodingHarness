@@ -960,6 +960,7 @@ describe("the tool surface", () => {
       "code_impact",
       "code_links",
       "image_generate",
+      "use_skill",
     ]);
   });
 
@@ -1073,7 +1074,9 @@ describe("the tool surface", () => {
           n !== "note_write" &&
           n !== "resource_write" &&
           // Bound by the server (`RegistryOptions.images`), like the code index.
-          n !== "image_generate",
+          n !== "image_generate" &&
+          // Bound by the server (`RegistryOptions.skills`) when the owner has skills.
+          n !== "use_skill",
       ),
     );
   });

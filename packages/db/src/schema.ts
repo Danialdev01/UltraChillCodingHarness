@@ -1355,6 +1355,34 @@ export const modelKeys = pgTable(
 export type ModelKey = typeof modelKeys.$inferSelect;
 
 /**
+ * Skills a person keeps in Settings → Account: named instruction packs the
+ * agent loads on its own judgement. Every turn lists the enabled ones by
+ * name and description alone (`apps/server/src/skills.ts`); the body reaches
+ * the model only through the `use_skill` tool, when it picks one.
+ */
+export const userSkills = pgTable(
+  "user_skills",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** A slug, unique per person: what the model passes to `use_skill`. */
+    name: text("name").notNull(),
+    /** When to use it: the one line every turn's catalog carries. */
+    description: text("description").notNull(),
+    /** The instructions, Markdown. Never in the catalog. */
+    body: text("body").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("user_skills_name_idx").on(t.userId, t.name)],
+);
+
+export type UserSkill = typeof userSkills.$inferSelect;
+
+/**
  * Git accounts a person connects: GitHub, GitLab or Gitea, several of each,
  * every one named by its owner. Lists and creates repositories for the new
  * project dialog, and authenticates clones, pulls and pushes.
