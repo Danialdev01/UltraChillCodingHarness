@@ -58,3 +58,61 @@ export function logoTone(src: string): Promise<LogoTone | null> {
   }
   return pending
 }
+
+const transparency = new Map<string, Promise<boolean>>()
+
+/**
+ * Whether a logo has see-through parts, where a background would show: any
+ * pixel short of fully opaque. False when the image cannot be read.
+ */
+export function logoHasTransparency(src: string): Promise<boolean> {
+  let pending = transparency.get(src)
+  if (!pending) {
+    pending = new Promise((resolve) => {
+      const image = new Image()
+      image.onload = () => {
+        try {
+          const width = image.naturalWidth || SAMPLE
+          const height = image.naturalHeight || SAMPLE
+          const canvas = document.createElement("canvas")
+          canvas.width = width
+          canvas.height = height
+          const context = canvas.getContext("2d", { willReadFrequently: true })
+          if (!context) return resolve(false)
+          context.drawImage(image, 0, 0)
+          const data = context.getImageData(0, 0, width, height).data
+          for (let i = 3; i < data.length; i += 4) if (data[i]! < 250) return resolve(true)
+          resolve(false)
+        } catch {
+          resolve(false)
+        }
+      }
+      image.onerror = () => resolve(false)
+      image.src = src
+    })
+    transparency.set(src, pending)
+  }
+  return pending
+}
+
+/**
+ * Backgrounds offered for a transparent logo, besides any colour picked by
+ * hand. Brand colours the person chooses, not theme colours: a logo looks
+ * the same in every theme.
+ */
+export const LOGO_BACKGROUNDS: readonly { label: string; value: string }[] = [
+  { label: "White", value: "#ffffff" },
+  { label: "Light grey", value: "#e5e7eb" },
+  { label: "Charcoal", value: "#1f2937" },
+  { label: "Black", value: "#000000" },
+  { label: "Teal", value: "#0f766e" },
+  { label: "Blue", value: "#2563eb" },
+  { label: "Violet", value: "#7c3aed" },
+  { label: "Rose", value: "#e11d48" },
+  { label: "Amber", value: "#f59e0b" },
+]
+
+/** A colour as the server keeps it, `#rrggbb`, or null if it is not one. */
+export function normaliseLogoBackground(value: string | null | undefined): string | null {
+  return value && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null
+}

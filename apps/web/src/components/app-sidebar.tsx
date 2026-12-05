@@ -122,6 +122,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           <WorkspaceLogo
             name={activeWorkspace?.name ?? "Workspace"}
             logo={activeWorkspace?.logo ?? null}
+            background={activeWorkspace?.logoBackground ?? null}
             running={stats.running}
             onClick={() => {
               // Collapsed, the name it opens under is clipped away: open the

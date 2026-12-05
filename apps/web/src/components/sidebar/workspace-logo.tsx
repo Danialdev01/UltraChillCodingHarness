@@ -30,17 +30,19 @@ const TILE: Record<LogoTone, string> = {
 export function WorkspaceLogo({
   name,
   logo,
+  background,
   running,
   onClick,
 }: {
   name: string
   /** A data URL from the Manage dialog, or null. */
   logo: string | null
+  /** The colour set behind a transparent logo, or null for the automatic tile. */
+  background: string | null
   running: number
   onClick: () => void
 }) {
   const label = `Switch workspace (${name})`
-  const tone = useLogoTone(logo)
   return (
     <button
       type="button"
@@ -49,20 +51,7 @@ export function WorkspaceLogo({
       aria-label={running > 0 ? `${label}, ${running} running` : label}
       className="group/logo focus-visible:ring-focus-ring relative mb-2 size-[34px] shrink-0 rounded-[10px] outline-none focus-visible:ring-2"
     >
-      <span
-        className={cn(
-          "text-accent-strong grid size-full place-items-center overflow-hidden rounded-[10px] text-xs font-semibold",
-          logo && tone ? TILE[tone] : "bg-accent-soft",
-        )}
-      >
-        {logo ? (
-          // A data URL, so next/image would gain nothing.
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={logo} alt="" className="size-full object-cover" />
-        ) : (
-          initials(name)
-        )}
-      </span>
+      <LogoTile name={name} logo={logo} background={background} className="size-full rounded-[10px] text-xs" />
       {/* Over the image rather than around it, so a logo cannot cover its edge. */}
       <span
         className="ring-border group-hover/logo:ring-border-strong pointer-events-none absolute inset-0 rounded-[10px] ring-1 transition-shadow duration-150 ring-inset"
@@ -75,6 +64,47 @@ export function WorkspaceLogo({
         />
       )}
     </button>
+  )
+}
+
+/**
+ * A workspace's logo on its tile: the colour set for it in Manage
+ * workspace, else a tile in the logo's own tone (see `TILE`); the
+ * workspace's initials on the accent when it has no logo. The rail, the
+ * switcher's rows and the Manage dialog's preview all draw this one.
+ */
+export function LogoTile({
+  name,
+  logo,
+  background,
+  className,
+}: {
+  name: string
+  logo: string | null
+  background?: string | null
+  /** Its size, corner and initials' text size. */
+  className?: string
+}) {
+  const tone = useLogoTone(logo && !background ? logo : null)
+  return (
+    <span
+      aria-hidden
+      // A colour the person picked for their logo, not a theme colour.
+      style={logo && background ? { backgroundColor: background } : undefined}
+      className={cn(
+        "text-accent-strong grid shrink-0 place-items-center overflow-hidden font-semibold",
+        logo ? (background ? null : tone ? TILE[tone] : "bg-accent-soft") : "bg-accent-soft",
+        className,
+      )}
+    >
+      {logo ? (
+        // A data URL, so next/image would gain nothing.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={logo} alt="" className="size-full object-cover" />
+      ) : (
+        initials(name)
+      )}
+    </span>
   )
 }
 

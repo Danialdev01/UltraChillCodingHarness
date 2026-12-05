@@ -24,7 +24,7 @@ export interface ImportSink {
   previousImport(sourceWorkspaceId: string, exportedAt: string): Promise<{ id: string; name: string } | null>;
   deleteWorkspace(workspaceId: string): Promise<void>;
   createWorkspace(input: { userId: string; name: string; kind: string; primaryNodeId: string; secondaryNodeId: string | null }): Promise<{ id: string; hash: string; name: string }>;
-  updateWorkspace(workspaceId: string, patch: { logo: string | null; credentialPolicy: string; agentSettings: unknown; openrouterKey?: string | null }): Promise<void>;
+  updateWorkspace(workspaceId: string, patch: { logo: string | null; logoBackground?: string | null; credentialPolicy: string; agentSettings: unknown; openrouterKey?: string | null }): Promise<void>;
   /** Adds an account by email, or invites the address. */
   addMember(workspaceId: string, actorId: string, email: string, role: string): Promise<{ outcome: "added" | "invited" | "skipped"; reason?: string }>;
   /** The importer's own email, so they are not invited to their own workspace. */
@@ -130,6 +130,7 @@ export async function importWorkspace(options: ImportOptions): Promise<ImportRep
   options.onWorkspaceCreated?.(created.id);
   await sink.updateWorkspace(created.id, {
     logo: ws.logo,
+    logoBackground: ws.logoBackground ?? null,
     credentialPolicy: ws.credentialPolicy,
     agentSettings: ws.agentSettings ?? {},
     ...(secrets?.openrouterKey ? { openrouterKey: secrets.openrouterKey } : {}),

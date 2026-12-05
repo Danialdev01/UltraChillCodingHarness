@@ -200,6 +200,11 @@ export const workspaces = pgTable(
      * upload, and it then travels with the workspace list at no extra request.
      */
     logo: text("logo"),
+    /**
+     * The colour behind a logo with transparent parts, `#rrggbb`; null lets
+     * the app pick a tile in the logo's own tone.
+     */
+    logoBackground: text("logo_background"),
     /** Personal credentials are required for workspace turns. */
     credentialPolicy: text("credential_policy").notNull().default("member"),
     /**

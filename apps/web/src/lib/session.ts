@@ -129,6 +129,8 @@ export interface Workspace {
   runningCount: number;
   /** A small `data:image/...` URL set in Manage workspace, or null. */
   logo: string | null;
+  /** `#rrggbb` behind the logo's transparent parts, or null for a tile in its own tone. */
+  logoBackground: string | null;
   /** The caller's role here, and everything it lets them do. */
   role: WorkspaceRole;
   permissions: WorkspacePermission[];

@@ -101,6 +101,7 @@ export class DrizzleBackupSource implements BackupSource {
         slug: ws.slug,
         name: ws.name,
         logo: ws.logo,
+        logoBackground: ws.logoBackground,
         kind: ws.kind,
         credentialPolicy: ws.credentialPolicy,
         agentSettings: ws.agentSettings,

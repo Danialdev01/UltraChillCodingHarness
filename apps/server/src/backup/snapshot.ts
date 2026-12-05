@@ -10,6 +10,8 @@ export interface WorkspaceSnapshot {
     slug: string;
     name: string;
     logo: string | null;
+    /** Absent in backups made before a logo could have a background. */
+    logoBackground?: string | null;
     kind: string;
     credentialPolicy: string;
     agentSettings: unknown;

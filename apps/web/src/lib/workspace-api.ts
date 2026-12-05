@@ -20,7 +20,7 @@ async function send(url: string, init: RequestInit): Promise<void> {
 
 export function updateWorkspace(
   workspaceId: string,
-  patch: { name?: string; archived?: boolean; logo?: string | null },
+  patch: { name?: string; archived?: boolean; logo?: string | null; logoBackground?: string | null },
 ): Promise<void> {
   return send(`/api/workspaces/${workspaceId}`, { method: "PATCH", body: JSON.stringify(patch) });
 }
@@ -55,12 +55,9 @@ export async function logoDataUrl(file: File): Promise<string> {
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not read the image.");
     context.imageSmoothingQuality = "high";
-    // A white base under the image: a transparent logo (a PNG with an alpha
-    // channel, an SVG) would otherwise show the switcher's own background
-    // through it, and a dark mark disappears on the dark theme. Opaque images
-    // cover it entirely, so they are unchanged.
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, LOGO_SIZE, LOGO_SIZE);
+    // Transparent parts stay transparent (WebP and PNG keep alpha): the
+    // background behind them is the workspace's own setting, changeable
+    // without uploading the logo again.
     context.drawImage(
       image,
       (width - side) / 2,

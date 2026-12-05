@@ -82,11 +82,12 @@ export class DrizzleImportSink implements ImportSink {
     throw new Error("could not find a free name for the imported workspace");
   }
 
-  async updateWorkspace(workspaceId: string, patch: { logo: string | null; credentialPolicy: string; agentSettings: unknown; openrouterKey?: string | null }) {
+  async updateWorkspace(workspaceId: string, patch: { logo: string | null; logoBackground?: string | null; credentialPolicy: string; agentSettings: unknown; openrouterKey?: string | null }) {
     await this.deps.db
       .update(workspaces)
       .set({
         logo: patch.logo,
+        logoBackground: patch.logoBackground ?? null,
         credentialPolicy: patch.credentialPolicy,
         agentSettings: patch.agentSettings ?? {},
         ...(patch.openrouterKey ? { openrouterKeyEncrypted: this.seal(patch.openrouterKey) } : {}),

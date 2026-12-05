@@ -2350,14 +2350,23 @@ app.patch<{ Params: { id: string } }>("/api/workspaces/:id", async (request, rep
       name: z.string().trim().min(1).max(60).optional(),
       archived: z.boolean().optional(),
       logo: WorkspaceLogo.nullable().optional(),
+      logoBackground: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .transform((colour) => colour.toLowerCase())
+        .nullable()
+        .optional(),
     })
     .safeParse(request.body);
   if (!parsed.success) {
-    const logoIssue = parsed.error.issues.some((issue) => issue.path[0] === "logo");
+    const field = parsed.error.issues[0]?.path[0];
     return reply.code(400).send({
-      error: logoIssue
-        ? "the logo must be a PNG, JPEG or WebP image under 64 KB"
-        : "a workspace name of 1-60 characters is required",
+      error:
+        field === "logo"
+          ? "the logo must be a PNG, JPEG or WebP image under 64 KB"
+          : field === "logoBackground"
+            ? "the logo background must be a colour like #1f2937"
+            : "a workspace name of 1-60 characters is required",
     });
   }
 

@@ -164,6 +164,8 @@ export interface WorkspaceSummary {
   runningCount: number;
   /** A `data:image/...` URL, or null for the default icon. */
   logo: string | null;
+  /** `#rrggbb` behind a logo's transparent parts, or null for the automatic tile. */
+  logoBackground: string | null;
   /** The caller's role here, and what it lets them do. */
   role: WorkspaceRole;
   permissions: WorkspacePermission[];
@@ -227,6 +229,7 @@ export class WorkspaceService {
         kind: workspaces.kind,
         archivedAt: workspaces.archivedAt,
         logo: workspaces.logo,
+        logoBackground: workspaces.logoBackground,
         ownerUserId: workspaces.ownerUserId,
         credentialPolicy: workspaces.credentialPolicy,
         primaryNodeId: workspaces.primaryNodeId,
@@ -307,18 +310,19 @@ export class WorkspaceService {
   }
 
   /**
-   * Renames, archives and sets the logo of a workspace. The slug stays put: it is an
+   * Renames, archives and sets the logo (and its background) of a workspace. The slug stays put: it is an
    * identifier, and a rename should not move anything that points at it.
    */
   async update(
     workspaceId: string,
     userId: string,
-    patch: { name?: string; archived?: boolean; logo?: string | null },
+    patch: { name?: string; archived?: boolean; logo?: string | null; logoBackground?: string | null },
   ): Promise<WorkspaceSummary | null> {
     if (!can(await this.membership(workspaceId, userId), "workspace.manage")) return null;
 
-    const set: { name?: string; archivedAt?: Date | null; logo?: string | null } = {};
+    const set: { name?: string; archivedAt?: Date | null; logo?: string | null; logoBackground?: string | null } = {};
     if (patch.logo !== undefined) set.logo = patch.logo;
+    if (patch.logoBackground !== undefined) set.logoBackground = patch.logoBackground;
     if (patch.name !== undefined) set.name = patch.name.trim();
     if (patch.archived !== undefined) set.archivedAt = patch.archived ? new Date() : null;
     if (Object.keys(set).length > 0) {

@@ -40,6 +40,7 @@ import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { SettingsNav } from "@/components/settings-nav"
 import { TasksNav } from "@/components/tasks/tasks-nav"
+import { LogoTile } from "@/components/sidebar/workspace-logo"
 
 /**
  * The contents of the sidebar's second column, for the section the current
@@ -217,8 +218,12 @@ export function SectionPanel({
                     render={<TransitionLink href={`/${workspace.hash}`} />}
                   >
                     {workspace.logo ? (
-                      // eslint-disable-next-line @next/next/no-img-element -- a data: URL
-                      <img src={workspace.logo} alt="" className="size-6 shrink-0 rounded object-cover" />
+                      <LogoTile
+                        name={workspace.name}
+                        logo={workspace.logo}
+                        background={workspace.logoBackground}
+                        className="size-6 rounded"
+                      />
                     ) : (
                       <LayersIcon />
                     )}

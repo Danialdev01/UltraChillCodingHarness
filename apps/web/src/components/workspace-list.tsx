@@ -12,6 +12,7 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
+import { LogoTile } from "@/components/sidebar/workspace-logo";
 import type { Workspace } from "@/lib/session";
 import { countLabel } from "@/lib/workspace-api";
 
@@ -67,6 +68,12 @@ export function WorkspaceList({
               data-checked={workspace.id === activeId}
               onSelect={() => onSelect(workspace)}
             >
+              <LogoTile
+                name={workspace.name}
+                logo={workspace.logo}
+                background={workspace.logoBackground}
+                className="size-7 rounded-md text-[10px]"
+              />
               <div className="grid min-w-0 flex-1 leading-tight">
                 <span className="truncate">{workspace.name}</span>
                 <span className="text-muted-foreground truncate text-xs">
@@ -109,6 +116,12 @@ export function WorkspaceList({
                     onSelect={() => undefined}
                     className="text-muted-foreground"
                   >
+                    <LogoTile
+                      name={workspace.name}
+                      logo={workspace.logo}
+                      background={workspace.logoBackground}
+                      className="size-7 rounded-md text-[10px]"
+                    />
                     <div className="grid min-w-0 flex-1 leading-tight">
                       <span className="truncate">{workspace.name}</span>
                       <span className="text-muted-foreground truncate text-xs">
