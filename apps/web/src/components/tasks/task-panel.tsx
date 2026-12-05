@@ -18,7 +18,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react"
-import { TASK_DESCRIPTION_MAX, TASK_STAGE_LABELS, TASK_TITLE_MAX, getMissingForPlanned, type ReadinessField } from "@ucch/protocol/plain"
+import { TASK_DESCRIPTION_MAX, TASK_STAGE_LABELS, TASK_TITLE_MAX, getMissingForPlanned } from "@ucch/protocol/plain"
 import type { Task, TaskStage } from "@ucch/protocol"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
@@ -62,7 +62,6 @@ import {
   PropertyPicker,
   PropertyRow,
   ROW_ORDER,
-  ReadinessCard,
   fieldValuesOf,
   isSubmitChord,
   nextToFill,
@@ -280,11 +279,6 @@ function TaskPanelBody({
     if (!task || !canPlan) return
     show(task.id, { stage: "planned" })
     void run(() => moveTask(task.id, "planned"), "Moved to Planned")
-  }
-
-  const pickReadiness = (field: ReadinessField) => {
-    if (field === "plan") planRef.current?.focus()
-    else setOpenKey(field)
   }
 
   useLetterShortcuts(
@@ -518,7 +512,6 @@ function TaskPanelBody({
               onError={() => {}}
             />
           )}
-          {task.stage === "inbox" && <ReadinessCard missing={missing} onPick={pickReadiness} />}
 
           <div className="border-t pt-5 [&_.ucch-note-editor]:min-h-[9rem]">
             <PlanField

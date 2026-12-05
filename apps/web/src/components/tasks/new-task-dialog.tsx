@@ -19,7 +19,6 @@ import {
   TASK_REFERENCES_MAX,
   TASK_TITLE_MAX,
   getMissingForPlanned,
-  type ReadinessField,
 } from "@ucch/protocol/plain"
 import type { Task, TaskReference, TaskStage } from "@ucch/protocol"
 
@@ -41,7 +40,6 @@ import {
   PropertyPicker,
   PropertyRow,
   ROW_ORDER,
-  ReadinessCard,
   isSubmitChord,
   nextToFill,
   useLetterShortcuts,
@@ -337,11 +335,6 @@ function NewTaskBody({
     }
   }
 
-  const pickReadiness = (field: ReadinessField) => {
-    if (field === "plan") planRef.current?.focus()
-    else setOpenKey(field)
-  }
-
   const chipKeys: PropertyKey[] = ["status", "priority", "assignee", "project", "labels", ...(draft.extras.dueDate || draft.values.dueDate ? (["dueDate"] as const) : [])]
   const ws = draft.values.workspace
 
@@ -471,7 +464,6 @@ function NewTaskBody({
                 />
               ))}
             </section>
-            <ReadinessCard missing={missing} onPick={pickReadiness} />
             <div className="grid gap-1 border-t pt-5">
               {planField}
               <p className="text-muted-foreground px-1 text-xs">Markdown supported</p>
