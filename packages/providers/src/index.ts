@@ -31,6 +31,8 @@ export {
   CLAUDE_MODELS,
   claudeArgv,
   claudeRateLimit,
+  claudeUsageRateLimits,
+  readClaudeRateLimits,
   type ClaudeRateLimitInfo,
   OMP_BRIDGE_READ_TOOLS,
   ompBridgeToolName,

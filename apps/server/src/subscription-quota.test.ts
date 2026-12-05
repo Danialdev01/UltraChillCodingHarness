@@ -33,15 +33,35 @@ describe("subscription quotas", () => {
     expect(await out.get("member", "codex")).toEqual({ provider: "codex", status: "no_auth" });
   });
 
-  it("shows Claude's last turn's own reading, per subject, and never asks for one", async () => {
+  it("asks Claude Code outside a turn, and a turn's reading refreshes it without asking", async () => {
     const src = source();
     const service = new SubscriptionQuotaService(src);
-    expect(await service.get("member", "claude")).toMatchObject({ status: "unavailable" });
+    expect(await service.get("member", "claude")).toMatchObject({ status: "ok", windows: [{ id: "session", usedPercent: 42 }] });
+    expect(src.rateLimits).toHaveBeenCalledWith("member", "claude", undefined);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
     service.record("member", [{ id: "weekly", usedPercent: 38, resetsAt: "2026-09-15T22:00:00.000Z" }]);
-    expect(await service.get("member", "claude")).toMatchObject({ status: "ok", windows: [{ id: "weekly", usedPercent: 38 }] });
-    expect(await service.get("ws-dedicated", "claude")).toMatchObject({ status: "unavailable" });
-    expect(src.rateLimits).not.toHaveBeenCalled();
+    // The turn only spoke of the weekly window: the session one is kept.
+    expect(await service.get("member", "claude")).toMatchObject({ status: "ok", windows: [{ id: "session", usedPercent: 42 }, { id: "weekly", usedPercent: 38 }] });
+    expect(src.rateLimits).toHaveBeenCalledTimes(1);
     service.forget("member");
-    expect(await service.get("member", "claude")).toMatchObject({ status: "unavailable" });
+    await service.get("member", "claude");
+    expect(src.rateLimits).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the last good reading when a later ask fails, and retries a failure sooner", async () => {
+    let fail = false;
+    const src = source({ rateLimits: vi.fn(async () => { if (fail) throw new Error("throttled"); return reading; }) });
+    const service = new SubscriptionQuotaService(src);
+    const first = await service.get("member", "claude");
+    fail = true;
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
+    expect(await service.get("member", "claude")).toEqual(first);
+    const fresh = new SubscriptionQuotaService(src);
+    expect(await fresh.get("member", "claude")).toMatchObject({ status: "unavailable", error: "throttled" });
+    vi.spyOn(Date, "now").mockReturnValue(now + 60_001 + 15_001);
+    fail = false;
+    expect(await fresh.get("member", "claude")).toMatchObject({ status: "ok" });
   });
 });

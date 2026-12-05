@@ -271,8 +271,9 @@ export interface AgentProvider {
   probe(ctx: RunContext): Promise<ProviderHealth>;
   /**
    * The account's plan usage, asked of the CLI itself (never of the vendor
-   * with the login's token). Absent: the CLI has no way to say outside a
-   * turn, and the reading comes from the turn's own stream instead.
+   * with the login's token): Codex's `account/rateLimits/read`, Claude
+   * Code's `get_usage` control request. Absent: the CLI has no way to say
+   * outside a turn, and the reading comes from the turn's own stream.
    */
   rateLimits?(ctx: RunContext): Promise<ProviderRateLimits>;
   /** Before a turn: learns what the CLI can do, when no probe has yet. */

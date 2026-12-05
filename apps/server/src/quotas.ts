@@ -17,9 +17,9 @@ import { profileKey, type ProfileRef } from "./profile-ref.js";
  * Claude Code and Codex readings come from the CLIs themselves, never from
  * the vendors with the login's token (the harness does not read, copy or
  * use what a CLI's sign-in wrote): Codex answers `account/rateLimits/read`
- * on its own app server whenever asked; Claude Code reports its usage only
- * inside a turn (`rate_limit_event`), so its meter is the last turn's
- * reading, and says how old it is.
+ * on its own app server, Claude Code the `get_usage` control request, both
+ * whenever asked and without running a turn. Claude's turns also report
+ * their usage (`rate_limit_event`), which refreshes the reading for free.
  */
 
 export interface QuotaWindow {
@@ -121,46 +121,60 @@ export function cliWindows(windows: ProviderRateLimits["windows"]): QuotaWindow[
 
 /** What the quota service asks of the providers. */
 export interface QuotaSource {
-  /** Codex's own answer; throws when it cannot give one. */
-  rateLimits(subject: string, provider: "codex", profile?: ProfileRef | null): Promise<ProviderRateLimits>;
+  /** The CLI's own answer; throws when it cannot give one. */
+  rateLimits(subject: string, provider: "claude" | "codex", profile?: ProfileRef | null): Promise<ProviderRateLimits>;
   /** Whether the subject's CLI is signed in, by its own status check. */
   signedIn(subject: string, provider: "claude" | "codex", profile?: ProfileRef | null): Promise<boolean>;
 }
 
-/** How long a Codex answer is reused: the meters poll. */
-const CODEX_TTL_MS = 60_000;
+/** How long an answer is reused: the meters poll, and each ask starts a CLI. */
+const QUOTA_TTL_MS = 60_000;
+/** How long a failed ask is reused before trying again. */
+const FAILED_TTL_MS = 15_000;
+
+type OkQuota = Extract<SessionQuota, { status: "ok" }>;
 
 /**
  * Subscription usage per credential subject (a user, or `ws-<id>`) and
  * account (`profileKey`: the subject itself for its Default account).
- * Claude's is whatever the subject's last turn reported (`record`); Codex's
- * is asked of the CLI and reused for a minute.
+ *
+ * Both CLIs are asked outside any turn (Codex's app server, Claude Code's
+ * `get_usage` control request) and the answer is reused for a minute; a
+ * Claude turn's own `rate_limit_event` (`record`) counts as a fresh answer
+ * too. When an ask fails (a timeout, the usage endpoint throttling), the
+ * last good reading stays on the meter with its own `checkedAt`, rather
+ * than the meter going blank.
  */
 export class SubscriptionQuotaService {
-  private readonly claude = new Map<string, { at: number; windows: QuotaWindow[] }>();
   private readonly cache = new Map<string, { at: number; value: SessionQuota }>();
+  private readonly lastGood = new Map<string, OkQuota>();
   private readonly pending = new Map<string, Promise<SessionQuota>>();
   constructor(private readonly source: QuotaSource) {}
 
   /** A turn's `agent.rate_limit`: the subject's latest Claude reading. */
   record(subject: string, windows: ProviderRateLimits["windows"], profile?: ProfileRef | null): void {
     if (windows.length === 0) return;
-    this.claude.set(profileKey(subject, "claude", profile), { at: Date.now(), windows: cliWindows(windows) });
+    const key = profileKey(subject, "claude", profile);
+    const now = Date.now();
+    // A turn's event can carry only the window it is about: keep the other.
+    const fresh = cliWindows(windows);
+    const kept = (this.lastGood.get(key)?.windows ?? []).filter((w) => !fresh.some((f) => f.id === w.id));
+    const value: OkQuota = { provider: "claude", status: "ok", windows: [...fresh, ...kept].sort(byWindow), checkedAt: new Date(now).toISOString() };
+    this.lastGood.set(key, value);
+    this.cache.set(key, { at: now, value });
   }
 
   async get(subject: string, provider: "claude" | "codex", profile?: ProfileRef | null): Promise<SessionQuota> {
     const key = profileKey(subject, provider, profile);
-    if (provider === "claude") {
-      const reading = this.claude.get(key);
-      if (reading) return { provider, status: "ok", windows: reading.windows, checkedAt: new Date(reading.at).toISOString() };
-      if (!(await this.source.signedIn(subject, provider, profile).catch(() => true))) return { provider, status: "no_auth" };
-      return { provider, status: "unavailable", error: "Claude Code reports its usage during a turn; the meter fills after the next one." };
-    }
     const hit = this.cache.get(key);
-    if (hit && Date.now() - hit.at < CODEX_TTL_MS) return hit.value;
+    if (hit && Date.now() - hit.at < (hit.value.status === "unavailable" ? FAILED_TTL_MS : QUOTA_TTL_MS)) return hit.value;
     const pending = this.pending.get(key);
     if (pending) return pending;
-    const lookup = this.lookupCodex(subject, profile).then((value) => {
+    const started = Date.now();
+    const lookup = this.lookup(subject, provider, key, profile).then((value) => {
+      // A turn's reading that landed while this ask ran is the newer one.
+      const current = this.cache.get(key);
+      if (current && current.at > started) return current.value;
       this.cache.set(key, { at: Date.now(), value });
       return value;
     }).finally(() => this.pending.delete(key));
@@ -173,19 +187,32 @@ export class SubscriptionQuotaService {
    * `profileKey`, or a subject's and every account of it.
    */
   forget(key: string): void {
-    for (const map of [this.claude, this.cache]) {
+    for (const map of [this.lastGood, this.cache]) {
       for (const k of map.keys()) if (k === key || (!key.includes("/") && k.startsWith(`${key}/`))) map.delete(k);
     }
   }
 
-  private async lookupCodex(subject: string, profile?: ProfileRef | null): Promise<SessionQuota> {
-    const provider = "codex" as const;
-    if (!(await this.source.signedIn(subject, provider, profile).catch(() => true))) return { provider, status: "no_auth" };
+  private async lookup(subject: string, provider: "claude" | "codex", key: string, profile?: ProfileRef | null): Promise<SessionQuota> {
+    if (!(await this.source.signedIn(subject, provider, profile).catch(() => true))) {
+      this.lastGood.delete(key);
+      return { provider, status: "no_auth" };
+    }
     try {
       const { windows } = await this.source.rateLimits(subject, provider, profile);
-      return { provider, status: "ok", windows: cliWindows(windows), checkedAt: new Date().toISOString() };
+      if (windows.length === 0) throw new Error(`${provider === "claude" ? "Claude Code" : "Codex"} reported no plan usage`);
+      const value: OkQuota = { provider, status: "ok", windows: cliWindows(windows).sort(byWindow), checkedAt: new Date().toISOString() };
+      this.lastGood.set(key, value);
+      return value;
     } catch (error) {
+      const last = this.lastGood.get(key);
+      if (last) return last;
       return { provider, status: "unavailable", error: error instanceof Error ? error.message : String(error) };
     }
   }
+}
+
+/** Session before weekly, whatever order the CLI said them in. */
+function byWindow(a: QuotaWindow, b: QuotaWindow): number {
+  const order = { session: 0, weekly: 1, spend: 2 } as const;
+  return order[a.id] - order[b.id];
 }

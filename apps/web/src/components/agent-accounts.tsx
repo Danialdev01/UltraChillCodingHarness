@@ -349,6 +349,12 @@ function AccountRow({
   )
 }
 
+/** Whose terms say whether a second subscription account may be used, and where. */
+const PROVIDER_TERMS: Record<AccountProvider, { vendor: string; url: string }> = {
+  claude: { vendor: "Anthropic", url: "https://www.anthropic.com/legal/consumer-terms" },
+  codex: { vendor: "OpenAI", url: "https://openai.com/policies/terms-of-use/" },
+}
+
 function NewAccountForm({
   provider,
   workspaceId,
@@ -360,6 +366,7 @@ function NewAccountForm({
 }) {
   const [label, setLabel] = React.useState("")
   const [context, setContext] = React.useState<AccountContext>("work")
+  const [ownAccount, setOwnAccount] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
@@ -398,7 +405,7 @@ function NewAccountForm({
           <option value="work">Work</option>
           <option value="personal">Personal</option>
         </select>
-        <Button type="submit" size="sm" disabled={busy || !label.trim()}>
+        <Button type="submit" size="sm" disabled={busy || !label.trim() || !ownAccount}>
           {busy ? <Loader2Icon className="animate-spin" /> : <PlusIcon />}
           Add
         </Button>
@@ -407,6 +414,19 @@ function NewAccountForm({
         </Button>
       </div>
       <p className="text-muted-foreground text-xs">Added signed out; sign it in next, through the CLI&apos;s own login.</p>
+      <p className="text-muted-foreground text-xs">
+        Each account has to be your own subscription. Plan limits assume one person&apos;s use of one account, and{" "}
+        {PROVIDER_TERMS[provider].vendor}&apos;s{" "}
+        <a href={PROVIDER_TERMS[provider].url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+          terms
+        </a>{" "}
+        decide whether using more than one is allowed. The harness never moves a session to another account by itself:
+        when one hits its limit, it asks you.
+      </p>
+      <label className="flex items-center gap-2 text-xs">
+        <input type="checkbox" required checked={ownAccount} onChange={(e) => setOwnAccount(e.target.checked)} />
+        This is my own account, and I have checked the terms
+      </label>
       {error && <p className="text-destructive text-sm">{error}</p>}
     </form>
   )

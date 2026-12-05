@@ -150,14 +150,25 @@ export interface LimitAccount {
   blocker?: string | null;
 }
 
-/** Why an account cannot take over a session now, or null when it can. */
+/**
+ * Why an account cannot take over a session now, or null when it can.
+ * `windows` is the account's own usage reading (`SubscriptionQuotaService`),
+ * when there is one: an account spent elsewhere -- claude.ai, another
+ * machine -- has hit no limit here, but its meter says so all the same.
+ */
 export function accountBlocker(
   account: { authStatus: string; limitedUntil: string | null; context: string },
   requiredContext: string | null | undefined,
+  windows?: readonly { usedPercent: number; resetsAt: string | null }[] | null,
+  now = Date.now(),
 ): string | null {
   if (requiredContext && account.context !== requiredContext) return `Tagged ${account.context}; this project needs a ${requiredContext} account`;
   if (account.limitedUntil) return `Limited until ${account.limitedUntil.slice(11, 16)} UTC`;
   if (account.authStatus !== "signed_in") return "Sign in to this account in Settings -> Harness";
+  if (windows?.some((w) => w.usedPercent >= 99)) {
+    const reset = limitReset(windows, now);
+    return reset ? `Limited until ${reset.slice(11, 16)} UTC` : "Its usage limit is used up";
+  }
   return null;
 }
 

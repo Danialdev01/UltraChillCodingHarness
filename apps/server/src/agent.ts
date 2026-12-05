@@ -379,6 +379,19 @@ const RESUME_SESSION = "scheduled-resume";
 /** What a turn that had begun its work is asked when its limit has reset. */
 const RESUME_MESSAGE = "The usage limit has reset. Carry on with the task from where you left off.";
 
+/** How long a limit card waits on another account's usage meter before offering it unchecked. */
+const ACCOUNT_QUOTA_MS = 5_000;
+
+/** `promise`, or a rejection once `ms` have passed. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 /** How soon a resume whose thread was busy at its time is tried again. */
 const RESUME_RETRY_MS = 60_000;
 
@@ -2126,7 +2139,14 @@ export class AgentTurnReactor {
       rows.map(async (row) => {
         const card = await providers.profileHealth(owner.id, provider, toRef(row)).catch(() => null);
         const view = toView({ ...row, authStatus: card?.authenticated ? "signed_in" : "signed_out" });
-        return { id: row.id, label: row.label, blocker: accountBlocker(view, project?.requiredContext) };
+        // Its own meter, asked of its own CLI: a reading that cannot be had
+        // in time blocks nothing, the switch says so if it fails.
+        const quotas = providers.quotas as ProviderService["quotas"] | undefined;
+        const quota = view.authStatus === "signed_in" && quotas
+          ? await withTimeout(quotas.get(owner.id, provider, toRef(row)), ACCOUNT_QUOTA_MS).catch(() => null)
+          : null;
+        const windows = quota?.status === "ok" ? quota.windows.filter((w) => w.id !== "spend") : null;
+        return { id: row.id, label: row.label, blocker: accountBlocker(view, project?.requiredContext, windows) };
       }),
     );
   }
@@ -3394,7 +3414,18 @@ export class AgentTurnReactor {
     thread: typeof threads.$inferSelect,
     focus: string | undefined,
     signal: AbortSignal,
-    target: { provider: ProviderId; model?: string | undefined; message?: string | undefined; images?: number; files?: number },
+    target: {
+      provider: ProviderId;
+      model?: string | undefined;
+      message?: string | undefined;
+      images?: number;
+      files?: number;
+      /**
+       * The account a same-provider switch moves to: the brief is written
+       * on it, since the account being left has usually just hit its limit.
+       */
+      profileId?: string | undefined;
+    },
     userId?: string,
   ): Promise<{ brief: string; note?: string }> {
     const history = await this.store.threadHistory(thread.id);
@@ -3422,9 +3453,11 @@ export class AgentTurnReactor {
     }
     const own = thread.provider;
     if (own === "claude" || own === "codex") {
+      const onTarget = target.provider === own && target.profileId ? target.profileId : undefined;
       try {
-        const brief = await this.#harnessBrief(thread, own, events, focus, signal, tokens, userId);
-        return { brief: clip(brief), note: `${harnessLabel(own)} wrote this brief: ${failures.join("; ")}.` };
+        const brief = await this.#harnessBrief(thread, own, events, focus, signal, tokens, userId, onTarget);
+        const by = onTarget ? `${harnessLabel(own)}, on the account taking over,` : harnessLabel(own);
+        return { brief: clip(brief), note: `${by} wrote this brief: ${failures.join("; ")}.` };
       } catch (error) {
         if (signal.aborted) throw new Error("Stopped.");
         failures.push(`${harnessLabel(own)} could not either: ${reason(error)}`);
@@ -3490,7 +3523,9 @@ export class AgentTurnReactor {
   /**
    * The brief as the thread's own Claude Code or Codex writes it, one-shot
    * on its subscription: no tools, no session kept (`ask`). On a slot of
-   * the harness's, like a turn.
+   * the harness's, like a turn. `profileId` names another account of the
+   * subject's to write it on (a switch between two accounts); absent, the
+   * thread's own.
    */
   async #harnessBrief(
     thread: typeof threads.$inferSelect,
@@ -3500,6 +3535,7 @@ export class AgentTurnReactor {
     signal: AbortSignal,
     tokens: number,
     userId?: string,
+    profileId?: string,
   ): Promise<string> {
     const owner = await this.#owner(thread.projectId, thread, userId);
     if (!owner) throw new Error("there is nobody to bill this thread to");
@@ -3507,7 +3543,8 @@ export class AgentTurnReactor {
     if (!providers || !this.options.cliEnabled) throw new Error(`${harnessLabel(provider)} is disabled on this server`);
     const transcript = renderTranscript(events);
     if (!transcript) throw new Error("this thread has nothing to hand off yet");
-    const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
+    const account = await this.#profileFor(thread.projectId, owner, profileId ?? thread.profileId, provider);
+    if (profileId && account?.id !== profileId) throw new Error("the account taking over is not one of this subject's");
     const profile = account ? toRef(account) : null;
     const release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId: thread.id, signal });
     try {
@@ -3569,6 +3606,7 @@ export class AgentTurnReactor {
         provider: toProvider,
         model: event.model,
         message: event.message,
+        ...(event.toProfileId ? { profileId: event.toProfileId } : {}),
       }, principal?.userId);
       if (controller.signal.aborted) throw new Error("Stopped.");
       switched = {

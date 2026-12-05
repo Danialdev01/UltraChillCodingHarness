@@ -1129,3 +1129,33 @@ describe("prompt cache and compaction readings (plan2 §2.1, §2.2, §3.2)", () 
   });
 });
 
+
+describe("Claude Code's usage outside a turn", () => {
+  it("reads the plan's windows from a get_usage reply", async () => {
+    const { claudeUsageRateLimits } = await import("./claude.js");
+    expect(claudeUsageRateLimits({ rate_limits: {
+      five_hour: { utilization: 67, resets_at: "2026-12-05T11:50:00.052986+00:00" },
+      seven_day: { utilization: 100, resets_at: null },
+      seven_day_opus: null,
+    } })).toEqual({ limited: true, windows: [
+      { id: "session", usedPercent: 67, resetsAt: "2026-12-05T11:50:00.052Z", minutes: 300 },
+      { id: "weekly", usedPercent: 100, resetsAt: null, minutes: 10080 },
+    ] });
+    expect(claudeUsageRateLimits({ rate_limits: null })).toEqual({ windows: [], limited: false });
+  });
+
+  it("asks the CLI with the get_usage control request, never a vendor endpoint", async () => {
+    const { readClaudeRateLimits } = await import("./claude.js");
+    const reply = { type: "control_response", response: { subtype: "success", request_id: "ucch-usage", response: {
+      rate_limits_available: true, rate_limits: { five_hour: { utilization: 5, resets_at: null } },
+    } } };
+    const host = new FakeProcessHost([{ match: (a) => a.includes("stream-json"), lines: [
+      stdout('{"type":"system","subtype":"init"}'),
+      stdout(JSON.stringify(reply)),
+    ] }]);
+    const result = await readClaudeRateLimits({ cwd: "/w", env: {}, host }, "claude");
+    expect(result.windows).toEqual([{ id: "session", usedPercent: 5, resetsAt: null, minutes: 300 }]);
+    expect(host.spawned[0]?.argv[0]).toBe("claude");
+    expect(JSON.parse(host.spawned[0]!.stdin!.trim())).toMatchObject({ type: "control_request", request: { subtype: "get_usage", skip_behaviors: true } });
+  });
+});

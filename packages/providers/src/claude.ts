@@ -21,6 +21,7 @@ import type {
   ProviderAskInput,
   ProviderHealth,
   ProviderImage,
+  ProviderRateLimits,
   ProviderRunInput,
   RunContext,
 } from "./types.js";
@@ -1322,6 +1323,77 @@ export function claudeRateLimit(info: ClaudeRateLimitInfo): {
   return { status: info.status ?? "allowed", resetsAt: epochIso(info.resetsAt), windows };
 }
 
+/** One window of a `get_usage` answer: `utilization` is already 0-100. */
+interface ClaudeUsageWindow {
+  utilization?: number | null;
+  resets_at?: string | null;
+}
+
+/**
+ * A `get_usage` control reply as the plan's windows. `rate_limits` is null
+ * when no plan applies (an API key, or a login without the profile scope),
+ * which is an answer of its own: no windows.
+ */
+export function claudeUsageRateLimits(response: unknown): ProviderRateLimits {
+  const limits = (response as { rate_limits?: Record<string, ClaudeUsageWindow | null> | null } | null)?.rate_limits;
+  const windows: ProviderRateLimits["windows"] = [];
+  for (const [key, id, minutes] of [["five_hour", "session", 300], ["seven_day", "weekly", 7 * 24 * 60]] as const) {
+    const window = limits?.[key];
+    if (typeof window?.utilization !== "number" || !Number.isFinite(window.utilization)) continue;
+    const at = typeof window.resets_at === "string" ? Date.parse(window.resets_at) : NaN;
+    windows.push({
+      id,
+      usedPercent: Math.min(100, Math.max(0, window.utilization)),
+      resetsAt: Number.isNaN(at) ? null : new Date(at).toISOString(),
+      minutes,
+    });
+  }
+  return { windows, limited: windows.some((w) => w.usedPercent >= 100) };
+}
+
+/**
+ * The plan's usage, asked of Claude Code itself outside any turn: the
+ * `get_usage` control request (2.1.318), the same figures `/usage` shows.
+ * The CLI reads its own login and asks Anthropic; the harness never sees
+ * the token, and no prompt is sent, so it costs no usage.
+ * `skip_behaviors` spares the scan of a week of local transcripts.
+ */
+export async function readClaudeRateLimits(ctx: RunContext, bin: string): Promise<ProviderRateLimits> {
+  const child = ctx.host.spawn({
+    argv: [bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+    cwd: ctx.cwd,
+    env: ctx.env,
+    holdStdin: true,
+    stdin: JSON.stringify({ type: "control_request", request_id: "ucch-usage", request: { subtype: "get_usage", skip_behaviors: true } }) + "\n",
+  });
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Claude Code usage lookup timed out")), 20_000);
+  });
+  try {
+    return await Promise.race([timeout, (async () => {
+      for await (const { stream, line } of child.lines) {
+        if (stream !== "stdout") continue;
+        let message;
+        try { message = JSON.parse(line); } catch { continue; }
+        if (message?.type !== "control_response" || message.response?.request_id !== "ucch-usage") continue;
+        if (message.response.subtype !== "success") {
+          throw new Error(typeof message.response.error === "string" ? message.response.error : "Claude Code could not read its usage");
+        }
+        const reply = message.response.response;
+        if (reply?.rate_limits_available === false) throw new Error("Claude Code has no plan usage to report for this login");
+        return claudeUsageRateLimits(reply);
+      }
+      throw new Error("Claude Code exited before reporting its usage");
+    })()]);
+  } finally {
+    clearTimeout(timer!);
+    child.endStdin();
+    child.signal("SIGKILL");
+    await child.exited;
+  }
+}
+
 /**
  * Claude Code's words for a usage limit, as 2.1.316 writes them (read from
  * its binary, and `fixtures/claude-limit.jsonl`): "You've hit your limit ·
@@ -1411,6 +1483,10 @@ export class ClaudeProvider implements AgentProvider {
 
   async prepare(ctx: RunContext): Promise<void> {
     if (!this.#caps) await this.probe(ctx);
+  }
+
+  rateLimits(ctx: RunContext): Promise<ProviderRateLimits> {
+    return readClaudeRateLimits(ctx, this.bin);
   }
 
   ask(input: ProviderAskInput): Promise<string> {

@@ -53,4 +53,19 @@ describe("accountBlocker", () => {
     expect(accountBlocker({ ...account, limitedUntil: "2026-11-14T14:05:00.000Z" }, null)).toBe("Limited until 14:05 UTC");
     expect(accountBlocker({ ...account, authStatus: "signed_out" }, null)).toMatch(/Sign in/);
   });
+
+  it("blocks an account whose own usage meter is full, though it hit no limit here", () => {
+    const now = Date.parse("2026-12-05T10:00:00.000Z");
+    const full = [
+      { usedPercent: 40, resetsAt: "2026-12-05T12:00:00.000Z" },
+      { usedPercent: 100, resetsAt: "2026-12-08T22:00:00.000Z" },
+    ];
+    expect(accountBlocker(account, null, full, now)).toBe("Limited until 22:00 UTC");
+    expect(accountBlocker(account, null, [{ usedPercent: 99.5, resetsAt: null }], now)).toBe("Its usage limit is used up");
+    expect(accountBlocker(account, null, [{ usedPercent: 80, resetsAt: null }], now)).toBeNull();
+    // No reading: offered, as before meters.
+    expect(accountBlocker(account, null, null, now)).toBeNull();
+    // Signing in comes first: a signed-out account's meter is not asked.
+    expect(accountBlocker({ ...account, authStatus: "signed_out" }, null, full, now)).toMatch(/Sign in/);
+  });
 });
