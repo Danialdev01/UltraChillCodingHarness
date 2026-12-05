@@ -261,6 +261,8 @@ export interface SlashCommandOptions {
    * plain `{ current }` would be copied rather than shared with the menu.
    */
   onKeyDown(event: KeyboardEvent): boolean
+  /** Item ids this editor does not offer, e.g. "page" outside the notes workspace. */
+  exclude?: readonly string[]
 }
 
 /**
@@ -289,7 +291,11 @@ export const SlashCommand = Extension.create<SlashCommandOptions>({
         char: "/",
         allowSpaces: false,
         startOfLine: false,
-        items: ({ query }) => filterSlashItems(query, SLASH_ITEMS),
+        items: ({ query }) =>
+          filterSlashItems(
+            query,
+            options.exclude?.length ? SLASH_ITEMS.filter((item) => !options.exclude!.includes(item.id)) : SLASH_ITEMS,
+          ),
         command: ({ editor, range, props }) => props.run(editor, range, options.context),
         allow: ({ state, range }) => {
           // Not inside a code block: a slash there is code.

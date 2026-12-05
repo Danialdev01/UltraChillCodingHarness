@@ -50,6 +50,7 @@ const CHUNKS: ReadonlyArray<() => Promise<unknown>> = [
   () => import("@/components/vim-editor"),
   () => import("@/components/notes/notes-workspace"),
   () => import("@/components/notes/note-editor-impl"),
+  () => import("@/components/tasks/task-plan-editor-impl"),
   () => import("@/components/git/git-view"),
   // Not the board inside it: tldraw brings global CSS.
   () => import("@/components/design/design-view"),

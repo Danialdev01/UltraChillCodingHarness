@@ -54,6 +54,8 @@ export function buildExtensions(
   blockHandle: BlockHandleOptions,
   collab?: CollabOptions,
   wikiLinks?: WikiLinkOptions,
+  /** What an empty paragraph says; the page's own hint by default. */
+  placeholder?: string,
 ): Extensions {
   return [
     StarterKit.configure({
@@ -72,7 +74,7 @@ export function buildExtensions(
       placeholder: ({ node }) => {
         if (node.type.name === "heading") return `Heading ${node.attrs.level}`
         if (node.type.name === "detailsSummary") return "Toggle title"
-        return "Type / for blocks, or just write…"
+        return placeholder ?? "Type / for blocks, or just write…"
       },
       // Only the block at the cursor carries the hint (the default), so at
       // most one shows at a time: on the empty page, and on the focused

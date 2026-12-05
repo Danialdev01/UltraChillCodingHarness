@@ -59,7 +59,6 @@ import { cn } from "@/lib/utils"
 import { TransitionLink } from "@/lib/view-transitions"
 import { useMe } from "@/lib/workspace-context"
 import {
-  PropertyChip,
   PropertyPicker,
   PropertyRow,
   ROW_ORDER,
@@ -74,23 +73,10 @@ import {
 } from "./properties"
 import { StageIcon, TaskStatusLine } from "./task-meta"
 import { ReferencesEditor } from "./task-references"
+import { TaskPlanEditor, type TaskPlanEditorHandle } from "./task-plan-editor"
 import { AgentSettings, DraftPlan, Verification } from "./task-work"
 
 type SaveState = "idle" | "saving" | "saved" | "error"
-
-/** Whether the window is at least `px` wide; false before the first paint. */
-function useMinWidth(px: number): boolean {
-  const query = `(min-width: ${px}px)`
-  return React.useSyncExternalStore(
-    (notify) => {
-      const mql = window.matchMedia(query)
-      mql.addEventListener("change", notify)
-      return () => mql.removeEventListener("change", notify)
-    },
-    () => window.matchMedia(query).matches,
-    () => true,
-  )
-}
 
 /**
  * A task, opened beside the list it was picked from, as Linear opens an
@@ -116,7 +102,8 @@ export function TaskPanel({
       onOpenChange={(open, details) => {
         if (open) return
         // Esc in the title or plan puts the text back and leaves the field; a second Esc closes.
-        if (details.reason === "escape-key" && isTypingTarget(document.activeElement)) {
+        // (The key's own target: the plan editor has already let go of the focus by now.)
+        if (details.reason === "escape-key" && isTypingTarget(details.event?.target ?? document.activeElement)) {
           details.cancel()
           return
         }
@@ -126,7 +113,7 @@ export function TaskPanel({
       <SheetContent
         side="right"
         showCloseButton={false}
-        className="w-full gap-0 p-0 data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:w-[min(1040px,92vw)] data-[side=right]:sm:max-w-none data-[side=right]:sm:rounded-l-xl"
+        className="w-full gap-0 p-0 data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:w-[min(720px,100vw)] data-[side=right]:sm:max-w-none data-[side=right]:sm:rounded-l-xl"
       >
         {taskId && (
           <TaskPanelBody key={taskId} taskId={taskId} seed={seed ?? null} onClose={onClose} order={order} onNavigate={onNavigate} />
@@ -156,10 +143,9 @@ function TaskPanelBody({
   const toast = useToast()
   const me = useMe()
   const mac = useIsMac()
-  const wide = useMinWidth(900)
   const root = React.useRef<HTMLDivElement>(null)
   const titleRef = React.useRef<HTMLTextAreaElement>(null)
-  const planRef = React.useRef<HTMLTextAreaElement>(null)
+  const planRef = React.useRef<TaskPlanEditorHandle>(null)
   const [saveState, setSaveState] = React.useState<SaveState>("idle")
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -377,27 +363,33 @@ function TaskPanelBody({
               aria-disabled={!canPlan}
               aria-describedby="plan-missing"
               onClick={markPlanned}
-              className="w-full justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-50 pointer-coarse:h-11"
+              size="sm" className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50 pointer-coarse:h-11"
             />
           }
         >
           {pending ? <Loader2Icon className="animate-spin" /> : <CalendarClockIcon />}
           Mark as planned
-          <kbd className="ml-auto font-mono text-2xs text-current opacity-80">{submitHint}</kbd>
+          <kbd className="ml-1 font-mono text-2xs text-current opacity-80 pointer-coarse:hidden max-sm:hidden">{submitHint}</kbd>
         </TooltipTrigger>
         <TooltipContent>{missing.length > 0 ? `Still needs: ${missing.join(", ")}` : `Mark as planned (${submitHint})`}</TooltipContent>
       </Tooltip>
     ) : null
 
-  const actions = (
-    <div className="grid gap-2">
-      {planButton}
-      <span id="plan-missing" className="sr-only">
-        {missing.length > 0 ? `Still needs: ${missing.join(", ")}` : ""}
-      </span>
-      {mine && projectForSession && (task.stage === "planned" || task.stage === "in_progress") && (
-        <Button variant={task.stage === "planned" ? "default" : "outline"} onClick={() => setSessionOpen(true)}>
-          <PlayIcon /> {task.threadId ? "Start another session" : "Start session"}
+  const footer = (
+    <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t px-4 py-3 sm:px-8">
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-muted-foreground hover:text-danger pointer-coarse:h-11"
+        disabled={pending}
+        onClick={() => setConfirmDelete(true)}
+      >
+        <Trash2Icon /> Delete task
+      </Button>
+      <div className="flex-1" />
+      {task.status === "failed" && agent && (
+        <Button variant="outline" size="sm" disabled={pending} onClick={() => void run(() => retryTask(task.id))}>
+          <RotateCcwIcon /> Retry
         </Button>
       )}
       {task.threadId && task.workspace && task.project && (
@@ -410,23 +402,16 @@ function TaskPanelBody({
           <MessageSquareIcon /> Open session
         </Button>
       )}
-      {task.status === "failed" && agent && (
-        <Button variant="outline" size="sm" disabled={pending} onClick={() => void run(() => retryTask(task.id))}>
-          <RotateCcwIcon /> Retry
+      {mine && projectForSession && (task.stage === "planned" || task.stage === "in_progress") && (
+        <Button size="sm" variant={task.stage === "planned" ? "default" : "outline"} onClick={() => setSessionOpen(true)}>
+          <PlayIcon /> {task.threadId ? "Start another session" : "Start session"}
         </Button>
       )}
-      <div className="border-t pt-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-muted-foreground hover:text-danger w-full justify-start"
-          disabled={pending}
-          onClick={() => setConfirmDelete(true)}
-        >
-          <Trash2Icon /> Delete task
-        </Button>
-      </div>
-    </div>
+      {planButton}
+      <span id="plan-missing" className="sr-only">
+        {missing.length > 0 ? `Still needs: ${missing.join(", ")}` : ""}
+      </span>
+    </footer>
   )
 
   return (
@@ -458,8 +443,8 @@ function TaskPanelBody({
               }
             />
           )}
-          <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
-          <span className="text-muted-foreground shrink-0 font-mono text-xs">{shortId}</span>
+          <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0 max-sm:hidden" aria-hidden />
+          <span className="text-muted-foreground shrink-0 font-mono text-xs max-sm:hidden">{shortId}</span>
         </nav>
         <span className="text-muted-foreground ml-2 shrink-0 text-xs" aria-live="polite">
           {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : saveState === "error" ? "Not saved" : ""}
@@ -502,24 +487,47 @@ function TaskPanelBody({
         </IconButton>
       </header>
 
-      {/* Body */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[900px]:flex-row min-[900px]:overflow-hidden">
-        <main className="flex min-w-0 flex-1 flex-col gap-4 px-5 py-6 sm:px-8 min-[900px]:overflow-y-auto min-[900px]:px-12 min-[900px]:py-8">
-          {!wide && (
-            <div className="flex flex-wrap gap-1.5" aria-label="Properties" role="group">
-              {ROW_ORDER.filter((k): k is PropertyKey => k !== "divider").map((key) => (
-                <PropertyChip
-                  key={key}
-                  field={fields[key]}
-                  open={openKey === key}
-                  onOpenChange={(open) => setOpenKey(open ? key : null)}
-                />
-              ))}
-            </div>
-          )}
+      {/* Body: the task's name, then everything about it, then its plan. */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="flex flex-col gap-5 px-5 pt-6 pb-10 sm:px-8">
+          <TitleField
+            ref={titleRef}
+            task={task}
+            onSave={(title) => save({ title }, { title })}
+            onNext={() => planRef.current?.focus()}
+          />
 
-          <TitleField ref={titleRef} task={task} onSave={(title) => save({ title }, { title })} />
-          <PlanField ref={planRef} task={task} onSave={(description) => save({ description }, { description })} />
+          <section aria-label="Properties" className="grid gap-x-6 gap-y-0.5 sm:grid-cols-2">
+            {ROW_ORDER.filter((k): k is PropertyKey => k !== "divider").map((key) => (
+              <PropertyRow
+                key={key}
+                field={fields[key]}
+                open={openKey === key}
+                onOpenChange={(open) => setOpenKey(open ? key : null)}
+                highlight={task.stage === "inbox" && key === next}
+              />
+            ))}
+          </section>
+          <TaskStatusLine task={task} className="px-2 empty:hidden" />
+          {agent && task.assignee?.kind === "agent" && (
+            <AgentSettings
+              task={task}
+              agent={task.assignee}
+              disabled={pending || running}
+              onSave={async (patch) => void (await save(patch, patch as Partial<Task>))}
+              onError={() => {}}
+            />
+          )}
+          {task.stage === "inbox" && <ReadinessCard missing={missing} onPick={pickReadiness} />}
+
+          <div className="border-t pt-5 [&_.ucch-note-editor]:min-h-[9rem]">
+            <PlanField
+              ref={planRef}
+              task={task}
+              onSave={(description) => save({ description }, { description })}
+              onExitTop={() => titleRef.current?.focus()}
+            />
+          </div>
 
           <DraftPlan
             task={task}
@@ -537,55 +545,14 @@ function TaskPanelBody({
             </p>
           )}
 
-          <div className="mt-auto pt-6">
-            <ReferencesEditor
-              projectHash={task.project?.hash ?? null}
-              references={task.references}
-              onChange={(references) => void save({ references }, { references })}
-            />
-          </div>
-
-          {!wide && (
-            <div className="grid gap-3 border-t pt-4">
-              {task.stage === "inbox" && <ReadinessCard missing={missing} onPick={pickReadiness} />}
-              {actions}
-            </div>
-          )}
-        </main>
-
-        {wide && (
-          <aside className="bg-muted/30 flex w-[300px] shrink-0 flex-col gap-3 overflow-y-auto border-l px-3 py-4">
-            <h2 className="text-muted-foreground px-2 text-xs font-medium">Properties</h2>
-            <div className="grid gap-0.5">
-              {ROW_ORDER.map((key, i) =>
-                key === "divider" ? (
-                  <div key={`d${i}`} className="my-1.5 border-t" />
-                ) : (
-                  <PropertyRow
-                    key={key}
-                    field={fields[key]}
-                    open={openKey === key}
-                    onOpenChange={(open) => setOpenKey(open ? key : null)}
-                    highlight={task.stage === "inbox" && key === next}
-                  />
-                ),
-              )}
-            </div>
-            <TaskStatusLine task={task} className="px-2" />
-            {agent && task.assignee?.kind === "agent" && (
-              <AgentSettings
-                task={task}
-                agent={task.assignee}
-                disabled={pending || running}
-                onSave={async (patch) => void (await save(patch, patch as Partial<Task>))}
-                onError={() => {}}
-              />
-            )}
-            {task.stage === "inbox" && <ReadinessCard missing={missing} onPick={pickReadiness} />}
-            <div className="mt-auto pt-2">{actions}</div>
-          </aside>
-        )}
+          <ReferencesEditor
+            projectHash={task.project?.hash ?? null}
+            references={task.references}
+            onChange={(references) => void save({ references }, { references })}
+          />
+        </div>
       </div>
+      {footer}
 
       <ConfirmDialog
         open={confirmDelete}
@@ -661,8 +628,10 @@ function PanelSkeleton() {
  * The title, edited where it is: saved on Enter and on leaving, put back by
  * Esc. Empty is not a title: the saved one comes back with a hint.
  */
-const TitleField = React.forwardRef<HTMLTextAreaElement, { task: Task; onSave: (title: string) => Promise<boolean> }>(
-  function TitleField({ task, onSave }, ref) {
+const TitleField = React.forwardRef<
+  HTMLTextAreaElement,
+  { task: Task; onSave: (title: string) => Promise<boolean>; onNext: () => void }
+>(function TitleField({ task, onSave, onNext }, ref) {
     const [value, setValue] = React.useState(task.title)
     const [hint, setHint] = React.useState<string | null>(null)
     const editing = React.useRef(false)
@@ -706,9 +675,11 @@ const TitleField = React.forwardRef<HTMLTextAreaElement, { task: Task; onSave: (
           onChange={(e) => setValue(e.target.value.replace(/[\r\n]+/g, " "))}
           onBlur={() => void commit()}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            // Enter saves and goes on to the plan, as a documentation page's title does.
+            if ((e.key === "Enter" && !e.nativeEvent.isComposing) || (e.key === "ArrowDown" && !e.shiftKey && atEnd(e.currentTarget))) {
               e.preventDefault()
               e.currentTarget.blur()
+              onNext()
             } else if (e.key === "Escape") {
               // Back to what is saved; the panel stays open.
               e.preventDefault()
@@ -719,84 +690,68 @@ const TitleField = React.forwardRef<HTMLTextAreaElement, { task: Task; onSave: (
               e.currentTarget.blur()
             }
           }}
-          className="hover:bg-muted/50 focus-visible:ring-ring field-sizing-content w-full resize-none rounded-md bg-transparent px-1.5 py-0.5 text-2xl leading-tight font-semibold outline-none focus-visible:ring-2"
+          placeholder="Untitled"
+          className="placeholder:text-text-subtle field-sizing-content w-full resize-none rounded-sm bg-transparent text-3xl leading-tight font-semibold outline-none focus-visible:shadow-[inset_0_-2px_0_var(--focus-ring)]"
         />
         {hint && (
-          <p role="status" className="text-warning px-1.5 text-xs">
+          <p role="status" className="text-warning text-xs">
             {hint}
           </p>
         )}
       </div>
     )
-  },
-)
+})
+
+/** Whether the caret is on the last line's end: ArrowDown there leaves the title. */
+function atEnd(el: HTMLTextAreaElement): boolean {
+  return el.selectionStart === el.value.length && el.selectionEnd === el.value.length
+}
 
 /**
- * The plan, right under the title: saved 800 ms after the last key and on
- * leaving. What the person or the agent works from.
+ * The plan, in the documentation editor: `/` for blocks, Markdown in and
+ * out. Saved 800 ms after the last change and on leaving; a change still
+ * waiting goes out when the panel closes.
  */
-const PlanField = React.forwardRef<HTMLTextAreaElement, { task: Task; onSave: (description: string) => Promise<boolean> }>(
-  function PlanField({ task, onSave }, ref) {
-    const [value, setValue] = React.useState(task.description)
-    const editing = React.useRef(false)
-    const timer = React.useRef<number | null>(null)
-    const lastSent = React.useRef(task.description)
-    React.useEffect(() => {
-      if (!editing.current) {
-        setValue(task.description)
-        lastSent.current = task.description
-      }
-    }, [task.description])
+const PlanField = React.forwardRef<
+  TaskPlanEditorHandle,
+  { task: Task; onSave: (description: string) => Promise<boolean>; onExitTop: () => void }
+>(function PlanField({ task, onSave, onExitTop }, ref) {
+  const timer = React.useRef<number | null>(null)
+  const latest = React.useRef(task.description)
+  const lastSent = React.useRef(task.description)
+  React.useEffect(() => {
+    if (timer.current === null) lastSent.current = task.description
+  }, [task.description])
 
-    const flush = React.useCallback(
-      (text: string) => {
-        if (timer.current) window.clearTimeout(timer.current)
-        timer.current = null
-        if (text === lastSent.current) return
-        lastSent.current = text
-        void onSave(text)
-      },
-      [onSave],
-    )
-    // A pending save still goes out when the panel closes.
-    const latest = React.useRef(value)
-    latest.current = value
-    const flushRef = React.useRef(flush)
-    flushRef.current = flush
-    React.useEffect(() => () => {
-      if (timer.current) flushRef.current(latest.current)
-    }, [])
+  const flush = React.useCallback(() => {
+    if (timer.current) window.clearTimeout(timer.current)
+    timer.current = null
+    const text = latest.current.slice(0, TASK_DESCRIPTION_MAX)
+    if (text === lastSent.current) return
+    lastSent.current = text
+    void onSave(text)
+  }, [onSave])
+  const flushRef = React.useRef(flush)
+  flushRef.current = flush
+  React.useEffect(() => () => {
+    if (timer.current) flushRef.current()
+  }, [])
 
-    return (
-      <div className="grid gap-1.5">
-        <textarea
-          ref={ref}
-          aria-label="Plan"
-          value={value}
-          maxLength={TASK_DESCRIPTION_MAX}
-          onFocus={() => (editing.current = true)}
-          onChange={(e) => {
-            const text = e.target.value
-            setValue(text)
-            if (timer.current) window.clearTimeout(timer.current)
-            timer.current = window.setTimeout(() => flush(text), 800)
-          }}
-          onBlur={() => {
-            editing.current = false
-            flush(value)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault()
-              e.stopPropagation()
-              e.currentTarget.blur()
-            }
-          }}
-          placeholder="Add a plan — what to do, the context it needs, and how to tell it is done…"
-          className="placeholder:text-text-subtle hover:bg-muted/30 focus-visible:ring-ring field-sizing-content min-h-[calc(6lh+1rem)] w-full resize-none rounded-md bg-transparent px-1.5 py-2 text-sm leading-relaxed outline-none focus-visible:ring-2"
-        />
-        <p className="text-muted-foreground px-1.5 text-xs">Markdown supported</p>
-      </div>
-    )
-  },
-)
+  return (
+    <div className="grid gap-2">
+      <TaskPlanEditor
+        ref={ref}
+        value={task.description}
+        placeholder="Add a plan — what to do, the context it needs, and how to tell it is done…"
+        onChange={(markdown) => {
+          latest.current = markdown
+          if (timer.current) window.clearTimeout(timer.current)
+          timer.current = window.setTimeout(() => flushRef.current(), 800)
+        }}
+        onBlur={() => flushRef.current()}
+        onExitTop={onExitTop}
+      />
+      <p className="text-muted-foreground text-xs">/ for blocks · Markdown supported</p>
+    </div>
+  )
+})

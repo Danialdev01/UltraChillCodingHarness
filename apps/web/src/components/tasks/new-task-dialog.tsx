@@ -434,7 +434,7 @@ function NewTaskBody({
       aria-labelledby="new-task-heading"
       className={cn(
         "flex max-h-[min(90vh,52rem)] w-full flex-col gap-0 overflow-hidden rounded-xl border p-0 shadow-xl sm:max-w-none",
-        expanded ? "h-[min(90vh,52rem)] w-[min(1040px,94vw)] max-sm:h-dvh max-sm:max-h-dvh max-sm:max-w-full max-sm:rounded-none" : "w-[min(780px,94vw)] max-w-[94vw]",
+        expanded ? "h-[min(90vh,52rem)] w-[min(720px,94vw)] max-sm:h-dvh max-sm:max-h-dvh max-sm:max-w-full max-sm:rounded-none" : "w-[min(780px,94vw)] max-w-[94vw]",
       )}
     >
       <div ref={root} className="flex min-h-0 flex-1 flex-col">
@@ -457,43 +457,30 @@ function NewTaskBody({
         </header>
 
         {expanded ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[900px]:flex-row min-[900px]:overflow-hidden">
-            <div className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 min-[900px]:overflow-y-auto min-[900px]:px-10">
-              <div className="flex flex-wrap gap-1.5 min-[900px]:hidden" role="group" aria-label="Properties">
-                {ROW_ORDER.filter((k): k is PropertyKey => k !== "divider" && k !== "workspace").map((key) => (
-                  <PropertyChip key={key} field={fields[key]} open={openKey === key} onOpenChange={(o) => setOpenKey(o ? key : null)} />
-                ))}
-              </div>
-              {titleField}
+          // The same order as the task panel: the name, everything about it, then the plan.
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4 sm:px-8">
+            {titleField}
+            <section aria-label="Properties" className="grid gap-x-6 gap-y-0.5 sm:grid-cols-2">
+              {ROW_ORDER.filter((k): k is PropertyKey => k !== "divider").map((key) => (
+                <PropertyRow
+                  key={key}
+                  field={fields[key]}
+                  open={openKey === key}
+                  onOpenChange={(o) => setOpenKey(o ? key : null)}
+                  highlight={key === nextToFill(missing)}
+                />
+              ))}
+            </section>
+            <ReadinessCard missing={missing} onPick={pickReadiness} />
+            <div className="grid gap-1 border-t pt-5">
               {planField}
               <p className="text-muted-foreground px-1 text-xs">Markdown supported</p>
-              <div className="mt-auto pt-4">
-                <ReferencesEditor
-                  projectHash={draft.values.project?.hash ?? null}
-                  references={draft.references}
-                  onChange={(references) => setDraft((d) => ({ ...d, references }))}
-                />
-              </div>
             </div>
-            <aside className="bg-muted/30 hidden w-[300px] shrink-0 flex-col gap-3 overflow-y-auto border-l px-3 py-4 min-[900px]:flex">
-              <h2 className="text-muted-foreground px-2 text-xs font-medium">Properties</h2>
-              <div className="grid gap-0.5">
-                {ROW_ORDER.map((key, i) =>
-                  key === "divider" ? (
-                    <div key={`d${i}`} className="my-1.5 border-t" />
-                  ) : (
-                    <PropertyRow
-                      key={key}
-                      field={fields[key]}
-                      open={openKey === key}
-                      onOpenChange={(o) => setOpenKey(o ? key : null)}
-                      highlight={key === nextToFill(missing)}
-                    />
-                  ),
-                )}
-              </div>
-              <ReadinessCard missing={missing} onPick={pickReadiness} />
-            </aside>
+            <ReferencesEditor
+              projectHash={draft.values.project?.hash ?? null}
+              references={draft.references}
+              onChange={(references) => setDraft((d) => ({ ...d, references }))}
+            />
           </div>
         ) : (
           <>
