@@ -97,6 +97,10 @@ interface Cached {
 
 export class ProviderService {
   readonly #cache = new Map<string, Cached>();
+  /** A probe under way, per subject: concurrent asks share it. */
+  readonly #inflight = new Map<string, Promise<Record<ProviderId, ProviderCard>>>();
+  /** Bumped when probes are dropped, so one started before is not cached after. */
+  #generation = 0;
   /** A named (non-Default) account's probe, by `profileKey`. */
   readonly #profileCache = new Map<string, { at: number; card: ProviderCard }>();
   /** Each subject's plan usage, as its CLIs report it. */
@@ -332,7 +336,47 @@ export class ProviderService {
   async health(userId: string, options: { fresh?: boolean } = {}): Promise<Record<ProviderId, ProviderCard>> {
     const cached = this.#cache.get(userId);
     if (cached && !options.fresh && Date.now() - cached.at < HEALTH_TTL_MS) return cached.cards;
+    return this.#probe(userId, options.fresh === true);
+  }
 
+  /**
+   * The cards for a send: the last probe however old, refreshed behind it
+   * when stale, so a message never waits on half a dozen CLI starts. Only a
+   * subject never probed (or just invalidated: a login, a sign-out) waits.
+   * A sign-in that lapsed outside the app still fails the turn, in the
+   * CLI's own words.
+   */
+  async cards(userId: string): Promise<Record<ProviderId, ProviderCard>> {
+    const cached = this.#cache.get(userId);
+    if (!cached) return this.#probe(userId, false);
+    if (Date.now() - cached.at >= HEALTH_TTL_MS) void this.#probe(userId, false).catch(() => {});
+    return cached.cards;
+  }
+
+  /** Starts a probe for `cards`, warming the cache ahead of a send. */
+  warm(userId: string): void {
+    if (this.#cache.has(userId) || this.#inflight.has(userId)) return;
+    void this.#probe(userId, false).catch(() => {});
+  }
+
+  /** One probe per subject at a time; one invalidated meanwhile is not cached. */
+  #probe(userId: string, fresh: boolean): Promise<Record<ProviderId, ProviderCard>> {
+    const running = this.#inflight.get(userId);
+    if (running && !fresh) return running;
+    const generation = this.#generation;
+    const run: Promise<Record<ProviderId, ProviderCard>> = this.#probeCards(userId)
+      .then((cards) => {
+        if (this.#generation === generation) this.#cache.set(userId, { at: Date.now(), cards });
+        return cards;
+      })
+      .finally(() => {
+        if (this.#inflight.get(userId) === run) this.#inflight.delete(userId);
+      });
+    this.#inflight.set(userId, run);
+    return run;
+  }
+
+  async #probeCards(userId: string): Promise<Record<ProviderId, ProviderCard>> {
     const row = await this.#storedKeys(userId);
 
     const enabled = cliProvidersEnabled(this.config);
@@ -399,7 +443,6 @@ export class ProviderService {
         models: [],
       },
     };
-    this.#cache.set(userId, { at: Date.now(), cards });
     return cards;
   }
 
@@ -446,6 +489,8 @@ export class ProviderService {
    */
   async refresh(subject: string): Promise<Record<ProviderId, ProviderCard>> {
     await this.refreshPath();
+    this.#generation++;
+    this.#inflight.clear();
     this.#cache.clear();
     this.#profileCache.clear();
     return this.health(subject, { fresh: true });
@@ -462,6 +507,8 @@ export class ProviderService {
       this.quotas.forget(key);
       return;
     }
+    this.#generation++;
+    this.#inflight.delete(userId);
     this.#cache.delete(userId);
     for (const key of this.#profileCache.keys()) if (key.startsWith(`${userId}/`)) this.#profileCache.delete(key);
     this.quotas.forget(userId);

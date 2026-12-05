@@ -345,19 +345,20 @@ export async function probeCodex(
   });
 
   const spec = (argv: string[]) => ({ argv: [bin, ...argv], cwd: ctx.cwd, env: ctx.env });
-  const version = await ctx.host.run(spec(["--version"]), { timeoutMs: 15_000 }).catch(() => null);
+  // The three together: each is a process start, and a send can wait on them.
+  // `codex login status` says how, in prose, and exits non-zero when not at
+  // all. The credential file itself is never opened: it is a password.
+  const [version, help, status] = await Promise.all([
+    ctx.host.run(spec(["--version"]), { timeoutMs: 15_000 }).catch(() => null),
+    ctx.host.run(spec(["exec", "--help"]), { timeoutMs: 15_000 }).catch(() => null),
+    ctx.host.run(spec(["login", "status"]), { timeoutMs: 15_000 }).catch(() => null),
+  ]);
   if (!version || version.code !== 0) {
     return base({ error: version?.stderr.trim() || "codex is not installed" });
   }
 
-  const help = await ctx.host.run(spec(["exec", "--help"]), { timeoutMs: 15_000 }).catch(() => null);
   caps.ignoreRules = (help?.stdout ?? "").includes("--ignore-rules");
 
-  // `codex login status` says how, in prose, and exits non-zero when not at
-  // all. The credential file itself is never opened: it is a password.
-  const status = await ctx.host
-    .run(spec(["login", "status"]), { timeoutMs: 15_000 })
-    .catch(() => null);
   const text = `${status?.stdout ?? ""}\n${status?.stderr ?? ""}`;
   const loggedIn = status?.code === 0 && /logged in/i.test(text) && !/not logged in/i.test(text);
   const authMode: ProviderHealth["authMode"] = !loggedIn

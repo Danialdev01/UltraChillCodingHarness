@@ -1263,6 +1263,10 @@ const gateway = new WebSocketGateway(auth, engine, store, bus, {
         .where(and(eq(projects.id, thread.projectId), isNull(projects.sessionUsedAt)));
     }
   },
+  // The provider probe a send checks, run before the first one rather than on it.
+  onConnected: (principal) => {
+    if (!principal.internal) providerService.warm(principal.userId);
+  },
   onDispatched: async (principal, clientId, command, result) => {
     if (!result.ok) return;
     if (command.type === "terminal.create") {

@@ -145,6 +145,8 @@ export interface GatewayOptions {
   /** After a command from a socket was handled, for the activity log. */
   onDispatched?: (principal: Principal, clientId: string, command: Command, result: EngineResult) => void | Promise<void>;
   onComposerActivity?: (threadId: string) => Promise<void>;
+  /** A socket was accepted: work the person's first send would otherwise wait on can start now. */
+  onConnected?: (principal: Principal) => void;
 }
 
 /**
@@ -228,6 +230,11 @@ export class WebSocketGateway {
       order: Promise.resolve(),
     };
     this.#connections.add(conn);
+    try {
+      this.options.onConnected?.(principal);
+    } catch {
+      /* a warm-up is never worth a refused socket */
+    }
 
     socket.on("pong", () => {
       conn.alive = true;

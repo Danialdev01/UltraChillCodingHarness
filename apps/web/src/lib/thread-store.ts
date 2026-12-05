@@ -54,6 +54,8 @@ export class ThreadStore {
   /** Turns that have ended: their runs no longer change. */
   #ended = new Set<string>();
   #queued: number | null = null;
+  /** Sent messages the server has not acknowledged yet (`addPending`). */
+  #pending: readonly ClientEvent[] = [];
   #contextUsage: ContextUsageEvent | null = null;
   #durableVersion = 0;
   #liveVersion = 0;
@@ -111,6 +113,23 @@ export class ThreadStore {
     } else if (LIVE.has(event.type)) this.#pushRun(row);
   }
 
+  /**
+   * A message sent but not yet acknowledged, drawn at the end of the log at
+   * once instead of after the server's checks and write. Returns the undo:
+   * the sender calls it once the ack (which brings the stored message, ahead
+   * of the dispatch's own promise) or a refusal is back.
+   */
+  addPending(event: Extract<DomainEvent, { type: "user.message" }>): () => void {
+    const row: ClientEvent = { seq: null, event, receivedAt: Date.now() };
+    this.#pending = [...this.#pending, row];
+    this.#changed("durable");
+    return () => {
+      if (!this.#pending.includes(row)) return;
+      this.#pending = this.#pending.filter((pending) => pending !== row);
+      this.#changed("durable");
+    };
+  }
+
   /** Back from a drop: the runs of turns still open are missing what streamed meanwhile. */
   reset(): void {
     const kept = this.#runs.filter((run) => this.#ended.has(run.turnId));
@@ -129,7 +148,7 @@ export class ThreadStore {
   get rows(): readonly ClientEvent[] {
     const cached = this.#rows;
     if (cached && cached.durable === this.#durableVersion && cached.live === this.#liveVersion) return cached.rows;
-    const rows = this.#merge(this.#durable, this.#runs);
+    const rows = this.#withPending(this.#merge(this.#durable, this.#runs));
     this.#rows = { durable: this.#durableVersion, live: this.#liveVersion, rows };
     return rows;
   }
@@ -138,10 +157,10 @@ export class ThreadStore {
   get durable(): readonly ClientEvent[] {
     const cached = this.#settled;
     if (cached && cached.durable === this.#durableVersion) return cached.rows;
-    const rows = this.#merge(
+    const rows = this.#withPending(this.#merge(
       this.#durable,
       this.#runs.filter((run) => this.#ended.has(run.turnId)),
-    );
+    ));
     this.#settled = { durable: this.#durableVersion, rows };
     return rows;
   }
@@ -236,6 +255,11 @@ export class ThreadStore {
       this.#runs.push({ after, turnId: event.turnId, row });
     }
     this.#changed(this.#ended.has(event.turnId) ? "durable" : "live");
+  }
+
+  /** The unacknowledged messages, after everything else: they are the newest. */
+  #withPending(rows: readonly ClientEvent[]): readonly ClientEvent[] {
+    return this.#pending.length === 0 ? rows : [...rows, ...this.#pending];
   }
 
   /** Durable rows with each run after the newest of them it streamed after. */

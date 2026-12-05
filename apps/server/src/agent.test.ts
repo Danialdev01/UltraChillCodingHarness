@@ -1679,6 +1679,7 @@ describe("automatic switch on a usage limit (OM4.6)", () => {
     const providers = {
       resolve: async () => ({ provider: limitedClaude, ctx: (cwd: string) => ({ cwd, env: {}, host: new HostProcessHost() }) }),
       health: async () => cards,
+      cards: async () => cards,
     } as unknown as ProviderService;
     const agent = new AgentTurnReactor(
       { select, update: noUpdate } as unknown as Database,
@@ -2350,7 +2351,7 @@ describe("credentialRefusal", () => {
   });
   const withCards = (value: ReturnType<typeof cards>, policy: string, credentialSource: string | null = null) =>
     reactorWith(
-      { cliEnabled: true, providers: { health: async () => value } } as unknown as Partial<AgentOptions>,
+      { cliEnabled: true, providers: { health: async () => value, cards: async () => value } } as unknown as Partial<AgentOptions>,
       [{ ...thread, credentialSource }],
       [{ ...owner, policy }],
       [person],

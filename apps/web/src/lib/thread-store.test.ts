@@ -203,3 +203,41 @@ describe("ThreadStore", () => {
     expect(heard).toHaveBeenCalledTimes(2)
   })
 })
+
+describe("ThreadStore pending messages", () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it("draws a sent message at once, after everything else, until the stored one replaces it", () => {
+    const store = new ThreadStore(THREAD)
+    store.push(user(0, "first"))
+    store.push(started(1))
+    store.push(text("streaming"))
+    const version = store.durableVersion
+    const unpend = store.addPending({ type: "user.message", threadId: THREAD, text: "second" })
+    expect(store.durableVersion).toBeGreaterThan(version)
+    expect(shape(store.durable).at(-1)).toBe("-:user.message:second")
+    expect(shape(store.rows).at(-1)).toBe("-:user.message:second")
+    expect(toMessages(store.durable).messages.filter((m) => m.role === "user").map((m) => m.text)).toEqual(["first", "second"])
+
+    // The ack brings the stored message, then the sender drops the pending one.
+    store.push(user(2, "second"))
+    unpend()
+    expect(shape(store.durable).filter((row) => row.endsWith("user.message") || row.includes("user.message:"))).toEqual([
+      "0:user.message",
+      "2:user.message",
+    ])
+    // Twice is harmless.
+    const after = store.durableVersion
+    unpend()
+    expect(store.durableVersion).toBe(after)
+  })
+
+  it("takes a refused message away", () => {
+    const store = new ThreadStore(THREAD)
+    store.push(user(0, "first"))
+    const unpend = store.addPending({ type: "user.message", threadId: THREAD, text: "refused" })
+    unpend()
+    expect(shape(store.durable)).toEqual(["0:user.message"])
+  })
+})

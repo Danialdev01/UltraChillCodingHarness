@@ -502,6 +502,25 @@ const subagentsTotal = metrics.counter("omp_subagents_total", "Subagents agent t
   "status",
 ]);
 
+/**
+ * Where the wait before a reply goes, phase by phase, so a slow first token
+ * can be pinned on a step rather than guessed at:
+ * - `slot_wait`: the turn waiting for a CLI slot (`TurnScheduler`).
+ * - `pre_turn`: attachments, the tree snapshot and the knowledge and pull
+ *   request lookups, up to `turn.started`.
+ * - `cli_setup`: the bridge, instructions and provider, up to the spawn.
+ * - `first_event`: spawn to the CLI's first event (its own start-up).
+ * - `first_text`: spawn to the first streamed word of the reply.
+ */
+const turnPhaseSeconds = metrics.histogram(
+  "turn_phase_seconds",
+  "Time each step before an agent turn's first output took, by provider and phase",
+  undefined,
+  ["provider", "phase"],
+);
+const observePhase = (provider: string, phase: string, since: number) =>
+  turnPhaseSeconds.observe({ provider, phase }, (performance.now() - since) / 1000);
+
 /** `/btw`: how long a side question may take, and how long its answer may run. */
 const ASIDE_TIMEOUT_MS = 120_000;
 const ASIDE_MAX_TOKENS = 2_000;
@@ -646,7 +665,7 @@ export class AgentTurnReactor {
 
   /** `#routingHarnesses`, with the models each is known to offer. */
   async #pickHarnesses(subject: string): Promise<PickHarness[]> {
-    const [harnesses, cards] = await Promise.all([this.#routingHarnesses(subject), this.options.providers?.health(subject)]);
+    const [harnesses, cards] = await Promise.all([this.#routingHarnesses(subject), this.options.providers?.cards(subject)]);
     return harnesses.map((h) =>
       h.provider === "claude" || h.provider === "codex" ? { ...h, knownModels: cards?.[h.provider].models ?? [] } : h,
     );
@@ -779,8 +798,8 @@ export class AgentTurnReactor {
   }
 
   /** The harnesses a subject could run a turn on now. */
-  async #harnesses(subject: string) {
-    const cards = await this.options.providers?.health(subject);
+  async #harnesses(subject: string, known?: Awaited<ReturnType<ProviderService["cards"]>>) {
+    const cards = known ?? (await this.options.providers?.cards(subject));
     if (!cards) {
       return [{ provider: "native" as const, label: "Custom (OpenRouter)", usable: true, blocker: null, custom: true }];
     }
@@ -788,8 +807,9 @@ export class AgentTurnReactor {
   }
 
   async #routingHarnesses(subject: string, model?: string) {
-    const available = await this.#harnesses(subject);
-    const cards = await this.options.providers?.health(subject);
+    // The last probe, however old: a send never waits on CLI starts (`ProviderService.cards`).
+    const cards = await this.options.providers?.cards(subject);
+    const available = await this.#harnesses(subject, cards);
     return Promise.all(available.map(async (h) => {
       if (h.custom) {
         if (h.provider !== "omp" || !h.usable) return { ...h, usable: false, blocker: h.blocker ?? "Enable OMP to run cross-harness OpenRouter agents" };
@@ -2162,6 +2182,7 @@ export class AgentTurnReactor {
     report: TurnReport = {},
     userId?: string,
   ): Promise<LimitHit | undefined> {
+    const turnBegan = performance.now();
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
     // Nothing to release: the thread, and its status, went with it.
     if (!thread) return;
@@ -2409,50 +2430,62 @@ export class AgentTurnReactor {
         await dequeue("cancelled");
         return;
       }
+      observePhase(provider, "slot_wait", turnBegan);
+      const preTurnBegan = performance.now();
 
       // Every attachment, and the text read out of it, into the tree this
       // turn works in, before any harness starts: the message names those
       // paths, and each harness reads them with its own tools.
-      const pictures = await this.#placeAttachments(thread.projectId, workspace, text, images).catch((error: unknown) => {
-        this.onError(error);
-        return [] as ProviderImage[];
-      });
-
-      snapshot = await this.#snapshots.capture(thread.projectId, workspace).catch((error: unknown) => {
-        this.onError(error);
-        return null;
-      });
+      // The tree's "before" is taken after the attachments land, so they are
+      // not counted as the turn's own changes; the lookups below touch no
+      // tree and run alongside, so a send waits on the slowest, not the sum.
+      const treeReady = (async () => {
+        const placed = await this.#placeAttachments(thread.projectId, workspace, text, images).catch((error: unknown) => {
+          this.onError(error);
+          return [] as ProviderImage[];
+        });
+        const captured = await this.#snapshots.capture(thread.projectId, workspace).catch((error: unknown) => {
+          this.onError(error);
+          return null;
+        });
+        return { placed, captured };
+      })();
 
       // The knowledge bases picked for this message: the folders their text
       // is kept in (read where they are, never copied into the tree), and the
       // passages and graph facts the message matches, into the prompt.
       // Only the thread's own workspace's bases count; a failure to search
       // is the operator's to hear about, and the turn runs without them.
-      const turnKnowledge =
+      const knowledgeReady =
         knowledge && this.options.knowledge && project.workspaceId
-          ? await this.options.knowledge.forTurn(project.workspaceId, knowledge, text, workspace).catch((error: unknown) => {
+          ? this.options.knowledge.forTurn(project.workspaceId, knowledge, text, workspace).catch((error: unknown) => {
               this.onError(error);
               return null;
             })
           : null;
-      const noWeb = turnKnowledge?.scope === "knowledge";
-      if (turnKnowledge) {
-        await append([{ type: "context.injected", threadId, source: "knowledge", content: turnKnowledge.prompt }]);
-      }
 
       // `#123` in the message: the pull requests it means, read off the
       // project's host, so the agent starts from what the person sees.
       const pullRefs = pullRefsOf(text);
-      const turnPulls =
+      const pullsReady =
         pullRefs.length > 0 && this.options.pullRequests
-          ? await this.options.pullRequests(thread.projectId, owner.id, pullRefs).catch((error: unknown) => {
+          ? this.options.pullRequests(thread.projectId, owner.id, pullRefs).catch((error: unknown) => {
               this.onError(error);
               return null;
             })
           : null;
-      if (turnPulls) {
-        await append([{ type: "context.injected", threadId, source: "project_context", content: turnPulls }]);
-      }
+
+      const [tree, turnKnowledge, turnPulls] = await Promise.all([treeReady, knowledgeReady, pullsReady]);
+      const pictures = tree.placed;
+      snapshot = tree.captured;
+      const noWeb = turnKnowledge?.scope === "knowledge";
+      // One write for both, knowledge first, as before.
+      const turnContext = [
+        ...(turnKnowledge ? [{ type: "context.injected" as const, threadId, source: "knowledge" as const, content: turnKnowledge.prompt }] : []),
+        ...(turnPulls ? [{ type: "context.injected" as const, threadId, source: "project_context" as const, content: turnPulls }] : []),
+      ];
+      if (turnContext.length > 0) await append(turnContext);
+      observePhase(provider, "pre_turn", preTurnBegan);
 
       if (provider !== "native") {
         // A CLI provider names its own models; the OpenRouter defaults are
@@ -3867,12 +3900,17 @@ export class AgentTurnReactor {
     let overlay: { dispose(): Promise<void> } | undefined;
     let recall: OpenedMemory | undefined;
     let bridge: (Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp"> & { omp: boolean; dispose(): Promise<void> }) | null = null;
+    const setupBegan = performance.now();
     try {
-      await this.#prepareWorkspace(input.workspace);
-      const knowledge = await readProjectKnowledge(input.workspace).catch((error: unknown) => {
-        this.onError(error);
-        return null;
-      });
+      // Started now and awaited with the lookups below: none of them waits
+      // on another, and each is a round trip the first token would wait on.
+      const workspaceReady = (async () => {
+        await this.#prepareWorkspace(input.workspace);
+        return readProjectKnowledge(input.workspace).catch((error: unknown) => {
+          this.onError(error);
+          return null;
+        });
+      })();
       // A Claude Code or Codex session keeps what it started with (plan2
       // §2.3, §2.4): the thread's stored prefix and tools, and the reading
       // its last call left, whose cache lifetime this turn's carries on.
@@ -3901,9 +3939,9 @@ export class AgentTurnReactor {
       // tools), and the catalog beside their guide. A session keeps the
       // tool list it started with.
       const knowledgeTools = Boolean(this.options.knowledgeTools) && !input.sealed && (stored ? stored.tools.knowledge === true : true);
-      const workspaceKnowledge =
+      const workspaceKnowledgeReady =
         knowledgeTools && this.options.knowledgeCatalog
-          ? await this.options.knowledgeCatalog.forProject(input.projectId).catch((error: unknown) => {
+          ? this.options.knowledgeCatalog.forProject(input.projectId).catch((error: unknown) => {
               this.onError(error);
               return null;
             })
@@ -3911,15 +3949,14 @@ export class AgentTurnReactor {
       // The code index (plan7 §5): on the bridge, or OMP's host tools. A
       // resumed session keeps the tool list it started with; a new one gets
       // the tools when its project's index serves.
-      const code = input.sealed
-        ? { on: false, map: null }
+      const codeIndex = this.options.codeIndex;
+      const codeReady: Promise<{ on: boolean; map: string | null }> = input.sealed
+        ? Promise.resolve({ on: false, map: null })
         : stored
-          ? stored.tools.codeIndex === true && this.options.codeIndex
-            ? { on: true, map: await this.options.codeIndex.workspaceMap(input.projectId).catch(() => null) }
-            : { on: false, map: null }
-          : await this.#codeIndexFor(input.projectId, provider);
-      const codeIndexTools = code.on;
-      if (codeIndexTools) await this.#tagCodeIndexTurn(input.turnId);
+          ? stored.tools.codeIndex === true && codeIndex
+            ? codeIndex.workspaceMap(input.projectId).catch(() => null).then((map) => ({ on: true, map }))
+            : Promise.resolve({ on: false, map: null })
+          : this.#codeIndexFor(input.projectId, provider);
       // The shared browser, on the bridge: a resumed session keeps the tool
       // list it started with, so one from before the browser stays without.
       const browserTools = provider !== "omp" && !input.sealed && (stored ? stored.tools.browser === true : this.#browserOn(input.agentSettings));
@@ -3928,11 +3965,19 @@ export class AgentTurnReactor {
       // bridge lists the rest once it succeeds. Claude Code already keeps
       // bridge tools behind ToolSearch until asked for, so it gets them all.
       // A dev server to check is reason enough to have them all from the start.
-      const browserOffer = !browserTools
-        ? false
+      const browserOfferReady = !browserTools
+        ? false as const
         : provider === "codex" && !input.preview
-          ? await this.#browserToolset(input.agentSettings, input.threadId)
-          : "full";
+          ? this.#browserToolset(input.agentSettings, input.threadId)
+          : "full" as const;
+      const [knowledge, workspaceKnowledge, code, browserOffer] = await Promise.all([
+        workspaceReady,
+        workspaceKnowledgeReady,
+        codeReady,
+        browserOfferReady,
+      ]);
+      const codeIndexTools = code.on;
+      if (codeIndexTools) await this.#tagCodeIndexTurn(input.turnId);
       // Pictures through the bridge for Claude Code alone: Codex draws with
       // its subscription's own image generation (codex-images.ts).
       const imageTools = provider === "claude" && Boolean(this.#images) && !input.sealed && !input.readOnly;
@@ -4058,6 +4103,10 @@ export class AgentTurnReactor {
         };
       }
       await resolved.provider.prepare?.(resolved.ctx(input.workspace)).catch(this.onError);
+      observePhase(provider, "cli_setup", setupBegan);
+      const spawnedAt = performance.now();
+      let heard = false;
+      let spoke = false;
       run = resolved.provider.run({
         ctx: resolved.ctx(input.workspace),
         ...(input.subagentId ? { subagentId: input.subagentId } : {}),
@@ -4110,6 +4159,14 @@ export class AgentTurnReactor {
       const startedAt = Date.now();
       try {
         for await (const event of run.events) {
+          if (!heard) {
+            heard = true;
+            observePhase(provider, "first_event", spawnedAt);
+          }
+          if (!spoke && (event.type === "agent.text_delta" || event.type === "agent.message")) {
+            spoke = true;
+            observePhase(provider, "first_text", spawnedAt);
+          }
           if (event.type === "agent.message") answer = messageText(event.content) ?? answer;
           else if (event.type === "agent.turn_completed") completed = true;
           else if (event.type === "agent.session_started") {

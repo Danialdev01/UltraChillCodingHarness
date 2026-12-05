@@ -241,12 +241,16 @@ export async function probeClaude(
   });
 
   const spec = (argv: string[]) => ({ argv: [bin, ...argv], cwd: ctx.cwd, env: ctx.env });
-  const version = await ctx.host.run(spec(["--version"]), { timeoutMs: 15_000 }).catch(() => null);
+  // The three together: each is a process start, and a send can wait on them.
+  const [version, help, status] = await Promise.all([
+    ctx.host.run(spec(["--version"]), { timeoutMs: 15_000 }).catch(() => null),
+    ctx.host.run(spec(["-p", "--help"]), { timeoutMs: 15_000 }).catch(() => null),
+    ctx.host.run(spec(["auth", "status"]), { timeoutMs: 15_000 }).catch(() => null),
+  ]);
   if (!version || version.code !== 0) {
     return base({ error: version?.stderr.trim() || "claude is not installed" });
   }
 
-  const help = await ctx.host.run(spec(["-p", "--help"]), { timeoutMs: 15_000 }).catch(() => null);
   const helpText = help?.stdout ?? "";
   caps.permissionPrompts = helpText.includes("--permission-prompts");
   caps.thinkingDisplay = claudeShowsThinking(version.stdout);
@@ -254,9 +258,6 @@ export async function probeClaude(
   caps.settingSources = helpText.includes("--setting-sources");
   caps.mcpConfig = helpText.includes("--strict-mcp-config");
 
-  const status = await ctx.host
-    .run(spec(["auth", "status"]), { timeoutMs: 15_000 })
-    .catch(() => null);
   let auth: AuthStatus = {};
   try {
     auth = JSON.parse(status?.stdout ?? "{}") as AuthStatus;

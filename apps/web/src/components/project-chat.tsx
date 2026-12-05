@@ -1409,25 +1409,37 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     async (text: string, images: MessageImage[] = [], stage: PlanStage | null = planning ? "draft" : null) => {
       const client = clientRef.current;
       if (!client || !threadId) throw new Error("The conversation is not connected.");
-      await client.dispatch({
-        type: "thread.send",
-        threadId,
-        text,
-        ...(images.length ? { images } : {}),
-        // A CLI provider names its own models, remembered separately from the
-        // OpenRouter one so switching back does not lose either choice.
-        ...(cli ? (cliModel ? { model: cliModel } : {}) : model ? { model } : {}),
-        // A hidden select sends nothing: an effort left over from the last
-        // model would otherwise ride along to one that cannot use it.
-        ...(effortLevels ? { effort: sentEffort } : {}),
-        provider,
-        ...(stage ? { plan: stage } : mode ? { mode } : designOn ? { mode: "design" as const } : {}),
-        // The workspace's knowledge bases picked in the composer.
-        ...(knowledge ? { knowledge } : {}),
-      });
+      const sentMode = stage ? { plan: stage } : mode ? { mode } : designOn ? { mode: "design" as const } : {};
+      // Drawn now, not after the server's checks and write: the stored
+      // message comes with the ack and takes its place.
+      const store = threadStoreRef.current?.store;
+      const unpend = store?.threadId === threadId
+        ? store.addPending({ type: "user.message", threadId, text, ...(images.length ? { images } : {}), ...sentMode })
+        : null;
+      // Your own message is the one thing you always want to see land.
+      scrollToEnd();
+      try {
+        await client.dispatch({
+          type: "thread.send",
+          threadId,
+          text,
+          ...(images.length ? { images } : {}),
+          // A CLI provider names its own models, remembered separately from the
+          // OpenRouter one so switching back does not lose either choice.
+          ...(cli ? (cliModel ? { model: cliModel } : {}) : model ? { model } : {}),
+          // A hidden select sends nothing: an effort left over from the last
+          // model would otherwise ride along to one that cannot use it.
+          ...(effortLevels ? { effort: sentEffort } : {}),
+          provider,
+          ...sentMode,
+          // The workspace's knowledge bases picked in the composer.
+          ...(knowledge ? { knowledge } : {}),
+        });
+      } finally {
+        unpend?.();
+      }
       // From here on the thread is bound, whatever the picker said before.
       setBoundProvider(provider);
-      // Your own message is the one thing you always want to see land.
       scrollToEnd();
     },
     [cli, cliModel, designOn, effortLevels, knowledge, model, mode, planning, provider, scrollToEnd, sentEffort, threadId],

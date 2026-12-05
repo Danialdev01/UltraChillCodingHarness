@@ -306,6 +306,46 @@ describe("health", () => {
     expect(host.spawned.length).toBeGreaterThan(spawnedOnce);
   });
 
+  it("answers a send from a stale probe at once and refreshes it once, behind", async () => {
+    const host = new FakeProcessHost(scripts(true));
+    const svc = service(host);
+    const first = await svc.cards(USER);
+    expect(first.claude.authenticated).toBe(true);
+    const probes = () => host.spawned.filter((s) => s.argv[0] === "claude" && s.argv[1] === "auth").length;
+    expect(probes()).toBe(1);
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+    try {
+      // Stale: the cached cards come back without waiting, twice, and one refresh starts.
+      expect(await svc.cards(USER)).toBe(first);
+      expect(await svc.cards(USER)).toBe(first);
+      await vi.waitFor(() => expect(probes()).toBe(2));
+      // The refreshed cards are what the next read returns.
+      await vi.waitFor(async () => expect(await svc.cards(USER)).not.toBe(first));
+      expect(probes()).toBe(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("shares one probe between concurrent asks, and drops one invalidated meanwhile", async () => {
+    const host = new FakeProcessHost(scripts(false));
+    const svc = service(host);
+    const probes = () => host.spawned.filter((s) => s.argv[0] === "claude" && s.argv[1] === "auth").length;
+    const [a, b] = await Promise.all([svc.cards(USER), svc.health(USER)]);
+    expect(a).toBe(b);
+    expect(probes()).toBe(1);
+
+    // Invalidated while a probe runs: what it found is not cached.
+    svc.invalidate(USER);
+    const racing = svc.health(USER);
+    svc.invalidate(USER);
+    await racing;
+    await svc.cards(USER);
+    expect(probes()).toBe(3);
+  });
+
   it("finds a CLI installed after the first look when refreshed", async () => {
     // The host's scripts are the machine: Codex appears once it is "installed".
     const machine = scripts(false);
