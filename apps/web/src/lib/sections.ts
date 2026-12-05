@@ -16,7 +16,6 @@ import {
   Settings2Icon,
   SettingsIcon,
   SlidersHorizontalIcon,
-  SquareKanbanIcon,
   SquareTerminalIcon,
   StickyNoteIcon,
   UserRoundIcon,
@@ -133,12 +132,15 @@ export const SECTIONS = [
     SquareTerminalIcon,
     "SSH servers this workspace can reach: shells in tabs and side-by-side splits, their files, and an agent that works on them.",
   ),
-  section(
-    "todo",
-    "Todo",
-    ListTodoIcon,
-    "Tasks the agent has planned or completed across this workspace. Arrives with the agent core.",
-  ),
+  // The person's tasks, in every workspace: the same page from any of them.
+  {
+    id: "task",
+    title: "Tasks",
+    scope: "global",
+    href: "/task",
+    icon: ListTodoIcon,
+    blurb: "Your ideas and tasks across every workspace: plan them in the Inbox, then hand them to a person or an AI agent.",
+  },
   section(
     "knowledge",
     "Knowledge",
@@ -146,6 +148,9 @@ export const SECTIONS = [
     "The workspace's shared notes, linked into a graph, and folders of documents: what every agent in the workspace can look up.",
   ),
 ] as const satisfies readonly Section[];
+
+/** The person's Tasks (`/task`): Inbox, Planned, Ongoing, and each workspace's. */
+export const TASKS = SECTIONS.find((s) => s.id === "task")!;
 
 /** The page of one knowledge base. */
 export function knowledgeBaseHref(ws: string, baseId: string): string {
@@ -403,6 +408,7 @@ export function sectionForPath(pathname: string): Section {
   if (path === HOME.href) return HOME;
   if (path === SETTINGS.href || path.startsWith(`${SETTINGS.href}/`)) return SETTINGS;
   if (path === ADMIN.href || path.startsWith(`${ADMIN.href}/`)) return ADMIN;
+  if (path === TASKS.href || path.startsWith(`${TASKS.href}/`)) return TASKS;
 
   const rest = inWorkspace(path)?.rest ?? "";
   const match = ALL_SECTIONS.find(
@@ -477,14 +483,8 @@ function projectPage<Id extends string>(id: Id, title: string, icon: LucideIcon,
   return { id, title, icon, blurb } satisfies ProjectPage;
 }
 
-/** The pages under a project. Tasks is linked from the session card beside the chat; Manage from the settings button beside the search. */
+/** The pages under a project. Manage is linked from the settings button beside the search. */
 export const PROJECT_PAGES = [
-  projectPage(
-    "tasks",
-    "Tasks",
-    SquareKanbanIcon,
-    "A board of todos the AI carries from idea through research, work and verification to done.",
-  ),
   // Notes, diagrams and references: the views its page switches between.
   projectPage(
     "documentation",

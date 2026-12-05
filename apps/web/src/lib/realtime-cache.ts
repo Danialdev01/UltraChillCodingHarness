@@ -45,7 +45,7 @@ const RESOURCES: Record<LiveResource, CacheEffect> = {
   keys: { invalidate: [qk.keys.all] },
   git: { invalidate: [qk.git.all] },
   account_settings: { invalidate: [qk.bootstrap()] },
-  project_settings: { invalidate: [qk.tasks.all, qk.bootstrap(), qk.project.all] },
+  project_settings: { invalidate: [qk.bootstrap(), qk.project.all] },
   // The diagram view follows its job itself (diagram-editor.tsx).
   diagrams: { invalidate: [] },
   // Too many files changed to name: every tree read again. The git status
@@ -72,13 +72,15 @@ export function cacheEffect(event: DomainEvent): CacheEffect {
   switch (event.type) {
     case "resource.changed":
       return RESOURCES[event.resource] ?? NONE
-    // A new row's list is not known from the event (lists are by project
-    // hash): those refetch. A saved or deleted row is put in place.
+    // A saved or deleted task is put in place in every list holding it at
+    // once. Which lists (Inbox, Planned, Ongoing, a workspace's) it belongs
+    // in follows from its stage and assignee, so they read themselves again
+    // too.
     case "task.changed":
-      if (event.change === "deleted") return { invalidate: [], patch: [{ key: qk.tasks.all, update: removeRow(event.taskId) }] }
-      if (event.change === "updated" && event.task) {
-        return { invalidate: [], patch: [{ key: qk.tasks.all, update: upsertRow(event.task) }] }
+      if (event.change === "deleted") {
+        return { invalidate: [qk.tasks.all], patch: [{ key: qk.tasks.all, update: removeRow(event.taskId) }] }
       }
+      if (event.task) return { invalidate: [qk.tasks.all], patch: [{ key: qk.tasks.all, update: upsertRow(event.task) }] }
       return { invalidate: [qk.tasks.all] }
     case "note.changed":
       return { invalidate: [qk.notes.all] }

@@ -40,10 +40,13 @@ export const qk = {
     /** Every session in a workspace, for the sidebar; `sessions.all` reaches it too. */
     workspace: (workspaceId: string, archived = false) => ["sessions", "workspace", workspaceId, archived] as const,
   },
+  /** Tasks (`/task`): the person's own lists, a workspace's, one task, and the Inbox count. */
   tasks: {
     all: ["tasks"] as const,
-    list: (projectHash: string) => ["tasks", "list", projectHash] as const,
-    settings: (projectHash: string) => ["tasks", "settings", projectHash] as const,
+    mine: (view: string) => ["tasks", "mine", view] as const,
+    workspace: (workspaceHash: string, projectHash: string | null) => ["tasks", "ws", workspaceHash, projectHash] as const,
+    one: (id: string) => ["tasks", "one", id] as const,
+    counts: () => ["tasks", "counts"] as const,
   },
   notes: {
     all: ["notes"] as const,

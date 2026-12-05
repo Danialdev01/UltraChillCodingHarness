@@ -79,7 +79,7 @@ describe("preload", () => {
     const firstOther = requests.findIndex((url) => !url.endsWith("/threads"))
     expect(requests.slice(0, firstOther).sort()).toEqual([`/api/projects/${A}/threads`, `/api/projects/${B}/threads`])
     // The lists the pages open on are in the cache under the views' keys.
-    expect(client.getQueryData(["tasks", "list", A])).toEqual([])
+    expect(client.getQueryData(["notes", "tree", A])).toEqual({ notes: [], rootId: "" })
     expect(client.getQueryData(["notes", "tree", B])).toEqual({ notes: [], rootId: "" })
   })
 
@@ -108,7 +108,7 @@ describe("preload", () => {
     const { prefetchProject } = await load()
     const { client } = setup()
     prefetchProject(client, B)
-    await vi.waitFor(() => expect(client.getQueryData(["tasks", "list", B])).toEqual([]))
+    await vi.waitFor(() => expect(client.getQueryData(["notes", "tree", B])).toEqual({ notes: [], rootId: "" }))
     const first = requests.length
     expect(requests).toContain(`/api/projects/${B}/threads`)
     prefetchProject(client, B)

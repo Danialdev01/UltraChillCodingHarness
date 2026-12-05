@@ -12,7 +12,7 @@ enforces the mechanical parts.
   padding, toolbar height, column widths). The router prefetches a dynamic route
   only down to its first loading boundary. Without one, a click waits on the
   server. Pages with nothing to wait for can render the page itself as their
-  loading state (see `todo/loading.tsx`).
+  loading state.
 - **Layouts await nothing.** A `loading.tsx` wraps a segment's children, not its
   layout, so a lookup awaited in a layout holds the old page on screen. Do the
   lookup in a child under `<Suspense fallback={<…Skeleton />}>` (see

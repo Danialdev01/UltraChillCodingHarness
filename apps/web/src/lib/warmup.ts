@@ -55,8 +55,6 @@ export function openSession(sessions: readonly ProjectSession[] | undefined): Pr
 /** The lists a project's pages open on, as its row in the sidebar leads to them. */
 export function projectLists(hash: string): ProjectQuery<unknown>[] {
   return [
-    projectQueries.tasks(hash),
-    projectQueries.taskSettings(hash),
     projectQueries.notesTree(hash),
     projectQueries.env(hash),
   ]

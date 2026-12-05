@@ -1,36 +1,57 @@
 /**
- * A project's Tasks board, over the API.
+ * Tasks (`/task`), over the API.
  *
- * Mirrors the server's `TasksService`: cards in five columns, moved along
- * Research, Ongoing and Verification by the server's pipeline, plus the
- * board's settings -- which agent runs it, and when it starts on its own.
+ * Mirrors the server's `TasksService`: a person's ideas in their Inbox,
+ * planned with a workspace, a project, a plan and an assignee, then worked
+ * on -- by a person in a session, or by an agent on its schedule.
  */
 
 import type {
   ProjectTask,
-  TaskAutoRun,
+  Task,
+  TaskAssignee,
+  TaskPriority,
   TaskReference,
-  TaskSettings,
+  TaskRunSchedule,
   TaskStage,
-} from "@ucch/protocol";
+} from "@ucch/protocol"
 
-import { FieldConflictError } from "./field-edit";
+import { FieldConflictError } from "./field-edit"
+import { qk } from "./query-keys"
 
-export type { ProjectTask, TaskAutoRun, TaskReference, TaskSettings, TaskStage };
+export type { ProjectTask, Task, TaskAssignee, TaskPriority, TaskReference, TaskRunSchedule, TaskStage }
+
+export type TaskView = "inbox" | "planned" | "ongoing"
 
 export interface TaskInput {
-  title: string;
-  description?: string;
-  references?: TaskReference[];
+  title: string
+  description?: string
+  references?: TaskReference[]
+  priority?: TaskPriority
+  workspaceId?: string | null
+  projectId?: string | null
+}
+
+/** What a person may change about a task, besides where it is. */
+export interface TaskPatch {
+  title?: string
+  description?: string
+  references?: TaskReference[]
+  priority?: TaskPriority
+  workspaceId?: string | null
+  projectId?: string | null
+  assignee?: TaskAssignee | null
+  runSchedule?: TaskRunSchedule | null
+  research?: string | null
 }
 
 /** The server's message, or a fallback, as one throwable thing. */
 async function fail(response: Response, fallback: string): Promise<never> {
-  const body = (await response.json().catch(() => ({}))) as { error?: string };
-  throw new Error(body.error ?? fallback);
+  const body = (await response.json().catch(() => ({}))) as { error?: string }
+  throw new Error(body.error ?? fallback)
 }
 
-const json = { "content-type": "application/json" };
+const json = { "content-type": "application/json" }
 
 async function send<T>(url: string, method: string, body: unknown, fallback: string): Promise<T> {
   const response = await fetch(url, {
@@ -38,19 +59,43 @@ async function send<T>(url: string, method: string, body: unknown, fallback: str
     credentials: "include",
     headers: json,
     body: JSON.stringify(body ?? {}),
-  });
-  if (!response.ok) await fail(response, fallback);
-  return (await response.json()) as T;
+  })
+  if (!response.ok) await fail(response, fallback)
+  return (await response.json()) as T
 }
 
-export async function listTasks(hash: string): Promise<ProjectTask[]> {
-  const response = await fetch(`/api/projects/${hash}/tasks`, { credentials: "include" });
-  if (!response.ok) await fail(response, "Could not load the tasks.");
-  return ((await response.json()) as { tasks: ProjectTask[] }).tasks;
+async function list(query: string): Promise<Task[]> {
+  const response = await fetch(`/api/tasks?${query}`, { credentials: "include" })
+  if (!response.ok) await fail(response, "Could not load the tasks.")
+  return ((await response.json()) as { tasks: Task[] }).tasks
 }
 
-export async function createTask(hash: string, input: TaskInput): Promise<ProjectTask> {
-  return (await send<{ task: ProjectTask }>(`/api/projects/${hash}/tasks`, "POST", input, "Could not add the todo.")).task;
+/** One of the person's own lists. */
+export function listMyTasks(view: TaskView): Promise<Task[]> {
+  return list(`view=${view}`)
+}
+
+/** A workspace's tasks, optionally one project's. */
+export function listWorkspaceTasks(workspaceHash: string, projectHash?: string | null): Promise<Task[]> {
+  const query = new URLSearchParams({ workspace: workspaceHash })
+  if (projectHash) query.set("project", projectHash)
+  return list(query.toString())
+}
+
+export async function fetchTask(id: string): Promise<Task> {
+  const response = await fetch(`/api/tasks/${id}`, { credentials: "include" })
+  if (!response.ok) await fail(response, "Could not load the task.")
+  return ((await response.json()) as { task: Task }).task
+}
+
+export async function fetchTaskCounts(): Promise<{ inbox: number }> {
+  const response = await fetch(`/api/tasks/counts`, { credentials: "include" })
+  if (!response.ok) await fail(response, "Could not count the tasks.")
+  return (await response.json()) as { inbox: number }
+}
+
+export async function createTask(input: TaskInput): Promise<Task> {
+  return (await send<{ task: Task }>(`/api/tasks`, "POST", input, "Could not add the task.")).task
 }
 
 /**
@@ -58,87 +103,66 @@ export async function createTask(hash: string, input: TaskInput): Promise<Projec
  * the edit began -- a field somebody else changed meanwhile is refused as a
  * `FieldConflictError` carrying their version (`lib/field-edit.ts`).
  */
-export async function updateTask(
-  hash: string,
-  id: string,
-  patch: Partial<TaskInput>,
-  base?: Partial<TaskInput>,
-): Promise<ProjectTask> {
-  const response = await fetch(`/api/projects/${hash}/tasks/${id}`, {
+export async function updateTask(id: string, patch: TaskPatch, base?: Partial<TaskPatch>): Promise<Task> {
+  const response = await fetch(`/api/tasks/${id}`, {
     method: "PATCH",
     credentials: "include",
     headers: json,
     body: JSON.stringify(base ? { ...patch, base } : patch),
-  });
+  })
   if (response.status === 409) {
-    const body = (await response.json().catch(() => ({}))) as { task?: ProjectTask };
-    if (body.task) throw new FieldConflictError("Someone else changed this todo meanwhile; it now shows their version.", body.task);
+    const body = (await response.json().catch(() => ({}))) as { task?: Task; error?: string }
+    if (body.task) {
+      throw new FieldConflictError(body.error ?? "Someone else changed this task meanwhile; it now shows their version.", body.task)
+    }
   }
-  if (!response.ok) await fail(response, "Could not save the todo.");
-  return ((await response.json()) as { task: ProjectTask }).task;
+  if (!response.ok) await fail(response, "Could not save the task.")
+  return ((await response.json()) as { task: Task }).task
 }
 
-export async function moveTask(
-  hash: string,
-  id: string,
-  stage: TaskStage,
-  position?: number,
-): Promise<ProjectTask> {
+export async function moveTask(id: string, stage: TaskStage, position?: number): Promise<Task> {
   return (
-    await send<{ task: ProjectTask }>(
-      `/api/projects/${hash}/tasks/${id}/move`,
+    await send<{ task: Task }>(
+      `/api/tasks/${id}/move`,
       "POST",
       { stage, ...(position !== undefined ? { position } : {}) },
-      "Could not move the todo.",
+      "Could not move the task.",
     )
-  ).task;
+  ).task
 }
 
-export async function answerTask(hash: string, id: string, answer: string): Promise<ProjectTask> {
-  return (
-    await send<{ task: ProjectTask }>(
-      `/api/projects/${hash}/tasks/${id}/feedback`,
-      "POST",
-      { answer },
-      "Could not send the answer.",
-    )
-  ).task;
+/** Links a session the person just opened to their task, and puts it In progress. */
+export async function startTask(id: string, threadId: string): Promise<Task> {
+  return (await send<{ task: Task }>(`/api/tasks/${id}/start`, "POST", { threadId }, "Could not start the task.")).task
 }
 
-export async function retryTask(hash: string, id: string): Promise<ProjectTask> {
-  return (
-    await send<{ task: ProjectTask }>(`/api/projects/${hash}/tasks/${id}/retry`, "POST", {}, "Could not retry the todo.")
-  ).task;
+/** Asks the AI for a draft plan; it arrives on the task as `research`. */
+export async function draftTaskPlan(id: string): Promise<Task> {
+  return (await send<{ task: Task }>(`/api/tasks/${id}/draft-plan`, "POST", {}, "Could not ask for a draft plan.")).task
 }
 
-export async function deleteTask(hash: string, id: string): Promise<void> {
-  const response = await fetch(`/api/projects/${hash}/tasks/${id}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-  if (!response.ok) await fail(response, "Could not delete the todo.");
+export async function answerTask(id: string, answer: string): Promise<Task> {
+  return (await send<{ task: Task }>(`/api/tasks/${id}/feedback`, "POST", { answer }, "Could not send the answer.")).task
 }
 
-export async function fetchTaskSettings(hash: string): Promise<TaskSettings> {
-  const response = await fetch(`/api/projects/${hash}/task-settings`, { credentials: "include" });
-  if (!response.ok) await fail(response, "Could not load the task settings.");
-  return ((await response.json()) as { settings: TaskSettings }).settings;
+export async function retryTask(id: string): Promise<Task> {
+  return (await send<{ task: Task }>(`/api/tasks/${id}/retry`, "POST", {}, "Could not retry the task.")).task
 }
 
-export async function saveTaskSettings(
-  hash: string,
-  settings: Pick<TaskSettings, "provider" | "model"> & {
-    autoRun: Pick<TaskAutoRun, "enabled" | "days" | "time" | "timezone">;
-  },
-): Promise<TaskSettings> {
-  return (
-    await send<{ settings: TaskSettings }>(
-      `/api/projects/${hash}/task-settings`,
-      "PUT",
-      settings,
-      "Could not save the task settings.",
-    )
-  ).settings;
+export async function deleteTask(id: string): Promise<void> {
+  const response = await fetch(`/api/tasks/${id}`, { method: "DELETE", credentials: "include" })
+  if (!response.ok) await fail(response, "Could not delete the task.")
+}
+
+/** The cached lists, keyed for `useCachedState`. */
+export const taskQueries = {
+  mine: (view: TaskView) => ({ queryKey: qk.tasks.mine(view), queryFn: () => listMyTasks(view), persist: true }),
+  workspace: (workspaceHash: string, projectHash?: string | null) => ({
+    queryKey: qk.tasks.workspace(workspaceHash, projectHash ?? null),
+    queryFn: () => listWorkspaceTasks(workspaceHash, projectHash),
+    persist: true,
+  }),
+  counts: () => ({ queryKey: qk.tasks.counts(), queryFn: fetchTaskCounts, persist: false }),
 }
 
 /**
@@ -146,14 +170,33 @@ export async function saveTaskSettings(
  * `Task: …` or `Verify: …` by the server -- rather than a conversation.
  */
 export function isTaskThreadTitle(title: string | null | undefined): boolean {
-  return !!title && (title.startsWith("Task: ") || title.startsWith("Verify: "));
+  return !!title && (title.startsWith("Task: ") || title.startsWith("Verify: "))
 }
 
 /**
- * Where a pipeline thread can be watched: the project's address, which
- * redirects to the session that thread is -- the board knows a thread by
- * its id, the address by its hash.
+ * Where a task's thread can be watched: the project's address, which
+ * redirects to the session that thread is -- the task knows a thread by its
+ * id, the address by its hash.
  */
 export function taskThreadHref(ws: string, hash: string, threadId: string): string {
-  return `/${ws}/p/${hash}?thread=${threadId}`;
+  return `/${ws}/p/${hash}?thread=${threadId}`
+}
+
+/** The first message of a session opened to work on a task: its plan, and what it points at. */
+export function taskPrompt(task: Task): string {
+  const parts = [`# Task: ${task.title}`]
+  if (task.description.trim()) parts.push(task.description.trim())
+  if (task.research?.trim()) parts.push(`## Draft plan from research\n${task.research.trim()}`)
+  const refs = task.references.map((ref) =>
+    ref.kind === "url" ? `- ${ref.url}` : ref.kind === "file" ? `- @${ref.path}` : `- Attached: ${ref.name}`,
+  )
+  if (refs.length > 0) parts.push(`## References\n${refs.join("\n")}`)
+  return parts.join("\n\n")
+}
+
+/** A workspace's projects, for the task's Project picker: any workspace, not only the open one. */
+export async function fetchWorkspaceProjects(workspaceId: string): Promise<{ id: string; hash: string; name: string; defaultBranch?: string }[]> {
+  const response = await fetch(`/api/workspaces/${workspaceId}/projects`, { credentials: "include" })
+  if (!response.ok) await fail(response, "Could not list the workspace's projects.")
+  return ((await response.json()) as { projects: { id: string; hash: string; name: string; defaultBranch?: string }[] }).projects
 }

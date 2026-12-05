@@ -22,7 +22,7 @@ describe("cacheEffect", () => {
     const account = cacheEffect(ev({ type: "resource.changed", projectId: null, resource: "account_settings" }))
     expect(account).toEqual({ invalidate: [["bootstrap", null]] })
     const project = cacheEffect(ev({ type: "resource.changed", projectId: P, resource: "project_settings" }))
-    expect(project.invalidate.map(prefixOf)).toEqual([["tasks"], ["bootstrap"], ["project"]])
+    expect(project.invalidate.map(prefixOf)).toEqual([["bootstrap"], ["project"]])
   })
 
   it("maps each domain's events to its own cache family", () => {
@@ -43,12 +43,13 @@ describe("cacheEffect", () => {
     expect(cacheEffect(ev({ type: "resource.changed", projectId: null, resource: "workspace_members" })).invalidate).toContainEqual(["members"])
   })
 
-  it("puts a saved row in place instead of refetching its list", () => {
+  it("puts a saved row in place, and has the lists read themselves again", () => {
     const mine = { id: "a", title: "Mine", updatedAt: "2026-10-26T10:00:00.000Z" }
     const theirs = { id: "b", title: "Old", updatedAt: "2026-10-26T10:00:00.000Z" }
     const saved = { id: "b", title: "Renamed", updatedAt: "2026-10-26T10:00:05.000Z" }
     const effect = cacheEffect(ev({ type: "task.changed", projectId: P, taskId: "b", change: "updated", task: saved }))
-    expect(effect.invalidate).toEqual([])
+    // A task's stage decides which lists hold it.
+    expect(effect.invalidate).toEqual([["tasks"]])
     expect(effect.patch?.[0]?.key).toEqual(["tasks"])
     const update = effect.patch![0]!.update
     expect(update([mine, theirs])).toEqual([mine, saved])
@@ -62,7 +63,7 @@ describe("cacheEffect", () => {
 
   it("takes a deleted row out of its list", () => {
     const effect = cacheEffect(ev({ type: "task.changed", projectId: P, taskId: "b", change: "deleted" }))
-    expect(effect.invalidate).toEqual([])
+    expect(effect.invalidate).toEqual([["tasks"]])
     expect(effect.patch![0]!.update([{ id: "a" }, { id: "b" }])).toEqual([{ id: "a" }])
   })
 

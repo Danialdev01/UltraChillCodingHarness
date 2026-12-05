@@ -24,6 +24,7 @@ import {
   HOME,
   SETTINGS,
   ADMIN,
+  TASKS,
   WORKSPACE_SETTINGS,
   type Section,
 } from "@/lib/sections"
@@ -38,6 +39,7 @@ import { NewSessionDialog } from "@/components/on-demand"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { SettingsNav } from "@/components/settings-nav"
+import { TasksNav } from "@/components/tasks/tasks-nav"
 
 /**
  * The contents of the sidebar's second column, for the section the current
@@ -262,6 +264,8 @@ export function SectionPanel({
       />
     )
   }
+
+  if (section.id === TASKS.id) return <TasksNav onNavigate={onNavigate} />
 
   if (section.id === WORKSPACE_SETTINGS.id || section.id === SETTINGS.id || section.id === ADMIN.id) {
     // Keyed, so a search typed in one tree does not filter the other.

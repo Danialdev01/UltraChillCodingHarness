@@ -1,20 +1,9 @@
 ## non priority
 
 - create function for add function to add android and ios emulators
-- add shortcut for creating files and folders inside the file tree section. - shift + f = folder, shift + f + n = file.
 - add inbox section for all of the tasks(like linear) then it will run the tasks on the timing based on the token limit.
-- Design system
-
-  - create a toggle to set the ai to designer mode so that the ai can design posters or web like figma and claude design.
-  - the design section the user can also edit the design and add shapes and layouts. [open-design.ai](https://open-design.ai/)
-- user management
-
-  - make sure when the user prompt the ai inside any of the chat section or any session usage, it will use the user's own subcription.
-  - inside the /setting/users, add function to relate user to a workspace. give spesific permission to workspace.
-  - inside the /setting/users, add function to create one time register for user can set their username and password.
 - loadbalancing
-
-  - create function for s3 bucket storage for the code storage or backup
+- - create function for s3 bucket storage for the code storage or backup
 - monitoring
 
   - add monitoring section for monitor system vps or website statistics.
@@ -24,10 +13,6 @@
 - inside every empty section create a button to add a new item for the section.
 
 ## Important
-
-- create view for proper git tree managment view. I want the ability for the person to review changes, comment changes, merge changes, review pr and more.
-  - the user can type # and see related pr and refer it as needed to give ai agents context or to close any opened pr. on hover the #{pr hash} the user can see the info of the pr and is it open or closed
-- make sure the ai agent still have the context of the ongoing task if the application crash or the ai model reached its token limit.
 
 ## Test
 
@@ -48,8 +33,7 @@
 
 ### Fix
 
-- fix the claude code sub limit sometimes cannot show. - create cron to check sub usage.
-- fix when user drag file inside the resource workspace section it doesnt upload it inside the workspace.
+- fix the claude code sub limit sometimes cannot show. - create cron to check sub usage..
 
 ### Integration
 
@@ -58,6 +42,5 @@
 ### Skills
 
 - integrate skills function
-- create a skills management section
 
 <!-- - make sure to ask the user to select model and harness to continue using other ai model if the primary model hit their limit. or set time to run and continue the task using the same subscription. -->

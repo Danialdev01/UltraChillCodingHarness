@@ -25,6 +25,7 @@ import {
   databasePathFromPath,
   settingsPageHref,
   SETTINGS,
+  TASKS,
   WORKSPACE_SETTINGS,
   workspaceSettingsPageFromPath,
   workspaceSettingsPageHref,
@@ -91,7 +92,7 @@ describe("projectSessionHashFromPath", () => {
 
   it("is null on the project's pages and in a session workspace", () => {
     expect(projectSessionHashFromPath(`/${WS}/p/${P}`)).toBeNull();
-    expect(projectSessionHashFromPath(`/${WS}/p/${P}/tasks`)).toBeNull();
+    expect(projectSessionHashFromPath(`/${WS}/p/${P}/documentation`)).toBeNull();
     expect(projectSessionHashFromPath(`/${WS}/s/${P}`)).toBeNull();
   });
 });
@@ -100,7 +101,7 @@ describe("sectionForPath", () => {
   it("lights the dashboard for the workspace, its projects and sessions", () => {
     expect(sectionForPath(`/${WS}`).id).toBe("dashboard");
     expect(sectionForPath(`/${WS}/p/${P}/${SESSION}`).id).toBe("dashboard");
-    expect(sectionForPath(`/${WS}/p/${P}/tasks`).id).toBe("dashboard");
+    expect(sectionForPath(`/${WS}/p/${P}/documentation`).id).toBe("dashboard");
     expect(sectionForPath(`/${WS}/s/${P}`).id).toBe("dashboard");
   });
 
@@ -118,6 +119,13 @@ describe("sectionForPath", () => {
     expect(sectionForPath("/setting").id).toBe("setting");
     expect(sectionForPath("/setting/api").id).toBe("setting");
   });
+
+  it("gives the person's Tasks their own section, in no workspace", () => {
+    expect(sectionForPath("/task").id).toBe("task");
+    expect(sectionForPath("/task/ongoing").id).toBe("task");
+    expect(sectionForPath(`/task/${WS}`).id).toBe("task");
+    expect(sectionEntry(TASKS, WS)).toBe("/task");
+  });
 });
 
 describe("sectionHref / sectionEntry", () => {
@@ -134,7 +142,7 @@ describe("projectPageFromPath", () => {
   it("names the page under a project", () => {
     expect(projectPageFromPath(`/${WS}/p/${P}/documentation`)).toBe("documentation");
     expect(projectPageFromPath(`/${WS}/p/${P}/timeline`)).toBeNull();
-    expect(projectPageFromPath(`/${WS}/p/${P}/tasks/`)).toBe("tasks");
+    expect(projectPageFromPath(`/${WS}/p/${P}/tasks/`)).toBeNull();
     expect(projectPageFromPath(projectPageHref(WS, P, "manage"))).toBe("manage");
   });
 

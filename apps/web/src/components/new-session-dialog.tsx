@@ -12,6 +12,9 @@ import { fetchGitBranches } from "@/lib/git-api"
 import { getHarness } from "@/lib/harnesses"
 import { readLastModel, readLastProvider, rememberLastModel, rememberLastProvider } from "@/lib/model-preference"
 import { startProjectSession } from "@/lib/project-sessions"
+import { qk } from "@/lib/query-keys"
+import { startTask, taskPrompt, type Task } from "@/lib/tasks-api"
+import { useInvalidate } from "@/lib/use-invalidate"
 import { providerBlocker, type ProviderCard, type ProviderId } from "@/lib/providers-api"
 import { useRealtime, useToast } from "@/lib/realtime"
 import { projectHref, settingsPageHref } from "@/lib/sections"
@@ -22,7 +25,7 @@ import { useWorkspaceHash } from "@/lib/workspace-context"
 import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults"
 
 /** The harnesses a new session can start on, in the order the picker shows them. */
-const HARNESS_CHOICES: ProviderId[] = ["claude", "codex", "native"]
+export const HARNESS_CHOICES: ProviderId[] = ["claude", "codex", "native"]
 
 /** Where the chat keeps the model a project last used with a harness (`project-chat.tsx`). */
 const modelKey = (projectId: string, provider: ProviderId) => (provider === "native" ? projectId : `${projectId}:${provider}`)
@@ -39,12 +42,19 @@ export function NewSessionDialog({
   projects,
   open,
   onOpenChange,
+  task,
 }: {
   project: Project
   /** The workspace's projects, to pick another; absent, the session is in `project`. */
   projects?: readonly Project[]
   open: boolean
   onOpenChange: (open: boolean) => void
+  /**
+   * A task to work on: the session is named after it, linked to it (which
+   * puts it In progress), and its plan is the first message, sent on the
+   * harness and model picked here.
+   */
+  task?: Task
 }) {
   const [projectId, setProjectId] = React.useState(initialProject.id)
   React.useEffect(() => {
@@ -58,6 +68,7 @@ export function NewSessionDialog({
   const [model, setModel] = React.useState("")
   const { client } = useRealtime()
   const toast = useToast()
+  const invalidate = useInvalidate()
   const router = useTransitionRouter()
   const ws = useWorkspaceHash()
   const [branches, setBranches] = React.useState<string[] | null>(null)
@@ -130,9 +141,24 @@ export function NewSessionDialog({
         rememberLastProvider(project.id, provider)
         if (model) rememberLastModel(modelKey(project.id, provider), model)
       }
-      const session = await startProjectSession(client, project, { baseBranch: branch })
+      const session = await startProjectSession(client, project, {
+        baseBranch: branch,
+        ...(task ? { title: task.title.slice(0, 200) } : {}),
+      })
+      if (task) {
+        await startTask(task.id, session.threadId)
+        await client.dispatch({
+          type: "thread.send",
+          threadId: session.threadId,
+          text: taskPrompt(task),
+          ...(provider ? { provider } : {}),
+          ...(provider && model ? { model } : {}),
+        })
+        invalidate(qk.tasks.all)
+      }
       onOpenChange(false)
-      router.push(projectHref(ws, "project", project.hash, session.hash))
+      // A task's project may be in another workspace than the open one.
+      router.push(projectHref(project.workspaceHash ?? ws, "project", project.hash, session.hash))
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
       setError(message)
@@ -151,12 +177,16 @@ export function NewSessionDialog({
       onOpenChange={onOpenChange}
       busy={pending}
       icon={GitBranchIcon}
-      title="New session"
-      description={`A conversation of its own in ${project.name}, on its own branch and worktree, running alongside the others.`}
+      title={task ? "Start working on the task" : "New session"}
+      description={
+        task
+          ? `A session in ${project.name}, on its own branch, that starts with the task's plan as its first message.`
+          : `A conversation of its own in ${project.name}, on its own branch and worktree, running alongside the others.`
+      }
       onSubmit={(event) => void submit(event)}
       footer={
         <FormDialogFooter busy={pending} disabled={!ready} hint="Forks a new branch from the base" hintIcon={GitForkIcon}>
-          {pending ? "Starting…" : "Start session"}
+          {pending ? "Starting…" : task ? "Start and send the plan" : "Start session"}
         </FormDialogFooter>
       }
     >
@@ -235,16 +265,18 @@ export function NewSessionDialog({
  * A radio group: arrow keys move the choice and the focus together among the
  * ready ones, with only the checked card in the tab order.
  */
-function HarnessCards({
+export function HarnessCards({
   cards,
   value,
   onChange,
   disabled,
+  labelledBy = "new-session-harness-label",
 }: {
   cards: Record<ProviderId, ProviderCard> | null
   value: ProviderId | null
   onChange: (id: ProviderId) => void
   disabled?: boolean
+  labelledBy?: string
 }) {
   const refs = React.useRef<Partial<Record<ProviderId, HTMLButtonElement | null>>>({})
   const rows = HARNESS_CHOICES.map((id) => {
@@ -269,7 +301,7 @@ function HarnessCards({
   return (
     <div
       role="radiogroup"
-      aria-labelledby="new-session-harness-label"
+      aria-labelledby={labelledBy}
       className="grid gap-1.5"
       style={{ gridTemplateColumns: `repeat(${HARNESS_CHOICES.length}, minmax(0, 1fr))` }}
       onKeyDown={onKeyDown}

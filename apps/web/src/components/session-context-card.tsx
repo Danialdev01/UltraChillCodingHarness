@@ -27,7 +27,6 @@ import type { GitStatus } from "@ucch/protocol"
 
 import { ContextMeter } from "@/components/context-meter"
 import { useFilesPanel } from "@/components/files-panel"
-import { TasksSheet } from "@/components/on-demand"
 import { HarnessIcon } from "@/components/harness-icon"
 import { HarnessLimit } from "@/components/harness-limit"
 import { formatDuration } from "@/lib/chat-messages"
@@ -48,7 +47,7 @@ import { targetOf } from "@/lib/project-target"
 import { projectPageHref } from "@/lib/sections"
 import type { Project, ProjectSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
-import { TransitionLink } from "@/lib/view-transitions"
+import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useProjectEvents } from "@/lib/realtime"
 import { useActiveWorkspace, useWorkspaceHash } from "@/lib/workspace-context"
 
@@ -145,8 +144,7 @@ function CardBody({
     queryFn: () => fetchProjectBrowser(project.hash),
   })
   const ws = useWorkspaceHash()
-  // Null until first opened: the sheet stays unmounted until then.
-  const [tasksOpen, setTasksOpen] = React.useState<boolean | null>(null)
+  const router = useTransitionRouter()
   const read = useGitStatus(project)
   const noRepo = read === "none"
   const status = read === "none" ? null : read
@@ -207,13 +205,13 @@ function CardBody({
         )}
         {manageable && (
           <>
-            <Row icon={SquareKanbanIcon} onClick={() => setTasksOpen(true)} title="Every task in this workspace">
+            <Row
+              icon={SquareKanbanIcon}
+              onClick={() => router.push(`/task/${ws}?project=${project.hash}`)}
+              title="This project's tasks"
+            >
               <span>Tasks</span>
             </Row>
-            {/* Mounted once asked for, so its chunk and fetches wait for the first click. */}
-            {tasksOpen !== null && (
-              <TasksSheet open={tasksOpen} onOpenChange={setTasksOpen} currentProjectHash={project.hash} />
-            )}
           </>
         )}
         {manageable && kind === "project" && (

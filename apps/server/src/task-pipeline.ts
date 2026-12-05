@@ -1,5 +1,6 @@
 import {
   ProviderId,
+  ReasoningEffort,
   type Command,
   type ProjectTask,
   type TaskFinding,
@@ -13,24 +14,34 @@ import type { EngineResult } from "./engine.js";
 import type { TaskProgress, TasksService } from "./tasks.js";
 
 export interface TaskPipelineDeps {
-  tasks: Pick<TasksService, "get" | "progress" | "settings" | "docsDigest">;
+  tasks: Pick<TasksService, "get" | "progress" | "docsDigest">;
   dispatch(principal: Principal, command: Command): Promise<EngineResult>;
   bus: Pick<EventBus, "subscribe">;
   agent: { allowAllFor(threadId: string): void };
-  /** The requesting account, or the project owner for scheduled runs. */
-  payerFor(projectId: string, requestedBy?: string): Promise<{ userId: string; defaultProvider: string | null } | null>;
+  /**
+   * The account the turns run as: whoever asked for this run, else whoever
+   * put the agent on the task -- their subscription pays.
+   */
+  payerFor(task: ProjectTask, requestedBy?: string): Promise<{ userId: string; defaultProvider: string | null } | null>;
   /**
    * Whether the project's workspace verifies with OMP ("Verify with OMP",
    * solution §9.4): the verification turn then runs on OMP, whatever the
    * task's agent is.
    */
   verifiesWithOmp(projectId: string): Promise<boolean>;
-  /** Tells the project's open tabs a card changed. Never throws. */
-  announce(projectId: string, task: ProjectTask): Promise<void>;
+  /** Tells the task's people and workspace it changed. Never throws. */
+  announce(task: ProjectTask): Promise<void>;
   onError(error: unknown, context: string): void;
 }
 
-/** A run that stopped because someone moved the card, not because it broke. */
+export interface EnqueueOptions {
+  /** The person who asked for this run; the turns run as them. */
+  requestedBy?: string;
+  /** Only draft a plan (the research brief), and change nothing in the project. */
+  draft?: boolean;
+}
+
+/** A run that stopped because someone moved the task, not because it broke. */
 class Cancelled extends Error {
   constructor() {
     super("cancelled");
@@ -44,36 +55,43 @@ interface Running {
   threadId: string | null;
 }
 
+type Agent = { provider: ProviderId; model?: string; effort?: ReasoningEffort };
+
 /**
- * Carries cards from Research to Done.
+ * Carries an agent's task from In progress to In review.
  *
  * Every phase is a turn in a chat thread of the project, so a person can
- * open it and watch: the research brief and the coding work share one
- * thread -- the coding turn reads the brief as the conversation so far --
- * and the verifier gets a thread of its own, so it judges the work rather
- * than its own reasoning about it. Tool calls in these threads are allowed
- * without asking, since there is nobody waiting to answer.
+ * open it and watch. The coding turn works from the plan; the verifier gets
+ * a thread of its own, so it judges the work rather than its own reasoning
+ * about it. Tool calls in these threads are allowed without asking, since
+ * there is nobody waiting to answer. A verified task stays In review: only a
+ * person marks a task Done.
  *
- * One card at a time per project: two agents in one working tree would edit
+ * It also drafts plans on request: a research turn whose brief goes on the
+ * task for the person to use, the project untouched.
+ *
+ * One task at a time per project: two agents in one working tree would edit
  * over each other. Projects run independently.
  */
 export class TaskPipeline {
   #queues = new Map<string, Promise<void>>();
-  #pending = new Set<string>();
+  #pending = new Map<string, EnqueueOptions>();
   #running = new Map<string, Running>();
 
   constructor(private readonly deps: TaskPipelineDeps) {}
 
-  /** Queues a card to be carried from wherever it is now. */
-  enqueue(projectId: string, taskId: string, requestedBy?: string): void {
+  /** Queues a task to be carried from wherever it is now. */
+  enqueue(projectId: string, taskId: string, options: EnqueueOptions = {}): void {
     if (this.#pending.has(taskId) || this.#running.has(taskId)) return;
-    this.#pending.add(taskId);
+    this.#pending.set(taskId, options);
     const previous = this.#queues.get(projectId) ?? Promise.resolve();
     const next = previous
       .then(() => {
-        // Dropped while it waited -- moved back to Idea, deleted.
-        if (!this.#pending.delete(taskId)) return;
-        return this.#carry(projectId, taskId, requestedBy);
+        // Dropped while it waited -- moved back, deleted.
+        const queued = this.#pending.get(taskId);
+        if (!queued) return;
+        this.#pending.delete(taskId);
+        return this.#carry(taskId, queued);
       })
       .catch((error) => this.deps.onError(error, "task pipeline"));
     this.#queues.set(projectId, next);
@@ -82,12 +100,12 @@ export class TaskPipeline {
     });
   }
 
-  /** Whether the pipeline holds this card, queued or running. */
+  /** Whether the pipeline holds this task, queued or running. */
   holds(taskId: string): boolean {
     return this.#pending.has(taskId) || this.#running.has(taskId);
   }
 
-  /** Stops whatever is being done with a card; its turn is cancelled too. */
+  /** Stops whatever is being done with a task; its turn is cancelled too. */
   cancel(taskId: string): void {
     this.#pending.delete(taskId);
     const run = this.#running.get(taskId);
@@ -100,19 +118,18 @@ export class TaskPipeline {
     }
   }
 
-  /** Resolves once every queued card has been carried as far as it goes. */
+  /** Resolves once every queued task has been carried as far as it goes. */
   async drain(): Promise<void> {
     while (this.#queues.size > 0) await Promise.all([...this.#queues.values()]);
   }
 
-  async #carry(projectId: string, taskId: string, requestedBy?: string): Promise<void> {
-    const payer = await this.deps.payerFor(projectId, requestedBy);
+  async #carry(taskId: string, options: EnqueueOptions): Promise<void> {
+    const first = await this.deps.tasks.get(taskId);
+    if (!first?.project) return;
+    const projectId = first.project.id;
+    const payer = await this.deps.payerFor(first, options.requestedBy);
     if (!payer) return;
-    const settings = await this.deps.tasks.settings(projectId);
-    if (!settings) return;
-    const fallback = ProviderId.safeParse(payer.defaultProvider);
-    const provider = settings.provider ?? (fallback.success ? fallback.data : "native");
-    const agent = { provider, ...(settings.model ? { model: settings.model } : {}) };
+    const agent = agentOf(first, payer.defaultProvider);
 
     const run: Running = {
       controller: new AbortController(),
@@ -124,45 +141,45 @@ export class TaskPipeline {
 
     const write = async (progress: TaskProgress): Promise<ProjectTask | null> => {
       if (signal.aborted) throw new Cancelled();
-      const task = await this.deps.tasks.progress(projectId, taskId, progress);
-      if (task) await this.deps.announce(projectId, task);
+      const task = await this.deps.tasks.progress(taskId, progress);
+      if (task) await this.deps.announce(task);
       return task;
     };
 
     let output = "";
     try {
+      if (options.draft) {
+        await write({ status: "running", lastError: null });
+        const threadId = await this.#thread(run, projectId, `Task: ${first.title}`);
+        const brief = await this.#turn(run, threadId, researchPrompt(first), {
+          ...agent,
+          // The native loop has a research mode of its own -- search and
+          // read tools in place of the editing ones. A CLI researches
+          // with whatever it has, told not to change anything yet.
+          ...(agent.provider === "native" ? { mode: "research" as const } : {}),
+        });
+        if (!brief.trim()) throw new Error("the research turn produced no brief");
+        await write({ status: "idle", research: brief.trim() });
+        return;
+      }
+
       for (;;) {
-        const task = await this.deps.tasks.get(projectId, taskId);
+        const task = await this.deps.tasks.get(taskId);
         if (!task || signal.aborted) return;
         if (task.status === "needs_input") return;
 
         switch (task.stage as TaskStage) {
-          case "research": {
-            await write({ status: "running", lastError: null, attempts: task.attempts + 1 });
-            const threadId = await this.#thread(run, projectId, `Task: ${task.title}`);
-            await write({ threadId });
-            const brief = await this.#turn(run, threadId, researchPrompt(task), {
-              ...agent,
-              // The native loop has a research mode of its own -- search and
-              // read tools in place of the editing ones. A CLI researches
-              // with whatever it has, told not to change anything yet.
-              ...(provider === "native" ? { mode: "research" as const } : {}),
-            });
-            if (!brief.trim()) throw new Error("the research turn produced no brief");
-            await write({ stage: "ongoing", research: brief.trim() });
-            break;
-          }
-          case "ongoing": {
-            await write({ status: "running", lastError: null });
+          case "in_progress": {
+            await write({ status: "running", lastError: null, waitingReason: null, attempts: task.attempts + 1 });
             const threadId =
               task.threadId ?? (await this.#thread(run, projectId, `Task: ${task.title}`));
             if (!task.threadId) await write({ threadId });
             const docs = await this.deps.tasks.docsDigest(projectId);
             output = await this.#turn(run, threadId, codingPrompt(task, docs), agent);
-            await write({ stage: "verification" });
+            await write({ stage: "in_review" });
             break;
           }
-          case "verification": {
+          case "in_review": {
             await write({ status: "running", lastError: null });
             const threadId = await this.#thread(run, projectId, `Verify: ${task.title}`);
             // On OMP, the account's OpenRouter model: the task's model names
@@ -174,11 +191,9 @@ export class TaskPipeline {
               : await this.#turn(run, threadId, verifyPrompt(task, output), agent);
             const verdict = omp ? ompVerdict(reply, workers) : parseVerdict(reply);
             const verification = { ...verdict, at: new Date().toISOString(), threadId };
-            if (verdict.passed) {
-              await write({ stage: "done", status: "idle", verification });
-            } else {
-              await write({ status: "needs_input", verification });
-            }
+            // Passed or not, it stays In review: a person marks it Done, or
+            // says what is missing.
+            await write({ status: verdict.passed ? "idle" : "needs_input", verification });
             return;
           }
           default:
@@ -189,11 +204,11 @@ export class TaskPipeline {
     } catch (error) {
       if (error instanceof Cancelled || signal.aborted) return;
       this.deps.onError(error, "task pipeline");
-      const task = await this.deps.tasks.progress(projectId, taskId, {
+      const task = await this.deps.tasks.progress(taskId, {
         status: "failed",
         lastError: error instanceof Error ? error.message : String(error),
       });
-      if (task) await this.deps.announce(projectId, task);
+      if (task) await this.deps.announce(task);
     } finally {
       if (this.#running.get(taskId) === run) this.#running.delete(taskId);
     }
@@ -223,7 +238,7 @@ export class TaskPipeline {
     run: Running,
     threadId: string,
     text: string,
-    options: { provider: ProviderId; model?: string; mode?: "research" },
+    options: Agent & { mode?: "research" },
     workers?: string[],
   ): Promise<string> {
     const { signal } = run.controller;
@@ -260,6 +275,7 @@ export class TaskPipeline {
         text,
         provider: options.provider,
         ...(options.model ? { model: options.model } : {}),
+        ...(options.effort ? { effort: options.effort } : {}),
         ...(options.mode ? { mode: options.mode } : {}),
       });
       if (!sent.ok) throw new Error(`could not start the agent: ${sent.message}`);
@@ -272,11 +288,29 @@ export class TaskPipeline {
   }
 }
 
+/**
+ * The harness and model a task's turns run on: its agent's, or -- for a
+ * person's task whose plan is being drafted -- the payer's default.
+ */
+export function agentOf(task: ProjectTask, defaultProvider: string | null): Agent {
+  if (task.assignee?.kind === "agent") {
+    return {
+      provider: task.assignee.provider,
+      ...(task.assignee.model ? { model: task.assignee.model } : {}),
+      ...(ReasoningEffort.safeParse(task.assignee.effort).success
+        ? { effort: task.assignee.effort as ReasoningEffort }
+        : {}),
+    };
+  }
+  const fallback = ProviderId.safeParse(defaultProvider);
+  return { provider: fallback.success ? fallback.data : "native" };
+}
+
 // -- Prompts -----------------------------------------------------------------
 
 function describeTask(task: ProjectTask): string {
   const parts = [`# Task: ${task.title}`];
-  if (task.description.trim()) parts.push(task.description.trim());
+  if (task.description.trim()) parts.push(`## Plan\n${task.description.trim()}`);
   if (task.references.length > 0) {
     parts.push(`## References\n${task.references.map(describeReference).join("\n")}`);
   }
@@ -306,18 +340,18 @@ export function researchPrompt(task: ProjectTask): string {
   return [
     describeTask(task),
     "---",
-    "You are the research step of an automated task pipeline. Investigate what this task needs: read the relevant project files and references, and look things up where that helps.",
-    "Do NOT change any files yet. Reply with a concise implementation brief: the goal, the files involved, the approach, risks, and how to tell it is done.",
+    "You are drafting the plan for this task. Investigate what it needs: read the relevant project files and references, and look things up where that helps.",
+    "Do NOT change any files. Reply with a concise implementation plan: the goal, the files involved, the approach, risks, and how to tell it is done.",
   ].join("\n\n");
 }
 
 export function codingPrompt(task: ProjectTask, docs: string): string {
   return [
     describeTask(task),
-    task.research ? `## Research brief\n${task.research}` : "",
+    task.research ? `## Draft plan from research\n${task.research}` : "",
     docs ? `## Project documentation\n${docs}` : "",
     "---",
-    "Now complete the task in this project, following the brief and the documentation. Make the changes, run whatever checks the project has, and finish with a short summary of what you changed and how you verified it.",
+    "Now complete the task in this project, following the plan and the documentation. Make the changes, run whatever checks the project has, and finish with a short summary of what you changed and how you verified it.",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -327,7 +361,7 @@ export function codingPrompt(task: ProjectTask, docs: string): string {
 export function verifyBrief(task: ProjectTask, output: string): string {
   return [
     describeTask(task),
-    task.research ? `## Research brief\n${task.research}` : "",
+    task.research ? `## Draft plan from research\n${task.research}` : "",
     output.trim() ? `## What the coding agent reported\n${output.trim()}` : "",
   ]
     .filter(Boolean)

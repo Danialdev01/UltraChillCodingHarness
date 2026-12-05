@@ -1,7 +1,7 @@
 import { readdir, rm } from "@ucch/workspace-fs/fs";
 import { extname, join } from "node:path";
 
-import { TASK_STAGES, verificationText, type ProjectTask, type TaskStage } from "@ucch/protocol";
+import { TASK_STAGE_LABELS, TASK_STAGES, verificationText, type ProjectTask } from "@ucch/protocol";
 
 import { agentPath, Debouncer, hasCheckout, safeSegment, writeIfChanged } from "./agent-sync.js";
 import { refreshIndexFiles } from "./dev-database.js";
@@ -17,15 +17,8 @@ import { refreshIndexFiles } from "./dev-database.js";
 export const TODO_FILE = "todo.md";
 export const TODO_REFERENCES = "references/todo";
 
-const STAGE_TITLES: Record<TaskStage, string> = {
-  idea: "Idea",
-  research: "Research",
-  ongoing: "Ongoing",
-  verification: "Verification",
-  done: "Done",
-};
 
-/** The most of a card's research notes the file carries; the board has the rest. */
+/** The most of a task's draft plan the file carries; the app has the rest. */
 const RESEARCH_MAX = 4000;
 
 /** Where each upload of each card lands, relative to `.agent/`: unique within the card. */
@@ -62,13 +55,13 @@ export function renderTodoMarkdown(tasks: readonly ProjectTask[]): string {
   const out: string[] = [
     "# Todo",
     "",
-    "<!-- Generated from the app's Tasks board. Edit tasks in the app; changes made here are overwritten. -->",
+    "<!-- Generated from the app's Tasks. Edit tasks in the app; changes made here are overwritten. -->",
     "",
-    "Every planned task, by stage. Attachments are in `.agent/references/todo/<task id>/`.",
+    "Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.",
   ];
   for (const stage of TASK_STAGES) {
     const cards = tasks.filter((t) => t.stage === stage).sort((a, b) => a.position - b.position);
-    out.push("", `## ${STAGE_TITLES[stage]} (${cards.length})`);
+    out.push("", `## ${TASK_STAGE_LABELS[stage]} (${cards.length})`);
     if (cards.length === 0) {
       out.push("", "_Nothing here._");
       continue;
@@ -95,7 +88,7 @@ export function renderTodoMarkdown(tasks: readonly ProjectTask[]): string {
       if (task.research?.trim()) {
         const research = task.research.trim();
         const cut = research.length > RESEARCH_MAX ? `${research.slice(0, RESEARCH_MAX)}\n\n…(truncated)` : research;
-        out.push("", "<details><summary>Research</summary>", "", cut, "", "</details>");
+        out.push("", "<details><summary>Draft plan</summary>", "", cut, "", "</details>");
       }
       if (task.verification) {
         const verdict = task.verification.passed ? "passed" : "failed";

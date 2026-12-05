@@ -1374,12 +1374,15 @@ const NoteChanged = z.object({
 });
 
 /**
- * A card on the project's Tasks board was written -- by a person, or by the
- * pipeline moving it along. A nudge to refetch, like `note.changed`.
+ * A task was written -- by a person, or by the pipeline or scheduler moving
+ * it along. Sent to its creator's and assignee's own topics and to its
+ * workspace's; a nudge to refetch, like `note.changed`. `projectId` is null
+ * for an idea not yet filed under a project.
  */
 const TaskChanged = z.object({
   type: z.literal("task.changed"),
-  projectId: z.string().uuid(),
+  projectId: z.string().uuid().nullable(),
+  workspaceId: z.string().uuid().nullable().optional(),
   taskId: z.string().uuid(),
   change: z.enum(["created", "updated", "deleted"]),
   updatedAt: z.string().datetime(),

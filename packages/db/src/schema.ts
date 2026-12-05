@@ -29,9 +29,9 @@ import type {
   ReviewFinding,
   ReviewScope,
   ReviewVerdict,
-  TaskAutoRun,
   TaskFeedback,
   TaskReference,
+  TaskRunSchedule,
   TaskVerification,
   TokenUsage,
 } from "@ucch/protocol";
@@ -467,8 +467,12 @@ export const projects = pgTable(
      */
     taskAgentProvider: text("task_agent_provider"),
     taskAgentModel: text("task_agent_model"),
-    /** When the board moves Idea cards to Research by itself. Null is off. */
-    taskAutoRun: jsonb("task_auto_run").$type<TaskAutoRun>(),
+    /**
+     * Legacy: when the project's own board moved Idea cards to Research.
+     * Tasks now carry their own schedule (`project_tasks.run_schedule`);
+     * nothing reads this.
+     */
+    taskAutoRun: jsonb("task_auto_run").$type<Record<string, unknown>>(),
     /**
      * A workspace admin has said this repository's own OMP config may run
      * (solution §0.3, OM7.6): its `lsp.json` and `dap.json` name commands,
@@ -1210,40 +1214,69 @@ export const timelineTasks = pgTable(
 );
 
 /**
- * The cards on a project's Tasks board.
+ * Tasks: a person's ideas, planned and then worked on (`/task`).
  *
- * Plain rows like `notes`. A person writes the idea; the pipeline
- * fills in the rest as it carries the card along -- the research brief, the
- * thread the agent worked in, the verifier's verdict -- so the card is the
- * whole record of what was done for it.
+ * Plain rows like `notes`. A person writes the idea and its plan; the
+ * pipeline fills in the rest when an agent carries it -- the thread the
+ * agent worked in, the verifier's verdict -- so the task is the whole record
+ * of what was done for it. The table keeps its old name from when every
+ * task belonged to one project's board.
  */
 export const projectTasks = pgTable(
   "project_tasks",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    projectId: uuid("project_id")
+    /** Null for an idea not yet filed under a workspace or a project. */
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    /** The task belongs to this person: it is in their Inbox. */
+    createdByUserId: uuid("created_by_user_id")
       .notNull()
-      .references(() => projects.id, { onDelete: "cascade" }),
+      .references(() => users.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
+    /** The plan. */
     description: text("description").notNull().default(""),
     references: jsonb("references").$type<TaskReference[]>().notNull().default([]),
-    /** idea | research | ongoing | verification | done */
-    stage: text("stage").notNull().default("idea"),
-    /** idle | running | needs_input | failed */
+    /** inbox | planned | in_progress | in_review | done | canceled */
+    stage: text("stage").notNull().default("inbox"),
+    /** idle | waiting | running | needs_input | failed */
     status: text("status").notNull().default("idle"),
-    /** Order within the column, top to bottom. */
+    /** 0 none, 1 urgent .. 4 low. */
+    priority: integer("priority").notNull().default(0),
+    /** Order within the stage, top to bottom. */
     position: real("position").notNull().default(0),
+    /** user | agent, or null while unassigned. */
+    assigneeKind: text("assignee_kind"),
+    assigneeUserId: uuid("assignee_user_id").references(() => users.id, { onDelete: "set null" }),
+    /** Who put an agent on the task: the turns run on their subscription. */
+    assignedByUserId: uuid("assigned_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    agentProvider: text("agent_provider"),
+    agentModel: text("agent_model"),
+    agentEffort: text("agent_effort"),
+    runSchedule: jsonb("run_schedule").$type<TaskRunSchedule>(),
+    /** When the scheduler looks at a waiting agent task again. */
+    nextCheckAt: timestamp("next_check_at", { withTimezone: true }),
+    waitingReason: text("waiting_reason"),
+    /** The AI's draft plan, when one was asked for. */
     research: text("research"),
     verification: jsonb("verification").$type<TaskVerification>(),
     feedback: jsonb("feedback").$type<TaskFeedback[]>().notNull().default([]),
-    /** The chat thread the coding agent worked in; kept if the thread goes. */
+    /** The chat thread the work happened in; kept if the thread goes. */
     threadId: uuid("thread_id").references(() => threads.id, { onDelete: "set null" }),
     attempts: integer("attempts").notNull().default(0),
     lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("project_tasks_project_idx").on(t.projectId, t.stage, t.position)],
+  (t) => [
+    index("project_tasks_project_idx").on(t.projectId, t.stage, t.position),
+    index("project_tasks_creator_idx").on(t.createdByUserId, t.stage),
+    index("project_tasks_assignee_idx").on(t.assigneeUserId, t.stage),
+    index("project_tasks_workspace_idx").on(t.workspaceId, t.stage, t.position),
+    index("project_tasks_due_idx")
+      .on(t.stage, t.nextCheckAt)
+      .where(sql`${t.assigneeKind} = 'agent'`),
+  ],
 );
 
 /**

@@ -1,21 +1,53 @@
-/** What the server and the web app agree on about the Tasks board. */
+/**
+ * What the server and the web app agree on about tasks.
+ *
+ * A task belongs to the person who wrote it, not to a workspace. It starts
+ * as an idea in their Inbox, where it is planned: given a workspace, a
+ * project, a plan and an assignee. Planned, it is worked on -- by a person,
+ * who opens a session from the card, or by an AI agent, which codes and then
+ * verifies on its schedule -- and a person marks it Done.
+ */
 
 export const TASK_TITLE_MAX = 200;
 export const TASK_DESCRIPTION_MAX = 20_000;
 export const TASK_REFERENCES_MAX = 20;
 export const TASK_FEEDBACK_MAX = 10_000;
 
-/** The board's columns, left to right. */
-export const TASK_STAGES = ["idea", "research", "ongoing", "verification", "done"] as const;
+/** Where a task is in its life, Inbox to Done. */
+export const TASK_STAGES = ["inbox", "planned", "in_progress", "in_review", "done", "canceled"] as const;
 export type TaskStage = (typeof TASK_STAGES)[number];
 
+/** The Ongoing board's columns, left to right. */
+export const BOARD_STAGES = ["planned", "in_progress", "in_review", "done"] as const satisfies readonly TaskStage[];
+
+export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
+  inbox: "Inbox",
+  planned: "Planned",
+  in_progress: "In progress",
+  in_review: "In review",
+  done: "Done",
+  canceled: "Canceled",
+};
+
 /**
- * What the pipeline is doing with a card. `needs_input` is a failed
+ * What is happening to a task now. `waiting` is an agent's task held back by
+ * its schedule or by the harness's usage; `needs_input` is a failed
  * verification waiting for the person to say why; `failed` is a run that
  * errored and waits for a retry.
  */
-export const TASK_STATUSES = ["idle", "running", "needs_input", "failed"] as const;
+export const TASK_STATUSES = ["idle", "waiting", "running", "needs_input", "failed"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+/** Linear's scale: 0 none, 1 urgent, 2 high, 3 medium, 4 low. */
+export const TASK_PRIORITIES = [0, 1, 2, 3, 4] as const;
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
+  0: "No priority",
+  1: "Urgent",
+  2: "High",
+  3: "Medium",
+  4: "Low",
+};
 
 export type TaskReference =
   | { kind: "url"; url: string }
@@ -57,14 +89,65 @@ export interface TaskFeedback {
   at: string;
 }
 
-export interface ProjectTask {
+export type TaskAgentProvider = "native" | "claude" | "codex" | "omp";
+
+/** Who does the work: a person, or an AI agent on a harness and model. */
+export type TaskAssignee =
+  | { kind: "user"; userId: string }
+  | { kind: "agent"; provider: TaskAgentProvider; model: string | null; effort?: string | null };
+
+
+/**
+ * When an agent may start a planned task. Every kind also waits while any of
+ * the harness's usage windows is at or above `TASK_AUTO_RUN_USAGE_LIMIT`.
+ * `window` is `days` (0 Sunday to 6) between `from` and `to` (`HH:MM`) in
+ * `timezone`; a `to` at or before `from` runs past midnight.
+ */
+export type TaskRunSchedule =
+  | { kind: "now" }
+  | { kind: "at"; at: string }
+  | { kind: "when_available" }
+  | { kind: "window"; days: number[]; from: string; to: string; timezone: string };
+
+/** An agent's task is held while any usage window of its harness is at or above this. */
+export const TASK_AUTO_RUN_USAGE_LIMIT = 80;
+
+export interface TaskPlace {
+  id: string;
+  hash: string;
+  name: string;
+}
+
+export interface TaskPerson {
+  id: string;
+  name: string | null;
+  login: string | null;
+  avatarUrl: string | null;
+}
+
+export interface Task {
   id: string;
   title: string;
+  /** The plan: what to do and the context needed to do it. */
   description: string;
   references: TaskReference[];
   stage: TaskStage;
   status: TaskStatus;
   position: number;
+  priority: TaskPriority;
+  workspace: TaskPlace | null;
+  project: TaskPlace | null;
+  createdBy: string;
+  assignee: TaskAssignee | null;
+  /** The person assigned, with their name, when the assignee is a person. */
+  assigneeUser: TaskPerson | null;
+  /** Who put an agent on it: their subscription pays for its turns. */
+  assignedBy: string | null;
+  runSchedule: TaskRunSchedule | null;
+  /** Why a waiting task has not started yet, in words. */
+  waitingReason: string | null;
+  nextCheckAt: string | null;
+  /** The AI's draft plan, when one was asked for. */
   research: string | null;
   verification: TaskVerification | null;
   feedback: TaskFeedback[];
@@ -75,33 +158,43 @@ export interface ProjectTask {
   updatedAt: string;
 }
 
+/** The earlier name, from when a task belonged to one project's board. */
+export type ProjectTask = Task;
+
 /**
- * When the board moves Idea cards to Research on its own. `days` are
- * 0 (Sunday) to 6; `time` is `HH:MM` in `timezone`, an IANA zone name.
+ * What a task still lacks before it can be Planned, in words; empty when it
+ * is ready. The server refuses the move and the form lists the same.
  */
-export interface TaskAutoRun {
-  enabled: boolean;
-  days: number[];
-  time: string;
-  timezone: string;
-  /** The last scheduled slot that was looked at, and what came of it. */
-  lastRunAt?: string | null;
-  lastOutcome?: string | null;
+export function taskReadiness(
+  task: Pick<Task, "description" | "assignee" | "runSchedule"> & {
+    workspace: unknown | null;
+    project: unknown | null;
+  },
+): string[] {
+  const missing: string[] = [];
+  if (!task.workspace) missing.push("workspace");
+  if (!task.project) missing.push("project");
+  if (!task.description.trim()) missing.push("plan");
+  if (!task.assignee) missing.push("assignee");
+  // A null model is the harness's own default.
+  else if (task.assignee.kind === "agent" && !task.runSchedule) missing.push("when to run");
+  return missing;
 }
 
-export const DEFAULT_TASK_AUTO_RUN: TaskAutoRun = {
-  enabled: false,
-  days: [1, 2, 3, 4, 5],
-  time: "02:00",
-  timezone: "UTC",
-};
-
-/** Auto-run is skipped while any of the agent's usage windows is at or above this. */
-export const TASK_AUTO_RUN_USAGE_LIMIT = 80;
-
-export interface TaskSettings {
-  /** Null falls back to the account default. */
-  provider: "native" | "claude" | "codex" | "omp" | null;
-  model: string | null;
-  autoRun: TaskAutoRun;
+/** A schedule in a few words, for a card. */
+export function describeSchedule(schedule: TaskRunSchedule | null): string {
+  if (!schedule) return "No schedule";
+  switch (schedule.kind) {
+    case "now":
+      return "Run now";
+    case "when_available":
+      return "When usage allows";
+    case "at":
+      return `At ${new Date(schedule.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
+    case "window": {
+      const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      const days = [...schedule.days].sort().map((d) => names[d]).join(", ");
+      return `${days || "No days"} ${schedule.from}–${schedule.to} (${schedule.timezone})`;
+    }
+  }
 }

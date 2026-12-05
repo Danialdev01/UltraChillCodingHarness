@@ -4226,15 +4226,15 @@ agentKnowledge = new AgentKnowledge({
 });
 
 /**
- * The Tasks board. A card in Research, Ongoing or Verification is carried
- * by the pipeline, in chat threads of the project under the owner's name;
- * the scheduler moves Idea cards to Research on the board's own schedule.
+ * Tasks (`/task`). An agent's planned task is started by the scheduler when
+ * its schedule and its harness's usage allow, then carried by the pipeline
+ * in chat threads of its project, under the name of whoever assigned it.
  */
 const tasksService = new TasksService(db);
 const interruptedTasks = await tasksService.recoverInterrupted();
 if (interruptedTasks > 0) app.log.info({ count: interruptedTasks }, "marked interrupted tasks as failed");
 
-/** `.agent/todo.md` and `.agent/references/todo/`: the board as a file, rewritten after every card change. */
+/** `.agent/todo.md` and `.agent/references/todo/`: a project's tasks as a file, rewritten after every change. */
 const todoMirror = new TodoMirror({
   tasks: tasksService,
   uploads,
@@ -4242,26 +4242,50 @@ const todoMirror = new TodoMirror({
   onError: (err, projectId) => app.log.warn({ err, projectId }, "could not write .agent/todo.md"),
 });
 
-const announceTask = async (projectId: string, task: ProjectTask) => {
-  todoMirror.schedule(projectId);
-  await store
-    .append({ projectId, threadId: null }, [
-      { type: "task.changed", projectId, taskId: task.id, change: "updated", updatedAt: task.updatedAt, task },
-    ])
-    .catch((error) => app.log.error({ err: error }, "could not announce a task change"));
+/**
+ * To the task's writer and assignee, wherever they are, and to its
+ * workspace's open tabs. Never throws.
+ */
+const announceTaskEvent = async (
+  event: Extract<DomainEvent, { type: "task.changed" }>,
+  task: ProjectTask | null,
+): Promise<void> => {
+  try {
+    if (event.projectId) todoMirror.schedule(event.projectId);
+    const people = new Set<string>();
+    if (task) people.add(task.createdBy);
+    if (task?.assignee?.kind === "user") people.add(task.assignee.userId);
+    for (const userId of people) bus.publishToUser(userId, event);
+    if (event.workspaceId) bus.publishToWorkspace(event.workspaceId, event);
+  } catch (error) {
+    app.log.error({ err: error }, "could not announce a task change");
+  }
 };
+
+const announceTask = (task: ProjectTask) =>
+  announceTaskEvent(
+    {
+      type: "task.changed",
+      projectId: task.project?.id ?? null,
+      workspaceId: task.workspace?.id ?? null,
+      taskId: task.id,
+      change: "updated",
+      updatedAt: task.updatedAt,
+      task,
+    },
+    task,
+  );
 
 const taskPipeline = new TaskPipeline({
   tasks: tasksService,
   dispatch: (principal, command) => engine.dispatch(principal, command),
   bus,
   agent: agentTurns,
-  payerFor: async (projectId, requestedBy) => {
+  payerFor: async (task, requestedBy) => {
     const [row] = await db
       .select({ userId: users.id, defaultProvider: users.defaultProvider })
-      .from(projects)
-      .innerJoin(users, requestedBy ? eq(users.id, requestedBy) : eq(users.id, projects.userId))
-      .where(eq(projects.id, projectId))
+      .from(users)
+      .where(eq(users.id, requestedBy ?? task.assignedBy ?? task.createdBy))
       .limit(1);
     return row ?? null;
   },
@@ -4325,37 +4349,41 @@ registerCommandRoutes(app, {
   },
 });
 
+const taskScheduler = new TaskScheduler({
+  tasks: tasksService,
+  quotaFor: async (userId, provider) => (await sessionQuotasFor(userId))[provider],
+  enqueue: (projectId, taskId, requestedBy) => taskPipeline.enqueue(projectId, taskId, { requestedBy }),
+  announce: announceTask,
+  onError: (error) => app.log.error({ err: error }, "task scheduler failed"),
+});
+taskScheduler.start();
+
 registerTaskRoutes(app, {
-  projectFor,
   originOf,
   audit: (input) => audit.record(input),
   tasks: tasksService,
   pipeline: taskPipeline,
+  scheduler: taskScheduler,
   uploads,
-  announce: async (event) => {
-    todoMirror.schedule(event.projectId);
-    await store
-      .append({ projectId: event.projectId, threadId: null }, [event])
-      .catch((error) => app.log.error({ err: error }, "could not announce a task change"));
+  announce: announceTaskEvent,
+  membership: (workspaceId, userId) => workspaceService.membership(workspaceId, userId),
+  workspaceIdOfHash: async (hash) => {
+    const [row] = await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.hash, hash)).limit(1);
+    return row?.id ?? null;
   },
-});
-
-const taskScheduler = new TaskScheduler({
-  tasks: tasksService,
-  quotaFor: async (userId, provider) => (await sessionQuotasFor(userId))[provider],
-  defaultProviderOf: async (userId) => {
+  projectIdOfHash: async (hash) => {
+    const [row] = await db.select({ id: projects.id }).from(projects).where(eq(projects.hash, hash)).limit(1);
+    return row?.id ?? null;
+  },
+  threadInProject: async (threadId, projectId) => {
     const [row] = await db
-      .select({ provider: users.defaultProvider })
-      .from(users)
-      .where(eq(users.id, userId))
+      .select({ id: threads.id })
+      .from(threads)
+      .where(and(eq(threads.id, threadId), eq(threads.projectId, projectId)))
       .limit(1);
-    return row?.provider ?? null;
+    return !!row;
   },
-  enqueue: (projectId, taskId) => taskPipeline.enqueue(projectId, taskId),
-  announce: announceTask,
-  onError: (error) => app.log.error({ err: error }, "task auto-run failed"),
 });
-taskScheduler.start();
 
 registerEnvRoutes(app, {
   projectFor,

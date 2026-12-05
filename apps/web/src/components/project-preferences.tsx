@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
-import { TaskAutomationSettings } from "@/components/tasks/task-automation-settings"
 import { DEFAULT_DOC_WIDTH, DOC_WIDTHS, readDocWidth, watchDocWidth, writeDocWidth } from "@/lib/doc-width"
 import { fetchGitBranches } from "@/lib/git-api"
 import { setPreviewPort } from "@/lib/preview-api"
@@ -25,8 +24,8 @@ import { DeliberationSettings } from "@/components/deliberation-settings"
  * The project's own settings, on the manage page's Preferences tab: the
  * base branch sessions fork from and settle into, which
  * port the live preview serves, whether the read-only public site is on,
- * whether OMP may run the repository's own tooling config, how the Tasks
- * board runs, and how wide the documentation's pages read.
+ * whether OMP may run the repository's own tooling config,
+ * and how wide the documentation's pages read.
  * Both are the same settings the preview dialog and the notes settings edit;
  * this is one place to find them together.
  */
@@ -38,7 +37,6 @@ export function ProjectPreferences({ project }: { project: Project }) {
       <PublicSiteSetting hash={project.hash} />
       <OmpTrustSetting hash={project.hash} />
       <DeliberationSettings hash={project.hash} />
-      <TaskAutomationSettings hash={project.hash} />
       <DocWidthSetting />
     </div>
   )

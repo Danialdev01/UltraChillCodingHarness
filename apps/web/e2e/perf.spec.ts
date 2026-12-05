@@ -53,7 +53,7 @@ async function pickRoute(): Promise<{ steps: { name: string; href: string }[] }>
   const p = `/${ws}/p/${best.project.hash}`;
   const steps: { name: string; href: string }[] = [{ name: "dashboard", href: `/${ws}` }];
   best.threads.slice(0, 2).forEach((t, i) => steps.push({ name: `session ${i ? "B" : "A"}`, href: `${p}/${t.hash}` }));
-  steps.push({ name: "tasks", href: `${p}/tasks` });
+  steps.push({ name: "tasks", href: `/task/${ws}` });
   steps.push({ name: "documentation", href: `${p}/documentation` });
   best.notes
     .filter((n) => n.parentId !== null)

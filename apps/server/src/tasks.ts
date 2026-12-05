@@ -1,14 +1,23 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { staleFields } from "./field-guard.js";
-import { notes, projects, projectTasks, type Database, type ProjectTaskRow } from "@ucch/db";
 import {
-  DEFAULT_TASK_AUTO_RUN,
+  notes,
+  projects,
+  projectTasks,
+  users,
+  workspaceMembers,
+  workspaces,
+  type Database,
+  type ProjectTaskRow,
+} from "@ucch/db";
+import {
   ProviderId,
-  type ProjectTask,
-  type TaskAutoRun,
+  type Task,
+  type TaskAssignee,
   type TaskFeedback,
+  type TaskPriority,
   type TaskReference,
-  type TaskSettings,
+  type TaskRunSchedule,
   type TaskStage,
   type TaskStatus,
   type TaskVerification,
@@ -18,11 +27,25 @@ export interface TaskInput {
   title: string;
   description?: string;
   references?: TaskReference[];
+  priority?: TaskPriority;
+  workspaceId?: string | null;
+  projectId?: string | null;
 }
 
-export type TaskPatch = Partial<TaskInput>;
+/** What a person may change about a task, besides where it is. */
+export interface TaskPatch {
+  title?: string;
+  description?: string;
+  references?: TaskReference[];
+  priority?: TaskPriority;
+  workspaceId?: string | null;
+  projectId?: string | null;
+  assignee?: TaskAssignee | null;
+  runSchedule?: TaskRunSchedule | null;
+  research?: string | null;
+}
 
-/** What the pipeline writes as it carries a card along. */
+/** What the pipeline and the scheduler write as they carry a task along. */
 export interface TaskProgress {
   stage?: TaskStage;
   status?: TaskStatus;
@@ -32,167 +55,301 @@ export interface TaskProgress {
   threadId?: string | null;
   attempts?: number;
   lastError?: string | null;
+  waitingReason?: string | null;
+  nextCheckAt?: Date | null;
 }
 
-export type TaskWriteOutcome = { task: ProjectTask } | { conflict: ProjectTask } | null;
+export type TaskWriteOutcome = { task: Task } | { conflict: Task } | null;
+
+/** The lists of the `/task` pages that are about the person. */
+export type TaskView = "inbox" | "planned" | "ongoing";
+
+/** How long a Done task stays on the Ongoing board. */
+export const DONE_VISIBLE_DAYS = 14;
 
 /** How much of the Documentation pages the agent is handed, at most. */
 export const DOCS_DIGEST_MAX = 20_000;
 
+/** The columns of a task read together with the names it shows. */
+const COLUMNS = {
+  task: projectTasks,
+  workspaceHash: workspaces.hash,
+  workspaceName: workspaces.name,
+  projectHash: projects.hash,
+  projectName: projects.name,
+  assigneeName: users.name,
+  assigneeLogin: users.login,
+  assigneeAvatar: users.avatarUrl,
+};
+
+type JoinedRow = {
+  task: ProjectTaskRow;
+  workspaceHash: string | null;
+  workspaceName: string | null;
+  projectHash: string | null;
+  projectName: string | null;
+  assigneeName: string | null;
+  assigneeLogin: string | null;
+  assigneeAvatar: string | null;
+};
+
 /**
- * A project's Tasks board: the cards, and the board's own settings.
+ * Tasks, read and written by id.
  *
- * Every method takes the project id first and
- * filters by it, so a card id from another project is simply not found.
+ * Whether the caller may see or change one is the routes' question
+ * (`tasks-routes.ts`): this is the data.
  */
 export class TasksService {
   constructor(private readonly db: Database) {}
 
-  /** Every card, column by column, top to bottom. */
-  async list(projectId: string): Promise<ProjectTask[]> {
-    const rows = await this.db
-      .select()
+  #select() {
+    return this.db
+      .select(COLUMNS)
       .from(projectTasks)
-      .where(eq(projectTasks.projectId, projectId))
+      .leftJoin(workspaces, eq(workspaces.id, projectTasks.workspaceId))
+      .leftJoin(projects, eq(projects.id, projectTasks.projectId))
+      .leftJoin(users, eq(users.id, projectTasks.assigneeUserId));
+  }
+
+  async #where(where: SQL | undefined): Promise<Task[]> {
+    const rows = await this.#select()
+      .where(where)
       .orderBy(asc(projectTasks.position), asc(projectTasks.createdAt));
     return rows.map(toTask);
   }
 
-  async get(projectId: string, taskId: string): Promise<ProjectTask | null> {
-    const [row] = await this.db
-      .select()
-      .from(projectTasks)
-      .where(and(eq(projectTasks.projectId, projectId), eq(projectTasks.id, taskId)))
-      .limit(1);
+  async get(taskId: string): Promise<Task | null> {
+    const [row] = await this.#select().where(eq(projectTasks.id, taskId)).limit(1);
     return row ? toTask(row) : null;
   }
 
-  /** A new card at the bottom of Idea. */
-  async create(projectId: string, input: TaskInput): Promise<ProjectTask> {
-    const position = await this.#bottomOf(projectId, "idea");
+  /** Every task of a project, for `.agent/todo.md`. */
+  async list(projectId: string): Promise<Task[]> {
+    return this.#where(eq(projectTasks.projectId, projectId));
+  }
+
+  /**
+   * The person's own lists: what they wrote, and what was given to them.
+   * A task in a workspace they have since left is no longer theirs to see.
+   */
+  async listMine(userId: string, view: TaskView): Promise<Task[]> {
+    const member = this.db
+      .select({ id: workspaceMembers.workspaceId })
+      .from(workspaceMembers)
+      .where(eq(workspaceMembers.userId, userId));
+    const stillVisible = or(isNull(projectTasks.workspaceId), inArray(projectTasks.workspaceId, member));
+    const mine = or(eq(projectTasks.createdByUserId, userId), eq(projectTasks.assigneeUserId, userId));
+    switch (view) {
+      case "inbox":
+        // Ideas are the writer's own until they are planned.
+        return this.#where(
+          and(eq(projectTasks.createdByUserId, userId), eq(projectTasks.stage, "inbox"), stillVisible),
+        );
+      case "planned":
+        return this.#where(and(mine, eq(projectTasks.stage, "planned"), stillVisible));
+      case "ongoing":
+        return this.#where(and(mine, this.#onBoard(), stillVisible));
+    }
+  }
+
+  /** A workspace's tasks, optionally one project's, Inbox ideas of others aside. */
+  async listWorkspace(workspaceId: string, userId: string, projectId?: string): Promise<Task[]> {
+    return this.#where(
+      and(
+        eq(projectTasks.workspaceId, workspaceId),
+        projectId ? eq(projectTasks.projectId, projectId) : undefined,
+        // Somebody's unplanned ideas are theirs: shown to them alone.
+        or(ne(projectTasks.stage, "inbox"), eq(projectTasks.createdByUserId, userId)),
+        or(ne(projectTasks.stage, "done"), gte(projectTasks.updatedAt, this.#doneSince())),
+        ne(projectTasks.stage, "canceled"),
+      ),
+    );
+  }
+
+  /** How many of the person's ideas wait in their Inbox. */
+  async inboxCount(userId: string): Promise<number> {
+    const [row] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(projectTasks)
+      .where(and(eq(projectTasks.createdByUserId, userId), eq(projectTasks.stage, "inbox")));
+    return Number(row?.count ?? 0);
+  }
+
+  /** Open tasks in a workspace, and how many an agent waits on. For the dashboard. */
+  async workspaceCounts(workspaceId: string): Promise<{ open: number; due: number }> {
+    const [row] = await this.db
+      .select({
+        open: sql<number>`count(*) filter (where ${projectTasks.stage} in ('planned', 'in_progress', 'in_review'))::int`,
+        due: sql<number>`count(*) filter (where ${projectTasks.stage} = 'planned')::int`,
+      })
+      .from(projectTasks)
+      .where(eq(projectTasks.workspaceId, workspaceId));
+    return { open: Number(row?.open ?? 0), due: Number(row?.due ?? 0) };
+  }
+
+  #doneSince(): Date {
+    return new Date(Date.now() - DONE_VISIBLE_DAYS * 24 * 60 * 60 * 1000);
+  }
+
+  #onBoard(): SQL {
+    return or(
+      inArray(projectTasks.stage, ["planned", "in_progress", "in_review"]),
+      and(eq(projectTasks.stage, "done"), gte(projectTasks.updatedAt, this.#doneSince())),
+    )!;
+  }
+
+  /** A new idea at the bottom of its writer's Inbox. */
+  async create(userId: string, input: TaskInput): Promise<Task> {
+    const position = await this.#bottomOf("inbox");
     const [row] = await this.db
       .insert(projectTasks)
       .values({
-        projectId,
+        createdByUserId: userId,
+        workspaceId: input.workspaceId ?? null,
+        projectId: input.projectId ?? null,
         title: input.title,
         description: input.description ?? "",
         references: input.references ?? [],
-        stage: "idea",
+        priority: input.priority ?? 0,
+        stage: "inbox",
         position,
       })
-      .returning();
-    return toTask(row!);
+      .returning({ id: projectTasks.id });
+    return (await this.get(row!.id))!;
   }
 
   /**
-   * The person's edits: what the card says, not where it is. Only the
-   * fields in `patch` are written. A conflict when the card changed since
-   * `ifUpdatedAt` (a tab from before per-field writes), or when a field
-   * being written no longer has its `base` value (`staleFields`); a change
-   * to some other field is not one.
+   * A person's edits: what the task says, who does it and when. Only the
+   * fields in `patch` are written. A conflict when the task changed since
+   * `ifUpdatedAt`, or when a field being written no longer has its `base`
+   * value (`staleFields`); a change to some other field is not one.
+   *
+   * `actorId` is who made the edit: putting an agent on the task makes them
+   * the one whose subscription it runs on.
    */
   async update(
-    projectId: string,
     taskId: string,
     patch: TaskPatch,
-    guard: { ifUpdatedAt?: string; base?: TaskPatch } = {},
+    actorId: string,
+    guard: { ifUpdatedAt?: string; base?: Partial<TaskPatch> } = {},
   ): Promise<TaskWriteOutcome> {
-    return this.db.transaction(async (tx) => {
-      // Locked, so the check and the write see the same card.
+    const outcome = await this.db.transaction(async (tx) => {
+      // Locked, so the check and the write see the same task.
       const [locked] = await tx
         .select()
         .from(projectTasks)
-        .where(and(eq(projectTasks.projectId, projectId), eq(projectTasks.id, taskId)))
+        .where(eq(projectTasks.id, taskId))
         .for("update");
       if (!locked) return null;
-      const current = toTask(locked);
       const { ifUpdatedAt, base } = guard;
-      if (ifUpdatedAt && new Date(current.updatedAt).getTime() !== new Date(ifUpdatedAt).getTime()) {
-        return { conflict: current };
+      if (ifUpdatedAt && locked.updatedAt.getTime() !== new Date(ifUpdatedAt).getTime()) {
+        return "conflict" as const;
       }
-      if (staleFields(current, base).length > 0) return { conflict: current };
-      const [row] = await tx
-        .update(projectTasks)
-        .set({
-          ...(patch.title !== undefined && { title: patch.title }),
-          ...(patch.description !== undefined && { description: patch.description }),
-          ...(patch.references !== undefined && { references: patch.references }),
-          updatedAt: new Date(),
-        })
-        .where(and(eq(projectTasks.projectId, projectId), eq(projectTasks.id, taskId)))
-        .returning();
-      return row ? { task: toTask(row) } : null;
+      if (staleFields(comparable(locked), base).length > 0) return "conflict" as const;
+
+      const set: Partial<typeof projectTasks.$inferInsert> = { updatedAt: new Date() };
+      if (patch.title !== undefined) set.title = patch.title;
+      if (patch.description !== undefined) set.description = patch.description;
+      if (patch.references !== undefined) set.references = patch.references;
+      if (patch.priority !== undefined) set.priority = patch.priority;
+      if (patch.research !== undefined) set.research = patch.research;
+      if (patch.workspaceId !== undefined) {
+        set.workspaceId = patch.workspaceId;
+        // A project of another workspace cannot stay.
+        if (patch.workspaceId !== locked.workspaceId && patch.projectId === undefined) set.projectId = null;
+      }
+      if (patch.projectId !== undefined) set.projectId = patch.projectId;
+      if (patch.assignee !== undefined) Object.assign(set, assigneeColumns(patch.assignee, actorId));
+      if (patch.runSchedule !== undefined) set.runSchedule = patch.runSchedule;
+      // Who does it or when changed: whatever the scheduler last decided is
+      // stale, so it looks again at once.
+      if ((patch.assignee !== undefined || patch.runSchedule !== undefined) && locked.status === "waiting") {
+        set.status = "idle";
+        set.waitingReason = null;
+      }
+      if (patch.assignee !== undefined || patch.runSchedule !== undefined) set.nextCheckAt = new Date();
+      await tx.update(projectTasks).set(set).where(eq(projectTasks.id, taskId));
+      return "written" as const;
     });
+    if (outcome === null) return null;
+    const task = await this.get(taskId);
+    if (!task) return null;
+    return outcome === "conflict" ? { conflict: task } : { task };
   }
 
   /**
-   * Puts a card in a column. With no `position` it goes to the bottom. A
-   * card moved by hand starts that column afresh: whatever the pipeline was
-   * doing with it is over, so the status goes back to idle.
+   * Puts a task in a stage. With no `position` it goes to the bottom. A task
+   * moved by hand starts that stage afresh: whatever the pipeline was doing
+   * with it is over, so the status goes back to idle.
    */
-  async move(
-    projectId: string,
-    taskId: string,
-    stage: TaskStage,
-    position?: number,
-  ): Promise<ProjectTask | null> {
-    const slot = position ?? (await this.#bottomOf(projectId, stage));
-    const [row] = await this.db
+  async move(taskId: string, stage: TaskStage, position?: number): Promise<Task | null> {
+    const slot = position ?? (await this.#bottomOf(stage));
+    const rows = await this.db
       .update(projectTasks)
-      .set({ stage, position: slot, status: "idle", lastError: null, updatedAt: new Date() })
-      .where(and(eq(projectTasks.projectId, projectId), eq(projectTasks.id, taskId)))
-      .returning();
-    return row ? toTask(row) : null;
+      .set({
+        stage,
+        position: slot,
+        status: "idle",
+        lastError: null,
+        waitingReason: null,
+        // Planned anew: the scheduler looks at it straight away.
+        nextCheckAt: stage === "planned" ? new Date() : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(projectTasks.id, taskId))
+      .returning({ id: projectTasks.id });
+    return rows.length > 0 ? this.get(taskId) : null;
   }
 
-  /** A new place in the same column; nothing else about the card changes. */
-  async reorder(projectId: string, taskId: string, position: number): Promise<ProjectTask | null> {
-    const [row] = await this.db
+  /** A new place in the same stage; nothing else about the task changes. */
+  async reorder(taskId: string, position: number): Promise<Task | null> {
+    const rows = await this.db
       .update(projectTasks)
       .set({ position, updatedAt: new Date() })
-      .where(and(eq(projectTasks.projectId, projectId), eq(projectTasks.id, taskId)))
-      .returning();
-    return row ? toTask(row) : null;
+      .where(eq(projectTasks.id, taskId))
+      .returning({ id: projectTasks.id });
+    return rows.length > 0 ? this.get(taskId) : null;
   }
 
-  /** The pipeline's writes. Null when the card is gone. */
-  async progress(projectId: string, taskId: string, progress: TaskProgress): Promise<ProjectTask | null> {
-    const position =
-      progress.stage !== undefined ? await this.#bottomOf(projectId, progress.stage) : undefined;
-    const [row] = await this.db
+  /** The pipeline's and the scheduler's writes. Null when the task is gone. */
+  async progress(taskId: string, progress: TaskProgress): Promise<Task | null> {
+    const position = progress.stage !== undefined ? await this.#bottomOf(progress.stage) : undefined;
+    const rows = await this.db
       .update(projectTasks)
       .set({ ...progress, ...(position !== undefined && { position }), updatedAt: new Date() })
-      .where(and(eq(projectTasks.projectId, projectId), eq(projectTasks.id, taskId)))
-      .returning();
-    return row ? toTask(row) : null;
+      .where(eq(projectTasks.id, taskId))
+      .returning({ id: projectTasks.id });
+    return rows.length > 0 ? this.get(taskId) : null;
   }
 
-  async remove(projectId: string, taskId: string): Promise<{ title: string } | false> {
-    const [deleted] = await this.db
-      .delete(projectTasks)
-      .where(and(eq(projectTasks.projectId, projectId), eq(projectTasks.id, taskId)))
-      .returning({ title: projectTasks.title });
-    return deleted ?? false;
-  }
-
-  /** Cards that are waiting in Idea, oldest first: what a scheduled run picks up. */
-  async ideas(projectId: string): Promise<ProjectTask[]> {
-    const rows = await this.db
-      .select()
-      .from(projectTasks)
-      .where(
-        and(
-          eq(projectTasks.projectId, projectId),
-          eq(projectTasks.stage, "idea"),
-          eq(projectTasks.status, "idle"),
-        ),
-      )
-      .orderBy(asc(projectTasks.position), asc(projectTasks.createdAt));
-    return rows.map(toTask);
+  async remove(taskId: string): Promise<Task | false> {
+    const task = await this.get(taskId);
+    if (!task) return false;
+    await this.db.delete(projectTasks).where(eq(projectTasks.id, taskId));
+    return task;
   }
 
   /**
-   * Cards the pipeline was carrying when the server stopped. Nothing is
+   * Agent tasks the scheduler should look at now: planned, not started, and
+   * due for another look. By priority, then oldest first.
+   */
+  async dueAgentTasks(now: Date): Promise<Task[]> {
+    const rows = await this.#select()
+      .where(
+        and(
+          eq(projectTasks.stage, "planned"),
+          eq(projectTasks.assigneeKind, "agent"),
+          inArray(projectTasks.status, ["idle", "waiting"]),
+          or(isNull(projectTasks.nextCheckAt), lte(projectTasks.nextCheckAt, now)),
+        ),
+      )
+      // Urgent first; no priority after Low.
+      .orderBy(sql`case when ${projectTasks.priority} = 0 then 5 else ${projectTasks.priority} end`, asc(projectTasks.createdAt));
+    return rows.map(toTask).filter((t) => t.runSchedule !== null && t.project !== null);
+  }
+
+  /**
+   * Tasks the pipeline was carrying when the server stopped. Nothing is
    * carrying them now; they are marked failed so the board offers a retry
    * rather than showing a spinner for ever.
    */
@@ -231,108 +388,87 @@ export class TasksService {
     return digest.trim();
   }
 
-  // -- Settings --------------------------------------------------------------
-
-  async settings(projectId: string): Promise<TaskSettings | null> {
+  /** The workspace a project is in, or null when there is no such project. */
+  async workspaceOfProject(projectId: string): Promise<string | null> {
     const [row] = await this.db
-      .select({
-        provider: projects.taskAgentProvider,
-        model: projects.taskAgentModel,
-        autoRun: projects.taskAutoRun,
-      })
+      .select({ workspaceId: projects.workspaceId })
       .from(projects)
       .where(eq(projects.id, projectId))
       .limit(1);
-    if (!row) return null;
-    return toSettings(row);
+    return row?.workspaceId ?? null;
   }
 
-  async saveSettings(
-    projectId: string,
-    input: { provider: ProviderId | null; model: string | null; autoRun: TaskAutoRun },
-  ): Promise<TaskSettings | null> {
-    // The bookkeeping of the last run is the scheduler's, not the form's:
-    // carried over so saving the form does not make today's slot run twice.
-    const previous = await this.settings(projectId);
-    if (!previous) return null;
-    const autoRun: TaskAutoRun = {
-      ...input.autoRun,
-      lastRunAt: previous.autoRun.lastRunAt ?? null,
-      lastOutcome: previous.autoRun.lastOutcome ?? null,
-    };
-    const [row] = await this.db
-      .update(projects)
-      .set({ taskAgentProvider: input.provider, taskAgentModel: input.model, taskAutoRun: autoRun })
-      .where(eq(projects.id, projectId))
-      .returning({
-        provider: projects.taskAgentProvider,
-        model: projects.taskAgentModel,
-        autoRun: projects.taskAutoRun,
-      });
-    return row ? toSettings(row) : null;
-  }
-
-  /** The scheduler's note of a slot it handled. */
-  async recordAutoRun(projectId: string, at: string, outcome: string): Promise<void> {
-    await this.db
-      .update(projects)
-      .set({
-        taskAutoRun: sql`coalesce(${projects.taskAutoRun}, '{}'::jsonb) || ${JSON.stringify({
-          lastRunAt: at,
-          lastOutcome: outcome,
-        })}::jsonb`,
-      })
-      .where(eq(projects.id, projectId));
-  }
-
-  /** Every project with auto-run on, with the account it belongs to. */
-  async autoRunProjects(): Promise<
-    { projectId: string; userId: string; provider: string | null; autoRun: TaskAutoRun }[]
-  > {
-    const rows = await this.db
-      .select({
-        projectId: projects.id,
-        userId: projects.userId,
-        provider: projects.taskAgentProvider,
-        autoRun: projects.taskAutoRun,
-      })
-      .from(projects)
-      .where(sql`(${projects.taskAutoRun} ->> 'enabled')::boolean is true`);
-    return rows.flatMap((r) => (r.autoRun ? [{ ...r, autoRun: r.autoRun }] : []));
-  }
-
-  /** Cards in any of these stages, for the pipeline to resume. */
-  async inStages(projectId: string, stages: TaskStage[]): Promise<ProjectTask[]> {
-    const rows = await this.db
-      .select()
-      .from(projectTasks)
-      .where(and(eq(projectTasks.projectId, projectId), inArray(projectTasks.stage, stages)));
-    return rows.map(toTask);
-  }
-
-  async #bottomOf(projectId: string, stage: TaskStage): Promise<number> {
+  async #bottomOf(stage: TaskStage): Promise<number> {
     const [slot] = await this.db
       .select({ next: sql<number>`coalesce(max(${projectTasks.position}), -1) + 1` })
       .from(projectTasks)
-      .where(and(eq(projectTasks.projectId, projectId), eq(projectTasks.stage, stage)));
+      .where(eq(projectTasks.stage, stage));
     return Number(slot?.next ?? 0);
   }
 }
 
-function toSettings(row: {
-  provider: string | null;
-  model: string | null;
-  autoRun: TaskAutoRun | null;
-}): TaskSettings {
-  const provider = ProviderId.safeParse(row.provider);
+function assigneeColumns(assignee: TaskAssignee | null, actorId: string): Partial<typeof projectTasks.$inferInsert> {
+  if (!assignee) {
+    return {
+      assigneeKind: null,
+      assigneeUserId: null,
+      assignedByUserId: null,
+      agentProvider: null,
+      agentModel: null,
+      agentEffort: null,
+    };
+  }
+  if (assignee.kind === "user") {
+    return {
+      assigneeKind: "user",
+      assigneeUserId: assignee.userId,
+      assignedByUserId: actorId,
+      agentProvider: null,
+      agentModel: null,
+      agentEffort: null,
+    };
+  }
   return {
-    provider: provider.success ? provider.data : null,
-    model: row.model,
-    autoRun: { ...DEFAULT_TASK_AUTO_RUN, ...(row.autoRun ?? {}) },
+    assigneeKind: "agent",
+    assigneeUserId: null,
+    assignedByUserId: actorId,
+    agentProvider: assignee.provider,
+    agentModel: assignee.model,
+    agentEffort: assignee.effort ?? null,
   };
 }
 
-export function toTask(row: ProjectTaskRow): ProjectTask {
+function assigneeOf(row: ProjectTaskRow): TaskAssignee | null {
+  if (row.assigneeKind === "user" && row.assigneeUserId) return { kind: "user", userId: row.assigneeUserId };
+  if (row.assigneeKind === "agent") {
+    const provider = ProviderId.safeParse(row.agentProvider);
+    return {
+      kind: "agent",
+      provider: provider.success ? provider.data : "native",
+      model: row.agentModel,
+      ...(row.agentEffort ? { effort: row.agentEffort } : {}),
+    };
+  }
+  return null;
+}
+
+/** A row as the fields a client's `base` names, to compare against. */
+function comparable(row: ProjectTaskRow): Record<string, unknown> {
+  return {
+    title: row.title,
+    description: row.description,
+    references: row.references,
+    priority: row.priority,
+    workspaceId: row.workspaceId,
+    projectId: row.projectId,
+    assignee: assigneeOf(row),
+    runSchedule: row.runSchedule ?? null,
+    research: row.research,
+  };
+}
+
+export function toTask(joined: JoinedRow): Task {
+  const row = joined.task;
   return {
     id: row.id,
     title: row.title,
@@ -341,6 +477,30 @@ export function toTask(row: ProjectTaskRow): ProjectTask {
     stage: row.stage as TaskStage,
     status: row.status as TaskStatus,
     position: row.position,
+    priority: (row.priority >= 0 && row.priority <= 4 ? row.priority : 0) as TaskPriority,
+    workspace:
+      row.workspaceId && joined.workspaceHash
+        ? { id: row.workspaceId, hash: joined.workspaceHash, name: joined.workspaceName ?? "" }
+        : null,
+    project:
+      row.projectId && joined.projectHash
+        ? { id: row.projectId, hash: joined.projectHash, name: joined.projectName ?? "" }
+        : null,
+    createdBy: row.createdByUserId,
+    assignee: assigneeOf(row),
+    assigneeUser:
+      row.assigneeKind === "user" && row.assigneeUserId
+        ? {
+            id: row.assigneeUserId,
+            name: joined.assigneeName,
+            login: joined.assigneeLogin,
+            avatarUrl: joined.assigneeAvatar,
+          }
+        : null,
+    assignedBy: row.assignedByUserId,
+    runSchedule: row.runSchedule ?? null,
+    waitingReason: row.waitingReason,
+    nextCheckAt: row.nextCheckAt?.toISOString() ?? null,
     research: row.research,
     verification: row.verification ?? null,
     feedback: row.feedback,

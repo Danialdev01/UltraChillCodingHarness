@@ -26,7 +26,7 @@ describe("BUDGET", () => {
 describe("warmupPlan", () => {
   it("renders no page ahead: the plan is lists only", () => {
     const sessions = (h: string) => [session(`s${h.slice(1)}`)]
-    const warm = plan({ pathname: `/${WS}/p/${HASH}/tasks`, projectHashes: hashes(30), sessions })
+    const warm = plan({ pathname: `/${WS}/p/${HASH}/documentation`, projectHashes: hashes(30), sessions })
     expect(Object.keys(warm)).toEqual(["data"])
   })
 })
@@ -35,7 +35,7 @@ describe("warmupPlan data", () => {
   it("loads each warmed project's lists, under the keys the views read", () => {
     const { data } = plan({ pathname: `/${WS}`, projectHashes: [HASH] })
     const keys = data.map((q) => JSON.stringify(q.queryKey))
-    for (const family of ["tasks", "notes", "keys"]) {
+    for (const family of ["notes", "keys"]) {
       expect(keys.some((k) => k.startsWith(`["${family}"`) && k.includes(HASH))).toBe(true)
     }
     expect(data.map((q) => q.queryKey)).toEqual(projectLists(HASH).map((q) => q.queryKey))
@@ -43,7 +43,7 @@ describe("warmupPlan data", () => {
 
   it("loads the lists of the budget's projects, the one in view first, and none past them", () => {
     const all = hashes(BUDGET.projects + 3)
-    const { data } = plan({ pathname: `/${WS}/p/${OTHER}/tasks`, projectHashes: all })
+    const { data } = plan({ pathname: `/${WS}/p/${OTHER}/documentation`, projectHashes: all })
     const listed = [...new Set(data.map((q) => q.queryKey[2]))]
     expect(listed).toEqual([OTHER, ...all.slice(0, BUDGET.projects - 1)])
   })
@@ -71,7 +71,7 @@ describe("warmupPlan data", () => {
 describe("sessionListHashes", () => {
   it("lists the project in view first, up to the budget", () => {
     const all = hashes(BUDGET.sessionLists + 5)
-    const listed = sessionListHashes({ pathname: `/${WS}/p/${HASH}/tasks`, workspace: PROJECTS, projectHashes: all })
+    const listed = sessionListHashes({ pathname: `/${WS}/p/${HASH}/documentation`, workspace: PROJECTS, projectHashes: all })
     expect(listed[0]).toBe(HASH)
     expect(listed).toHaveLength(BUDGET.sessionLists)
   })

@@ -16,9 +16,19 @@ function task(over: Partial<ProjectTask> = {}): ProjectTask {
     title: "A task",
     description: "",
     references: [],
-    stage: "idea",
+    stage: "inbox",
     status: "idle",
     position: 0,
+    priority: 0,
+    workspace: null,
+    project: null,
+    createdBy: "u1",
+    assignee: null,
+    assigneeUser: null,
+    assignedBy: null,
+    runSchedule: null,
+    waitingReason: null,
+    nextCheckAt: null,
     research: null,
     verification: null,
     feedback: [],
@@ -72,8 +82,8 @@ describe("renderTodoMarkdown", () => {
       }),
       task({ id: "c", stage: "done", title: "Shipped", research: "x".repeat(5000) }),
     ]);
-    expect(md).toContain("## Idea (2)");
-    expect(md).toContain("## Research (0)");
+    expect(md).toContain("## Inbox (2)");
+    expect(md).toContain("## Planned (0)");
     expect(md).toContain("## Done (1)");
     expect(md.indexOf("### First line")).toBeLessThan(md.indexOf("### Second"));
     expect(md).toContain("Do the thing.");

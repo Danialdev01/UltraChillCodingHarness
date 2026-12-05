@@ -13,10 +13,10 @@ const last = { workspace: workspaces[0], workspaces, projects: [{}], connections
 
 describe("workspaceSwitchTarget", () => {
   it("is only another workspace's dashboard", () => {
-    expect(workspaceSwitchTarget(`/${B}`, `/${A}/todo`)).toBe(`/${B}`)
+    expect(workspaceSwitchTarget(`/${B}`, `/${A}/terminal`)).toBe(`/${B}`)
     expect(workspaceSwitchTarget(`/${B}/`, "/")).toBe(`/${B}`)
-    expect(workspaceSwitchTarget(`/${A}`, `/${A}/todo`)).toBeNull()
-    expect(workspaceSwitchTarget(`/${B}/todo`, `/${A}`)).toBeNull()
+    expect(workspaceSwitchTarget(`/${A}`, `/${A}/terminal`)).toBeNull()
+    expect(workspaceSwitchTarget(`/${B}/terminal`, `/${A}`)).toBeNull()
     expect(workspaceSwitchTarget("/setting/account", `/${A}`)).toBeNull()
   })
 })

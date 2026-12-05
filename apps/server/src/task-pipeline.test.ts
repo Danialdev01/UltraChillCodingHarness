@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  DEFAULT_TASK_AUTO_RUN,
   type Command,
   type DomainEvent,
   type ProjectTask,
-  type TaskSettings,
+  type TaskAgentProvider,
 } from "@ucch/protocol";
 import { EventBus } from "./bus.js";
 import type { EngineResult } from "./engine.js";
@@ -20,9 +19,19 @@ function card(overrides: Partial<ProjectTask> = {}): ProjectTask {
     title: "Add a dark mode toggle",
     description: "In the header",
     references: [{ kind: "url", url: "https://example.com/spec" }],
-    stage: "research",
+    stage: "in_progress",
     status: "idle",
     position: 0,
+    priority: 0,
+    workspace: { id: randomUUID(), hash: "aaaaaaaaaaaa", name: "Work" },
+    project: { id: PROJECT, hash: "bbbbbbbbbbbb", name: "App" },
+    createdBy: randomUUID(),
+    assignee: { kind: "agent", provider: "claude", model: null },
+    assigneeUser: null,
+    assignedBy: null,
+    runSchedule: { kind: "now" },
+    waitingReason: null,
+    nextCheckAt: null,
     research: null,
     verification: null,
     feedback: [],
@@ -43,8 +52,8 @@ function card(overrides: Partial<ProjectTask> = {}): ProjectTask {
 const DEQUEUED = Symbol("dequeued");
 
 interface HarnessOptions {
-  /** The task's own agent (Settings → Tasks). */
-  provider?: TaskSettings["provider"];
+  /** The task's own agent. */
+  provider?: TaskAgentProvider;
   /** The workspace's "Verify with OMP". */
   omp?: boolean;
   /** What an OMP turn's `task` worker answers, as `agent.subagent_finished`. */
@@ -56,7 +65,16 @@ function harness(
   replies: (text: string) => string | Error | null | typeof DEQUEUED,
   options: HarnessOptions = {},
 ) {
-  let current = task;
+  let current: ProjectTask = options.provider
+    ? {
+        ...task,
+        assignee: {
+          kind: "agent",
+          provider: options.provider,
+          model: options.provider === "codex" ? "gpt-5-codex" : null,
+        },
+      }
+    : task;
   const bus = new EventBus();
   const sent: Extract<Command, { type: "thread.send" }>[] = [];
   const titles: string[] = [];
@@ -145,26 +163,21 @@ function harness(
     return { ok: true, events: [] };
   });
 
-  const settings: TaskSettings = {
-    provider: options.provider ?? "claude",
-    model: options.provider === "codex" ? "gpt-5-codex" : null,
-    autoRun: DEFAULT_TASK_AUTO_RUN,
-  };
   const allowed: string[] = [];
   const pipeline = new TaskPipeline({
     tasks: {
       get: async () => current,
-      progress: async (_p: string, _t: string, progress: TaskProgress) => {
-        current = { ...current, ...progress } as ProjectTask;
+      progress: async (_t: string, progress: TaskProgress) => {
+        const { nextCheckAt: _, ...rest } = progress;
+        current = { ...current, ...rest } as ProjectTask;
         return current;
       },
-      settings: async () => settings,
       docsDigest: async () => "## Style guide\nUse tabs.",
     },
     dispatch,
     bus,
     agent: { allowAllFor: (id) => allowed.push(id) },
-    payerFor: async (_projectId, requestedBy) => ({ userId: requestedBy ?? randomUUID(), defaultProvider: "native" }),
+    payerFor: async (_task, requestedBy) => ({ userId: requestedBy ?? randomUUID(), defaultProvider: "native" }),
     verifiesWithOmp: async () => options.omp ?? false,
     announce: async () => {},
     onError: () => {},
@@ -180,47 +193,56 @@ describe("TaskPipeline", () => {
     const h = harness(task, (text) => text.includes("verification step")
       ? '{"passed": true, "reason": "Verified."}'
       : "Task progress.");
-    h.pipeline.enqueue(PROJECT, task.id, requestedBy);
+    h.pipeline.enqueue(PROJECT, task.id, { requestedBy });
     await h.pipeline.drain();
 
     const turns = h.dispatch.mock.calls.filter(([, command]) => command.type === "thread.send");
-    expect(turns).toHaveLength(3);
+    expect(turns).toHaveLength(2);
     for (const [principal] of turns) expect(principal).toMatchObject({ userId: requestedBy });
   });
 
-  it("carries a card from Research through to Done", async () => {
-    const task = card();
+  it("codes, verifies, and leaves a verified task In review for a person", async () => {
+    const task = card({ research: "Brief: edit header.tsx" });
     const h = harness(task, (text) =>
-      text.includes("research step")
-        ? "Brief: edit header.tsx"
-        : text.includes("verification step")
-          ? 'Looks right.\n{"passed": true, "reason": "Toggle present and tests pass."}'
-          : "Done: added the toggle.",
+      text.includes("verification step")
+        ? 'Looks right.\n{"passed": true, "reason": "Toggle present and tests pass."}'
+        : "Done: added the toggle.",
     );
     h.pipeline.enqueue(PROJECT, task.id);
     await h.pipeline.drain();
 
     const end = h.now();
-    expect(end.stage).toBe("done");
+    // Only a person marks a task Done.
+    expect(end.stage).toBe("in_review");
     expect(end.status).toBe("idle");
-    // Only the reply after the last tool call is kept.
-    expect(end.research).toBe("Brief: edit header.tsx");
     expect(end.verification).toMatchObject({ passed: true, reason: "Toggle present and tests pass." });
     expect(end.attempts).toBe(1);
     expect(h.titles).toEqual([`Task: ${task.title}`, `Verify: ${task.title}`]);
-    // Research and the work share a thread; the verifier gets its own.
-    expect(h.sent[0]!.threadId).toBe(h.sent[1]!.threadId);
-    expect(h.sent[2]!.threadId).not.toBe(h.sent[1]!.threadId);
+    // The verifier gets a thread of its own.
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[1]!.threadId).not.toBe(h.sent[0]!.threadId);
     expect(h.sent.every((s) => s.provider === "claude")).toBe(true);
-    // A CLI is not sent in research mode.
-    expect(h.sent[0]!.mode).toBeUndefined();
-    // The coding prompt carries the brief and the documentation.
-    expect(h.sent[1]!.text).toContain("Brief: edit header.tsx");
-    expect(h.sent[1]!.text).toContain("Use tabs.");
+    // The coding prompt carries the plan, the draft and the documentation.
+    expect(h.sent[0]!.text).toContain("## Plan\nIn the header");
+    expect(h.sent[0]!.text).toContain("Brief: edit header.tsx");
+    expect(h.sent[0]!.text).toContain("Use tabs.");
     expect(h.allowed).toHaveLength(2);
   });
 
-  it("stops at Verification waiting for input when the verifier says no", async () => {
+  it("drafts a plan without touching the project or moving the task", async () => {
+    const task = card({ stage: "inbox", assignee: null });
+    const h = harness(task, () => "Plan: edit header.tsx");
+    h.pipeline.enqueue(PROJECT, task.id, { draft: true });
+    await h.pipeline.drain();
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("Do NOT change any files");
+    // No agent on the task: the payer's default harness, in research mode.
+    expect(h.sent[0]!.provider).toBe("native");
+    expect(h.sent[0]!.mode).toBe("research");
+    expect(h.now()).toMatchObject({ stage: "inbox", status: "idle", research: "Plan: edit header.tsx" });
+  });
+
+  it("stays In review waiting for input when the verifier says no", async () => {
     const task = card();
     const h = harness(task, (text) =>
       text.includes("verification step")
@@ -230,7 +252,7 @@ describe("TaskPipeline", () => {
     h.pipeline.enqueue(PROJECT, task.id);
     await h.pipeline.drain();
     expect(h.now()).toMatchObject({
-      stage: "verification",
+      stage: "in_review",
       status: "needs_input",
       verification: { passed: false, reason: "The toggle does not persist." },
     });
@@ -241,7 +263,7 @@ describe("TaskPipeline", () => {
     const h = harness(task, () => new Error("no credits"));
     h.pipeline.enqueue(PROJECT, task.id);
     await h.pipeline.drain();
-    expect(h.now()).toMatchObject({ stage: "research", status: "failed", lastError: "no credits" });
+    expect(h.now()).toMatchObject({ stage: "in_progress", status: "failed", lastError: "no credits" });
   });
 
   it("marks the card failed when its turn never starts", async () => {
@@ -249,7 +271,7 @@ describe("TaskPipeline", () => {
     const h = harness(task, () => DEQUEUED);
     h.pipeline.enqueue(PROJECT, task.id);
     await h.pipeline.drain();
-    expect(h.now()).toMatchObject({ stage: "research", status: "failed", lastError: "the agent could not start this turn" });
+    expect(h.now()).toMatchObject({ stage: "in_progress", status: "failed", lastError: "the agent could not start this turn" });
   });
 
   it("cancels the running turn when the card is taken away", async () => {
@@ -265,7 +287,7 @@ describe("TaskPipeline", () => {
     expect(h.pipeline.holds(task.id)).toBe(false);
   });
 
-  it("includes earlier failed rounds in the research prompt", async () => {
+  it("includes earlier failed rounds in the coding prompt", async () => {
     const task = card({ feedback: [{ reason: "Not persisted", answer: "Use localStorage", at: "x" }] });
     const h = harness(task, (text) => (text.includes("verification step") ? '{"passed": true, "reason": "ok"}' : "ok"));
     h.pipeline.enqueue(PROJECT, task.id);
@@ -291,26 +313,24 @@ describe("Verify with OMP (OM7.9)", () => {
         (text) =>
           text.includes("Task verification request")
             ? `The verifier says it is not done.\n\n${block(UNMET)}`
-            : text.includes("research step")
-              ? "Brief: edit header.tsx"
-              : "Done: added the toggle.",
+            : "Done: added the toggle.",
         { provider, omp: true },
       );
       h.pipeline.enqueue(PROJECT, task.id);
       await h.pipeline.drain();
 
       expect(h.now()).toMatchObject({
-        stage: "verification",
+        stage: "in_review",
         status: "needs_input",
-        verification: { ...UNMET, threadId: h.sent[2]!.threadId },
+        verification: { ...UNMET, threadId: h.sent[1]!.threadId },
       });
       // The work on the task's agent, the verification on OMP -- with no
       // model, so OMP takes the account's OpenRouter one, not the CLI's.
-      expect(h.sent.map((s) => s.provider)).toEqual([provider, provider, "omp"]);
-      expect(h.sent[2]!.model).toBeUndefined();
-      expect(h.sent[2]!.mode).toBeUndefined();
+      expect(h.sent.map((s) => s.provider)).toEqual([provider, "omp"]);
+      expect(h.sent[1]!.model).toBeUndefined();
+      expect(h.sent[1]!.mode).toBeUndefined();
       // The bundled `task` agent, the role in `context`, the card as its assignment.
-      const prompt = h.sent[2]!.text;
+      const prompt = h.sent[1]!.text;
       expect(prompt).toContain('agent: "task"');
       expect(prompt).toContain("Cite file and line for every finding. Do not edit files.");
       expect(prompt).toContain("Acceptance: the choice survives a reload.");
@@ -337,7 +357,7 @@ describe("Verify with OMP (OM7.9)", () => {
     { omp: true });
     h.pipeline.enqueue(PROJECT, passed.id);
     await h.pipeline.drain();
-    expect(h.now()).toMatchObject({ stage: "done", status: "idle", verification: { passed: true, reason: "Persisted and tested." } });
+    expect(h.now()).toMatchObject({ stage: "in_review", status: "idle", verification: { passed: true, reason: "Persisted and tested." } });
     expect(h.now().verification).not.toHaveProperty("findings");
 
     const loose = card();
@@ -346,7 +366,7 @@ describe("Verify with OMP (OM7.9)", () => {
     { omp: true });
     l.pipeline.enqueue(PROJECT, loose.id);
     await l.pipeline.drain();
-    expect(l.now()).toMatchObject({ stage: "done", verification: { passed: true, reason: "fine" } });
+    expect(l.now()).toMatchObject({ stage: "in_review", verification: { passed: true, reason: "fine" } });
   });
 
   it("leaves verification to the task's agent while the setting is off", async () => {
@@ -356,9 +376,9 @@ describe("Verify with OMP (OM7.9)", () => {
     });
     h.pipeline.enqueue(PROJECT, task.id);
     await h.pipeline.drain();
-    expect(h.sent.map((s) => s.provider)).toEqual(["codex", "codex", "codex"]);
-    expect(h.sent[2]!.text).not.toContain("Task verification request");
-    expect(h.now().stage).toBe("done");
+    expect(h.sent.map((s) => s.provider)).toEqual(["codex", "codex"]);
+    expect(h.sent[1]!.text).not.toContain("Task verification request");
+    expect(h.now().stage).toBe("in_review");
   });
 });
 
@@ -373,7 +393,7 @@ describe("ompVerdict", () => {
 
   it("brief is the card without the coding verifier's own instructions", () => {
     const brief = verifyBrief(card({ research: "Use localStorage." }), "Added it.");
-    expect(brief).toContain("## Research brief\nUse localStorage.");
+    expect(brief).toContain("## Draft plan from research\nUse localStorage.");
     expect(brief).toContain("## What the coding agent reported\nAdded it.");
     expect(brief).not.toContain("verification step");
   });

@@ -1,4 +1,4 @@
-import { TASK_STAGES } from "@ucch/protocol/plain"
+import { BOARD_STAGES } from "@ucch/protocol/plain"
 
 import { Skeleton } from "@/components/ui/skeleton"
 
@@ -476,30 +476,74 @@ export function NotePageSkeleton() {
   )
 }
 
+/** A Tasks page's header: an icon, the title, and its actions on the right. */
+function TasksToolbarSkeleton() {
+  return (
+    <div className="flex h-11 shrink-0 items-center gap-2 border-b pr-2 pl-4">
+      <Skeleton className="size-4 rounded-sm" />
+      <Skeleton className="h-3.5 w-20" />
+      <div className="flex-1" />
+      <Skeleton className="h-7 w-24 rounded-md" />
+    </div>
+  )
+}
+
+/** A Tasks list (Inbox, Planned, a workspace's list): the header, then rows. */
+export function TaskListSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <TasksToolbarSkeleton />
+      <TaskRowsSkeleton />
+    </div>
+  )
+}
+
+/** A Tasks list's group header and rows, for a page whose header is already drawn. */
+export function TaskRowsSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-8 items-center gap-2 border-b px-4">
+        <Skeleton className="h-3 w-16" />
+      </div>
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i} className="flex h-10 items-center gap-3 border-b px-4">
+          <Skeleton className="size-3.5 rounded-sm" />
+          <Skeleton className="h-3.5" style={{ width: `${30 + ((i * 17) % 35)}%` }} />
+          <div className="flex-1" />
+          <Skeleton className="hidden h-4 w-20 rounded-full sm:block" />
+          <Skeleton className="size-5 rounded-full" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /**
- * The Tasks board: its toolbar, then one column per stage with a card in
+ * The Ongoing board: the header, then one column per stage with a card in
  * each. Columns use the board's own sizing so the live one lands in place.
  */
 export function TasksSkeleton() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b pr-2 pl-4">
-        <Skeleton className="size-4 rounded-sm" />
-        <Skeleton className="h-3 w-12" />
-        <div className="flex-1" />
-        <Skeleton className="hidden h-3 w-24 sm:block" />
-        <Skeleton className="h-8 w-28 rounded-lg" />
-      </div>
+      <TasksToolbarSkeleton />
+      <TaskColumnsSkeleton />
+    </div>
+  )
+}
+
+/** The Ongoing board's columns, for a page whose header is already drawn. */
+export function TaskColumnsSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4">
-        {TASK_STAGES.map((stage) => (
-          <div key={stage} className="bg-muted/30 flex min-w-60 flex-1 basis-0 flex-col rounded-xl border">
+        {BOARD_STAGES.map((stage) => (
+          <div key={stage} className="bg-muted/30 flex min-w-64 flex-1 basis-0 flex-col rounded-xl border">
             <div className="flex items-center gap-2 px-3 pt-3 pb-2">
               <Skeleton className="h-3.5 w-16" />
               <Skeleton className="h-3 w-3 opacity-60" />
-              <Skeleton className="ml-auto h-2.5 w-20 opacity-60" />
             </div>
             <div className="flex min-h-24 flex-col gap-2 px-2 pb-2">
-              <Skeleton className="h-16 rounded-lg" />
+              <Skeleton className="h-20 rounded-lg" />
             </div>
           </div>
         ))}

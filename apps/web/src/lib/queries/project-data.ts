@@ -1,5 +1,4 @@
 import type { QueryKey } from "@tanstack/react-query"
-import type { TaskSettings } from "@ucch/protocol"
 
 import { listCommands } from "../commands-api"
 import { listRuntimes } from "../runtimes-api"
@@ -10,7 +9,6 @@ import { listNotes } from "../notes-api"
 import type { ProjectTarget } from "../project-target"
 import { qk } from "../query-keys"
 import type { ProjectSession } from "../session"
-import { fetchTaskSettings, listTasks } from "../tasks-api"
 
 /**
  * A project's lists as the client cache holds them: key, fetcher and whether
@@ -44,12 +42,6 @@ export const projectQueries = {
     queryKey: qk.sessions.list(hash),
     queryFn: () => fetchProjectSessions(hash),
     persist: true,
-  }),
-  tasks: (hash: string) => ({ queryKey: qk.tasks.list(hash), queryFn: () => listTasks(hash), persist: true }),
-  taskSettings: (hash: string): ProjectQuery<TaskSettings> => ({
-    queryKey: qk.tasks.settings(hash),
-    queryFn: () => fetchTaskSettings(hash),
-    persist: false,
   }),
   notesTree: (hash: string) => ({ queryKey: qk.notes.tree(hash), queryFn: () => listNotes(hash), persist: true }),
   // Names, tags and links only: values never reach the cache.

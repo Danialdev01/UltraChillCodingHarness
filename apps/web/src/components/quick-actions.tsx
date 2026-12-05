@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   DatabaseZapIcon,
@@ -10,11 +10,9 @@ import {
   SquarePenIcon,
 } from "lucide-react";
 
-import { NewDatabaseDialog, NewProjectDialog, NewSessionDialog, TaskDialog } from "@/components/on-demand";
-import type { TaskDialogState } from "@/components/tasks/task-dialog";
+import { NewDatabaseDialog, NewProjectDialog, NewSessionDialog } from "@/components/on-demand";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Project, Workspace } from "@/lib/session";
-import { createTask, type TaskInput } from "@/lib/tasks-api";
 import { useIsMac } from "@/lib/use-is-mac";
 import { useNewSession } from "@/lib/use-new-session";
 import { cn } from "@/lib/utils";
@@ -54,21 +52,27 @@ export function QuickActions({
   const session = useNewSession(workspaceId);
   const [creating, setCreating] = useState(false);
   const [connecting, setConnecting] = useState(false);
-  const [taskDialog, setTaskDialog] = useState<TaskDialogState>(null);
-  const [saving, setSaving] = useState(false);
   const [newSessionFor, setNewSessionFor] = useState<Project | null>(null);
   const router = useTransitionRouter();
   const ws = useWorkspaceHash();
   const openProjectHash = projectHashFromPath(usePathname());
   const mac = useIsMac();
 
-  const taskUnavailable = !canWrite
-    ? "Your role in this workspace is read-only"
-    : projects.length > 0
-      ? undefined
-      : sessionWorkspace
-        ? "Start a session to add a task"
-        : "Create a project to add a task";
+  const taskUnavailable = !canWrite && !sessionWorkspace ? "Your role in this workspace is read-only" : undefined;
+
+  /**
+   * Your Inbox, with its capture box focused: in a project workspace the
+   * idea is filed under it, and under the project open now if there is one.
+   */
+  const newTask = useCallback(() => {
+    const search = new URLSearchParams({ new: "1" });
+    if (!sessionWorkspace && canWrite) {
+      search.set("workspace", workspaceId);
+      const open = projects.find((p) => p.hash === openProjectHash);
+      if (open) search.set("project", open.id);
+    }
+    router.push(`/task?${search}`);
+  }, [sessionWorkspace, canWrite, workspaceId, projects, openProjectHash, router]);
 
   // Alt+T (⌥T) opens "New task" from anywhere, as in Linear, except inside a
   // text field. Matched by physical key: on a Mac, Option+T types "†".
@@ -79,22 +83,11 @@ export function QuickActions({
       const target = event.target as HTMLElement | null;
       if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable) return;
       event.preventDefault();
-      setTaskDialog((open) => open ?? { mode: "create" });
+      newTask();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [taskUnavailable]);
-
-  async function saveTask(input: TaskInput, projectHash: string) {
-    setSaving(true);
-    try {
-      await createTask(projectHash, input);
-      setTaskDialog(null);
-      router.push(projectPageHref(ws, projectHash, "tasks"));
-    } finally {
-      setSaving(false);
-    }
-  }
+  }, [taskUnavailable, newTask]);
 
   return (
     <>
@@ -108,7 +101,7 @@ export function QuickActions({
           icon={ListChecksIcon}
           label="New task"
           shortcut={mac ? "⌥T" : "Alt T"}
-          onClick={() => setTaskDialog({ mode: "create" })}
+          onClick={newTask}
           unavailable={taskUnavailable}
         />
         {sessionWorkspace ? (
@@ -162,13 +155,6 @@ export function QuickActions({
           onOpenChange={(open) => !open && setNewSessionFor(null)}
         />
       )}
-      <TaskDialog
-        state={taskDialog}
-        projects={projects}
-        busy={saving}
-        onClose={() => setTaskDialog(null)}
-        onSave={saveTask}
-      />
     </>
   );
 }

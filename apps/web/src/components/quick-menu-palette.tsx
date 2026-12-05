@@ -22,7 +22,6 @@ import {
 import type { Project } from "@/lib/session";
 import type { Workspace } from "@/components/workspace-switcher";
 import { countLabel } from "@/lib/workspace-api";
-import { SoonBadge } from "@/components/ui/badge";
 import { SECTIONS, projectHref, sectionEntry } from "@/lib/sections";
 import { useMe } from "@/lib/workspace-context";
 import {
@@ -113,13 +112,11 @@ export function QuickMenuPalette({
               New workspace
             </CommandItem>
           )}
-          {UNBUILT.map((item) => (
-            <CommandItem key={item.label} disabled>
-              <item.icon />
-              {item.label}
-              <SoonBadge className="ml-auto" />
-            </CommandItem>
-          ))}
+          <CommandItem value="new task idea" onSelect={() => onGo(NEW_TASK_HREF)}>
+            <ListTodoIcon />
+            New task
+            <CommandShortcut>to your Inbox</CommandShortcut>
+          </CommandItem>
         </CommandGroup>
 
         {projects.length > 0 && (
@@ -170,7 +167,6 @@ export function QuickMenuPalette({
             >
               <section.icon />
               {section.title}
-              {SOON_SECTIONS.has(section.id) && <SoonBadge className="ml-auto" />}
             </CommandItem>
           ))}
         </CommandGroup>
@@ -197,8 +193,5 @@ export function QuickMenuPalette({
   );
 }
 
-/** Create actions whose storage does not exist yet. */
-const UNBUILT = [{ label: "New workspace todo", icon: ListTodoIcon }] as const;
-
-/** Sections whose page is still a placeholder: reachable, and marked so. */
-const SOON_SECTIONS: ReadonlySet<string> = new Set(["todo"]);
+/** The Inbox, with its capture box open. */
+const NEW_TASK_HREF = "/task?new=1";
