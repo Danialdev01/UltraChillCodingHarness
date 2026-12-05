@@ -281,6 +281,59 @@ function TaskPanelBody({
     void run(() => moveTask(task.id, "planned"), "Moved to Planned")
   }
 
+  /**
+   * Filling in the last thing an Inbox idea lacked plans it: once the save
+   * of that field has landed, so the server sees it ready too. Only on that
+   * change -- a task opened ready, or put back in the Inbox on purpose,
+   * stays where it is.
+   */
+  const lacked = React.useRef(false)
+  const ready = task?.stage === "inbox" && missing.length === 0
+  React.useEffect(() => {
+    if (!task || task.stage !== "inbox" || running) {
+      lacked.current = false
+      return
+    }
+    if (!ready) {
+      lacked.current = true
+      return
+    }
+    if (!lacked.current || pending || saveState === "saving" || saveState === "error" || inFlight.current > 0) return
+    lacked.current = false
+    const id = task.id
+    show(id, { stage: "planned" })
+    setPending(true)
+    moveTask(id, "planned").then(
+      (saved) => {
+        settle(saved)
+        invalidate(qk.tasks.all)
+        toast({
+          title: "Moved to Planned",
+          description: "It has everything it needs.",
+          action: {
+            label: "Undo",
+            onClick: () => {
+              show(id, { stage: "inbox" })
+              moveTask(id, "inbox").then(
+                (back) => {
+                  settle(back)
+                  invalidate(qk.tasks.all)
+                },
+                (e: unknown) => toast({ title: "Could not move it back", description: e instanceof Error ? e.message : String(e), tone: "error" }),
+              )
+            },
+          },
+        })
+      },
+      (e: unknown) => {
+        show(id, { stage: "inbox" })
+        setError(e instanceof Error ? e.message : String(e))
+      },
+    ).finally(() => setPending(false))
+    // `task` is read for its id and stage, which the other values follow.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task?.id, task?.stage, ready, running, pending, saveState])
+
   useLetterShortcuts(
     !!task && !confirmDelete && !sessionOpen && openKey === null && !crumbOpen,
     {
