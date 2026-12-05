@@ -2084,6 +2084,26 @@ app.get<{ Params: { id: string } }>("/api/threads/:id/run-check", async (request
   return { refusal: await agentTurns.credentialRefusal(principal, request.params.id) };
 });
 
+/**
+ * The plan usage of the account a session runs on: the session card's
+ * limit meter. `/api/account/quotas` is the Default account's, which is
+ * the wrong reading once a session is switched to another account.
+ */
+app.get<{ Params: { id: string }; Querystring: { provider?: string; profile?: string } }>("/api/threads/:id/quota", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  if (!z.string().uuid().safeParse(request.params.id).success) return reply.code(404).send({ error: "session not found" });
+  const provider = request.query.provider;
+  if (provider !== "claude" && provider !== "codex") return reply.code(400).send({ error: "provider must be claude or codex" });
+  const profile = request.query.profile;
+  if (profile !== undefined && !z.string().uuid().safeParse(profile).success) return reply.code(400).send({ error: "profile must be an account id" });
+  if (!(await access.threadProject(principal.userId, request.params.id))) return reply.code(404).send({ error: "session not found" });
+  // The account the chat shows picked; checked as the person's own in `threadQuota`.
+  const result = await agentTurns.threadQuota(principal, request.params.id, provider, profile ?? null);
+  if (!result) return reply.code(404).send({ error: "session not found" });
+  return result;
+});
+
 app.get("/api/me", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });

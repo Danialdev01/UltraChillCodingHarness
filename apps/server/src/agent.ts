@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { pullRefsOf } from "./pull-mentions.js";
 import { RoutedExecutor } from "./nodes/remote-executor.js";
-import { contextAllowed, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
+import { contextAllowed, isDefaultRow, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
+import type { SessionQuota } from "./quotas.js";
 import type { ProfileRef } from "./profile-ref.js";
 import { mkdir, readdir, stat } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
@@ -806,6 +807,48 @@ export class AgentTurnReactor {
     if (!this.options.providers) return null;
     if ((await this.#harnesses(principal.userId)).some((harness) => harness.usable)) return null;
     return "Set up your own AI subscription in Settings → AI Provider to send messages. Sign in to Claude Code or Codex, or add an API key.";
+  }
+
+  /**
+   * The plan usage of the account this session's turns run on, for its
+   * info card: the account it is bound to, else the person's default for
+   * the project, else their Default -- the same choice a turn makes
+   * (`#profileFor`), so switching a session to another Claude account moves
+   * its meter with it instead of leaving the Default account's reading.
+   * `profileId` is the account the chat shows picked, which may not be saved
+   * on the session until its next turn; it counts only if it is the
+   * person's own account of `provider`, as a turn would check.
+   * Null when the harness has no plan usage (OMP, Custom) or the session is gone.
+   */
+  async threadQuota(
+    principal: Pick<Principal, "userId">,
+    threadId: string,
+    provider: "claude" | "codex",
+    profileId?: string | null,
+  ): Promise<{ quota: SessionQuota; account: { id: string; label: string; isDefault: boolean } | null } | null> {
+    const quotas = this.options.providers?.quotas;
+    if (!quotas) return null;
+    const [thread] = await this.db
+      .select({ projectId: threads.projectId, profileId: threads.profileId })
+      .from(threads)
+      .where(eq(threads.id, threadId))
+      .limit(1);
+    if (!thread) return null;
+    // As a turn this person sends would run: on their own credentials.
+    const owner = await this.#owner(thread.projectId, undefined, principal.userId);
+    if (!owner) return null;
+    let account: AgentProfile | null;
+    try {
+      account = await this.#profileFor(thread.projectId, owner, profileId ?? thread.profileId, provider);
+    } catch (error) {
+      // The project refuses the account (its tag): the turn would not run on it either.
+      return { quota: { provider, status: "unavailable", error: error instanceof Error ? error.message : String(error) }, account: null };
+    }
+    const quota = await quotas.get(owner.id, provider, account ? toRef(account) : null);
+    return {
+      quota,
+      account: account ? { id: account.id, label: account.label, isDefault: isDefaultRow(account) } : null,
+    };
   }
 
   /** What runs OpenRouter models: OMP with `OMP_ENABLED`, else the native loop. */

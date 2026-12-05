@@ -304,7 +304,12 @@ function CardBody({
             disabledReason={context.disabledReason}
           />
           {/* The harness's own limit: a subscription's session window, or a key's credits. */}
-          <HarnessLimit provider={context.provider} modelKeyId={context.modelKeyId} />
+          <HarnessLimit
+            provider={context.provider}
+            modelKeyId={context.modelKeyId}
+            threadId={session?.id ?? null}
+            profileId={context.profileId}
+          />
         </div>
       )}
 

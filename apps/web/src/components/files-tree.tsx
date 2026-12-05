@@ -560,10 +560,21 @@ function FileRow({ name, full }: { name: string; full: string }) {
  * Also the tooltip that shows the row's full name after a long hover.
  */
 function RowHover({ name, children }: { name: string; children: React.ReactNode }) {
+  // Armed the first time the pointer or focus reaches the row, and kept so.
+  // The pointer crosses the row before it can reach the ⋯, and Tab lands on
+  // the row's own button before the ⋯, so the real menu is always mounted by
+  // the time anyone uses it.
+  const [armed, setArmed] = React.useState(false)
+  const arm = armed ? undefined : () => setArmed(true)
   return (
     <Tooltip>
-      <TooltipTrigger delay={NAME_TOOLTIP_DELAY} render={<div className="group/row relative" />}>
-        {children}
+      <TooltipTrigger
+        delay={NAME_TOOLTIP_DELAY}
+        render={<div className="group/row relative" />}
+        onPointerEnter={arm}
+        onFocus={arm}
+      >
+        <RowArmed.Provider value={armed}>{children}</RowArmed.Provider>
       </TooltipTrigger>
       {/* The whole name, for one the row cuts short with an ellipsis. */}
       <TooltipContent side="bottom" align="start" className="max-w-sm wrap-anywhere">
@@ -587,6 +598,33 @@ const NAME_TOOLTIP_DELAY = 2_000
  * it. A folder's Paste lands inside it, a file's beside it.
  */
 function RowMenu({ full, kind }: { full: string; kind: "file" | "folder" }) {
+  // Until the row is reached, a button that looks the same and does nothing:
+  // a folder of thousands of files would otherwise mount a menu (and its
+  // subscription to the whole panel) for every one of them.
+  if (!React.useContext(RowArmed)) {
+    return (
+      <SidebarMenuAction
+        className={ROW_MENU_CLASS}
+        aria-label={`${full.slice(full.lastIndexOf("/") + 1)} actions`}
+        aria-haspopup="menu"
+        tabIndex={-1}
+      >
+        <MoreHorizontalIcon />
+      </SidebarMenuAction>
+    )
+  }
+  return <RowMenuLive full={full} kind={kind} />
+}
+
+/** Whether a row has been hovered or focused yet, so its ⋯ menu is worth mounting. */
+const RowArmed = React.createContext(false)
+
+const ROW_MENU_CLASS = cn(
+  "top-1/2 right-1 size-(--tree-row-height) -translate-y-1/2 [&>svg]:size-3.5",
+  "group-focus-within/row:opacity-100 group-hover/row:opacity-100 data-[popup-open]:opacity-100 md:opacity-0",
+)
+
+function RowMenuLive({ full, kind }: { full: string; kind: "file" | "folder" }) {
   const { project, tree, selectedPaths, askDelete, rename, download, copyToClipboard, clipboard, paste } =
     useFilesPanel()
   const [dialog, setDialog] = React.useState<"rename" | "share" | null>(null)
@@ -607,13 +645,7 @@ function RowMenu({ full, kind }: { full: string; kind: "file" | "folder" }) {
       >
         <DropdownMenuTrigger
           render={
-            <SidebarMenuAction
-              className={cn(
-                "top-1/2 right-1 size-(--tree-row-height) -translate-y-1/2 [&>svg]:size-3.5",
-                "group-focus-within/row:opacity-100 group-hover/row:opacity-100 data-[popup-open]:opacity-100 md:opacity-0",
-              )}
-              aria-label={`${name} actions`}
-            />
+            <SidebarMenuAction className={ROW_MENU_CLASS} aria-label={`${name} actions`} />
           }
         >
           <MoreHorizontalIcon />

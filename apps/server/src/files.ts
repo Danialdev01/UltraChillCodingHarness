@@ -467,33 +467,62 @@ export function contentVersion(bytes: Buffer | string): string {
   return createHash("sha1").update(bytes).digest("hex").slice(0, 16);
 }
 
+/**
+ * Folders listed at once. Enough to keep the disk (and an overlay or network
+ * filesystem's round trips) busy without one big tree swamping libuv's pool.
+ */
+const WALK_CONCURRENCY = 32;
+
+/**
+ * The tree under `dir`, breadth first, with folders listed in parallel.
+ *
+ * Breadth first so that when the budget runs out it is the deepest entries
+ * that go missing, not whole top-level folders: a depth-first walk spent all
+ * of it in the first few folders and left the rest of the project off the
+ * tree entirely. Each level is listed in parallel batches, then the budget is
+ * handed out in tree order, so what is kept does not depend on which listing
+ * came back first.
+ */
 async function walk(dir: string, budget: { left: number }): Promise<FileNode[]> {
-  let entries;
+  const top: FileNode[] = [];
+  let level: { dir: string; into: FileNode[] }[] = [{ dir, into: top }];
+
+  while (level.length > 0 && budget.left > 0) {
+    const next: typeof level = [];
+    for (let start = 0; start < level.length && budget.left > 0; start += WALK_CONCURRENCY) {
+      const batch = level.slice(start, start + WALK_CONCURRENCY);
+      const listed = await Promise.all(batch.map((folder) => listFolder(folder.dir)));
+      batch.forEach((folder, i) => {
+        for (const entry of listed[i]!) {
+          if (budget.left <= 0) return;
+          if (HIDDEN.has(entry.name)) continue;
+          budget.left--;
+
+          // A symlink is listed as a file whatever it points at, and never
+          // walked: following one out of the tree is exactly what must not
+          // happen, and a cycle inside it would not terminate.
+          if (entry.isDirectory() && !entry.isSymbolicLink()) {
+            const node: FileNode = { name: entry.name, children: [] };
+            folder.into.push(node);
+            if (!UNWALKED.has(entry.name)) next.push({ dir: join(folder.dir, entry.name), into: node.children! });
+          } else {
+            folder.into.push({ name: entry.name });
+          }
+        }
+      });
+    }
+    level = next;
+  }
+  return top;
+}
+
+/** A folder's entries, folders first; none when it cannot be read. */
+async function listFolder(dir: string) {
   try {
-    entries = await readdir(dir, { withFileTypes: true });
+    return (await readdir(dir, { withFileTypes: true })).sort(byFolderThenName);
   } catch {
     return [];
   }
-
-  const nodes: FileNode[] = [];
-  for (const entry of entries.sort(byFolderThenName)) {
-    if (budget.left <= 0) break;
-    if (HIDDEN.has(entry.name)) continue;
-    budget.left--;
-
-    // A symlink is listed as a file whatever it points at, and never walked:
-    // following one out of the tree is exactly what must not happen, and a
-    // cycle inside it would not terminate.
-    if (entry.isDirectory() && !entry.isSymbolicLink()) {
-      nodes.push({
-        name: entry.name,
-        children: UNWALKED.has(entry.name) ? [] : await walk(join(dir, entry.name), budget),
-      });
-    } else {
-      nodes.push({ name: entry.name });
-    }
-  }
-  return nodes;
 }
 
 function byFolderThenName(a: { name: string; isDirectory(): boolean }, b: { name: string; isDirectory(): boolean }): number {

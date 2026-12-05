@@ -64,6 +64,19 @@ describe("createComposerSync", () => {
     expect(h.server()).toBe("hey");
   });
 
+  it("shows a draft this tab wrote elsewhere (a session opened on a task), but never its own echo", async () => {
+    const h = harness();
+    // The new-session dialog filled the box before this chat was open; the
+    // subscription's snapshot names this tab as the writer.
+    h.sync.remote({ rev: 1, draft: d("the task's plan"), own: true, typed: false });
+    expect(h.applied).toEqual(["the task's plan"]);
+    // What is typed after it builds on its rev, and the echo is not re-applied.
+    h.sync.local(d("the task's plan, edited"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.sent).toEqual([{ baseRev: 1, text: "the task's plan, edited" }]);
+    expect(h.applied).toEqual(["the task's plan"]);
+  });
+
   it("builds the next update on its own echoed rev", async () => {
     const h = harness();
     h.sync.local(d("a"));

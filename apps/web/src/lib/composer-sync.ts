@@ -136,6 +136,14 @@ export function createComposerSync(options: ComposerSyncOptions): ComposerSync {
     remote(event) {
       if (disposed) return;
       if (event.own) {
+        // This tab wrote it, but not through this box: nothing is being sent
+        // from here, and it is not what was last agreed. A draft another part
+        // of the tab put there -- a session opened on a task fills the new
+        // session's box before its chat is open -- is shown, not ignored.
+        if (!waiting && !inFlight && draftKey(event.draft) !== synced) {
+          adopt(event);
+          return;
+        }
         // Ours, back from the server: what was typed since builds on it.
         baseRev = event.rev;
         return;

@@ -12,9 +12,8 @@ import { fetchGitBranches } from "@/lib/git-api"
 import { getHarness } from "@/lib/harnesses"
 import { readLastModel, readLastProvider, rememberLastModel, rememberLastProvider } from "@/lib/model-preference"
 import { startProjectSession } from "@/lib/project-sessions"
-import { qk } from "@/lib/query-keys"
-import { startTask, tasksPrompt, tasksSessionTitle, type Task } from "@/lib/tasks-api"
-import { useInvalidate } from "@/lib/use-invalidate"
+import { addPendingTasks, taskDraft } from "@/lib/task-draft"
+import { tasksSessionTitle, type Task } from "@/lib/tasks-api"
 import { providerBlocker, type ProviderCard, type ProviderId } from "@/lib/providers-api"
 import { useRealtime, useToast } from "@/lib/realtime"
 import { projectHref, settingsPageHref } from "@/lib/sections"
@@ -76,7 +75,6 @@ export function NewSessionDialog({
   const [model, setModel] = React.useState("")
   const { client } = useRealtime()
   const toast = useToast()
-  const invalidate = useInvalidate()
   const router = useTransitionRouter()
   const ws = useWorkspaceHash()
   const [branches, setBranches] = React.useState<string[] | null>(null)
@@ -154,15 +152,29 @@ export function NewSessionDialog({
         ...(work.length > 0 ? { title: tasksSessionTitle(work) } : {}),
       })
       if (work.length > 0) {
-        for (const t of work) await startTask(t.id, session.threadId)
-        await client.dispatch({
-          type: "thread.send",
-          threadId: session.threadId,
-          text: tasksPrompt(work),
-          ...(provider ? { provider } : {}),
-          ...(provider && model ? { model } : {}),
-        })
-        invalidate(qk.tasks.all)
+        // Not sent: the plan and the tasks' files wait in the new session's
+        // box, to be edited or added to first. Sending it is what starts the
+        // tasks (`takePendingTasks` in the chat); the harness and model
+        // picked here are the ones the chat opens on (remembered above).
+        const { text, attachments } = await taskDraft(project.hash, work)
+        addPendingTasks(session.threadId, work)
+        await client
+          .updateComposer(session.threadId, 0, {
+            text,
+            attachments: attachments.map((a) => ({
+              id: a.id,
+              name: a.name,
+              size: a.size,
+              type: a.type,
+              text: a.text,
+              uploadId: a.uploadId,
+              status: "staged" as const,
+            })),
+            reference: null,
+          })
+          .catch(() => {
+            // Typed into already, somehow: the session still opens, the box as it is.
+          })
       }
       onOpenChange(false)
       // A task's project may be in another workspace than the open one.
@@ -188,15 +200,15 @@ export function NewSessionDialog({
       title={several ? `Start working on ${work.length} tasks` : work.length > 0 ? "Start working on the task" : "New session"}
       description={
         several
-          ? `One session in ${project.name}, on its own branch, that starts with the ${work.length} tasks' plans, in order, as its first message.`
+          ? `One session in ${project.name}, on its own branch, with the ${work.length} tasks' plans and files in the message box. Edit them or add more, then send to start.`
           : work.length > 0
-          ? `A session in ${project.name}, on its own branch, that starts with the task's plan as its first message.`
+          ? `A session in ${project.name}, on its own branch, with the task's plan and files in the message box. Edit it or add more, then send to start.`
           : `A conversation of its own in ${project.name}, on its own branch and worktree, running alongside the others.`
       }
       onSubmit={(event) => void submit(event)}
       footer={
         <FormDialogFooter busy={pending} disabled={!ready} hint="Forks a new branch from the base" hintIcon={GitForkIcon}>
-          {pending ? "Starting…" : several ? "Start and send the plans" : work.length > 0 ? "Start and send the plan" : "Start session"}
+          {pending ? "Opening…" : several ? "Open with the plans" : work.length > 0 ? "Open with the plan" : "Start session"}
         </FormDialogFooter>
       }
     >

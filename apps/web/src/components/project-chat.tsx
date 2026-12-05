@@ -17,6 +17,7 @@ import {
   CompassIcon,
   ListChecksIcon,
   ListTodoIcon,
+  SquareArrowOutUpRightIcon,
   MessageCircleQuestionIcon,
   CheckIcon,
   CodeIcon,
@@ -216,8 +217,9 @@ import type { Project, ProjectSession } from "@/lib/session";
 import { ServerError } from "@/lib/client";
 import { createComposerSync, type ComposerSync } from "@/lib/composer-sync";
 import { isOwnChange, othersAt, usePresence, usePresenceLocation, useProjectEvents, useRealtime } from "@/lib/realtime";
-import { isTaskThreadTitle, listWorkspaceTasks, plannedTasks, type Task } from "@/lib/tasks-api";
-import { TASK_PRIORITY_LABELS } from "@ucch/protocol";
+import { isTaskThreadTitle, listWorkspaceTasks, plannedTasks, startTask, type Task } from "@/lib/tasks-api";
+import { addPendingTasks, appendToDraft, isTaskUpload, takePendingTasks, taskDraft } from "@/lib/task-draft";
+import { TASK_PRIORITY_LABELS } from "@ucch/protocol/plain";
 import {
   keepSession,
   removeWhenLeft,
@@ -345,6 +347,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     return callback;
   }, []);
   const draftRef = useRef<HTMLTextAreaElement>(null);
+  // For callbacks declared above `invalidate` (the send path links tasks with it).
+  const invalidateRef = useRef<ReturnType<typeof useInvalidate>>(() => {});
   useEffect(() => {
     if (!gitRepair) return;
     setDraft((current) => current.trim() ? `${current}\n\n${gitRepair.text}` : gitRepair.text);
@@ -1225,6 +1229,38 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   }, [project.workspaceHash, project.hash]);
   useEffect(() => setPlannedList(null), [project.hash]);
 
+  /**
+   * A task picked from `/list`: its plan goes into the box after whatever is
+   * typed, its files as chips. Nothing is sent -- the person edits it, adds
+   * to it, and sends it (or not). The send is what starts the task.
+   */
+  const [pickingTask, setPickingTask] = useState<string | null>(null);
+  const pickPlannedTask = useCallback(
+    async (task: Task) => {
+      if (!threadId || pickingTask) return;
+      setPickingTask(task.id);
+      try {
+        const { text, attachments: files } = await taskDraft(project.hash, [task]);
+        setDraft((current) => appendToDraft(current, text));
+        setAttachments((current) => [
+          ...current,
+          ...files.filter((file) => !current.some((a) => a.uploadId === file.uploadId)),
+        ]);
+        addPendingTasks(threadId, [task]);
+        setPlannedList(null);
+        requestAnimationFrame(() => {
+          const box = draftRef.current;
+          if (!box) return;
+          box.focus({ preventScroll: true });
+          box.setSelectionRange(box.value.length, box.value.length);
+        });
+      } finally {
+        setPickingTask(null);
+      }
+    },
+    [project.hash, threadId, pickingTask],
+  );
+
   useLayoutEffect(() => {
     const at = deltaAt.current;
     if (at === null) return;
@@ -1469,11 +1505,18 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // From here on the thread is bound, whatever the picker said before.
       setBoundProvider(provider);
       scrollToEnd();
+      // A planned task put in the box (`/list`, or a session opened on it)
+      // starts now that its message went: linked to this session, In progress.
+      const started = takePendingTasks(threadId, text);
+      if (started.length > 0) {
+        void Promise.allSettled(started.map((id) => startTask(id, threadId))).then(() => invalidateRef.current(qk.tasks.all));
+      }
     },
     [cli, cliModel, designOn, effortLevels, knowledge, model, mode, planning, provider, scrollToEnd, sentEffort, threadId],
   );
 
   const invalidate = useInvalidate();
+  invalidateRef.current = invalidate;
 
   const send = useCallback(async () => {
     // Attachments alone are a message: "here, look at this" is a real thing
@@ -1703,7 +1746,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           ? current.map((a) => (a.id === id ? next : a))
           : [...current, next],
       );
-      if (oldUploadId) void discardUpload(project.hash, oldUploadId);
+      // A task's own file is the task's still: the edit is a copy beside it.
+      if (oldUploadId && !isTaskUpload({ id })) void discardUpload(project.hash, oldUploadId);
       await stageOne(next, file);
     },
     [project.hash, stageOne],
@@ -1771,7 +1815,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     (id: string) => {
       setAttachments((current) => {
         const going = current.find((a) => a.id === id);
-        if (going?.uploadId) void discardUpload(project.hash, going.uploadId);
+        // A task's file stays staged: the task still names it.
+        if (going?.uploadId && !isTaskUpload(going)) void discardUpload(project.hash, going.uploadId);
         // A link taken off stays off, though it is still in the draft.
         if (going?.url) dismissedLinks.current.add(going.url);
         return current.filter((a) => a.id !== id);
@@ -2115,8 +2160,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       disabled: running || sending || !threadId || !hasRun,
       provider,
       modelKeyId: provider === "native" ? modelKeyId : null,
+      profileId: cli ? currentProfileId : null,
     }),
-    [measuredContext, measuredWindow, windowTokens, compacting, switching, hasRun, running, sending, threadId, provider, modelKeyId],
+    [measuredContext, measuredWindow, windowTokens, compacting, switching, hasRun, running, sending, threadId, provider, modelKeyId, cli, currentProfileId],
   );
   const handover = useCallback(() => void compactThread("handoff", ""), [compactThread]);
   useEffect(() => {
@@ -2957,7 +3003,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               thing that ever does. */}
           {plannedList && project.workspaceHash && (
             <div className="pb-1.5">
-              <PlannedTasksCard list={plannedList} workspaceHash={project.workspaceHash} onDismiss={() => setPlannedList(null)} />
+              <PlannedTasksCard
+                list={plannedList}
+                workspaceHash={project.workspaceHash}
+                onDismiss={() => setPlannedList(null)}
+                onPick={(task) => void pickPlannedTask(task)}
+                picking={pickingTask}
+              />
             </div>
           )}
           {asides.length > 0 && (
@@ -4256,17 +4308,24 @@ function AsideCard({
 }
 
 /**
- * `/list`: the project's planned tasks, above the box. Each opens on the
- * workspace's task board; gone once dismissed (or the page is left).
+ * `/list`: the project's planned tasks, above the box. Picking one puts its
+ * plan and files in the box to edit before sending; the arrow beside it
+ * opens it on the workspace's task board. Gone once dismissed (or the page
+ * is left).
  */
 function PlannedTasksCard({
   list,
   workspaceHash,
   onDismiss,
+  onPick,
+  picking,
 }: {
   list: { tasks?: Task[]; error?: string };
   workspaceHash: string;
   onDismiss: () => void;
+  onPick: (task: Task) => void;
+  /** The task being put in the box, while its files are looked up. */
+  picking: string | null;
 }) {
   const pending = list.tasks === undefined && list.error === undefined;
   return (
@@ -4301,13 +4360,18 @@ function PlannedTasksCard({
         ) : (
           <ol className="flex flex-col gap-0.5">
             {list.tasks!.map((task, i) => (
-              <li key={task.id}>
-                <TransitionLink
-                  href={`/task/${workspaceHash}?task=${encodeURIComponent(task.id)}`}
-                  className="hover:bg-background/60 flex items-baseline gap-2 rounded-md px-1.5 py-1"
+              <li key={task.id} className="group/planned flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => onPick(task)}
+                  disabled={picking !== null}
+                  title="Put this task in the message box, to edit before sending"
+                  className="hover:bg-background/60 focus-visible:ring-ring flex min-w-0 flex-1 items-baseline gap-2 rounded-md px-1.5 py-1 text-left outline-none focus-visible:ring-2 disabled:cursor-progress"
                   data-testid="planned-task"
                 >
-                  <span className="text-muted-foreground w-4 shrink-0 text-right text-xs tabular-nums">{i + 1}</span>
+                  <span className="text-muted-foreground w-4 shrink-0 text-right text-xs tabular-nums">
+                    {picking === task.id ? <Loader2Icon className="inline size-3 animate-spin" /> : i + 1}
+                  </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{task.title}</span>
                     {task.description.trim() && task.description.trim() !== "." && (
@@ -4318,6 +4382,15 @@ function PlannedTasksCard({
                     <span className="text-muted-foreground shrink-0 text-xs">{TASK_PRIORITY_LABELS[task.priority]}</span>
                   )}
                   {task.status !== "idle" && <span className="text-muted-foreground shrink-0 text-xs">{task.status.replace("_", " ")}</span>}
+                </button>
+                <TransitionLink
+                  href={`/task/${workspaceHash}?task=${encodeURIComponent(task.id)}`}
+                  className="text-muted-foreground hover:text-foreground hover:bg-background/60 focus-visible:ring-ring grid size-6 shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2"
+                  title="Open on the task board"
+                  data-testid="planned-task-open"
+                >
+                  <SquareArrowOutUpRightIcon className="size-3" />
+                  <span className="sr-only">Open {task.title} on the task board</span>
                 </TransitionLink>
               </li>
             ))}

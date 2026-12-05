@@ -26,6 +26,11 @@ export interface ContextReading {
   provider: string
   /** Custom: the named key the model was picked under, or null for the account's default OpenRouter key. */
   modelKeyId: string | null
+  /**
+   * Claude Code or Codex: the subscription account the next turn signs in
+   * as, or null for the Default. The card's limit meter is that account's.
+   */
+  profileId: string | null
 }
 
 const readings = new Map<string, ContextReading>()

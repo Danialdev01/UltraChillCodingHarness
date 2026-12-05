@@ -98,7 +98,13 @@ export const qk = {
   },
   /** How loaded the server holding a workspace is (`/api/workspaces/{id}/host`), for the rail's gauge. */
   hostLoad: { all: ["host-load"] as const, workspace: (workspaceId: string) => ["host-load", workspaceId] as const },
-  quotas: { all: ["quotas"] as const, credits: (keyId: string) => ["quotas", "credits", keyId] as const },
+  quotas: {
+    all: ["quotas"] as const,
+    credits: (keyId: string) => ["quotas", "credits", keyId] as const,
+    // Keyed by the account too, so switching accounts reads the new one at once.
+    thread: (threadId: string, provider: string, profileId: string | null) =>
+      ["quotas", "thread", threadId, provider, profileId] as const,
+  },
   /** A project's command buttons, from `.agent/commands.json`. */
   commands: {
     all: ["commands"] as const,

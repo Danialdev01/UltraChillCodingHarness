@@ -2357,6 +2357,58 @@ describe("planRoundIn", () => {
   });
 });
 
+describe("threadQuota", () => {
+  const MAIN = "55555555-5555-4555-8555-555555555555";
+  const WORK = "66666666-6666-4666-8666-666666666666";
+  const account = (id: string, label: string, dirName: string) => ({ id, label, dirName, provider: "claude", context: "personal", subject: USER });
+  const accounts = { [MAIN]: account(MAIN, "Main", "claude"), [WORK]: account(WORK, "Work", "claude-work") };
+
+  /** A session bound to `bound`, and the meter's reading asked of whichever account it resolves to. */
+  function withAccounts(bound: string | null) {
+    const asked: (string | null)[] = [];
+    const profiles = {
+      owned: async (id: string, subject: string) => (subject === USER ? (accounts[id] ?? null) : null),
+      projectDefault: async () => null,
+      defaultFor: async () => accounts[MAIN],
+    };
+    const quotas = {
+      get: async (_subject: string, provider: string, profile?: { id: string } | null) => {
+        asked.push(profile?.id ?? null);
+        return { provider, status: "ok", windows: [], checkedAt: "" };
+      },
+    };
+    const { agent } = reactorWith(
+      { profiles, providers: { quotas } } as unknown as Partial<AgentOptions>,
+      [{ projectId: PROJECT, profileId: bound }],
+      [{ creator: USER }],
+      [person],
+      [{ requiredContext: null }],
+    );
+    return { agent, asked };
+  }
+
+  it("reads the account the session is switched to, not the Default", async () => {
+    const { agent, asked } = withAccounts(WORK);
+    const result = await agent.threadQuota({ userId: USER }, THREAD, "claude");
+    expect(asked).toEqual([WORK]);
+    expect(result?.account).toEqual({ id: WORK, label: "Work", isDefault: false });
+  });
+
+  it("follows the account the chat shows picked, before a turn has saved it", async () => {
+    const { agent, asked } = withAccounts(null);
+    await agent.threadQuota({ userId: USER }, THREAD, "claude", WORK);
+    expect(asked).toEqual([WORK]);
+  });
+
+  it("reads the Default when the session names no account, or one that is not the person's", async () => {
+    const unbound = withAccounts(null);
+    expect((await unbound.agent.threadQuota({ userId: USER }, THREAD, "claude"))?.account).toEqual({ id: MAIN, label: "Main", isDefault: true });
+    const foreign = withAccounts(null);
+    await foreign.agent.threadQuota({ userId: USER }, THREAD, "claude", "77777777-7777-4777-8777-777777777777");
+    expect([...unbound.asked, ...foreign.asked]).toEqual([MAIN, MAIN]);
+  });
+});
+
 describe("credentialRefusal", () => {
   const card = (id: string, authenticated: boolean) => ({ id, label: id, installed: true, authenticated, authMode: authenticated ? "oauth" : "none", enabled: true, models: [] });
   const cards = (signedIn: { claude?: boolean; codex?: boolean; native?: boolean }) => ({

@@ -9,7 +9,7 @@ import {
 } from "@/lib/resources-api"
 import { parseResourceTab } from "@/lib/resource-tabs"
 import * as React from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { isCancelledError, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -427,6 +427,17 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
         queryFn,
         staleTime: 0,
         meta: { persist: true },
+      })
+      // The fetch is shared with every other reader of this key (the session
+      // card's useQuery among them). When one of those unmounts or refetches
+      // mid-flight, the cache cancels it, and our promise rejects with a
+      // CancelledError that says nothing about the tree. Read it directly
+      // then, and put the result back in the cache.
+      .catch(async (error: unknown) => {
+        if (!isCancelledError(error)) throw error
+        const result = await queryFn()
+        queryClient.setQueryData(queryKey, result)
+        return result
       })
       .then((result) => {
         if (ticket !== treeRequest.current) return

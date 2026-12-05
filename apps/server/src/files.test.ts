@@ -95,6 +95,25 @@ describe("tree", () => {
     await rm(outside, { recursive: true, force: true });
   });
 
+  it("keeps every top-level folder when the tree is too big, dropping the deepest entries instead", async () => {
+    // The first folder alone holds more than the 5,000 cap, deep inside it.
+    // Walked depth first, it took the whole budget and b and c never showed.
+    await mkdir(join(dir, "a/deep"), { recursive: true });
+    await Promise.all(
+      Array.from({ length: 5_100 }, (_, i) => writeFile(join(dir, "a/deep", `f${String(i).padStart(4, "0")}`), "")),
+    );
+    await mkdir(join(dir, "b"));
+    await writeFile(join(dir, "b/index.ts"), "");
+    await mkdir(join(dir, "c"));
+
+    const { tree, truncated } = await files.tree(PROJECT);
+    expect(truncated).toBe(true);
+    expect(tree.map((n) => n.name)).toEqual(["a", "b", "c"]);
+    expect(tree[1]!.children).toEqual([{ name: "index.ts" }]);
+    // a, b, c, deep, index.ts: what is left of the budget goes to a/deep.
+    expect(tree[0]!.children![0]!.children!.length).toBe(5_000 - 5);
+  });
+
   it("creates the project directory when a clone never made one", async () => {
     const fresh = new WorkspaceFiles(root);
     const { tree } = await fresh.tree("55555555-5555-5555-5555-555555555555");

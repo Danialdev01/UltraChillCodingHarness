@@ -8,7 +8,14 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { formatCredits, useCreditsAutoHidden } from "@/lib/credits-visibility"
 import { fetchKeyCredits, KIND_NAMES, type KeyCredits } from "@/lib/model-keys"
 import { qk } from "@/lib/query-keys"
-import { formatPercent, formatResetsIn, quotaTone, type QuotaWindow, type SessionQuotas } from "@/lib/quotas"
+import {
+  formatPercent,
+  formatResetsIn,
+  quotaTone,
+  type QuotaWindow,
+  type SessionQuota,
+  type SessionQuotas,
+} from "@/lib/quotas"
 import { settingsPageHref } from "@/lib/sections"
 import { cn } from "@/lib/utils"
 import { TransitionLink } from "@/lib/view-transitions"
@@ -25,8 +32,29 @@ const POLL_MS = 60_000
  * so it reads as an amount -- hideable, since it is money on a screen that
  * may be shared, and hidden from the start when Settings -> Preferences says.
  */
-export function HarnessLimit({ provider, modelKeyId }: { provider: string; modelKeyId: string | null }) {
-  if (provider === "claude" || provider === "codex") return <SubscriptionLimit provider={provider} />
+export function HarnessLimit({
+  provider,
+  modelKeyId,
+  threadId = null,
+  profileId = null,
+}: {
+  provider: string
+  modelKeyId: string | null
+  /**
+   * The session the meter sits beside. With it, the reading is of the
+   * account that session runs on; without it (a task's agent), the Default's.
+   */
+  threadId?: string | null
+  /** The account the chat shows picked for that session, or null for its own choice. */
+  profileId?: string | null
+}) {
+  if (provider === "claude" || provider === "codex") {
+    return threadId ? (
+      <SessionAccountLimit provider={provider} threadId={threadId} profileId={profileId} />
+    ) : (
+      <DefaultAccountLimit provider={provider} />
+    )
+  }
   // OMP bills the account's default OpenRouter key, as a Custom model picked without a key does.
   if (provider === "native" || provider === "omp") return <KeyCreditsLimit keyId={modelKeyId ?? "default"} />
   return null
@@ -38,9 +66,60 @@ async function fetchQuotas(): Promise<SessionQuotas> {
   return (await response.json()) as SessionQuotas
 }
 
-function SubscriptionLimit({ provider }: { provider: "claude" | "codex" }) {
+interface SessionAccountQuota {
+  quota: SessionQuota
+  account: { id: string; label: string; isDefault: boolean } | null
+}
+
+async function fetchSessionQuota(threadId: string, provider: string, profileId: string | null): Promise<SessionAccountQuota> {
+  const params = new URLSearchParams({ provider })
+  if (profileId) params.set("profile", profileId)
+  const response = await fetch(`/api/threads/${threadId}/quota?${params}`, { credentials: "include", cache: "no-store" })
+  if (!response.ok) throw new Error(`Request failed (${response.status}).`)
+  return (await response.json()) as SessionAccountQuota
+}
+
+/** The Default account's meter: what the rail shows, and a task's agent runs on. */
+function DefaultAccountLimit({ provider }: { provider: "claude" | "codex" }) {
   const { data, isPending } = useQuery({ queryKey: qk.quotas.all, queryFn: fetchQuotas, refetchInterval: POLL_MS })
-  const quota = data?.[provider]
+  return <SubscriptionLimit provider={provider} quota={data?.[provider]} isPending={isPending} account={null} />
+}
+
+/** The meter of the account this session's turns sign in as. */
+function SessionAccountLimit({
+  provider,
+  threadId,
+  profileId,
+}: {
+  provider: "claude" | "codex"
+  threadId: string
+  profileId: string | null
+}) {
+  const { data, isPending, isError, error } = useQuery({
+    queryKey: qk.quotas.thread(threadId, provider, profileId),
+    queryFn: () => fetchSessionQuota(threadId, provider, profileId),
+    refetchInterval: POLL_MS,
+  })
+  const quota: SessionQuota | undefined = isError
+    ? { provider, status: "unavailable", error: error instanceof Error ? error.message : String(error) }
+    : data?.quota
+  // Named only when it is not the Default: with one account, the name says nothing.
+  const account = data?.account && !data.account.isDefault ? data.account.label : null
+  return <SubscriptionLimit provider={provider} quota={quota} isPending={isPending} account={account} />
+}
+
+function SubscriptionLimit({
+  provider,
+  quota,
+  isPending,
+  account,
+}: {
+  provider: "claude" | "codex"
+  quota: SessionQuota | undefined
+  isPending: boolean
+  /** The account's name, when it is not the Default. */
+  account: string | null
+}) {
   const name = provider === "claude" ? "Claude Code" : "Codex"
   const session = quota?.status === "ok" ? (quota.windows.find((w) => w.id === "session") ?? null) : null
   const weekly = quota?.status === "ok" ? (quota.windows.find((w) => w.id === "weekly") ?? null) : null
@@ -50,7 +129,7 @@ function SubscriptionLimit({ provider }: { provider: "claude" | "codex" }) {
   const fill = tone === "full" ? "text-destructive" : tone === "warn" ? "text-warning" : "text-ucch-active"
   const resets = shown ? formatResetsIn(shown.resetsAt) : ""
   const title = [
-    `${name} ${shown?.label ?? "session"}${percent === null ? "" : `: ${formatPercent(percent)} used`}`,
+    `${name}${account ? ` (${account})` : ""} ${shown?.label ?? "session"}${percent === null ? "" : `: ${formatPercent(percent)} used`}`,
     resets,
     weekly && shown !== weekly ? `Weekly: ${formatPercent(weekly.usedPercent)} used` : "",
   ]
@@ -60,7 +139,10 @@ function SubscriptionLimit({ provider }: { provider: "claude" | "codex" }) {
   return (
     <div className="flex w-full min-w-0 flex-col gap-1.5 px-1.5 py-1.5" title={title} data-testid="harness-limit">
       <span className="flex w-full items-center gap-2">
-        <span className="text-muted-foreground text-2xs">{shown?.id === "weekly" ? "Weekly limit" : "Session limit"}</span>
+        <span className="text-muted-foreground min-w-0 truncate text-2xs">
+          {shown?.id === "weekly" ? "Weekly limit" : "Session limit"}
+          {account && <span data-testid="harness-limit-account"> · {account}</span>}
+        </span>
         <span
           className={cn(
             "ml-auto font-mono text-2xs tabular-nums",
