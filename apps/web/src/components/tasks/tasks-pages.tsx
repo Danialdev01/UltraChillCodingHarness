@@ -4,7 +4,6 @@ import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useSearchParams } from "next/navigation"
 import {
-  CalendarClockIcon,
   FolderIcon,
   InboxIcon,
   KanbanSquareIcon,
@@ -34,21 +33,16 @@ import { isTypingTarget, plainLetter } from "@/lib/task-edit"
 import { NewTaskDialog, type NewTaskPreset } from "./new-task-dialog"
 import { TaskList, listOrder } from "./task-list"
 import { TaskPanel } from "./task-panel"
-import { TasksBoard } from "./tasks-board"
+import { TasksBoard, boardOrder } from "./tasks-board"
 
 const VIEWS: Record<TaskView, { title: string; icon: React.ComponentType<{ className?: string }>; empty: string }> = {
   inbox: {
     title: "Inbox",
     icon: InboxIcon,
-    empty: "No ideas waiting. Write one above: give it a workspace, a project, a plan and someone to do it, and mark it planned.",
+    empty: "No ideas waiting. Write one above: give it a workspace, a project, a plan and someone to do it, and it moves to Planned.",
   },
   planned: {
     title: "Planned",
-    icon: CalendarClockIcon,
-    empty: "Nothing planned. Plan an idea from your Inbox and it shows here until work on it starts.",
-  },
-  ongoing: {
-    title: "Ongoing",
     icon: SquareKanbanIcon,
     empty: "",
   },
@@ -261,7 +255,7 @@ function ErrorBar({ error, onDismiss }: { error: string | null; onDismiss: () =>
   )
 }
 
-/** Inbox, Planned or Ongoing: the person's own tasks, in every workspace. */
+/** Inbox, or the Planned board: the person's own tasks, in every workspace. */
 export function MyTasksPage({ view }: { view: TaskView }) {
   const query = taskQueries.mine(view)
   const [tasks, setTasks, , state] = useCachedState(query.queryKey, query.queryFn, { persist: query.persist })
@@ -276,7 +270,7 @@ export function MyTasksPage({ view }: { view: TaskView }) {
   const me = useMe()
   const created = (task: Task) => {
     // At the top of its group, in the lists that show it.
-    if (view === "inbox" ? task.stage === "inbox" : view === "planned" && task.stage === "planned") {
+    if (view === "inbox" ? task.stage === "inbox" : task.stage !== "inbox") {
       setTasks((current) => [task, ...(current ?? []).filter((t) => t.id !== task.id)])
     }
     invalidate(qk.tasks.all)
@@ -287,7 +281,7 @@ export function MyTasksPage({ view }: { view: TaskView }) {
       <TasksHeader icon={meta.icon} title={meta.title} count={tasks?.length ?? null} />
       {view === "inbox" && <TaskCapture onCreated={created} onExpand={(title) => newTask.show(title ? { title } : {})} />}
       <ErrorBar error={error ?? state.error?.message ?? null} onDismiss={() => setError(null)} />
-      {view === "ongoing" ? (
+      {view === "planned" ? (
         loading ? (
           <TaskColumnsSkeleton />
         ) : (
@@ -297,12 +291,7 @@ export function MyTasksPage({ view }: { view: TaskView }) {
         <TaskRowsSkeleton />
       ) : tasks && tasks.length > 0 ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <TaskList
-            tasks={tasks}
-            grouping={view === "planned" ? "assignee" : "stage"}
-            onOpen={setOpen}
-            showReadiness={view === "inbox"}
-          />
+          <TaskList tasks={tasks} grouping="stage" onOpen={setOpen} showReadiness />
         </div>
       ) : (
         <p className="text-muted-foreground mx-auto max-w-md px-6 py-16 text-center text-sm">{meta.empty}</p>
@@ -311,7 +300,7 @@ export function MyTasksPage({ view }: { view: TaskView }) {
         taskId={openId}
         seed={tasks?.find((t) => t.id === openId) ?? null}
         onClose={() => setOpen(null)}
-        order={listOrder(tasks, view === "planned" ? "assignee" : "stage", me?.userId)}
+        order={view === "planned" ? boardOrder(tasks) : listOrder(tasks, "stage", me?.userId)}
         onNavigate={(id) => setOpen({ id })}
       />
       <NewTaskDialog

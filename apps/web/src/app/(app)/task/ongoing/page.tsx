@@ -1,13 +1,6 @@
-import { Suspense } from "react";
+import { redirect } from "next/navigation";
 
-import { TasksSkeleton } from "@/components/page-skeletons";
-import { MyTasksPage } from "@/components/tasks/tasks-pages";
-
-/** The person's tasks under way, as a board, at /task/ongoing. */
+/** Ongoing is now the Planned board: kept for old links and bookmarks. */
 export default function Page() {
-  return (
-    <Suspense fallback={<TasksSkeleton />}>
-      <MyTasksPage view="ongoing" />
-    </Suspense>
-  );
+  redirect("/task/planned");
 }

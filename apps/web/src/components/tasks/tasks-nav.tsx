@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { usePathname } from "next/navigation"
-import { CalendarClockIcon, ChevronRightIcon, InboxIcon, LayersIcon, SquareKanbanIcon } from "lucide-react"
+import { ChevronRightIcon, InboxIcon, LayersIcon, SquareKanbanIcon } from "lucide-react"
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import {
@@ -23,8 +23,7 @@ import { useShell } from "@/lib/workspace-context"
 
 const VIEWS = [
   { href: "/task", title: "Inbox", icon: InboxIcon },
-  { href: "/task/ongoing", title: "Ongoing", icon: SquareKanbanIcon },
-  { href: "/task/planned", title: "Planned", icon: CalendarClockIcon },
+  { href: "/task/planned", title: "Planned", icon: SquareKanbanIcon },
 ] as const
 
 /**

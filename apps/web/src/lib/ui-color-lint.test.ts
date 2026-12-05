@@ -142,6 +142,9 @@ describe("focus stays visible", () => {
         // The composer's wrapper draws the ring for the whole box, a long way
         // above its textarea.
         if (path === "project-chat.tsx" && line.includes("resize-none border-0 bg-transparent")) return
+        // New task's title reads as a page heading, like the plan editor under
+        // it: no box, the caret is where the focus is (asked for, 2026-12-05).
+        if (path === "tasks/new-task-dialog.tsx" && line.includes("resize-none bg-transparent text-2xl")) return
         out.push(`${path}:${i + 1}  ${line.trim().slice(0, 120)}`)
       })
     }

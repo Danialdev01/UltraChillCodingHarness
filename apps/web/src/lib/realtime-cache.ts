@@ -73,7 +73,7 @@ export function cacheEffect(event: DomainEvent): CacheEffect {
     case "resource.changed":
       return RESOURCES[event.resource] ?? NONE
     // A saved or deleted task is put in place in every list holding it at
-    // once. Which lists (Inbox, Planned, Ongoing, a workspace's) it belongs
+    // once. Which lists (Inbox, Planned, a workspace's) it belongs
     // in follows from its stage and assignee, so they read themselves again
     // too.
     case "task.changed":

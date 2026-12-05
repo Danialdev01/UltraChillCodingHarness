@@ -21,8 +21,18 @@ const HINTS: Record<BoardStage, string> = {
 /** The stages only an agent's pipeline puts its task in. */
 const AGENT_ONLY: ReadonlySet<TaskStage> = new Set(["in_progress", "in_review"])
 
+/** The board's cards in the order it draws them, for the panel's Previous / Next. */
+export function boardOrder(tasks: readonly Task[] | null): string[] {
+  return BOARD_STAGES.flatMap((stage) =>
+    (tasks ?? [])
+      .filter((t) => t.stage === stage)
+      .sort((a, b) => a.position - b.position)
+      .map((t) => t.id),
+  )
+}
+
 /**
- * The Ongoing board: Planned, In progress, In review and Done, as Linear's
+ * The Planned board: Planned, In progress, In review and Done, as Linear's
  * board view. A person drags their own tasks along -- into Done is how a
  * task is finished -- and starts a session on a planned one from its card.
  * An agent's task moves through In progress and In review by itself.

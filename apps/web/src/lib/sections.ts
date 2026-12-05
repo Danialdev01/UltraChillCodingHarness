@@ -149,7 +149,7 @@ export const SECTIONS = [
   ),
 ] as const satisfies readonly Section[];
 
-/** The person's Tasks (`/task`): Inbox, Planned, Ongoing, and each workspace's. */
+/** The person's Tasks (`/task`): Inbox, the Planned board, and each workspace's. */
 export const TASKS = SECTIONS.find((s) => s.id === "task")!;
 
 /** The page of one knowledge base. */

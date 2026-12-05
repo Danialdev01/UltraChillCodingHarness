@@ -20,7 +20,7 @@ export const TASK_LABEL_MAX = 40;
 export const TASK_STAGES = ["inbox", "planned", "in_progress", "in_review", "done", "canceled"] as const;
 export type TaskStage = (typeof TASK_STAGES)[number];
 
-/** The Ongoing board's columns, left to right. */
+/** The Planned board's columns, left to right. */
 export const BOARD_STAGES = ["planned", "in_progress", "in_review", "done"] as const satisfies readonly TaskStage[];
 
 export const TASK_STAGE_LABELS: Record<TaskStage, string> = {

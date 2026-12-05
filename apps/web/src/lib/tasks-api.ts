@@ -21,7 +21,8 @@ import { qk } from "./query-keys"
 
 export type { ProjectTask, Task, TaskAssignee, TaskPriority, TaskReference, TaskRunSchedule, TaskStage }
 
-export type TaskView = "inbox" | "planned" | "ongoing"
+/** Inbox, or Planned: the board of every task past the Inbox. */
+export type TaskView = "inbox" | "planned"
 
 export interface TaskInput {
   title: string

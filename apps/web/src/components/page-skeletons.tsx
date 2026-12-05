@@ -519,7 +519,7 @@ export function TaskRowsSkeleton() {
 }
 
 /**
- * The Ongoing board: the header, then one column per stage with a card in
+ * The Planned board: the header, then one column per stage with a card in
  * each. Columns use the board's own sizing so the live one lands in place.
  */
 export function TasksSkeleton() {
@@ -531,7 +531,7 @@ export function TasksSkeleton() {
   )
 }
 
-/** The Ongoing board's columns, for a page whose header is already drawn. */
+/** The Planned board's columns, for a page whose header is already drawn. */
 export function TaskColumnsSkeleton() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">

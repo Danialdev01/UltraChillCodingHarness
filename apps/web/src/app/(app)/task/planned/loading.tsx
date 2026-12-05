@@ -1,5 +1,5 @@
-import { TaskListSkeleton } from "@/components/page-skeletons";
+import { TasksSkeleton } from "@/components/page-skeletons";
 
 export default function Loading() {
-  return <TaskListSkeleton />;
+  return <TasksSkeleton />;
 }

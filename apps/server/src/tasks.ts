@@ -67,10 +67,14 @@ export interface TaskProgress {
 
 export type TaskWriteOutcome = { task: Task } | { conflict: Task } | null;
 
-/** The lists of the `/task` pages that are about the person. */
+/**
+ * The lists of the `/task` pages that are about the person: the Inbox, and
+ * Planned, the board of everything past it. "ongoing" is Planned's old
+ * name, still answered for tabs opened before the two were one.
+ */
 export type TaskView = "inbox" | "planned" | "ongoing";
 
-/** How long a Done task stays on the Ongoing board. */
+/** How long a Done task stays on the Planned board. */
 export const DONE_VISIBLE_DAYS = 14;
 
 /** How much of the Documentation pages the agent is handed, at most. */
@@ -152,7 +156,6 @@ export class TasksService {
           and(eq(projectTasks.createdByUserId, userId), eq(projectTasks.stage, "inbox"), stillVisible),
         );
       case "planned":
-        return this.#where(and(mine, eq(projectTasks.stage, "planned"), stillVisible));
       case "ongoing":
         return this.#where(and(mine, this.#onBoard(), stillVisible));
     }
