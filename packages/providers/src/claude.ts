@@ -420,9 +420,11 @@ interface Line {
   parent_tool_use_id?: string | null;
   event?: {
     type?: string;
-    delta?: { type?: string; text?: string; thinking?: string };
+    delta?: { type?: string; text?: string; thinking?: string; partial_json?: string };
     /** `message_start`: the request's usage, with what it wrote to the cache by lifetime. */
     message?: { usage?: Record<string, unknown> };
+    /** `message_delta`: the call's output so far, `output_tokens` among it. */
+    usage?: Record<string, unknown>;
   };
   /** `system` `compact_boundary`: what the compaction folded. */
   compact_metadata?: { trigger?: string; pre_tokens?: number; post_tokens?: number };
@@ -518,6 +520,9 @@ export class ClaudeNormaliser implements Normaliser {
   #window: number | null = null;
   /** The last reading's token count, to send again when the window is learned. */
   #usedTokens: number | null = null;
+  /** The turn's output tokens: the calls already finished, and the one streaming now. */
+  #outputDone = 0;
+  #outputCall = 0;
   /** What the last main-thread call read from the cache. */
   #cachedTokens: number | null = null;
   /**
@@ -802,7 +807,16 @@ export class ClaudeNormaliser implements Normaliser {
         if (line.parent_tool_use_id) return [];
         if (line.event?.type === "message_start") {
           this.#requestStarted(line.event.message?.usage);
+          // The previous call's output is final; this one starts from its own.
+          this.#outputDone += this.#outputCall;
+          this.#outputCall = outputTokensOf(line.event.message?.usage);
           return [];
+        }
+        if (line.event?.type === "message_delta") {
+          const call = outputTokensOf(line.event.usage);
+          if (call <= this.#outputCall) return [];
+          this.#outputCall = call;
+          return [{ type: "agent.output_progress", ...ids, outputTokens: this.#outputDone + call }];
         }
         const delta = line.event?.delta;
         if (line.event?.type !== "content_block_delta" || !delta) return [];
@@ -811,6 +825,11 @@ export class ClaudeNormaliser implements Normaliser {
         }
         if (delta.type === "thinking_delta" && delta.thinking) {
           return [{ type: "agent.thinking_delta", ...ids, text: delta.thinking }];
+        }
+        // A tool's arguments, written before the call is: a large file being
+        // written would otherwise look like a minute of nothing.
+        if (delta.type === "input_json_delta" && delta.partial_json) {
+          return [{ type: "agent.output_progress", ...ids, chars: delta.partial_json.length }];
         }
         return [];
       }
@@ -1530,4 +1549,10 @@ export function userLine(
       ],
     },
   };
+}
+
+/** `output_tokens` from a usage block, 0 when it has none. */
+function outputTokensOf(usage: Record<string, unknown> | undefined): number {
+  const value = usage?.output_tokens;
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
 }

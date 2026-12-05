@@ -350,6 +350,26 @@ describe("ClaudeNormaliser on a turn that runs a subagent (OM5.2)", () => {
     expect(events.find((e) => e.type === "agent.tool_use" && e.toolUseId === "toolu_task_1")).not.toHaveProperty("subagentId");
   });
 
+  it("reports tool arguments as they stream, and the turn's real output tokens across calls", () => {
+    const normaliser = new ClaudeNormaliser({ ...ids, workspace: WORKSPACE });
+    const stream = (event: unknown) => ({ type: "stream_event", event });
+    const events = [
+      stream({ type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 1 } } }),
+      stream({ type: "content_block_delta", delta: { type: "input_json_delta", partial_json: '{"file_path":' } }),
+      stream({ type: "message_delta", usage: { output_tokens: 120 } }),
+      stream({ type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 2 } } }),
+      stream({ type: "message_delta", usage: { output_tokens: 40 } }),
+      // A repeat of the same count says nothing new.
+      stream({ type: "message_delta", usage: { output_tokens: 40 } }),
+    ].flatMap((line) => normaliser.push(JSON.stringify(line)));
+    const progress = events.filter((e) => e.type === "agent.output_progress");
+    expect(progress).toEqual([
+      { type: "agent.output_progress", threadId: ids.threadId, turnId: ids.turnId, chars: 13 },
+      { type: "agent.output_progress", threadId: ids.threadId, turnId: ids.turnId, outputTokens: 120 },
+      { type: "agent.output_progress", threadId: ids.threadId, turnId: ids.turnId, outputTokens: 160 },
+    ]);
+  });
+
   it("records each of the subagent's blocks, prose and thinking, for its page", () => {
     const normaliser = new ClaudeNormaliser({ ...ids, workspace: WORKSPACE });
     const events = [

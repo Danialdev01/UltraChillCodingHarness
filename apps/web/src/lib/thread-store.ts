@@ -251,6 +251,30 @@ export class ThreadStore {
     ) {
       // Likewise one reading per call: the newest.
       last.row = row;
+    } else if (
+      last &&
+      last.after === after &&
+      event.type === "agent.output_progress" &&
+      last.row.event.type === event.type &&
+      last.turnId === event.turnId
+    ) {
+      // Arguments stream a few characters at a time: one run that adds them
+      // up, carrying the highest token count, rather than a row per chunk.
+      const merged = last.row.event as Extract<LiveEvent, { type: "agent.output_progress" }>;
+      const chars = (merged.chars ?? 0) + (event.chars ?? 0);
+      // The larger: a stale report never takes the count back.
+      const outputTokens =
+        event.outputTokens === undefined || merged.outputTokens === undefined
+          ? (event.outputTokens ?? merged.outputTokens)
+          : Math.max(event.outputTokens, merged.outputTokens);
+      last.row = {
+        ...row,
+        event: {
+          ...event,
+          ...(chars ? { chars } : {}),
+          ...(outputTokens !== undefined ? { outputTokens } : {}),
+        },
+      };
     } else {
       this.#runs.push({ after, turnId: event.turnId, row });
     }
@@ -290,13 +314,22 @@ export type ContextUsageEvent = Extract<DomainEvent, { type: "context.usage" }>;
 
 type LiveEvent = Extract<
   DomainEvent,
-  { type: "agent.text_delta" | "agent.thinking_delta" | "agent.retry" | "agent.subagent_progress" | "agent.tool_progress" }
+  {
+    type:
+      | "agent.text_delta"
+      | "agent.thinking_delta"
+      | "agent.output_progress"
+      | "agent.retry"
+      | "agent.subagent_progress"
+      | "agent.tool_progress";
+  }
 >;
 
 /** The unlogged events the chat draws. Composer and presence state are read elsewhere. */
 const LIVE: ReadonlySet<DomainEvent["type"]> = new Set([
   "agent.text_delta",
   "agent.thinking_delta",
+  "agent.output_progress",
   "agent.retry",
   "agent.subagent_progress",
   "agent.tool_progress",

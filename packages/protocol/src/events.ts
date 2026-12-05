@@ -780,6 +780,24 @@ const AgentThinkingDelta = z.object({
   text: z.string(),
 });
 
+/**
+ * How much the model has written in a turn that nothing else streams, for
+ * the "↓ tokens" count above the composer: Claude Code's tool arguments as
+ * they stream (`input_json_delta`), and its running count of the turn's
+ * output tokens (`message_delta`). Transient, and only ever a progress
+ * reading: the turn's usage on `agent.turn_completed` is what is billed.
+ *
+ * `chars` is new argument text since the last one; `outputTokens`, when
+ * present, is the turn's real output so far, every call summed.
+ */
+const AgentOutputProgress = z.object({
+  type: z.literal("agent.output_progress"),
+  threadId: z.string().uuid(),
+  turnId: z.string().uuid(),
+  chars: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+});
+
 const AgentTextDelta = z.object({
   type: z.literal("agent.text_delta"),
   threadId: z.string().uuid(),
@@ -1815,6 +1833,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   ContextUsage,
   AgentThinkingDelta,
   AgentTextDelta,
+  AgentOutputProgress,
   AgentToolUse,
   AgentPermissionRequested,
   AgentPermissionResolved,
@@ -1892,6 +1911,7 @@ const TRANSIENT: ReadonlySet<DomainEventType> = new Set([
   "remote_chat.event",
   "agent.thinking_delta",
   "agent.text_delta",
+  "agent.output_progress",
   "agent.subagent_progress",
   "agent.tool_progress",
   "agent.retry",

@@ -33,6 +33,7 @@ const EPHEMERAL: ReadonlySet<DomainEvent["type"]> = new Set([
   // the conversation out of the window.
   "agent.text_delta",
   "agent.thinking_delta",
+  "agent.output_progress",
 ]);
 
 /** A refusal from the server, with its code -- `conflict` is the one callers branch on. */

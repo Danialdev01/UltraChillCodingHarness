@@ -3,10 +3,13 @@
 import * as React from "react"
 import { Loader2Icon } from "lucide-react"
 
-import { estimateTokens, type TurnActivity } from "@/lib/chat-messages"
+import { turnTokens, type ChatMessage, type TurnActivity } from "@/lib/chat-messages"
 import {
+  currentStep,
+  easeToward,
   formatElapsed,
   formatTokens,
+  turnTally,
   WORD_INTERVAL_MS,
   workingWord,
 } from "@/lib/turn-status"
@@ -20,26 +23,34 @@ import { useLineage } from "@/lib/subagent-lineage"
  * than a bare spinner, because they are what a person actually wants to know
  * while waiting: how long, and is it still producing anything.
  *
- * The count is an estimate and says so. Real usage arrives once, on
- * `agent.turn_completed`, so anything shown during a turn is counted from
- * what has streamed back -- prose, thinking, and tool arguments -- at four
- * characters to the token.
+ * The count is the provider's own where it reports one mid-turn (Claude
+ * Code's `message_delta`, through `agent.output_progress`), else counted
+ * from what has streamed back -- prose, thinking, and tool arguments as
+ * they are written -- at four characters to the token, marked `~`. It
+ * climbs rather than jumps, so a turn that is producing looks it.
+ *
+ * Beside them, what the turn is doing now ("Running npm test 12s") and what
+ * it has done ("3 files edited · 5 commands"): a wait that shows its work
+ * reads as progress, where a clock alone reads as waiting. The design
+ * leans on that on purpose -- the labour on show, the step named, the
+ * finished steps piling up -- while saying nothing that is not true.
  */
 export function TurnProgress({
   active,
+  message,
   onStop,
   stopping,
 }: {
   active: TurnActivity
+  /** The turn's answer so far: what it is doing now, and what it has done. */
+  message?: ChatMessage
   /** Stops the turn: offered on the strip itself, beside what it stops. */
   onStop?: () => void
   stopping?: boolean
 }) {
   const lineage = useLineage()
   const out = lineage.filter((entry) => entry.run.status === "running")
-  // One interval for both, at a second: the clock needs it, and the word
-  // changing on its own schedule inside the same tick avoids a second timer
-  // for something nobody is watching that closely.
+  // The clock and the word, once a second.
   const [now, setNow] = React.useState(() => Date.now())
   React.useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000)
@@ -48,7 +59,14 @@ export function TurnProgress({
 
   const elapsed = active.startedAt === null ? null : now - active.startedAt
   const word = workingWord(active.turnId, Math.floor((elapsed ?? 0) / WORD_INTERVAL_MS))
-  const tokens = estimateTokens(active.chars)
+  // The provider's own count with what has streamed since it, or the
+  // estimate alone; climbing, never jumping, never back.
+  const { tokens: target, exact } = turnTokens(active)
+  const tokens = useClimbing(target, active.turnId)
+
+  const step = currentStep(message)
+  const stepFor = step?.since !== undefined ? now - step.since : null
+  const tally = turnTally(message)
 
   return (
     // Attached to the top of the composer, as a tab on its box: it is about
@@ -58,6 +76,9 @@ export function TurnProgress({
       className="text-muted-foreground bg-card/70 mx-3 -mb-2 flex min-w-0 items-center gap-2 rounded-t-xl border border-b-0 px-3 py-1.5 text-xs backdrop-blur"
       role="status"
       aria-live="polite"
+      // The clock and the count change every second: announced, they would
+      // talk over everything. The step is what a screen reader hears.
+      aria-atomic="false"
       data-testid="turn-progress"
     >
       {out.length > 0 ? (
@@ -72,21 +93,58 @@ export function TurnProgress({
         </>
       ) : (
         <>
-          <Loader2Icon className="size-3 shrink-0 animate-spin" />
-          <span className="text-foreground shrink-0">
-            {active.retry
-              ? `Retrying (${active.retry.attempt}/${active.retry.maxRetries})…`
-              : `${word}…`}
+          <Loader2Icon className="size-3 shrink-0 animate-spin" aria-hidden />
+          <span className="ucch-working-text shrink-0 font-medium">
+            {active.retry ? `Retrying (${active.retry.attempt}/${active.retry.maxRetries})…` : `${word}…`}
           </span>
-          <span className="truncate tabular-nums">
+          <span className="shrink-0 tabular-nums" aria-hidden>
             (
             {elapsed !== null && <>{formatElapsed(elapsed)} · </>}
-            <span title="Estimated from what has streamed back; exact usage is recorded when the turn ends">
-              ↓ ~{formatTokens(tokens)} tokens
+            <span
+              title={
+                exact
+                  ? "Output tokens so far, as the model counted them; the total is recorded when the turn ends"
+                  : "Estimated from what has streamed back; exact usage is recorded when the turn ends"
+              }
+            >
+              ↓ {exact ? "" : "~"}
+              {formatTokens(tokens)} tokens
             </span>
             )
           </span>
+          {step && (
+            // Left out on a phone: the word, the clock and the count fill it.
+            <span className="hidden min-w-0 items-center gap-1 overflow-hidden sm:flex" data-testid="turn-step">
+              <span aria-hidden>·</span>
+              <span className="text-foreground truncate">{step.verb}</span>
+              {step.detail &&
+                (step.code ? (
+                  <code className="bg-muted text-foreground truncate rounded px-1 font-mono text-[11px]">{step.detail}</code>
+                ) : (
+                  <span className="text-foreground truncate">{step.detail}</span>
+                ))}
+              {/* Its own clock once it is long enough to wonder about. */}
+              {stepFor !== null && stepFor >= 5000 && (
+                <span className="shrink-0 tabular-nums" aria-hidden>
+                  {formatElapsed(stepFor)}
+                </span>
+              )}
+            </span>
+          )}
         </>
+      )}
+      {tally.length > 0 && (
+        <span className="ml-auto hidden shrink-0 items-center gap-1 lg:flex" data-testid="turn-tally">
+          {tally.map((item, i) => (
+            <React.Fragment key={item.replace(/^\d+ /, "")}>
+              {i > 0 && <span aria-hidden>·</span>}
+              {/* Keyed by the count, so a new one lifts into place. */}
+              <span key={item} className="ucch-tally-in text-foreground tabular-nums">
+                {item}
+              </span>
+            </React.Fragment>
+          ))}
+        </span>
       )}
       {onStop ? (
         <button
@@ -94,13 +152,34 @@ export function TurnProgress({
           onClick={onStop}
           disabled={stopping}
           title="Stop the agent (esc)"
-          className="text-foreground hover:bg-muted ml-auto shrink-0 rounded-md px-1.5 py-0.5 font-medium disabled:opacity-50"
+          className={`text-foreground hover:bg-muted ${tally.length > 0 ? "lg:ml-1" : ""} ml-auto shrink-0 rounded-md px-1.5 py-0.5 font-medium disabled:opacity-50`}
         >
           Stop
         </button>
       ) : (
-        <span className="text-text-subtle ml-auto hidden shrink-0 sm:inline">esc to stop</span>
+        <span className={`text-text-subtle ${tally.length > 0 ? "lg:ml-1" : ""} ml-auto hidden shrink-0 sm:inline`}>esc to stop</span>
       )}
     </div>
   )
+}
+
+/**
+ * A count that climbs to `target` over a few frames rather than jumping to
+ * it, the way the terminal harnesses' token counters do. Starts over for a
+ * new turn; jumps straight there when motion is reduced.
+ */
+function useClimbing(target: number, key: string): number {
+  const [state, setState] = React.useState({ key, shown: target })
+  const shown = state.key === key ? state.shown : target
+  if (state.key !== key) setState({ key, shown: target })
+  React.useEffect(() => {
+    if (target <= shown) return
+    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setState({ key, shown: target })
+      return
+    }
+    const timer = setTimeout(() => setState({ key, shown: easeToward(shown, target) }), 50)
+    return () => clearTimeout(timer)
+  }, [key, shown, target])
+  return shown
 }

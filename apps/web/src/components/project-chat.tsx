@@ -2732,7 +2732,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             />
           )}
           {active && !prompts.length && (
-            <TurnProgress active={active} onStop={() => void cancel()} stopping={cancelling} />
+            <TurnProgress
+              active={active}
+              message={messages.findLast((m) => m.turnId === active.turnId)}
+              onStop={() => void cancel()}
+              stopping={cancelling}
+            />
           )}
           {compacting && (
             <p className="text-muted-foreground flex items-center gap-2 px-1 text-xs" data-testid="compacting">

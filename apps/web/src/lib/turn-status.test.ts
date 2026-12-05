@@ -72,3 +72,78 @@ describe("the token estimate", () => {
     expect(formatTokens(123_456)).toBe("123k");
   });
 });
+
+import type { ChatMessage, ToolPart } from "./chat-messages.js";
+import { currentStep, easeToward, turnTally } from "./turn-status.js";
+
+function call(name: string, input: unknown, extra: Partial<ToolPart> = {}): ToolPart {
+  return { kind: "tool", id: `${name}-${Math.random()}`, name, input, result: "ok", isError: false, durationMs: 1, ...extra };
+}
+
+function turn(parts: ChatMessage["parts"]): ChatMessage {
+  return { role: "assistant", text: "", parts, streaming: true, turnId: "t", startedAt: 0, completedAt: null };
+}
+
+describe("the step a turn is on", () => {
+  it("names a running command, with its own clock", () => {
+    const step = currentStep(turn([call("Bash", { command: "npm test\nmore" }, { result: null, startedAt: 1000 })]));
+    expect(step).toEqual({ verb: "Running", detail: "npm test", code: true, since: 1000 });
+  });
+
+  it("names the file being edited, by its name alone", () => {
+    expect(currentStep(turn([call("Edit", { file_path: "/a/b/c.tsx", old_string: "x", new_string: "y" }, { result: null })])))
+      .toMatchObject({ verb: "Editing", detail: "c.tsx" });
+  });
+
+  it("says the reply is being written while prose streams", () => {
+    expect(currentStep(turn([{ kind: "text", text: "Hello", streaming: true }]))).toEqual({ verb: "Writing the reply" });
+  });
+
+  it("has nothing to say between steps", () => {
+    // The model deciding what to do next: the rotating word covers it.
+    expect(currentStep(turn([call("Bash", { command: "ls" })]))).toBeNull();
+    expect(currentStep(undefined)).toBeNull();
+  });
+
+  it("names an MCP tool by its own name", () => {
+    expect(currentStep(turn([call("mcp__github__create_issue", {}, { result: null })]))).toMatchObject({
+      verb: "Using",
+      detail: "create_issue",
+    });
+  });
+});
+
+describe("what a turn has done", () => {
+  it("counts files edited once each, commands, reads and searches", () => {
+    const message = turn([
+      call("Edit", { file_path: "/a.ts", old_string: "1", new_string: "2" }),
+      call("Edit", { file_path: "/a.ts", old_string: "2", new_string: "3" }),
+      call("Write", { file_path: "/b.ts", content: "x" }),
+      call("Bash", { command: "npm test" }),
+      call("Read", { file_path: "/c.ts" }),
+      call("Read", { file_path: "/c.ts" }),
+      call("Grep", { pattern: "foo" }),
+    ]);
+    expect(turnTally(message)).toEqual(["2 files edited", "1 command", "1 file read", "1 search"]);
+  });
+
+  it("is empty before the first step", () => {
+    expect(turnTally(turn([]))).toEqual([]);
+  });
+});
+
+describe("the climbing count", () => {
+  it("closes the gap in a few ticks rather than jumping", () => {
+    let shown = 0;
+    const seen: number[] = [];
+    while (shown < 1000) seen.push((shown = easeToward(shown, 1000)));
+    expect(seen[0]).toBeLessThan(1000);
+    expect(seen.length).toBeGreaterThan(3);
+    expect(seen.length).toBeLessThan(40);
+    expect(seen.at(-1)).toBe(1000);
+  });
+
+  it("never runs backwards", () => {
+    expect(easeToward(500, 400)).toBe(500);
+  });
+});

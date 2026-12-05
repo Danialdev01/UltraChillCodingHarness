@@ -6,6 +6,7 @@ import {
   describeStop,
   describeTiming,
   estimateTokens,
+  turnTokens,
   formatCookTime,
   formatDuration,
   isSubagentCall,
@@ -408,6 +409,36 @@ describe("the running turn", () => {
     ]);
 
     expect(state.active!.chars).toBeGreaterThan(20);
+  });
+
+  it("counts arguments once, whether they streamed in or arrived with the call", () => {
+    const input = { path: "a.txt", content: "hello" };
+    const written = JSON.stringify(input).length;
+    const state = toMessages([
+      at({ type: "turn.started", threadId: THREAD, turnId: TURN }, 0),
+      at({ type: "agent.output_progress", threadId: THREAD, turnId: TURN, chars: 10 }, 1),
+      at({ type: "agent.tool_use", threadId: THREAD, turnId: TURN, toolUseId: "call_0", name: "write_file", input }, 2),
+    ]);
+    expect(state.active!.chars).toBe(written);
+  });
+
+  it("keeps the provider's own token count beside the estimate, never lower", () => {
+    const state = toMessages([
+      at({ type: "turn.started", threadId: THREAD, turnId: TURN }, 0),
+      at({ type: "agent.output_progress", threadId: THREAD, turnId: TURN, outputTokens: 300 }, 1),
+      at({ type: "agent.output_progress", threadId: THREAD, turnId: TURN, outputTokens: 120 }, 2),
+    ]);
+    expect(state.active!.reportedTokens).toBe(300);
+  });
+
+  it("keeps counting what streams after the provider's last report", () => {
+    const state = toMessages([
+      at({ type: "turn.started", threadId: THREAD, turnId: TURN }, 0),
+      at({ type: "agent.output_progress", threadId: THREAD, turnId: TURN, outputTokens: 300 }, 1),
+      at({ type: "agent.text_delta", threadId: THREAD, turnId: TURN, text: "x".repeat(400) }, 2),
+    ]);
+    // The report covered the calls before; the 400 characters are the next one's.
+    expect(turnTokens(state.active!)).toEqual({ tokens: 400, exact: true });
   });
 
   it("stops reporting once the turn ends", () => {

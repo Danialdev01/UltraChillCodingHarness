@@ -1,6 +1,6 @@
 import type { ScheduledResume } from "@ucch/protocol";
 import type { DomainEvent, FileDiff, MessageMode, PlanStage } from "@ucch/protocol";
-import { isUcchAgentTool, PLAN_CLOSE, PLAN_OPEN, proposedPlanIn, stripPlanTags } from "@ucch/protocol/plain";
+import { estimateTokens, isUcchAgentTool, PLAN_CLOSE, PLAN_OPEN, proposedPlanIn, stripPlanTags } from "@ucch/protocol/plain";
 import { foldDeliberation, isDeliberationEvent, type DeliberationState } from "./deliberations";
 import { parseAttachments, type MessageAttachment } from "./attachments.js";
 
@@ -365,6 +365,21 @@ export interface TurnActivity {
   /** Characters the model has streamed back so far: prose, thinking, and
    * the arguments of every tool call. The basis of the token estimate. */
   chars: number;
+  /**
+   * The turn's output tokens as the provider counted them so far
+   * (`agent.output_progress`), when it says. A report covers the calls that
+   * finished; the count shown adds an estimate of what streamed since
+   * (`turnTokens`), so it keeps moving between reports.
+   */
+  reportedTokens?: number;
+  /** `chars` when `reportedTokens` was last raised: what streamed after it is the call still under way. */
+  reportedAtChars?: number;
+  /**
+   * Argument characters already counted as they streamed, for the call not
+   * yet made: its `agent.tool_use` adds only what is left, not all of it
+   * again.
+   */
+  streamedArgs?: number;
   /** The provider is waiting out an API error. Cleared by the next output. */
   retry?: { attempt: number; maxRetries: number };
 }
@@ -427,6 +442,18 @@ export interface ChatState {
  * what has streamed. Whatever displays it says so.
  */
 export { estimateTokens } from "@ucch/protocol/plain";
+
+/**
+ * A turn's output so far, in tokens: the provider's last report plus an
+ * estimate of what has streamed since it, or the estimate alone when there
+ * is no report. `exact` when there is a report to stand on.
+ */
+export function turnTokens(active: TurnActivity): { tokens: number; exact: boolean } {
+  const estimate = estimateTokens(active.chars);
+  if (active.reportedTokens === undefined) return { tokens: estimate, exact: false };
+  const since = estimateTokens(Math.max(0, active.chars - (active.reportedAtChars ?? 0)));
+  return { tokens: Math.max(estimate, active.reportedTokens + since), exact: true };
+}
 
 export function toMessages(
   events: readonly { event: DomainEvent; receivedAt?: number }[],
@@ -648,6 +675,24 @@ export function toMessages(
         count(event.turnId, event.text.length);
         break;
 
+      case "agent.output_progress": {
+        if (event.chars) {
+          count(event.turnId, event.chars);
+          const current = activity.get(event.turnId)!;
+          current.streamedArgs = (current.streamedArgs ?? 0) + event.chars;
+        }
+        if (event.outputTokens !== undefined) {
+          const current = activity.get(event.turnId) ?? { turnId: event.turnId, startedAt: null, chars: 0 };
+          if (event.outputTokens > (current.reportedTokens ?? -1)) {
+            current.reportedTokens = event.outputTokens;
+            current.reportedAtChars = current.chars;
+          }
+          delete current.retry;
+          activity.set(event.turnId, current);
+        }
+        break;
+      }
+
       case "agent.message": {
         const message = turn(event.turnId);
         // One of these lands per iteration, and it closes that iteration's
@@ -664,7 +709,14 @@ export function toMessages(
       case "agent.tool_use": {
         // Arguments the model wrote are output too, and a turn that spends a
         // minute writing one large file would otherwise look idle.
-        count(event.turnId, JSON.stringify(event.input ?? "").length);
+        // Less whatever of them already streamed in, as they were written.
+        {
+          const written = JSON.stringify(event.input ?? "").length;
+          const current = activity.get(event.turnId);
+          const streamed = current?.streamedArgs ?? 0;
+          if (current) current.streamedArgs = 0;
+          count(event.turnId, Math.max(0, written - streamed));
+        }
         const call: ToolPart = {
           kind: "tool",
           id: event.toolUseId,
