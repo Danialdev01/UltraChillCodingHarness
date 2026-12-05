@@ -6,6 +6,8 @@ import {
   ReasoningEffort,
   TASK_DESCRIPTION_MAX,
   TASK_FEEDBACK_MAX,
+  TASK_LABEL_MAX,
+  TASK_LABELS_MAX,
   TASK_REFERENCES_MAX,
   TASK_STAGES,
   TASK_TITLE_MAX,
@@ -55,6 +57,15 @@ const Reference = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("upload"), uploadId: z.string().min(1).max(100), name: z.string().min(1).max(300) }),
 ]);
 const References = z.array(Reference).max(TASK_REFERENCES_MAX);
+const Labels = z
+  .array(z.string().trim().min(1).max(TASK_LABEL_MAX))
+  .max(TASK_LABELS_MAX)
+  .transform((labels) => [...new Map(labels.map((l) => [l.toLowerCase(), l])).values()]);
+/** A calendar day that exists, `YYYY-MM-DD`. */
+const DueDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((day) => !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) && new Date(`${day}T00:00:00Z`).toISOString().startsWith(day), "not a date");
 const Priority = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
 const Time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const Assignee = z.discriminatedUnion("kind", [
@@ -84,8 +95,11 @@ const TaskCreate = z.object({
   description: Description.optional(),
   references: References.optional(),
   priority: Priority.optional(),
+  labels: Labels.optional(),
+  dueDate: DueDate.nullable().optional(),
   workspaceId: Uuid.nullable().optional(),
   projectId: Uuid.nullable().optional(),
+  assignee: Assignee.nullable().optional(),
 });
 
 const Fields = z.object({
@@ -93,6 +107,8 @@ const Fields = z.object({
   description: Description.optional(),
   references: References.optional(),
   priority: Priority.optional(),
+  labels: Labels.optional(),
+  dueDate: DueDate.nullable().optional(),
   workspaceId: Uuid.nullable().optional(),
   projectId: Uuid.nullable().optional(),
   assignee: Assignee.nullable().optional(),
@@ -250,6 +266,13 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
     if (!parsed.success) return reply.code(400).send({ error: describe(parsed.error) });
     const problem = await placeProblem(origin.userId, parsed.data.workspaceId, parsed.data.projectId);
     if (problem) return reply.code(400).send({ error: problem });
+    const assignee = parsed.data.assignee;
+    if (assignee?.kind === "user" && assignee.userId !== origin.userId) {
+      const workspaceId = parsed.data.workspaceId ?? null;
+      if (!workspaceId || !(await deps.membership(workspaceId, assignee.userId))) {
+        return reply.code(400).send({ error: "assign the task to a member of its workspace" });
+      }
+    }
 
     await retain(parsed.data.projectId, parsed.data.references);
     const task = await tasks.create(origin.userId, parsed.data);

@@ -19,6 +19,8 @@ function card(overrides: Partial<ProjectTask> = {}): ProjectTask {
     title: "Add a dark mode toggle",
     description: "In the header",
     references: [{ kind: "url", url: "https://example.com/spec" }],
+    labels: [],
+    dueDate: null,
     stage: "in_progress",
     status: "idle",
     position: 0,

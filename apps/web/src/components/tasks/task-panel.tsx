@@ -1,57 +1,52 @@
 "use client"
 
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import {
-  BotIcon,
   CalendarClockIcon,
-  CheckCircle2Icon,
-  CpuIcon,
-  ExternalLinkIcon,
-  FolderIcon,
-  LayersIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  CopyIcon,
+  HashIcon,
+  LinkIcon,
   Loader2Icon,
   MessageSquareIcon,
+  MoreHorizontalIcon,
   PlayIcon,
   RotateCcwIcon,
-  SparklesIcon,
   Trash2Icon,
-  UserRoundIcon,
-  XCircleIcon,
+  XIcon,
 } from "lucide-react"
-import {
-  BOARD_STAGES,
-  TASK_AUTO_RUN_USAGE_LIMIT,
-  TASK_DESCRIPTION_MAX,
-  TASK_FEEDBACK_MAX,
-  TASK_PRIORITIES,
-  TASK_PRIORITY_LABELS,
-  TASK_STAGE_LABELS,
-  TASK_TITLE_MAX,
-  taskReadiness,
-} from "@ucch/protocol/plain"
-import type { Task, TaskAssignee, TaskPriority, TaskRunSchedule, TaskStage } from "@ucch/protocol"
+import { TASK_DESCRIPTION_MAX, TASK_STAGE_LABELS, TASK_TITLE_MAX, getMissingForPlanned, type ReadinessField } from "@ucch/protocol/plain"
+import type { Task, TaskStage } from "@ucch/protocol"
 
-import { FIELD, PopoverSelect, TEXTAREA } from "@/components/form-dialog"
-import { HarnessLimit } from "@/components/harness-limit"
-import { Markdown } from "@/components/markdown"
-import { HarnessCards, HARNESS_CHOICES } from "@/components/new-session-dialog"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import { NewSessionDialog } from "@/components/on-demand"
-import { useProviders } from "@/components/provider-picker"
 import { Button } from "@/components/ui/button"
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { copyText } from "@/lib/clipboard"
 import { FieldConflictError } from "@/lib/field-edit"
-import { providerBlocker, type ProviderId } from "@/lib/providers-api"
 import { useCachedState } from "@/lib/queries/cached-state"
 import { qk } from "@/lib/query-keys"
+import { useToast } from "@/lib/realtime"
 import type { Project } from "@/lib/session"
+import { isTypingTarget, patchTaskIn, replaceTaskIn, resolveTitleEdit } from "@/lib/task-edit"
 import {
   answerTask,
+  createTask,
   deleteTask,
   draftTaskPlan,
   fetchTask,
-  fetchWorkspaceProjects,
   moveTask,
   retryTask,
   taskThreadHref,
@@ -59,435 +54,304 @@ import {
   type TaskPatch,
 } from "@/lib/tasks-api"
 import { useInvalidate } from "@/lib/use-invalidate"
+import { useIsMac } from "@/lib/use-is-mac"
 import { cn } from "@/lib/utils"
 import { TransitionLink } from "@/lib/view-transitions"
-import { listMembers } from "@/lib/workspace-api"
-import { useMe, useShell } from "@/lib/workspace-context"
-import { PriorityIcon, StageIcon, TaskStatusLine, readableReason } from "./task-meta"
+import { useMe } from "@/lib/workspace-context"
+import {
+  PropertyChip,
+  PropertyPicker,
+  PropertyRow,
+  ROW_ORDER,
+  ReadinessCard,
+  fieldValuesOf,
+  isSubmitChord,
+  nextToFill,
+  useLetterShortcuts,
+  useTaskProperties,
+  type PropertyKey,
+  type TaskFieldsPatch,
+} from "./properties"
+import { StageIcon, TaskStatusLine } from "./task-meta"
 import { ReferencesEditor } from "./task-references"
+import { AgentSettings, DraftPlan, Verification } from "./task-work"
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+type SaveState = "idle" | "saving" | "saved" | "error"
 
-/** A task, opened beside the list it was picked from, as Linear opens an issue. */
-export function TaskPanel({ taskId, seed, onClose }: { taskId: string | null; seed?: Task | null; onClose: () => void }) {
+/** Whether the window is at least `px` wide; false before the first paint. */
+function useMinWidth(px: number): boolean {
+  const query = `(min-width: ${px}px)`
+  return React.useSyncExternalStore(
+    (notify) => {
+      const mql = window.matchMedia(query)
+      mql.addEventListener("change", notify)
+      return () => mql.removeEventListener("change", notify)
+    },
+    () => window.matchMedia(query).matches,
+    () => true,
+  )
+}
+
+/**
+ * A task, opened beside the list it was picked from, as Linear opens an
+ * issue: the title and plan on the left, its properties on the right.
+ * `order` is the list as shown, for Previous / Next (K / J).
+ */
+export function TaskPanel({
+  taskId,
+  seed,
+  onClose,
+  order = [],
+  onNavigate,
+}: {
+  taskId: string | null
+  seed?: Task | null
+  onClose: () => void
+  order?: readonly string[]
+  onNavigate?: (id: string) => void
+}) {
   return (
-    <Sheet open={taskId !== null} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent side="right" className="w-full gap-0 p-0 data-[side=right]:sm:max-w-4xl">
-        {taskId && <TaskPanelBody key={taskId} taskId={taskId} seed={seed ?? null} onClose={onClose} />}
+    <Sheet
+      open={taskId !== null}
+      onOpenChange={(open, details) => {
+        if (open) return
+        // Esc in the title or plan puts the text back and leaves the field; a second Esc closes.
+        if (details.reason === "escape-key" && isTypingTarget(document.activeElement)) {
+          details.cancel()
+          return
+        }
+        onClose()
+      }}
+    >
+      <SheetContent
+        side="right"
+        showCloseButton={false}
+        className="w-full gap-0 p-0 data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:w-[min(1040px,92vw)] data-[side=right]:sm:max-w-none data-[side=right]:sm:rounded-l-xl"
+      >
+        {taskId && (
+          <TaskPanelBody key={taskId} taskId={taskId} seed={seed ?? null} onClose={onClose} order={order} onNavigate={onNavigate} />
+        )}
       </SheetContent>
     </Sheet>
   )
 }
 
-function TaskPanelBody({ taskId, seed, onClose }: { taskId: string; seed: Task | null; onClose: () => void }) {
+function TaskPanelBody({
+  taskId,
+  seed,
+  onClose,
+  order,
+  onNavigate,
+}: {
+  taskId: string
+  seed: Task | null
+  onClose: () => void
+  order: readonly string[]
+  onNavigate?: (id: string) => void
+}) {
   const [loaded, setTask] = useCachedState(qk.tasks.one(taskId), () => fetchTask(taskId))
   const task = loaded ?? seed
+  const client = useQueryClient()
   const invalidate = useInvalidate()
-  const [error, setError] = React.useState<string | null>(null)
+  const toast = useToast()
+  const me = useMe()
+  const mac = useIsMac()
+  const wide = useMinWidth(900)
+  const root = React.useRef<HTMLDivElement>(null)
+  const titleRef = React.useRef<HTMLTextAreaElement>(null)
+  const planRef = React.useRef<HTMLTextAreaElement>(null)
+  const [saveState, setSaveState] = React.useState<SaveState>("idle")
   const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [openKey, setOpenKey] = React.useState<PropertyKey | null>(null)
+  const [confirmDelete, setConfirmDelete] = React.useState(false)
+  const [crumbOpen, setCrumbOpen] = React.useState(false)
+  const [sessionOpen, setSessionOpen] = React.useState(false)
+  const inFlight = React.useRef(0)
 
-  const report = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
-
-  /** One field or a few at once: shown at once, saved behind it, and put back if refused. */
-  const save = React.useCallback(
-    async (patch: TaskPatch) => {
-      if (!task) return
-      setError(null)
-      try {
-        setTask(await updateTask(task.id, patch))
-        invalidate(qk.tasks.all)
-      } catch (e) {
-        if (e instanceof FieldConflictError) setTask(e.current as Task)
-        report(e)
-      }
+  /** Shown at once here and in every list that holds the task. */
+  const show = React.useCallback(
+    (id: string, fields: Partial<Task>) => {
+      setTask((current) => (current ? { ...current, ...fields } : (current as unknown as Task)))
+      client.setQueriesData({ queryKey: qk.tasks.all }, (cached: unknown) => patchTaskIn(cached, id, fields))
     },
-    [task, setTask, invalidate],
+    [client, setTask],
+  )
+  const settle = React.useCallback(
+    (saved: Task) => {
+      setTask(saved)
+      client.setQueriesData({ queryKey: qk.tasks.all }, (cached: unknown) => replaceTaskIn(cached, saved))
+    },
+    [client, setTask],
   )
 
-  async function run(action: () => Promise<Task | void>) {
+  /**
+   * One field or a few: shown at once, saved behind it, and put back with a
+   * toast if refused.
+   */
+  const save = React.useCallback(
+    async (patch: TaskPatch, optimistic: Partial<Task>): Promise<boolean> => {
+      if (!task) return false
+      const before = Object.fromEntries(Object.keys(optimistic).map((k) => [k, task[k as keyof Task]])) as Partial<Task>
+      show(task.id, optimistic)
+      inFlight.current++
+      setSaveState("saving")
+      try {
+        settle(await updateTask(task.id, patch))
+        invalidate(qk.tasks.all)
+        if (--inFlight.current === 0) setSaveState("saved")
+        return true
+      } catch (e) {
+        inFlight.current--
+        setSaveState("error")
+        if (e instanceof FieldConflictError) settle(e.current as Task)
+        else show(task.id, before)
+        toast({ title: "Could not save the task", description: e instanceof Error ? e.message : String(e), tone: "error" })
+        return false
+      }
+    },
+    [task, show, settle, invalidate, toast],
+  )
+
+  async function run(action: () => Promise<Task | void>, success?: string) {
     setPending(true)
     setError(null)
     try {
       const result = await action()
-      if (result) setTask(result)
+      if (result) settle(result)
       invalidate(qk.tasks.all)
+      if (success) toast({ title: success })
     } catch (e) {
-      report(e)
+      setError(e instanceof Error ? e.message : String(e))
     } finally {
       setPending(false)
     }
   }
 
-  if (!task) return <PanelSkeleton />
+  const missing = task ? getMissingForPlanned(task) : []
+  const values = task ? fieldValuesOf(task) : null
+  const agent = task?.assignee?.kind === "agent"
+  const running = task?.status === "running"
 
-  return (
-    <div className="form-dialog flex min-h-0 flex-1 flex-col">
-      <SheetHeader className="border-b px-5 py-3">
-        <SheetTitle className="flex items-center gap-2 pr-8 text-sm font-normal">
-          <StageIcon stage={task.stage} />
-          <span className="text-muted-foreground">{TASK_STAGE_LABELS[task.stage]}</span>
-          {task.workspace && <span className="text-muted-foreground">· {task.workspace.name}</span>}
-          {task.project && <span className="text-muted-foreground">/ {task.project.name}</span>}
-        </SheetTitle>
-        <SheetDescription className="sr-only">The task&apos;s plan, where it is filed, and who does it.</SheetDescription>
-      </SheetHeader>
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
-        <main className="flex min-w-0 flex-1 flex-col gap-5 px-6 py-5 md:overflow-y-auto">
-          <TitleField task={task} onSave={(title) => void save({ title })} />
-          <PlanField task={task} onSave={(description) => void save({ description })} />
-
-          <section className="grid gap-2">
-            <h3 className="text-muted-foreground text-xs font-medium">References</h3>
-            <ReferencesEditor
-              projectHash={task.project?.hash ?? null}
-              references={task.references}
-              onChange={(references) => void save({ references })}
-            />
-          </section>
-
-          <DraftPlan task={task} pending={pending} onDraft={() => run(() => draftTaskPlan(task.id))} onUse={(text) => void save({ description: text, research: null })} />
-
-          <Verification task={task} pending={pending} onAnswer={(answer) => run(() => answerTask(task.id, answer))} />
-
-          {task.status === "failed" && task.lastError && (
-            <p className="border-danger bg-danger-soft text-danger rounded-md border p-3 text-sm">{task.lastError}</p>
-          )}
-          {error && (
-            <p role="alert" className="text-danger text-sm">
-              {error}
-            </p>
-          )}
-        </main>
-
-        <aside className="bg-muted/20 flex w-full shrink-0 flex-col gap-4 border-t px-5 py-5 md:w-72 md:overflow-y-auto md:border-t-0 md:border-l">
-          <Properties task={task} pending={pending} onSave={save} onRun={run} onError={report} />
-          <div className="mt-auto flex flex-col gap-2 border-t pt-4">
-            {task.status === "failed" && task.assignee?.kind === "agent" && (
-              <Button variant="outline" size="sm" disabled={pending} onClick={() => void run(() => retryTask(task.id))}>
-                <RotateCcwIcon /> Retry
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-danger justify-start"
-              disabled={pending}
-              onClick={() =>
-                void run(async () => {
-                  await deleteTask(task.id)
-                  onClose()
-                })
-              }
-            >
-              <Trash2Icon /> Delete task
-            </Button>
-          </div>
-        </aside>
-      </div>
-    </div>
-  )
-}
-
-function PanelSkeleton() {
-  return (
-    <div className="flex flex-1 flex-col">
-      <div className="border-b px-5 py-4">
-        <Skeleton className="h-4 w-40" />
-      </div>
-      <div className="flex flex-1">
-        <div className="flex flex-1 flex-col gap-3 px-6 py-5">
-          <Skeleton className="h-7 w-2/3" />
-          <Skeleton className="h-40 w-full" />
-        </div>
-        <div className="hidden w-72 flex-col gap-3 border-l px-5 py-5 md:flex">
-          {Array.from({ length: 5 }, (_, i) => (
-            <Skeleton key={i} className="h-8 w-full" />
-          ))}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function TitleField({ task, onSave }: { task: Task; onSave: (title: string) => void }) {
-  const [value, setValue] = React.useState(task.title)
-  React.useEffect(() => setValue(task.title), [task.title])
-  const commit = () => {
-    const title = value.trim()
-    if (!title) return setValue(task.title)
-    if (title !== task.title) onSave(title)
-  }
-  return (
-    <input
-      aria-label="Title"
-      value={value}
-      maxLength={TASK_TITLE_MAX}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") (e.target as HTMLInputElement).blur()
-      }}
-      className="focus-visible:ring-ring w-full rounded-md bg-transparent px-1 text-xl font-semibold outline-none focus-visible:ring-2"
-    />
-  )
-}
-
-function PlanField({ task, onSave }: { task: Task; onSave: (description: string) => void }) {
-  const [value, setValue] = React.useState(task.description)
-  React.useEffect(() => setValue(task.description), [task.description])
-  return (
-    <section className="grid gap-1.5">
-      <label htmlFor="task-plan" className="text-muted-foreground text-xs font-medium">
-        Plan
-      </label>
-      <textarea
-        id="task-plan"
-        value={value}
-        maxLength={TASK_DESCRIPTION_MAX}
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={() => {
-          if (value !== task.description) onSave(value)
-        }}
-        placeholder="What to do, the context it needs, and how to tell it is done. This is what the person or the agent works from."
-        className={cn(TEXTAREA, "min-h-56")}
-      />
-    </section>
-  )
-}
-
-function DraftPlan({
-  task,
-  pending,
-  onDraft,
-  onUse,
-}: {
-  task: Task
-  pending: boolean
-  onDraft: () => void
-  onUse: (text: string) => void
-}) {
-  const drafting = task.status === "running" && (task.stage === "inbox" || task.stage === "planned")
-  if (!task.project || (task.stage !== "inbox" && task.stage !== "planned" && !task.research)) return null
-  return (
-    <section className="grid gap-2 rounded-lg border p-3">
-      <div className="flex items-center gap-2">
-        <SparklesIcon className="text-muted-foreground size-4" />
-        <h3 className="text-sm font-medium">Draft plan from the AI</h3>
-        {(task.stage === "inbox" || task.stage === "planned") && (
-          <Button variant="outline" size="sm" className="ml-auto" disabled={pending || drafting} onClick={onDraft}>
-            {drafting ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />}
-            {drafting ? "Drafting…" : task.research ? "Draft again" : "Draft a plan"}
-          </Button>
-        )}
-      </div>
-      {!task.research && !drafting && (
-        <p className="text-muted-foreground text-xs">
-          The AI reads the project and writes a plan you can use. It changes nothing in the project.
-        </p>
-      )}
-      {task.research && (
-        <>
-          <div className="bg-muted/30 max-h-72 overflow-y-auto rounded-md border p-3 text-sm">
-            <Markdown>{task.research}</Markdown>
-          </div>
-          <div className="flex justify-end">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onUse(task.description.trim() ? `${task.description.trim()}\n\n${task.research}` : task.research!)}
-            >
-              Add to the plan
-            </Button>
-          </div>
-        </>
-      )}
-    </section>
-  )
-}
-
-function Verification({ task, pending, onAnswer }: { task: Task; pending: boolean; onAnswer: (answer: string) => void }) {
-  const [answer, setAnswer] = React.useState("")
-  const verification = task.verification
-  if (!verification && task.feedback.length === 0) return null
-  return (
-    <section className="grid gap-3">
-      {verification && (
-        <div
-          className={cn(
-            "rounded-md border p-3",
-            verification.passed ? "border-success bg-success-soft" : "border-warning bg-warning-soft",
-          )}
-        >
-          <h3 className="mb-1 flex items-center gap-2 text-sm font-medium">
-            {verification.passed ? (
-              <CheckCircle2Icon className="text-success size-4" />
-            ) : (
-              <XCircleIcon className="text-warning size-4" />
-            )}
-            {verification.passed ? "The verifier says it is done" : "Verification did not pass"}
-          </h3>
-          <p className="text-sm whitespace-pre-wrap">{verification.reason}</p>
-          {verification.findings && verification.findings.length > 0 && (
-            <ul className="mt-2 grid gap-1.5 text-sm" data-testid="task-findings">
-              {verification.findings.map((finding, i) => (
-                <li key={i} className="grid gap-0.5">
-                  <span className="text-muted-foreground font-mono text-xs">
-                    {finding.file}
-                    {finding.line ? `:${finding.line}` : ""}
-                  </span>
-                  <span className="whitespace-pre-wrap">{finding.note}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {verification.threadId && task.workspace && task.project && (
-            <TransitionLink
-              href={taskThreadHref(task.workspace.hash, task.project.hash, verification.threadId)}
-              className="text-muted-foreground mt-2 inline-flex items-center gap-1 text-xs underline"
-            >
-              <ExternalLinkIcon className="size-3" /> Open the verifier&apos;s session
-            </TransitionLink>
-          )}
-        </div>
-      )}
-
-      {task.status === "needs_input" && (
-        <form
-          className="grid gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (answer.trim()) onAnswer(answer.trim())
-          }}
-        >
-          <label htmlFor="task-answer" className="text-sm font-medium">
-            What is missing or wrong?
-          </label>
-          <textarea
-            id="task-answer"
-            value={answer}
-            maxLength={TASK_FEEDBACK_MAX}
-            onChange={(e) => setAnswer(e.target.value)}
-            placeholder="The agent works on it again with this, then it is verified again."
-            className={cn(TEXTAREA, "min-h-20")}
-          />
-          <div className="flex justify-end">
-            <Button type="submit" size="sm" disabled={pending || !answer.trim()}>
-              Send back to the agent
-            </Button>
-          </div>
-        </form>
-      )}
-
-      {task.feedback.length > 0 && (
-        <div className="grid gap-2">
-          <h3 className="text-muted-foreground text-xs font-medium">Earlier rounds</h3>
-          {task.feedback.map((round, i) => (
-            <div key={round.at} className="rounded-md border p-3 text-sm">
-              <p className="text-muted-foreground mb-1 text-xs">Round {i + 1}</p>
-              <p>
-                <span className="font-medium">Verifier:</span> {round.reason}
-              </p>
-              <p>
-                <span className="font-medium">You:</span> {round.answer}
-              </p>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
-/** A label and its control, as Linear's issue sidebar lays them out. */
-function Property({ label, id, children }: { label: string; id: string; children: React.ReactNode }) {
-  return (
-    <div className="grid gap-1">
-      <span id={id} className="text-muted-foreground text-xs">
-        {label}
-      </span>
-      {children}
-    </div>
-  )
-}
-
-function Properties({
-  task,
-  pending,
-  onSave,
-  onRun,
-  onError,
-}: {
-  task: Task
-  pending: boolean
-  onSave: (patch: TaskPatch) => Promise<void>
-  onRun: (action: () => Promise<Task | void>) => Promise<void>
-  onError: (error: unknown) => void
-}) {
-  const { workspaces } = useShell()
-  const me = useMe()
-  const { cards } = useProviders()
-  const [sessionOpen, setSessionOpen] = React.useState(false)
-  const workspaceId = task.workspace?.id ?? null
-  const running = task.status === "running"
-
-  const filable = workspaces.filter((w) => w.kind === "project" && w.permissions.includes("project.write"))
-  const projects = useQuery({
-    queryKey: qk.projects.list(workspaceId ?? ""),
-    queryFn: () => fetchWorkspaceProjects(workspaceId!),
-    enabled: workspaceId !== null,
-  })
-  const members = useQuery({
-    queryKey: qk.members.list(workspaceId ?? ""),
-    queryFn: () => listMembers(workspaceId!),
-    enabled: workspaceId !== null,
-  })
-
-  const missing = taskReadiness(task)
-  const agent = task.assignee?.kind === "agent" ? task.assignee : null
-  const mine = task.assignee?.kind === "user" && task.assignee.userId === me?.userId
-
-  const assigneeValue = !task.assignee ? "none" : task.assignee.kind === "agent" ? "agent" : `user:${task.assignee.userId}`
-  const people = members.data ?? []
-  const assigneeOptions = [
-    { value: "none", label: "Unassigned" },
-    ...(me && !people.some((m) => m.userId === me.userId) ? [{ value: `user:${me.userId}`, label: "Me" }] : []),
-    ...people.map((m) => ({
-      value: `user:${m.userId}`,
-      label: m.userId === me?.userId ? `${m.name ?? m.login} (me)` : (m.name ?? m.login),
-    })),
-    // Shown while the list loads, so the picked person has a name.
-    ...(task.assigneeUser && !people.some((m) => m.userId === task.assigneeUser!.id) && task.assigneeUser.id !== me?.userId
-      ? [{ value: `user:${task.assigneeUser.id}`, label: task.assigneeUser.name ?? task.assigneeUser.login ?? "Someone" }]
-      : []),
-    { value: "agent", label: "AI agent" },
-  ]
-
-  function firstUsableProvider(): ProviderId {
-    const usable = HARNESS_CHOICES.find((id) => cards?.[id] && !providerBlocker(cards[id]))
-    return usable ?? "claude"
-  }
-
-  function assign(value: string) {
-    if (value === assigneeValue) return
-    let assignee: TaskAssignee | null = null
-    if (value === "agent") assignee = { kind: "agent", provider: firstUsableProvider(), model: null }
-    else if (value.startsWith("user:")) assignee = { kind: "user", userId: value.slice(5) }
-    void onSave({
-      assignee,
+  const onFieldsChange = (patch: TaskFieldsPatch) => {
+    if (!task) return
+    if (patch.stage !== undefined) {
+      const stage = patch.stage
+      show(task.id, { stage })
+      void run(() => moveTask(task.id, stage), stage === "planned" ? "Moved to Planned" : undefined)
+      return
+    }
+    const body: TaskPatch = {}
+    const optimistic: Partial<Task> = {}
+    if (patch.priority !== undefined) body.priority = optimistic.priority = patch.priority
+    if (patch.labels !== undefined) body.labels = optimistic.labels = patch.labels
+    if (patch.dueDate !== undefined) body.dueDate = optimistic.dueDate = patch.dueDate
+    if (patch.workspace !== undefined) {
+      body.workspaceId = patch.workspace?.id ?? null
+      optimistic.workspace = patch.workspace
+    }
+    if (patch.project !== undefined) {
+      body.projectId = patch.project?.id ?? null
+      optimistic.project = patch.project
+    }
+    if (patch.assignee !== undefined) {
+      body.assignee = optimistic.assignee = patch.assignee
+      optimistic.assigneeUser = patch.assigneeUser ?? null
       // An agent needs to know when; "when usage allows" is the safe default.
-      ...(assignee?.kind === "agent" && !task.runSchedule ? { runSchedule: { kind: "when_available" } } : {}),
-    })
+      if (patch.assignee?.kind === "agent" && !task.runSchedule) {
+        body.runSchedule = optimistic.runSchedule = { kind: "when_available" }
+      }
+    }
+    void save(body, optimistic)
   }
 
-  // Where a person may put the task by hand: an agent's is moved along by the pipeline.
-  const stageOptions: TaskStage[] =
-    task.stage === "inbox"
-      ? ["inbox", "canceled"]
-      : agent
-        ? ["inbox", "planned", ...(task.stage === "in_progress" || task.stage === "in_review" ? [task.stage] : []), "done", "canceled"]
-        : ["inbox", ...BOARD_STAGES, "canceled"]
+  const fields = useTaskProperties({
+    values: values ?? {
+      stage: "inbox",
+      priority: 0,
+      workspace: null,
+      project: null,
+      assignee: null,
+      assigneeUser: null,
+      labels: [],
+      dueDate: null,
+    },
+    onChange: onFieldsChange,
+    missing,
+    locked: running ? "The agent is working on this task" : undefined,
+    stageChoices: (stage: TaskStage) =>
+      agent && (stage === "in_progress" || stage === "in_review")
+        ? "An agent's task moves here by itself"
+        : undefined,
+  })
 
+  const index = order.indexOf(taskId)
+  const prevId = index > 0 ? order[index - 1] : undefined
+  const nextId = index >= 0 && index < order.length - 1 ? order[index + 1] : undefined
+
+  const canPlan = task?.stage === "inbox" && missing.length === 0 && !running && !pending
+  const markPlanned = () => {
+    if (!task || !canPlan) return
+    show(task.id, { stage: "planned" })
+    void run(() => moveTask(task.id, "planned"), "Moved to Planned")
+  }
+
+  const pickReadiness = (field: ReadinessField) => {
+    if (field === "plan") planRef.current?.focus()
+    else setOpenKey(field)
+  }
+
+  useLetterShortcuts(
+    !!task && !confirmDelete && !sessionOpen && openKey === null && !crumbOpen,
+    {
+      e: () => titleRef.current?.focus(),
+      j: () => nextId && onNavigate?.(nextId),
+      k: () => prevId && onNavigate?.(prevId),
+      ...Object.fromEntries(
+        Object.values(fields).map((f) => [f.shortcut, () => !f.disabledReason && setOpenKey(f.key)]),
+      ),
+    },
+    root,
+  )
+
+  React.useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (!isSubmitChord(event) || !root.current?.contains(event.target as Node)) return
+      event.preventDefault()
+      markPlanned()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  })
+
+  if (!task || !values) return <PanelSkeleton />
+
+  const link = () => {
+    const url = new URL(window.location.href)
+    url.searchParams.set("task", task.id)
+    return url.toString()
+  }
+  const copy = async (text: string, what: string) => {
+    toast(await copyText(text) ? { title: `${what} copied` } : { title: `Could not copy the ${what.toLowerCase()}`, tone: "error" })
+  }
+  const duplicate = () =>
+    run(async () => {
+      const copyOf = await createTask({
+        title: `${task.title} (copy)`.slice(0, TASK_TITLE_MAX),
+        description: task.description,
+        references: task.references,
+        priority: task.priority,
+        labels: task.labels,
+        dueDate: task.dueDate,
+        workspaceId: task.workspace?.id ?? null,
+        projectId: task.project?.id ?? null,
+        assignee: task.assignee,
+      })
+      onNavigate?.(copyOf.id)
+    }, "Task duplicated")
+
+  const next = nextToFill(missing)
+  const mine = task.assignee?.kind === "user" && task.assignee.userId === me?.userId
   const projectForSession: Project | null =
     task.project && task.workspace
       ? {
@@ -499,37 +363,38 @@ function Properties({
           workspaceId: task.workspace.id,
           workspaceHash: task.workspace.hash,
           workspaceKind: "project",
-          defaultBranch: projects.data?.find((p) => p.id === task.project!.id)?.defaultBranch,
         }
       : null
+  const shortId = task.id.slice(0, 8).toUpperCase()
+  const submitHint = mac ? "⌘↵" : "Ctrl+↵"
 
-  return (
-    <div className="flex flex-col gap-4">
-      {task.stage === "inbox" ? (
-        <div className="grid gap-2">
-          <Button disabled={pending || running || missing.length > 0} onClick={() => void onRun(() => moveTask(task.id, "planned"))}>
-            <CalendarClockIcon /> Mark as planned
-          </Button>
-          {missing.length > 0 && (
-            <p className="text-muted-foreground text-xs" data-testid="task-missing">
-              Still needs: {missing.join(", ")}.
-            </p>
-          )}
-        </div>
-      ) : (
-        <Property label="Status" id="task-status-label">
-          <PopoverSelect
-            value={task.stage}
-            options={stageOptions.map((stage) => ({ value: stage, label: TASK_STAGE_LABELS[stage] }))}
-            onChange={(stage) => void onRun(() => moveTask(task.id, stage))}
-            icon={() => <StageIcon stage={task.stage} />}
-            disabled={pending}
-            labelledBy="task-status-label"
-          />
-          <TaskStatusLine task={task} className="mt-1" />
-        </Property>
-      )}
+  const planButton =
+    task.stage === "inbox" ? (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              aria-disabled={!canPlan}
+              aria-describedby="plan-missing"
+              onClick={markPlanned}
+              className="w-full justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-50 pointer-coarse:h-11"
+            />
+          }
+        >
+          {pending ? <Loader2Icon className="animate-spin" /> : <CalendarClockIcon />}
+          Mark as planned
+          <kbd className="ml-auto font-mono text-2xs text-current opacity-80">{submitHint}</kbd>
+        </TooltipTrigger>
+        <TooltipContent>{missing.length > 0 ? `Still needs: ${missing.join(", ")}` : `Mark as planned (${submitHint})`}</TooltipContent>
+      </Tooltip>
+    ) : null
 
+  const actions = (
+    <div className="grid gap-2">
+      {planButton}
+      <span id="plan-missing" className="sr-only">
+        {missing.length > 0 ? `Still needs: ${missing.join(", ")}` : ""}
+      </span>
       {mine && projectForSession && (task.stage === "planned" || task.stage === "in_progress") && (
         <Button variant={task.stage === "planned" ? "default" : "outline"} onClick={() => setSessionOpen(true)}>
           <PlayIcon /> {task.threadId ? "Start another session" : "Start session"}
@@ -545,72 +410,198 @@ function Properties({
           <MessageSquareIcon /> Open session
         </Button>
       )}
-
-      <Property label="Priority" id="task-priority-label">
-        <PopoverSelect
-          value={String(task.priority)}
-          options={TASK_PRIORITIES.map((p) => ({ value: String(p), label: TASK_PRIORITY_LABELS[p] }))}
-          onChange={(value) => void onSave({ priority: Number(value) as TaskPriority })}
-          icon={() => <PriorityIcon priority={task.priority} />}
-          disabled={pending}
-          labelledBy="task-priority-label"
-        />
-      </Property>
-
-      <Property label="Workspace" id="task-workspace-label">
-        <PopoverSelect
-          value={workspaceId ?? ""}
-          options={filable.map((w) => ({ value: w.id, label: w.name }))}
-          onChange={(id) => id !== workspaceId && void onSave({ workspaceId: id, projectId: null })}
-          icon={LayersIcon}
-          placeholder="Choose a workspace"
-          heading="Workspaces"
-          searchable={filable.length > 6}
-          disabled={pending || running}
-          labelledBy="task-workspace-label"
-        />
-      </Property>
-
-      <Property label="Project" id="task-project-label">
-        <PopoverSelect
-          value={task.project?.id ?? ""}
-          options={(projects.data ?? []).map((p) => ({ value: p.id, label: p.name }))}
-          onChange={(id) => id !== task.project?.id && void onSave({ projectId: id })}
-          icon={FolderIcon}
-          placeholder={workspaceId ? (projects.isPending ? "Loading projects…" : "Choose a project") : "Choose a workspace first"}
-          heading="Projects"
-          searchable={(projects.data?.length ?? 0) > 6}
-          disabled={pending || running || !workspaceId}
-          labelledBy="task-project-label"
-        />
-      </Property>
-
-      <Property label="Assignee" id="task-assignee-label">
-        <PopoverSelect
-          value={assigneeValue}
-          options={assigneeOptions}
-          onChange={assign}
-          icon={agent ? BotIcon : UserRoundIcon}
-          heading="Assign to"
-          searchable={assigneeOptions.length > 8}
-          disabled={pending || running}
-          labelledBy="task-assignee-label"
-        />
-        {!workspaceId && (
-          <span className="text-muted-foreground text-[11px]">Choose a workspace to assign it to one of its members.</span>
-        )}
-      </Property>
-
-      {agent && (
-        <AgentSettings
-          task={task}
-          agent={agent}
-          disabled={pending || running}
-          onSave={onSave}
-          onError={onError}
-        />
+      {task.status === "failed" && agent && (
+        <Button variant="outline" size="sm" disabled={pending} onClick={() => void run(() => retryTask(task.id))}>
+          <RotateCcwIcon /> Retry
+        </Button>
       )}
+      <div className="border-t pt-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground hover:text-danger w-full justify-start"
+          disabled={pending}
+          onClick={() => setConfirmDelete(true)}
+        >
+          <Trash2Icon /> Delete task
+        </Button>
+      </div>
+    </div>
+  )
 
+  return (
+    <div ref={root} className="bg-popover flex min-h-0 flex-1 flex-col">
+      <SheetTitle className="sr-only">{task.title}</SheetTitle>
+      <SheetDescription className="sr-only">The task&apos;s plan, where it is filed, and who does it.</SheetDescription>
+
+      {/* Header */}
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
+        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-[13px]">
+          <StageIcon stage={task.stage} />
+          <span className="text-muted-foreground shrink-0">{TASK_STAGE_LABELS[task.stage]}</span>
+          <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
+          {fields.workspace.disabledReason ? (
+            <span className="text-muted-foreground truncate">{task.workspace?.name ?? "No workspace"}</span>
+          ) : (
+            <PropertyPicker
+              field={fields.workspace}
+              open={crumbOpen}
+              onOpenChange={setCrumbOpen}
+              trigger={
+                <button
+                  type="button"
+                  aria-label={`Workspace: ${task.workspace?.name ?? "No workspace"}`}
+                  className="text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring min-w-0 truncate rounded-md px-1 outline-none focus-visible:ring-2"
+                >
+                  {task.workspace?.name ?? "No workspace"}
+                </button>
+              }
+            />
+          )}
+          <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
+          <span className="text-muted-foreground shrink-0 font-mono text-xs">{shortId}</span>
+        </nav>
+        <span className="text-muted-foreground ml-2 shrink-0 text-xs" aria-live="polite">
+          {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : saveState === "error" ? "Not saved" : ""}
+        </span>
+        <div className="flex-1" />
+        <IconButton label="Copy link" onClick={() => void copy(link(), "Link")}>
+          <LinkIcon />
+        </IconButton>
+        <IconButton label="Previous task" keys="K" disabled={!prevId} onClick={() => prevId && onNavigate?.(prevId)}>
+          <ChevronUpIcon />
+        </IconButton>
+        <IconButton label="Next task" keys="J" disabled={!nextId} onClick={() => nextId && onNavigate?.(nextId)}>
+          <ChevronDownIcon />
+        </IconButton>
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger
+              render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="More actions" />} />}
+            >
+              <MoreHorizontalIcon />
+            </TooltipTrigger>
+            <TooltipContent>More actions</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuItem onClick={() => void duplicate()}>
+              <CopyIcon /> Duplicate
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void copy(task.id, "ID")}>
+              <HashIcon /> Copy ID
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onClick={() => setConfirmDelete(true)}>
+              <Trash2Icon /> Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <span className="bg-border mx-1 h-5 w-px" aria-hidden />
+        <IconButton label="Close" keys="Esc" onClick={onClose}>
+          <XIcon />
+        </IconButton>
+      </header>
+
+      {/* Body */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[900px]:flex-row min-[900px]:overflow-hidden">
+        <main className="flex min-w-0 flex-1 flex-col gap-4 px-5 py-6 sm:px-8 min-[900px]:overflow-y-auto min-[900px]:px-12 min-[900px]:py-8">
+          {!wide && (
+            <div className="flex flex-wrap gap-1.5" aria-label="Properties" role="group">
+              {ROW_ORDER.filter((k): k is PropertyKey => k !== "divider").map((key) => (
+                <PropertyChip
+                  key={key}
+                  field={fields[key]}
+                  open={openKey === key}
+                  onOpenChange={(open) => setOpenKey(open ? key : null)}
+                />
+              ))}
+            </div>
+          )}
+
+          <TitleField ref={titleRef} task={task} onSave={(title) => save({ title }, { title })} />
+          <PlanField ref={planRef} task={task} onSave={(description) => save({ description }, { description })} />
+
+          <DraftPlan
+            task={task}
+            pending={pending}
+            onDraft={() => run(() => draftTaskPlan(task.id))}
+            onUse={(text) => void save({ description: text, research: null }, { description: text, research: null })}
+          />
+          <Verification task={task} pending={pending} onAnswer={(answer) => run(() => answerTask(task.id, answer))} />
+          {task.status === "failed" && task.lastError && (
+            <p className="border-danger bg-danger-soft text-danger rounded-md border p-3 text-sm">{task.lastError}</p>
+          )}
+          {error && (
+            <p role="alert" className="text-danger text-sm">
+              {error}
+            </p>
+          )}
+
+          <div className="mt-auto pt-6">
+            <ReferencesEditor
+              projectHash={task.project?.hash ?? null}
+              references={task.references}
+              onChange={(references) => void save({ references }, { references })}
+            />
+          </div>
+
+          {!wide && (
+            <div className="grid gap-3 border-t pt-4">
+              {task.stage === "inbox" && <ReadinessCard missing={missing} onPick={pickReadiness} />}
+              {actions}
+            </div>
+          )}
+        </main>
+
+        {wide && (
+          <aside className="bg-muted/30 flex w-[300px] shrink-0 flex-col gap-3 overflow-y-auto border-l px-3 py-4">
+            <h2 className="text-muted-foreground px-2 text-xs font-medium">Properties</h2>
+            <div className="grid gap-0.5">
+              {ROW_ORDER.map((key, i) =>
+                key === "divider" ? (
+                  <div key={`d${i}`} className="my-1.5 border-t" />
+                ) : (
+                  <PropertyRow
+                    key={key}
+                    field={fields[key]}
+                    open={openKey === key}
+                    onOpenChange={(open) => setOpenKey(open ? key : null)}
+                    highlight={task.stage === "inbox" && key === next}
+                  />
+                ),
+              )}
+            </div>
+            <TaskStatusLine task={task} className="px-2" />
+            {agent && task.assignee?.kind === "agent" && (
+              <AgentSettings
+                task={task}
+                agent={task.assignee}
+                disabled={pending || running}
+                onSave={async (patch) => void (await save(patch, patch as Partial<Task>))}
+                onError={() => {}}
+              />
+            )}
+            {task.stage === "inbox" && <ReadinessCard missing={missing} onPick={pickReadiness} />}
+            <div className="mt-auto pt-2">{actions}</div>
+          </aside>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title="Delete this task?"
+        description={`“${task.title}” and its plan and references are deleted. This cannot be undone.`}
+        onConfirm={async () => {
+          await deleteTask(task.id)
+          client.setQueriesData({ queryKey: qk.tasks.all }, (cached: unknown) =>
+            Array.isArray(cached) ? cached.filter((t: Task) => t.id !== task.id) : cached,
+          )
+          invalidate(qk.tasks.all)
+          toast({ title: "Task deleted" })
+          onClose()
+        }}
+      />
       {sessionOpen && projectForSession && (
         <NewSessionDialog project={projectForSession} open={sessionOpen} onOpenChange={setSessionOpen} task={task} />
       )}
@@ -618,177 +609,194 @@ function Properties({
   )
 }
 
-/** Which harness and model the agent runs on, and when it may start. */
-function AgentSettings({
-  task,
-  agent,
+/** An icon-only header button with its name as a tooltip. */
+function IconButton({
+  label,
+  keys,
   disabled,
-  onSave,
+  onClick,
+  children,
 }: {
-  task: Task
-  agent: Extract<TaskAssignee, { kind: "agent" }>
-  disabled: boolean
-  onSave: (patch: TaskPatch) => Promise<void>
-  onError: (error: unknown) => void
+  label: string
+  keys?: string
+  disabled?: boolean
+  onClick: () => void
+  children: React.ReactNode
 }) {
-  const { cards } = useProviders()
-  const provider = agent.provider === "omp" ? "native" : agent.provider
-  const models = cards?.[provider as ProviderId]?.models ?? []
-  const schedule = task.runSchedule
-
-  const setAgent = (next: Partial<Extract<TaskAssignee, { kind: "agent" }>>) =>
-    void onSave({ assignee: { ...agent, ...next } })
-  const setSchedule = (next: TaskRunSchedule) => void onSave({ runSchedule: next })
-
   return (
-    <div className="grid gap-4 rounded-lg border p-3">
-      <Property label="Harness" id="task-harness-label">
-        <HarnessCards
-          cards={cards}
-          value={provider as ProviderId}
-          onChange={(id) => id !== provider && setAgent({ provider: id, model: null, effort: null })}
-          disabled={disabled}
-          labelledBy="task-harness-label"
-        />
-      </Property>
+    <Tooltip>
+      <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={label} disabled={disabled} onClick={onClick} />}>
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>
+        {label}
+        {keys && <kbd className="ml-1 font-mono text-2xs">{keys}</kbd>}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
 
-      <Property label="Model" id="task-model-label">
-        <PopoverSelect
-          value={agent.model ?? ""}
-          options={[{ value: "", label: "Harness default" }, ...models.map((m) => ({ value: m.id, label: m.name }))]}
-          onChange={(model) => setAgent({ model: model || null })}
-          icon={CpuIcon}
-          heading="Models"
-          searchable={models.length > 8}
-          disabled={disabled}
-          labelledBy="task-model-label"
-        />
-      </Property>
-
-      <Property label="When to run" id="task-when-label">
-        <PopoverSelect
-          value={schedule?.kind ?? ""}
-          options={[
-            { value: "now", label: "Now" },
-            { value: "at", label: "At a date and time" },
-            { value: "when_available", label: "Whenever usage allows" },
-            { value: "window", label: "In a recurring window" },
-          ]}
-          onChange={(kind) => {
-            if (kind === schedule?.kind) return
-            if (kind === "now" || kind === "when_available") setSchedule({ kind })
-            else if (kind === "at") setSchedule({ kind, at: new Date(Date.now() + 60 * 60_000).toISOString() })
-            else
-              setSchedule({
-                kind: "window",
-                days: [1, 2, 3, 4, 5],
-                from: "22:00",
-                to: "06:00",
-                timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-              })
-          }}
-          icon={CalendarClockIcon}
-          placeholder="Choose when"
-          disabled={disabled}
-          labelledBy="task-when-label"
-        />
-        {schedule?.kind === "at" && (
-          <input
-            type="datetime-local"
-            aria-label="Run at"
-            defaultValue={toLocalInput(schedule.at)}
-            disabled={disabled}
-            onBlur={(e) => {
-              const at = new Date(e.target.value)
-              if (!Number.isNaN(at.getTime()) && at.toISOString() !== schedule.at) setSchedule({ kind: "at", at: at.toISOString() })
-            }}
-            className={cn(FIELD, "mt-1.5 text-xs")}
-          />
-        )}
-        {schedule?.kind === "window" && <WindowEditor schedule={schedule} disabled={disabled} onChange={setSchedule} />}
-      </Property>
-
-      <div className="grid gap-1">
-        <span className="text-muted-foreground text-xs">Usage of this harness</span>
-        <div className="bg-background rounded-md border">
-          <HarnessLimit provider={agent.provider} modelKeyId={null} />
+function PanelSkeleton() {
+  return (
+    <div className="flex flex-1 flex-col">
+      <div className="flex h-12 items-center border-b px-4">
+        <Skeleton className="h-4 w-56" />
+      </div>
+      <div className="flex flex-1">
+        <div className="flex flex-1 flex-col gap-4 px-12 py-8">
+          <Skeleton className="h-7 w-2/3" />
+          <Skeleton className="h-36 w-full" />
         </div>
-        <p className="text-muted-foreground text-[11px]">
-          The agent waits while any usage window is at {TASK_AUTO_RUN_USAGE_LIMIT}% or more, and starts when it resets.
-          {task.assignedBy ? " Runs on the subscription of whoever assigned the agent." : ""}
-        </p>
-        {task.status === "waiting" && task.waitingReason && (
-          <p className="text-xs">Waiting: {readableReason(task.waitingReason)}</p>
+        <div className="hidden w-[300px] flex-col gap-2 border-l px-3 py-4 min-[900px]:flex">
+          {Array.from({ length: 7 }, (_, i) => (
+            <Skeleton key={i} className="h-8 w-full" />
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The title, edited where it is: saved on Enter and on leaving, put back by
+ * Esc. Empty is not a title: the saved one comes back with a hint.
+ */
+const TitleField = React.forwardRef<HTMLTextAreaElement, { task: Task; onSave: (title: string) => Promise<boolean> }>(
+  function TitleField({ task, onSave }, ref) {
+    const [value, setValue] = React.useState(task.title)
+    const [hint, setHint] = React.useState<string | null>(null)
+    const editing = React.useRef(false)
+    /** Esc is leaving the field: what was typed is dropped, not saved. */
+    const reverting = React.useRef(false)
+    // Someone else's change arrives while the field is not being edited.
+    React.useEffect(() => {
+      if (!editing.current) setValue(task.title)
+    }, [task.title])
+
+    const commit = async () => {
+      editing.current = false
+      if (reverting.current) {
+        reverting.current = false
+        return
+      }
+      const edit = resolveTitleEdit(value, task.title)
+      if (edit.kind === "empty") {
+        setValue(task.title)
+        setHint("A task needs a title; the last one is back.")
+        return
+      }
+      if (edit.kind === "unchanged") return setValue(task.title)
+      setValue(edit.title)
+      // Refused: the field shows the saved title again.
+      if (!(await onSave(edit.title))) setValue(task.title)
+    }
+
+    return (
+      <div className="grid gap-1">
+        <textarea
+          ref={ref}
+          aria-label="Title"
+          rows={1}
+          value={value}
+          maxLength={TASK_TITLE_MAX}
+          onFocus={() => {
+            editing.current = true
+            setHint(null)
+          }}
+          onChange={(e) => setValue(e.target.value.replace(/[\r\n]+/g, " "))}
+          onBlur={() => void commit()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              e.currentTarget.blur()
+            } else if (e.key === "Escape") {
+              // Back to what is saved; the panel stays open.
+              e.preventDefault()
+              e.stopPropagation()
+              editing.current = false
+              reverting.current = true
+              setValue(task.title)
+              e.currentTarget.blur()
+            }
+          }}
+          className="hover:bg-muted/50 focus-visible:ring-ring field-sizing-content w-full resize-none rounded-md bg-transparent px-1.5 py-0.5 text-2xl leading-tight font-semibold outline-none focus-visible:ring-2"
+        />
+        {hint && (
+          <p role="status" className="text-warning px-1.5 text-xs">
+            {hint}
+          </p>
         )}
       </div>
-    </div>
-  )
-}
+    )
+  },
+)
 
-function WindowEditor({
-  schedule,
-  disabled,
-  onChange,
-}: {
-  schedule: Extract<TaskRunSchedule, { kind: "window" }>
-  disabled: boolean
-  onChange: (schedule: TaskRunSchedule) => void
-}) {
-  return (
-    <div className="mt-1.5 grid gap-2">
-      <div className="flex gap-1" role="group" aria-label="Days">
-        {WEEKDAYS.map((name, day) => {
-          const on = schedule.days.includes(day)
-          return (
-            <button
-              key={name}
-              type="button"
-              aria-pressed={on}
-              disabled={disabled || (on && schedule.days.length === 1)}
-              onClick={() =>
-                onChange({
-                  ...schedule,
-                  days: on ? schedule.days.filter((d) => d !== day) : [...schedule.days, day].sort(),
-                })
-              }
-              className={cn(
-                "focus-visible:ring-ring h-7 flex-1 rounded-md border text-[11px] outline-none focus-visible:ring-2",
-                on ? "bg-ucch-active-bg text-ucch-active border-ucch-active" : "text-muted-foreground",
-              )}
-            >
-              {name.slice(0, 2)}
-            </button>
-          )
-        })}
-      </div>
-      <div className="flex items-center gap-1.5 text-xs">
-        <input
-          type="time"
-          aria-label="From"
-          defaultValue={schedule.from}
-          disabled={disabled}
-          onBlur={(e) => e.target.value && e.target.value !== schedule.from && onChange({ ...schedule, from: e.target.value })}
-          className={cn(FIELD, "text-xs")}
-        />
-        <span className="text-muted-foreground">to</span>
-        <input
-          type="time"
-          aria-label="To"
-          defaultValue={schedule.to}
-          disabled={disabled}
-          onBlur={(e) => e.target.value && e.target.value !== schedule.to && onChange({ ...schedule, to: e.target.value })}
-          className={cn(FIELD, "text-xs")}
-        />
-      </div>
-      <span className="text-muted-foreground text-[11px]">In {schedule.timezone}. A window that ends before it starts runs overnight.</span>
-    </div>
-  )
-}
+/**
+ * The plan, right under the title: saved 800 ms after the last key and on
+ * leaving. What the person or the agent works from.
+ */
+const PlanField = React.forwardRef<HTMLTextAreaElement, { task: Task; onSave: (description: string) => Promise<boolean> }>(
+  function PlanField({ task, onSave }, ref) {
+    const [value, setValue] = React.useState(task.description)
+    const editing = React.useRef(false)
+    const timer = React.useRef<number | null>(null)
+    const lastSent = React.useRef(task.description)
+    React.useEffect(() => {
+      if (!editing.current) {
+        setValue(task.description)
+        lastSent.current = task.description
+      }
+    }, [task.description])
 
-/** An ISO time as a `datetime-local` input's value, in the reader's zone. */
-function toLocalInput(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return ""
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-  return local.toISOString().slice(0, 16)
-}
+    const flush = React.useCallback(
+      (text: string) => {
+        if (timer.current) window.clearTimeout(timer.current)
+        timer.current = null
+        if (text === lastSent.current) return
+        lastSent.current = text
+        void onSave(text)
+      },
+      [onSave],
+    )
+    // A pending save still goes out when the panel closes.
+    const latest = React.useRef(value)
+    latest.current = value
+    const flushRef = React.useRef(flush)
+    flushRef.current = flush
+    React.useEffect(() => () => {
+      if (timer.current) flushRef.current(latest.current)
+    }, [])
+
+    return (
+      <div className="grid gap-1.5">
+        <textarea
+          ref={ref}
+          aria-label="Plan"
+          value={value}
+          maxLength={TASK_DESCRIPTION_MAX}
+          onFocus={() => (editing.current = true)}
+          onChange={(e) => {
+            const text = e.target.value
+            setValue(text)
+            if (timer.current) window.clearTimeout(timer.current)
+            timer.current = window.setTimeout(() => flush(text), 800)
+          }}
+          onBlur={() => {
+            editing.current = false
+            flush(value)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault()
+              e.stopPropagation()
+              e.currentTarget.blur()
+            }
+          }}
+          placeholder="Add a plan — what to do, the context it needs, and how to tell it is done…"
+          className="placeholder:text-text-subtle hover:bg-muted/30 focus-visible:ring-ring field-sizing-content min-h-[calc(6lh+1rem)] w-full resize-none rounded-md bg-transparent px-1.5 py-2 text-sm leading-relaxed outline-none focus-visible:ring-2"
+        />
+        <p className="text-muted-foreground px-1.5 text-xs">Markdown supported</p>
+      </div>
+    )
+  },
+)

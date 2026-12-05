@@ -1237,6 +1237,10 @@ export const projectTasks = pgTable(
     /** The plan. */
     description: text("description").notNull().default(""),
     references: jsonb("references").$type<TaskReference[]>().notNull().default([]),
+    /** Free-form tags the person gave it. */
+    labels: jsonb("labels").$type<string[]>().notNull().default([]),
+    /** A calendar day, no time or zone. */
+    dueDate: date("due_date", { mode: "string" }),
     /** inbox | planned | in_progress | in_review | done | canceled */
     stage: text("stage").notNull().default("inbox"),
     /** idle | waiting | running | needs_input | failed */

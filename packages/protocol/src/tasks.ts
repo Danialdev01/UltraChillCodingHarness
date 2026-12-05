@@ -12,6 +12,9 @@ export const TASK_TITLE_MAX = 200;
 export const TASK_DESCRIPTION_MAX = 20_000;
 export const TASK_REFERENCES_MAX = 20;
 export const TASK_FEEDBACK_MAX = 10_000;
+/** Labels on one task, and the longest one. */
+export const TASK_LABELS_MAX = 20;
+export const TASK_LABEL_MAX = 40;
 
 /** Where a task is in its life, Inbox to Done. */
 export const TASK_STAGES = ["inbox", "planned", "in_progress", "in_review", "done", "canceled"] as const;
@@ -131,6 +134,10 @@ export interface Task {
   /** The plan: what to do and the context needed to do it. */
   description: string;
   references: TaskReference[];
+  /** Free-form tags, as the person typed them; at most `TASK_LABELS_MAX`. */
+  labels: string[];
+  /** A calendar day, `YYYY-MM-DD`, or null. */
+  dueDate: string | null;
   stage: TaskStage;
   status: TaskStatus;
   position: number;
@@ -161,24 +168,36 @@ export interface Task {
 /** The earlier name, from when a task belonged to one project's board. */
 export type ProjectTask = Task;
 
+/** The four things an Inbox idea needs before it can be Planned. */
+export const READINESS_FIELDS = ["workspace", "project", "plan", "assignee"] as const;
+export type ReadinessField = (typeof READINESS_FIELDS)[number];
+
+type ReadinessInput = Pick<Task, "description" | "assignee" | "runSchedule"> & {
+  workspace: unknown | null;
+  project: unknown | null;
+};
+
 /**
- * What a task still lacks before it can be Planned, in words; empty when it
- * is ready. The server refuses the move and the form lists the same.
+ * What a task still lacks before it can be Planned, in `READINESS_FIELDS`
+ * order; empty when it is ready. The one rule behind the list row's hint,
+ * the panel's checklist, the Mark as planned button and the server's
+ * refusal. An agent with no schedule yet is an assignee not finished.
  */
-export function taskReadiness(
-  task: Pick<Task, "description" | "assignee" | "runSchedule"> & {
-    workspace: unknown | null;
-    project: unknown | null;
-  },
-): string[] {
-  const missing: string[] = [];
+export function getMissingForPlanned(task: ReadinessInput): ReadinessField[] {
+  const missing: ReadinessField[] = [];
   if (!task.workspace) missing.push("workspace");
   if (!task.project) missing.push("project");
   if (!task.description.trim()) missing.push("plan");
-  if (!task.assignee) missing.push("assignee");
   // A null model is the harness's own default.
-  else if (task.assignee.kind === "agent" && !task.runSchedule) missing.push("when to run");
+  if (!task.assignee || (task.assignee.kind === "agent" && !task.runSchedule)) missing.push("assignee");
   return missing;
+}
+
+/** `getMissingForPlanned` in words, for messages: "when to run" for an agent with no schedule. */
+export function taskReadiness(task: ReadinessInput): string[] {
+  return getMissingForPlanned(task).map((field) =>
+    field === "assignee" && task.assignee?.kind === "agent" ? "when to run" : field,
+  );
 }
 
 /** A schedule in a few words, for a card. */

@@ -36,6 +36,8 @@ export interface ToastInput {
   title: string
   description?: string
   tone?: "error" | "info"
+  /** One button on the toast, e.g. "View" to open what was just made. */
+  action?: { label: string; onClick: () => void }
 }
 
 interface Toast extends ToastInput {
@@ -77,7 +79,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   const toast = React.useCallback((input: ToastInput) => {
     const id = next.current++
     setToasts((current) => [...current.slice(-3), { ...input, id }])
-    window.setTimeout(() => setToasts((current) => current.filter((t) => t.id !== id)), 6000)
+    // One with a button stays longer, so there is time to reach it.
+    window.setTimeout(() => setToasts((current) => current.filter((t) => t.id !== id)), input.action ? 10_000 : 6000)
   }, [])
 
   const value = React.useMemo(() => ({ client, toast }), [client, toast])
@@ -102,8 +105,24 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
                 : "bg-background text-foreground")
             }
           >
-            <p className="font-medium">{t.title}</p>
-            {t.description && <p className="text-muted-foreground mt-0.5 text-xs">{t.description}</p>}
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">{t.title}</p>
+                {t.description && <p className="text-muted-foreground mt-0.5 text-xs">{t.description}</p>}
+              </div>
+              {t.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    t.action!.onClick()
+                    setToasts((current) => current.filter((other) => other.id !== t.id))
+                  }}
+                  className="text-ucch-active hover:bg-muted focus-visible:ring-ring -my-0.5 shrink-0 rounded-md px-2 py-0.5 text-xs font-medium outline-none focus-visible:ring-2"
+                >
+                  {t.action.label}
+                </button>
+              )}
+            </div>
           </div>
         ))}
       </div>

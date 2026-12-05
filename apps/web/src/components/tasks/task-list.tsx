@@ -2,9 +2,15 @@
 
 import * as React from "react"
 import { ChevronDownIcon } from "lucide-react"
-import { TASK_STAGES, TASK_STAGE_LABELS, taskReadiness } from "@ucch/protocol/plain"
+import { useQueryClient } from "@tanstack/react-query"
+import { TASK_STAGES, TASK_STAGE_LABELS, TASK_TITLE_MAX, getMissingForPlanned } from "@ucch/protocol/plain"
 import type { Task, TaskStage } from "@ucch/protocol"
 
+import { qk } from "@/lib/query-keys"
+import { useToast } from "@/lib/realtime"
+import { patchTaskIn, replaceTaskIn, resolveTitleEdit } from "@/lib/task-edit"
+import { updateTask } from "@/lib/tasks-api"
+import { useInvalidate } from "@/lib/use-invalidate"
 import { useMe } from "@/lib/workspace-context"
 import { cn } from "@/lib/utils"
 import { AssigneeMark, PlaceChips, PriorityIcon, StageIcon, TaskStatusLine } from "./task-meta"
@@ -47,6 +53,37 @@ function groupsOf(tasks: readonly Task[], grouping: TaskGrouping, meId: string |
     .filter((g) => g.tasks.length > 0)
 }
 
+/** The ids in the order the list draws them, for the panel's Previous / Next. */
+export function listOrder(tasks: readonly Task[] | null, grouping: TaskGrouping, meId?: string): string[] {
+  return groupsOf(tasks ?? [], grouping, meId).flatMap((g) => g.tasks.map((t) => t.id))
+}
+
+/**
+ * A new title, shown at once in every list that holds the task, saved
+ * behind it, and put back with a toast when refused.
+ */
+function useRenameTask() {
+  const client = useQueryClient()
+  const invalidate = useInvalidate()
+  const toast = useToast()
+  return React.useCallback(
+    async (task: Task, title: string): Promise<boolean> => {
+      client.setQueriesData({ queryKey: qk.tasks.all }, (cached: unknown) => patchTaskIn(cached, task.id, { title }))
+      try {
+        const saved = await updateTask(task.id, { title })
+        client.setQueriesData({ queryKey: qk.tasks.all }, (cached: unknown) => replaceTaskIn(cached, saved))
+        invalidate(qk.tasks.all)
+        return true
+      } catch (e) {
+        client.setQueriesData({ queryKey: qk.tasks.all }, (cached: unknown) => patchTaskIn(cached, task.id, { title: task.title }))
+        toast({ title: "Could not rename the task", description: e instanceof Error ? e.message : String(e), tone: "error" })
+        return false
+      }
+    },
+    [client, invalidate, toast],
+  )
+}
+
 /**
  * Tasks as Linear lists issues: rows under collapsible group headers, each
  * row its priority, status, title, where it is filed and who does it.
@@ -68,6 +105,7 @@ export function TaskList({
   const me = useMe()
   const groups = React.useMemo(() => groupsOf(tasks, grouping, me?.userId), [tasks, grouping, me?.userId])
   const [folded, setFolded] = React.useState<ReadonlySet<string>>(new Set())
+  const rename = useRenameTask()
 
   return (
     <div role="list" className="flex flex-col">
@@ -99,6 +137,7 @@ export function TaskList({
                   key={task.id}
                   task={task}
                   onOpen={() => onOpen(task)}
+                  onRename={(title) => rename(task, title)}
                   showWorkspace={showWorkspace}
                   showReadiness={showReadiness}
                 />
@@ -113,26 +152,62 @@ export function TaskList({
 function TaskRow({
   task,
   onOpen,
+  onRename,
   showWorkspace,
   showReadiness,
 }: {
   task: Task
   onOpen: () => void
+  onRename: (title: string) => Promise<boolean>
   showWorkspace: boolean
   showReadiness: boolean
 }) {
-  const missing = showReadiness && task.stage === "inbox" ? taskReadiness(task) : []
+  const missing = showReadiness && task.stage === "inbox" ? getMissingForPlanned(task) : []
+  const [editing, setEditing] = React.useState(false)
+  const row = React.useRef<HTMLDivElement>(null)
   return (
-    <button
-      type="button"
+    <div
+      ref={row}
       role="listitem"
+      tabIndex={0}
+      aria-label={task.title}
       data-task-id={task.id}
-      onClick={onOpen}
-      className="hover:bg-muted/50 focus-visible:ring-ring flex h-10 w-full min-w-0 items-center gap-3 border-b px-4 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset"
+      onClick={() => !editing && onOpen()}
+      onKeyDown={(e) => {
+        if (editing || e.target !== e.currentTarget) return
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          onOpen()
+        } else if (e.key === "F2") {
+          e.preventDefault()
+          setEditing(true)
+        }
+      }}
+      className="hover:bg-muted/50 focus-visible:ring-ring flex h-10 w-full min-w-0 cursor-default items-center gap-3 border-b px-4 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset"
     >
       <PriorityIcon priority={task.priority} />
       <StageIcon stage={task.stage} />
-      <span className="min-w-0 truncate font-medium">{task.title}</span>
+      {editing ? (
+        <RowTitleInput
+          task={task}
+          onSave={onRename}
+          onDone={() => {
+            setEditing(false)
+            row.current?.focus()
+          }}
+        />
+      ) : (
+        <span
+          className="min-w-0 truncate font-medium"
+          title="Double-click or F2 to rename"
+          onDoubleClick={(e) => {
+            e.stopPropagation()
+            setEditing(true)
+          }}
+        >
+          {task.title}
+        </span>
+      )}
       {missing.length > 0 ? (
         <span className="text-muted-foreground hidden shrink-0 truncate text-xs sm:inline">needs {missing.join(" · ")}</span>
       ) : (
@@ -146,6 +221,51 @@ function TaskRow({
       <span className="text-muted-foreground hidden w-14 shrink-0 text-right text-xs tabular-nums sm:inline">
         {new Date(task.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
       </span>
-    </button>
+    </div>
+  )
+}
+
+/** The row's title, edited in place: Enter or leaving saves, Esc puts it back, empty is refused. */
+function RowTitleInput({
+  task,
+  onSave,
+  onDone,
+}: {
+  task: Task
+  onSave: (title: string) => Promise<boolean>
+  onDone: () => void
+}) {
+  const [value, setValue] = React.useState(task.title)
+  const finished = React.useRef(false)
+  const commit = () => {
+    if (finished.current) return
+    finished.current = true
+    const edit = resolveTitleEdit(value, task.title)
+    if (edit.kind === "save") void onSave(edit.title)
+    onDone()
+  }
+  return (
+    <input
+      autoFocus
+      aria-label="Task title"
+      value={value}
+      maxLength={TASK_TITLE_MAX}
+      onFocus={(e) => e.currentTarget.select()}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          commit()
+        } else if (e.key === "Escape") {
+          e.preventDefault()
+          finished.current = true
+          onDone()
+        }
+      }}
+      className="bg-background focus-visible:ring-ring h-7 min-w-0 flex-1 rounded-md border px-1.5 text-sm font-medium outline-none focus-visible:ring-2"
+    />
   )
 }

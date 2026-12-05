@@ -16,6 +16,8 @@ function task(over: Partial<ProjectTask> = {}): ProjectTask {
     title: "A task",
     description: "",
     references: [],
+    labels: [],
+    dueDate: null,
     stage: "inbox",
     status: "idle",
     position: 0,

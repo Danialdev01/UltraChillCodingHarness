@@ -28,8 +28,12 @@ export interface TaskInput {
   description?: string;
   references?: TaskReference[];
   priority?: TaskPriority;
+  labels?: string[];
+  dueDate?: string | null;
   workspaceId?: string | null;
   projectId?: string | null;
+  /** Who does it, from the start; the writer is who assigned it. */
+  assignee?: TaskAssignee | null;
 }
 
 /** What a person may change about a task, besides where it is. */
@@ -38,6 +42,8 @@ export interface TaskPatch {
   description?: string;
   references?: TaskReference[];
   priority?: TaskPriority;
+  labels?: string[];
+  dueDate?: string | null;
   workspaceId?: string | null;
   projectId?: string | null;
   assignee?: TaskAssignee | null;
@@ -198,9 +204,9 @@ export class TasksService {
     )!;
   }
 
-  /** A new idea at the bottom of its writer's Inbox. */
+  /** A new idea at the top of its writer's Inbox. */
   async create(userId: string, input: TaskInput): Promise<Task> {
-    const position = await this.#bottomOf("inbox");
+    const position = await this.#topOf("inbox");
     const [row] = await this.db
       .insert(projectTasks)
       .values({
@@ -211,6 +217,11 @@ export class TasksService {
         description: input.description ?? "",
         references: input.references ?? [],
         priority: input.priority ?? 0,
+        labels: input.labels ?? [],
+        dueDate: input.dueDate ?? null,
+        ...(input.assignee ? assigneeColumns(input.assignee, userId) : {}),
+        // An agent needs to know when; "when usage allows" is the safe default.
+        ...(input.assignee?.kind === "agent" ? { runSchedule: { kind: "when_available" as const } } : {}),
         stage: "inbox",
         position,
       })
@@ -252,6 +263,8 @@ export class TasksService {
       if (patch.description !== undefined) set.description = patch.description;
       if (patch.references !== undefined) set.references = patch.references;
       if (patch.priority !== undefined) set.priority = patch.priority;
+      if (patch.labels !== undefined) set.labels = patch.labels;
+      if (patch.dueDate !== undefined) set.dueDate = patch.dueDate;
       if (patch.research !== undefined) set.research = patch.research;
       if (patch.workspaceId !== undefined) {
         set.workspaceId = patch.workspaceId;
@@ -398,6 +411,14 @@ export class TasksService {
     return row?.workspaceId ?? null;
   }
 
+  async #topOf(stage: TaskStage): Promise<number> {
+    const [slot] = await this.db
+      .select({ next: sql<number>`coalesce(min(${projectTasks.position}), 1) - 1` })
+      .from(projectTasks)
+      .where(eq(projectTasks.stage, stage));
+    return Number(slot?.next ?? 0);
+  }
+
   async #bottomOf(stage: TaskStage): Promise<number> {
     const [slot] = await this.db
       .select({ next: sql<number>`coalesce(max(${projectTasks.position}), -1) + 1` })
@@ -459,6 +480,8 @@ function comparable(row: ProjectTaskRow): Record<string, unknown> {
     description: row.description,
     references: row.references,
     priority: row.priority,
+    labels: row.labels,
+    dueDate: row.dueDate,
     workspaceId: row.workspaceId,
     projectId: row.projectId,
     assignee: assigneeOf(row),
@@ -474,6 +497,8 @@ export function toTask(joined: JoinedRow): Task {
     title: row.title,
     description: row.description,
     references: row.references,
+    labels: row.labels ?? [],
+    dueDate: row.dueDate ?? null,
     stage: row.stage as TaskStage,
     status: row.status as TaskStatus,
     position: row.position,

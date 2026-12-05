@@ -28,8 +28,11 @@ export interface TaskInput {
   description?: string
   references?: TaskReference[]
   priority?: TaskPriority
+  labels?: string[]
+  dueDate?: string | null
   workspaceId?: string | null
   projectId?: string | null
+  assignee?: TaskAssignee | null
 }
 
 /** What a person may change about a task, besides where it is. */
@@ -38,6 +41,8 @@ export interface TaskPatch {
   description?: string
   references?: TaskReference[]
   priority?: TaskPriority
+  labels?: string[]
+  dueDate?: string | null
   workspaceId?: string | null
   projectId?: string | null
   assignee?: TaskAssignee | null
