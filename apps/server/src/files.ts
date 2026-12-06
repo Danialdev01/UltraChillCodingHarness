@@ -321,9 +321,7 @@ export class WorkspaceFiles {
           throw new StaleWriteError(current ? "" : null, current ? contentVersion(current) : null);
         }
       }
-      await mkdir(dirname(absolute), { recursive: true });
-      await writeFile(absolute, bytes);
-      return existed ? "modified" : "added";
+      return this.#writeFile(absolute, existed, bytes);
     });
   }
 
@@ -340,7 +338,7 @@ export class WorkspaceFiles {
     }
   }
 
-  async #writeFile(absolute: string, existed: boolean, content: string): Promise<"added" | "modified"> {
+  async #writeFile(absolute: string, existed: boolean, content: string | Buffer): Promise<"added" | "modified"> {
     // A file saved into a folder that is not there yet means to create it,
     // the same way the agent's `write_file` tool does.
     await mkdir(dirname(absolute), { recursive: true });

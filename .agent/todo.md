@@ -4,7 +4,22 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (3)
+## Inbox (6)
+
+### Add function to share member files only. the view is like a gdrive but with website and output preview.
+
+<!-- task:3f6e235b-2d61-4dd3-976f-2be4c8332a85 -->
+- stage: inbox · status: idle · updated: 2026-12-06T02:55:34.072Z
+
+### Add context window and session limit indicator for session based workspace too
+
+<!-- task:dec337ba-04cf-4e7a-b7fb-ba1b7b3992b0 -->
+- stage: inbox · status: idle · updated: 2026-12-06T01:21:43.931Z
+
+### Remove the browser button item indicator inside the chat info element bellow the preview button.
+
+<!-- task:e755c523-6fcf-46ea-a079-8df70ad858db -->
+- stage: inbox · status: idle · updated: 2026-12-06T01:21:11.856Z
 
 ### Add a preference setting to set when should the ai auto handoff the context
 
@@ -23,30 +38,11 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 Even if i am inside a workspace with no project, i want the ability to create todo and select workspace and project for my new task. But it will give priority at the top for the current workspace project. Make sure to also mention the workspace where the project is from because maybe it have same name but from different workspace
 
-## Planned (3)
+## Planned (0)
 
-### Add ability to adjust size of the file tree section
+_Nothing here._
 
-<!-- task:5a282bf0-b82b-4f80-9bf9-5479e6ce965e -->
-- stage: planned · status: idle · updated: 2026-12-05T12:40:27.895Z
-
-when the user open the file tree section it always stick to the default size but the user can make it wider up to 40% more and the min is the default. if the user slide it to the default size it just stick to place until the user resize it later.
-
-### Add multi select inside the /task inbox section
-
-<!-- task:1248a84a-3704-4698-9a60-1c97a8bb4278 -->
-- stage: planned · status: idle · updated: 2026-12-05T12:40:33.401Z
-
-.
-
-### Add a word and excel previewer and editor inside the file editor section.
-
-<!-- task:31937248-6485-40e3-baf7-8aa1f262475f -->
-- stage: planned · status: idle · updated: 2026-12-05T12:40:39.443Z
-
-.
-
-## In progress (5)
+## In progress (8)
 
 ### Fix above the chat section progress
 
@@ -80,6 +76,27 @@ Make sure inside the New session modal there is a search input for the project s
 
 <!-- task:eb2695fc-10de-434e-a29f-9fd3839ab6a0 -->
 - stage: in_progress · status: idle · updated: 2026-12-05T12:43:03.685Z
+
+.
+
+### Add ability to adjust size of the file tree section
+
+<!-- task:5a282bf0-b82b-4f80-9bf9-5479e6ce965e -->
+- stage: in_progress · status: idle · updated: 2026-12-06T01:22:19.893Z
+
+when the user open the file tree section it always stick to the default size but the user can make it wider up to 40% more and the min is the default. if the user slide it to the default size it just stick to place until the user resize it later.
+
+### Add a word and excel previewer and editor inside the file editor section.
+
+<!-- task:31937248-6485-40e3-baf7-8aa1f262475f -->
+- stage: in_progress · status: idle · updated: 2026-12-06T01:25:05.120Z
+
+.
+
+### Add multi select inside the /task inbox section
+
+<!-- task:1248a84a-3704-4698-9a60-1c97a8bb4278 -->
+- stage: in_progress · status: idle · updated: 2026-12-06T02:53:01.404Z
 
 .
 
