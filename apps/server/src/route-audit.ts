@@ -63,6 +63,8 @@ export const SELF_AUDITED = new Set([
   // A desktop file dropped on the tree logs itself as the file it created.
   "POST /api/projects/:hash/file/upload",
   "POST /api/projects/:hash/file/copy",
+  // A Word or Excel document saved from the editor, as bytes.
+  "PUT /api/projects/:hash/file/bytes",
   "PATCH /api/projects/:hash/file",
   "DELETE /api/projects/:hash/file",
   // The Tasks board writes its own entries (tasks-routes.ts).

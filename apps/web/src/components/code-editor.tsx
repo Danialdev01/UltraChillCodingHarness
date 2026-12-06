@@ -20,6 +20,7 @@ import { flattenTree } from "@/lib/file-tree"
 import { fetchGitHeadContent } from "@/lib/git-api"
 import { qk } from "@/lib/query-keys"
 import { basename } from "@/lib/files-api"
+import { officeKindFor } from "@/lib/office"
 import { targetOf } from "@/lib/project-target"
 import { displayPath, isResourceTab, parseResourceTab } from "@/lib/resource-tabs"
 import { resourceContentUrl } from "@/lib/resources-api"
@@ -46,6 +47,11 @@ const VimEditor = dynamic(
     ),
   },
 )
+
+const OfficeFile = dynamic(() => import("@/components/office/office-file"), {
+  ssr: false,
+  loading: () => <div role="status" className="p-4 text-sm">Opening file…</div>,
+})
 
 /**
  * The file view: a tab per open file, and the active one's contents.
@@ -80,6 +86,10 @@ export function CodeEditor() {
     dirty: dirtyFiles,
     live,
   } = useFilesPanel()
+  const hash = project?.hash
+  const sessionHash = project?.sessionHash
+  const officeTarget = React.useMemo(() => hash ? targetOf({ hash, sessionHash }) : null, [hash, sessionHash])
+  const officeKind = activeTab ? officeKindFor(activeTab) : null
   const { buffers, setBuffer } = useFileBuffers()
   // Where this person is, for everyone else's presence stack.
   const dirty = activeTab !== null && dirtyFiles.has(activeTab)
@@ -255,6 +265,8 @@ export function CodeEditor() {
                 {saving.has(activeTab) ? <Loader2Icon className="size-3.5 animate-spin" /> : <SaveIcon className="size-3.5" />}
                 {saving.has(activeTab) ? "Saving" : "Autosave"}
               </span>
+            ) : officeKind ? (
+              <span className="ml-auto shrink-0">{officeKind === "word" ? "Word" : "Excel"}</span>
             ) : isPreviewable(activeTab) ? (
               <span className="ml-auto shrink-0 text-xs">
                 {({ pdf: "PDF", video: "Video", image: "Image" } as const)[previewKindFor(activeTab) ?? "image"]} preview
@@ -325,7 +337,7 @@ export function CodeEditor() {
             )}
           </div>
 
-          {isPreviewable(activeTab) ? (
+          {!officeKind && (isPreviewable(activeTab) ? (
             project && <FilePreview hash={targetOf(project)} path={activeTab} src={resourcePreviewUrl(activeTab)} />
           ) : drawioPending || (loadingFiles.has(activeTab) && buffers[activeTab] === undefined) ? (
             <div className="min-h-0 flex-1">
@@ -358,9 +370,22 @@ export function CodeEditor() {
               // a line number from another file means nothing here.
               reveal={reveal?.path === activeTab ? reveal : null}
             />
-          )}
+          ))}
         </>
       )}
+
+      {officeTarget && tabs.map((path) => {
+        const kind = officeKindFor(path)
+        if (!kind) return null
+        return (
+          <div
+            key={JSON.stringify([officeTarget, path])}
+            className={cn("min-h-0 flex-1 flex-col font-sans", path === activeTab ? "flex" : "hidden")}
+          >
+            <OfficeFile target={officeTarget} path={path} kind={kind} />
+          </div>
+        )
+      })}
 
       {picker?.kind === "lines" && (
         <LineSearch

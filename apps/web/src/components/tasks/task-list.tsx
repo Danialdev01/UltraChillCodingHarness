@@ -94,6 +94,8 @@ export function TaskList({
   onOpen,
   showWorkspace = true,
   showReadiness = false,
+  selected,
+  onSelect,
 }: {
   tasks: readonly Task[]
   grouping: TaskGrouping
@@ -101,6 +103,10 @@ export function TaskList({
   showWorkspace?: boolean
   /** The Inbox: say what each idea still needs before it can be planned. */
   showReadiness?: boolean
+  /** With `onSelect`, rows carry a checkbox; these are the ones ticked. */
+  selected?: ReadonlySet<string>
+  /** A row picked: `toggle` flips it, `range` extends from the last one picked. */
+  onSelect?: (task: Task, how: "toggle" | "range") => void
 }) {
   const me = useMe()
   const groups = React.useMemo(() => groupsOf(tasks, grouping, me?.userId), [tasks, grouping, me?.userId])
@@ -140,6 +146,9 @@ export function TaskList({
                   onRename={(title) => rename(task, title)}
                   showWorkspace={showWorkspace}
                   showReadiness={showReadiness}
+                  selecting={(selected?.size ?? 0) > 0}
+                  isSelected={selected?.has(task.id) ?? false}
+                  onSelect={onSelect && ((how) => onSelect(task, how))}
                 />
               ))}
           </section>
@@ -155,12 +164,19 @@ function TaskRow({
   onRename,
   showWorkspace,
   showReadiness,
+  selecting,
+  isSelected,
+  onSelect,
 }: {
   task: Task
   onOpen: () => void
   onRename: (title: string) => Promise<boolean>
   showWorkspace: boolean
   showReadiness: boolean
+  /** Some row is ticked: a plain click picks rather than opens. */
+  selecting: boolean
+  isSelected: boolean
+  onSelect?: (how: "toggle" | "range") => void
 }) {
   const missing = showReadiness && task.stage === "inbox" ? getMissingForPlanned(task) : []
   const [editing, setEditing] = React.useState(false)
@@ -172,19 +188,61 @@ function TaskRow({
       tabIndex={0}
       aria-label={task.title}
       data-task-id={task.id}
-      onClick={() => !editing && onOpen()}
+      onClick={(e) => {
+        if (editing) return
+        if (onSelect && e.shiftKey) {
+          e.preventDefault()
+          onSelect("range")
+        } else if (onSelect && (e.metaKey || e.ctrlKey || selecting)) {
+          onSelect("toggle")
+        } else {
+          onOpen()
+        }
+      }}
+      onMouseDown={(e) => {
+        // Shift-click picks a range; keep the browser from selecting text.
+        if (onSelect && e.shiftKey) e.preventDefault()
+      }}
       onKeyDown={(e) => {
         if (editing || e.target !== e.currentTarget) return
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault()
           onOpen()
+        } else if (onSelect && e.key.toLowerCase() === "x" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault()
+          onSelect(e.shiftKey ? "range" : "toggle")
         } else if (e.key === "F2") {
           e.preventDefault()
           setEditing(true)
         }
       }}
-      className="hover:bg-muted/50 focus-visible:ring-ring flex h-10 w-full min-w-0 cursor-default items-center gap-3 border-b px-4 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset"
+      className={cn(
+        "group/row hover:bg-muted/50 focus-visible:ring-ring flex h-10 w-full min-w-0 cursor-default items-center gap-3 border-b px-4 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset",
+        isSelected && "bg-ucch-active-bg hover:bg-ucch-active-bg/80",
+      )}
     >
+      {onSelect && (
+        <input
+          type="checkbox"
+          checked={isSelected}
+          tabIndex={-1}
+          aria-label={`Select “${task.title}”`}
+          title="Select (X); Shift-click selects a range"
+          onClick={(e) => {
+            e.stopPropagation()
+            if (e.shiftKey) {
+              e.preventDefault()
+              onSelect("range")
+            }
+          }}
+          onChange={() => onSelect("toggle")}
+          className={cn(
+            "accent-ucch-active size-3.5 shrink-0 cursor-pointer transition-opacity",
+            // Out of the way until wanted; always there on touch screens.
+            !selecting && !isSelected && "opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+          )}
+        />
+      )}
       <PriorityIcon priority={task.priority} />
       <StageIcon stage={task.stage} />
       {editing ? (

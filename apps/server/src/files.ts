@@ -294,6 +294,39 @@ export class WorkspaceFiles {
     });
   }
 
+  /**
+   * Creates or overwrites a file with raw bytes: a Word or Excel document
+   * saved from the editor, which is a zip and never text. Held to the same
+   * rules as `write` -- the version check, one write per path at a time, no
+   * symlink out of the tree -- and capped at what the editor could open.
+   *
+   * A stale version throws a `StaleWriteError` whose content is null when
+   * the file is gone and empty otherwise: what is there now is binary, and
+   * the caller rereads the bytes itself rather than taking them as text.
+   */
+  async writeBytes(
+    projectId: TreeTarget,
+    path: string,
+    bytes: Buffer,
+    ifVersion?: string,
+  ): Promise<"added" | "modified"> {
+    if (bytes.byteLength > MAX_PREVIEW_BYTES) throw new PathError("file is too large to save");
+    const absolute = this.resolve(projectId, path);
+    return this.#serially(absolute, async () => {
+      await this.#refuseEscapingSymlink(projectId, absolute);
+      const existed = await exists(absolute);
+      if (ifVersion !== undefined) {
+        const current = existed ? await readFile(absolute) : null;
+        if (!current || contentVersion(current) !== ifVersion) {
+          throw new StaleWriteError(current ? "" : null, current ? contentVersion(current) : null);
+        }
+      }
+      await mkdir(dirname(absolute), { recursive: true });
+      await writeFile(absolute, bytes);
+      return existed ? "modified" : "added";
+    });
+  }
+
   #locks = new Map<string, Promise<unknown>>();
 
   async #serially<T>(key: string, run: () => Promise<T>): Promise<T> {

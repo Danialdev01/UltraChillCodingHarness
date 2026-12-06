@@ -30,6 +30,8 @@ import { cn } from "@/lib/utils"
 import { useTransitionRouter } from "@/lib/view-transitions"
 import { useMe, useShell } from "@/lib/workspace-context"
 import { isTypingTarget, plainLetter } from "@/lib/task-edit"
+import { pruneSelected, selectRange, toggleSelected } from "@/lib/task-selection"
+import { InboxSelectionBar } from "./inbox-selection-bar"
 import { NewTaskDialog, type NewTaskPreset } from "./new-task-dialog"
 import { TaskList, listOrder } from "./task-list"
 import { TaskPanel } from "./task-panel"
@@ -255,6 +257,58 @@ function ErrorBar({ error, onDismiss }: { error: string | null; onDismiss: () =>
   )
 }
 
+/**
+ * Several rows of a list picked at once: a toggle, a Shift range from the
+ * last one picked, Cmd/Ctrl+A for all of them, Esc to let go. Rows that
+ * leave the list leave the selection. `tasks` null turns it off.
+ */
+function useListSelection(tasks: readonly Task[] | null, order: readonly string[], panelOpen: boolean) {
+  const [ids, setIds] = React.useState<ReadonlySet<string>>(() => new Set())
+  const anchor = React.useRef<string | null>(null)
+  const present = React.useMemo(() => (tasks ?? []).map((t) => t.id), [tasks])
+
+  React.useEffect(() => {
+    setIds((current) => pruneSelected(current, present))
+  }, [present])
+
+  const clear = React.useCallback(() => {
+    anchor.current = null
+    setIds(new Set())
+  }, [])
+  const all = React.useCallback(() => setIds(new Set(present)), [present])
+  const pick = React.useCallback(
+    (task: Task, how: "toggle" | "range") => {
+      setIds((current) => (how === "range" ? selectRange(current, order, anchor.current, task.id) : toggleSelected(current, task.id)))
+      anchor.current = task.id
+    },
+    [order],
+  )
+
+  // Esc lets go, unless something above the list (the panel, a dialog, a menu) takes it.
+  const any = ids.size > 0
+  React.useEffect(() => {
+    if (!any || panelOpen) return
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || isTypingTarget(event.target)) return
+      if ((event.target as HTMLElement | null)?.closest?.("[role=dialog], [role=menu], [role=listbox]")) return
+      clear()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [any, panelOpen, clear])
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (!tasks || isTypingTarget(event.target)) return
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a") {
+      event.preventDefault()
+      all()
+    }
+  }
+
+  const selected = React.useMemo(() => (tasks ?? []).filter((t) => ids.has(t.id)), [tasks, ids])
+  return { ids, tasks: selected, pick, all, clear, onKeyDown }
+}
+
 /** Inbox, or the Planned board: the person's own tasks, in every workspace. */
 export function MyTasksPage({ view }: { view: TaskView }) {
   const query = taskQueries.mine(view)
@@ -275,12 +329,22 @@ export function MyTasksPage({ view }: { view: TaskView }) {
     }
     invalidate(qk.tasks.all)
   }
+  const select = useListSelection(view === "inbox" ? tasks : null, listOrder(tasks, "stage", me?.userId), openId !== null)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <TasksHeader icon={meta.icon} title={meta.title} count={tasks?.length ?? null} />
       {view === "inbox" && <TaskCapture onCreated={created} onExpand={(title) => newTask.show(title ? { title } : {})} />}
       <ErrorBar error={error ?? state.error?.message ?? null} onDismiss={() => setError(null)} />
+      {view === "inbox" && select.tasks.length > 0 && (
+        <InboxSelectionBar
+          selection={select.tasks}
+          total={tasks?.length ?? 0}
+          setTasks={setTasks}
+          onSelectAll={select.all}
+          onClear={select.clear}
+        />
+      )}
       {view === "planned" ? (
         loading ? (
           <TaskColumnsSkeleton />
@@ -290,8 +354,15 @@ export function MyTasksPage({ view }: { view: TaskView }) {
       ) : loading ? (
         <TaskRowsSkeleton />
       ) : tasks && tasks.length > 0 ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <TaskList tasks={tasks} grouping="stage" onOpen={setOpen} showReadiness />
+        <div className="min-h-0 flex-1 overflow-y-auto" onKeyDown={select.onKeyDown}>
+          <TaskList
+            tasks={tasks}
+            grouping="stage"
+            onOpen={setOpen}
+            showReadiness
+            selected={select.ids}
+            onSelect={select.pick}
+          />
         </div>
       ) : (
         <p className="text-muted-foreground mx-auto max-w-md px-6 py-16 text-center text-sm">{meta.empty}</p>

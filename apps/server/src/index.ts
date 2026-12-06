@@ -6327,6 +6327,69 @@ app.post<{ Params: { hash: string }; Querystring: { name?: string; dir?: string 
   },
 );
 
+/**
+ * A Word or Excel document saved from the file editor: the whole file as
+ * `application/octet-stream`, the path (and the version it was opened at)
+ * in the query string. Overwrites, unlike the upload above -- but with
+ * `ifVersion` only over the bytes that version names, so a document the
+ * agent rewrote meanwhile is a 409 rather than lost.
+ */
+app.put<{ Params: { hash: string }; Querystring: { path?: string; ifVersion?: string } }>(
+  "/api/projects/:hash/file/bytes",
+  { bodyLimit: config.UPLOAD_MAX_BYTES },
+  async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    if (await refuseOverQuota(reply, project.id)) return reply;
+    const tree = await sessionTarget(request, project);
+    if (!tree) return reply.code(404).send({ error: "session not found" });
+    if (!Buffer.isBuffer(request.body)) {
+      return reply.code(415).send({ error: "send the file as application/octet-stream" });
+    }
+    const path = request.query.path ?? "";
+    if (!path) return reply.code(400).send({ error: "a path is required" });
+    const ifVersion = request.query.ifVersion || undefined;
+
+    const origin = await originOf(request);
+    try {
+      const change = await workspaceFiles.writeBytes(tree, path, request.body, ifVersion);
+      await announceFileChange(tree, path, change, origin);
+      void audit.record({
+        projectId: project.id,
+        userId: origin?.userId ?? null,
+        clientId: origin?.clientId ?? null,
+        action: change === "added" ? "file.create" : "file.write",
+        targetType: "file",
+        targetId: path,
+        summary: change === "added" ? `Created ${path}` : `Edited ${path}`,
+        coalesce: change === "modified",
+      });
+      return { path, change, version: contentVersion(request.body) };
+    } catch (error) {
+      if (error instanceof StaleWriteError) {
+        void audit.record({
+          projectId: project.id,
+          userId: origin?.userId ?? null,
+          clientId: origin?.clientId ?? null,
+          action: "file.conflict",
+          targetType: "file",
+          targetId: path,
+          summary: `Save of ${path} refused: changed elsewhere`,
+        });
+        return reply.code(409).send({
+          error:
+            error.content === null
+              ? "This file was deleted elsewhere."
+              : "This file was changed elsewhere since you opened it.",
+          deleted: error.content === null,
+          version: error.version,
+        });
+      }
+      return fileFailure(error, reply);
+    }
+  },
+);
+
 const FileCopy = z.object({
   from: z.string().min(1).max(1024),
   /** The folder the copy goes into, "" for the root. */

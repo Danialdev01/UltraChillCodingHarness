@@ -40,6 +40,7 @@ import { targetOf, type ProjectTarget } from "@/lib/project-target"
 import { projectQueries, treeKey } from "@/lib/queries/project-data"
 import { movableInto } from "@/lib/file-drop"
 import { isPreviewable } from "@ucch/protocol/plain"
+import { isOfficeFile } from "@/lib/office"
 import type { Project } from "@/lib/session"
 import { isOwnChange, useProjectEvents, useToast } from "@/lib/realtime"
 import { codeReference, type CodeReference } from "@/lib/code-chat"
@@ -612,6 +613,9 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       // would fetch a megabyte of JPEG only for the server to refuse it as
       // "not text", and leave that refusal on screen as an error.
       if (isPreviewable(path)) return
+      // A Word or Excel document likewise: its editor fetches the bytes
+      // itself, and as text it would only be refused as binary.
+      if (isOfficeFile(path)) return
 
       // Always reread: the agent may have rewritten the file since it was
       // last opened, and the version on disk is the one being edited.

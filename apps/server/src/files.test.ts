@@ -406,3 +406,45 @@ describe("filesUnder", () => {
     await expect(files.filesUnder(PROJECT, "../x")).rejects.toThrow(PathError);
   });
 });
+
+describe("writeBytes", () => {
+  const zipLike = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x00, 0x10])
+
+  it("overwrites a file with the exact bytes, NULs included", async () => {
+    await writeFile(join(dir, "book.xlsx"), Buffer.from([1, 2, 3]))
+    expect(await files.writeBytes(PROJECT, "book.xlsx", zipLike)).toBe("modified")
+    expect(Buffer.compare(await readFile(join(dir, "book.xlsx")), zipLike)).toBe(0)
+  })
+
+  it("creates a file that is not there yet", async () => {
+    expect(await files.writeBytes(PROJECT, "docs/new.docx", zipLike)).toBe("added")
+    expect(Buffer.compare(await readFile(join(dir, "docs/new.docx")), zipLike)).toBe(0)
+  })
+
+  it("saves over the version it was opened at", async () => {
+    const before = Buffer.from([9, 0, 9])
+    await writeFile(join(dir, "a.docx"), before)
+    await files.writeBytes(PROJECT, "a.docx", zipLike, contentVersion(before))
+    expect(Buffer.compare(await readFile(join(dir, "a.docx")), zipLike)).toBe(0)
+  })
+
+  it("refuses a save over a file changed since, without handing its bytes back as text", async () => {
+    const theirs = Buffer.from([7, 0, 7])
+    await writeFile(join(dir, "a.docx"), theirs)
+    const error = await files.writeBytes(PROJECT, "a.docx", zipLike, contentVersion("one")).catch((e) => e)
+    expect(error).toBeInstanceOf(StaleWriteError)
+    expect(error.content).toBe("")
+    expect(error.version).toBe(contentVersion(theirs))
+    expect(Buffer.compare(await readFile(join(dir, "a.docx")), theirs)).toBe(0)
+  })
+
+  it("refuses a save over a file deleted since", async () => {
+    const error = await files.writeBytes(PROJECT, "gone.docx", zipLike, contentVersion("one")).catch((e) => e)
+    expect(error).toBeInstanceOf(StaleWriteError)
+    expect(error.content).toBeNull()
+  })
+
+  it("refuses a path out of the workspace", async () => {
+    await expect(files.writeBytes(PROJECT, "../escape.docx", zipLike)).rejects.toBeInstanceOf(PathError)
+  })
+})

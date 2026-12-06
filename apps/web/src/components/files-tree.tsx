@@ -22,8 +22,8 @@ import {
 import { Button } from "@/components/ui/button"
 import { FileTypeIcon } from "@/components/file-type-icon"
 import { TreeRowsSkeleton } from "@/components/page-skeletons"
-import { TREE_FONT_SIZE, treeMetricsStyle } from "@/lib/tree-font-size"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { TREE_FONT_SIZE, treeMetrics, treeMetricsStyle } from "@/lib/tree-font-size"
+import { visibleTreeRows } from "@/lib/file-tree"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   SidebarGroup,
@@ -33,7 +33,6 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarMenuSub,
 } from "@/components/ui/sidebar"
 import {
   DropdownMenu,
@@ -46,7 +45,7 @@ import { NameDialog } from "@/components/on-demand"
 import { ShareFilesDialog } from "@/components/share-files-dialog"
 import { workspaceSettingsPageHref } from "@/lib/sections"
 import { cn } from "@/lib/utils"
-import { dirname, isFolder, type FileNode } from "@/lib/files-api"
+import { dirname, isFolder } from "@/lib/files-api"
 import { movableInto } from "@/lib/file-drop"
 import { DRAG_TYPE, useFilesPanel, type FilesPanelContextValue } from "@/components/files-panel"
 
@@ -99,6 +98,8 @@ function holdCreateChord() {
  */
 export function FilesTree() {
   const treeFontSize = useTreeFontSize()
+  const rowHeight = treeMetrics(treeFontSize).rowHeight
+  const panel = useFilesPanel()
   const {
     project,
     closeFiles,
@@ -113,15 +114,137 @@ export function FilesTree() {
     beginCreate,
     selectedPaths,
     askDelete,
-    dragging,
     dropTarget,
-    setDropTarget,
-    move,
-    copyResource,
-    uploadFiles,
     clipboard,
     paste,
-  } = useFilesPanel()
+    expanded,
+    dirty,
+    changed,
+    loadingFiles,
+  } = panel
+
+  // The rows read the panel through this at event time rather than through
+  // the context: every keystroke, save or selection changes the context, and
+  // a row that subscribed to it would re-render with each one.
+  const panelRef = React.useRef(panel)
+  panelRef.current = panel
+
+  // Naming something inside a shut folder would put the input out of sight,
+  // and so would the node it creates. Opening it here rather than forcing it
+  // open also means it stays open afterwards, showing what was made.
+  React.useEffect(() => {
+    if (creating !== null && createTarget) panelRef.current.setExpanded(createTarget, true)
+  }, [creating, createTarget])
+
+  const visible = React.useMemo(() => visibleTreeRows(tree, expanded), [tree, expanded])
+
+  // Where the name input sits among the rows: first at the root, otherwise
+  // right under its folder -- once that folder is open and on screen.
+  const inputAt = React.useMemo(() => {
+    if (creating === null) return -1
+    if (createTarget === "") return 0
+    const i = visible.findIndex((row) => row.path === createTarget)
+    return i !== -1 && visible[i]!.open ? i + 1 : -1
+  }, [creating, createTarget, visible])
+  const rowCount = visible.length + (inputAt === -1 ? 0 : 1)
+  const inputDepth = inputAt <= 0 ? 0 : visible[inputAt - 1]!.depth + 1
+
+  // Only the rows in view (and a screen's worth either side) are mounted.
+  const scrollerRef = React.useRef<HTMLDivElement>(null)
+  const listRef = React.useRef<HTMLUListElement>(null)
+  const [range, setRange] = React.useState({ start: 0, end: INITIAL_ROWS })
+  const measure = React.useCallback(() => {
+    const scroller = scrollerRef.current
+    const list = listRef.current
+    if (!scroller || !list) return
+    const listTop =
+      list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+    const top = scroller.scrollTop - listTop
+    const overscan = Math.ceil(scroller.clientHeight / rowHeight)
+    const start = Math.max(0, Math.floor(top / rowHeight) - overscan)
+    const end = Math.ceil((top + scroller.clientHeight) / rowHeight) + overscan
+    setRange((current) => (current.start === start && current.end === end ? current : { start, end }))
+  }, [rowHeight])
+
+  const frame = React.useRef<number | null>(null)
+  const onScroll = React.useCallback(() => {
+    if (frame.current !== null) return
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null
+      measure()
+    })
+  }, [measure])
+  React.useEffect(
+    () => () => {
+      if (frame.current !== null) cancelAnimationFrame(frame.current)
+    },
+    [],
+  )
+
+  React.useLayoutEffect(() => {
+    measure()
+    const scroller = scrollerRef.current
+    if (!scroller) return
+    const observer = new ResizeObserver(() => measure())
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [measure, rowCount, treeError])
+
+  // A name input out of view would never mount, and so never take focus:
+  // bring its row on screen when one is opened.
+  React.useLayoutEffect(() => {
+    const scroller = scrollerRef.current
+    const list = listRef.current
+    if (inputAt === -1 || !scroller || !list) return
+    const listTop =
+      list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+    const rowTop = listTop + inputAt * rowHeight
+    if (rowTop < scroller.scrollTop) scroller.scrollTop = rowTop
+    else if (rowTop + rowHeight > scroller.scrollTop + scroller.clientHeight)
+      scroller.scrollTop = rowTop + rowHeight - scroller.clientHeight
+    measure()
+  }, [inputAt, rowHeight, measure])
+
+  const start = Math.min(range.start, rowCount)
+  const end = Math.min(range.end, rowCount)
+  const rows: React.ReactNode[] = []
+  for (let i = start; i < end; i++) {
+    if (i === inputAt) {
+      rows.push(<NameInput key="\0name-input" kind={creating!} depth={inputDepth} />)
+      continue
+    }
+    const row = visible[inputAt !== -1 && i > inputAt ? i - 1 : i]!
+    if (row.folder) {
+      rows.push(
+        <FolderRow
+          key={row.path}
+          name={row.name}
+          full={row.path}
+          depth={row.depth}
+          open={row.open}
+          active={selectedPaths.has(row.path)}
+          dropping={dropTarget === row.path}
+          panelRef={panelRef}
+        />,
+      )
+    } else {
+      // Your own unsaved edit wins over the agent's: it is the later of the
+      // two, and it is the one that is still only in this browser.
+      const mark = dirty.has(row.path) ? "MM" : changed.has(row.path) ? "MA" : null
+      rows.push(
+        <FileRow
+          key={row.path}
+          name={row.name}
+          full={row.path}
+          depth={row.depth}
+          active={selectedPaths.has(row.path)}
+          mark={mark}
+          loading={loadingFiles.has(row.path)}
+          panelRef={panelRef}
+        />,
+      )
+    }
+  }
 
   return (
     <>
@@ -177,13 +300,16 @@ export function FilesTree() {
           handler on the tree rather than the window means Delete in the
           editor stays an edit and Shift+F stays a capital F. */}
       <div
+        ref={scrollerRef}
+        onScroll={onScroll}
         className={cn(
           "min-h-0 flex-1 overflow-auto outline-hidden",
           // VS Code's explorer density: every measure is a variable set below
           // from the font-size preference (`treeMetrics`), which at the 13px
           // default is a 22px row with a 16px icon. A row is exactly its line
           // tall, with nothing above or below it, so the hover and the
-          // selection fill it edge to edge and rows sit flush. The weight stays
+          // selection fill it edge to edge and rows sit flush -- which is also
+          // what lets the list mount only the rows in view. The weight stays
           // normal when selected, so picking a row never reflows its name.
           "[&_[data-sidebar=menu-button]]:h-(--tree-row-height) [&_[data-sidebar=menu-button]]:leading-(--tree-row-height) [&_[data-sidebar=menu-button]]:py-0 [&_[data-sidebar=menu-button]]:gap-0 [&_[data-sidebar=menu-button]]:rounded-none [&_[data-sidebar=menu-button]]:font-normal! [&_[data-sidebar=menu-button]]:text-(length:--tree-font-size)",
           // Nesting is drawn inside the row: its left padding grows by one
@@ -192,17 +318,13 @@ export function FilesTree() {
           // one drawn outside a full-width row.
           "[&_[data-sidebar=menu-button]]:pr-(--tree-pad-x) [&_[data-sidebar=menu-button]]:pl-[calc(var(--tree-pad-x)+var(--tree-indent)*var(--ucch-tree-depth,0))] [&_[data-sidebar=menu-button]]:focus-visible:ring-inset",
           "[&_[data-sidebar=menu-button]_[data-file-icon]]:size-(--tree-icon-size) [&_[data-sidebar=menu-button]_[data-file-icon]]:mr-(--tree-gap-label) [&_[data-tree-chevron]_svg]:size-(--tree-chevron-glyph)",
-          // A folder's children keep a faint guide line, under the folder's
-          // chevron, now that the list itself is no longer indented.
-          "[&_[data-sidebar=menu-sub]]:relative [&_[data-sidebar=menu-sub]]:m-0 [&_[data-sidebar=menu-sub]]:translate-x-0 [&_[data-sidebar=menu-sub]]:gap-0 [&_[data-sidebar=menu-sub]]:border-0 [&_[data-sidebar=menu-sub]]:p-0",
-          "[&_[data-sidebar=menu-sub]]:before:pointer-events-none [&_[data-sidebar=menu-sub]]:before:absolute [&_[data-sidebar=menu-sub]]:before:inset-y-0 [&_[data-sidebar=menu-sub]]:before:z-10 [&_[data-sidebar=menu-sub]]:before:w-px [&_[data-sidebar=menu-sub]]:before:bg-sidebar-border [&_[data-sidebar=menu-sub]]:before:opacity-60 [&_[data-sidebar=menu-sub]]:before:left-[calc(var(--tree-pad-x)+var(--tree-indent)*var(--ucch-tree-depth,0)+var(--tree-chevron-size)/2)]",
           dropTarget === "" && "bg-ucch-active-bg/30",
         )}
         style={treeMetricsStyle(treeFontSize) as React.CSSProperties}
         tabIndex={0}
         // The tree itself is the root: a drop that no folder row claimed --
         // on a file, in a gap, on the empty space below -- lands at the top.
-        {...dropHandlers({ folder: "", dragging, dropTarget, setDropTarget, move, copyResource, uploadFiles })}
+        {...dropHandlers({ folder: "", panelRef })}
         onKeyDown={(e) => {
           // The name input owns its own keys.
           if (e.target instanceof HTMLInputElement) return
@@ -245,13 +367,13 @@ export function FilesTree() {
                 </p>
               )}
 
-              <SidebarMenu>
-                {/* At the root only when that is where the node is going --
-                    inside a folder, the tree renders the row in place. */}
-                {creating && createTarget === "" && <NameInput kind={creating} depth={0} />}
-                {tree.map((node) => (
-                  <Tree key={node.name} node={node} path="" />
-                ))}
+              {/* Every row is the same height, so the rows out of view are
+                  padding: the scrollbar is right without their elements. */}
+              <SidebarMenu
+                ref={listRef}
+                style={{ paddingTop: start * rowHeight, paddingBottom: (rowCount - end) * rowHeight }}
+              >
+                {rows}
               </SidebarMenu>
 
               {tree.length === 0 && !treeLoaded && !treeError && <TreeRowsSkeleton rows={8} dense />}
@@ -276,12 +398,19 @@ export function FilesTree() {
   )
 }
 
+/** How many rows are mounted before the scroller has been measured: a tall screen's worth. */
+const INITIAL_ROWS = 80
+
+/** The panel as the rows read it: the latest value, at the moment an event needs it. */
+type PanelRef = React.RefObject<FilesPanelContextValue>
+
 /** The row you type a new name into, committed with Enter and dropped with Escape. */
 function NameInput({ kind, depth }: { kind: "file" | "folder"; depth: number }) {
   const { commitCreate, cancelCreate, beginCreate } = useFilesPanel()
 
   return (
     <SidebarMenuItem style={depthStyle(depth)}>
+      <GuideLines depth={depth} />
       <div className="flex h-(--tree-row-height) items-center pr-(--tree-pad-x) pl-[calc(var(--tree-pad-x)+var(--tree-indent)*var(--ucch-tree-depth,0))]">
         <ChevronColumn />
         {/* The default of its kind: there is no name to pick a better one by yet. */}
@@ -326,18 +455,6 @@ function NameInput({ kind, depth }: { kind: "file" | "folder"; depth: number }) 
 }
 
 /**
- * One node of the tree, recursing into its children.
- *
- * `path` is the parent's path: a node needs its full path to open, and the
- * tree data is nested names rather than paths, so it is accumulated on the way
- * down instead of being repeated in the data.
- *
- * Files and folders are separate components rather than two branches of one,
- * because a folder holds open/closed state and a file does not -- and a hook
- * behind a conditional return is a hook that runs on some renders and not
- * others.
- */
-/**
  * What a row does when picked up: it carries itself, or the whole selection
  * when it is part of one, so a set built with ctrl-clicks moves together.
  * `dragend` fires on the source however the drag finished, which makes it the
@@ -346,11 +463,12 @@ function NameInput({ kind, depth }: { kind: "file" | "folder"; depth: number }) 
  */
 function dragHandlers(
   full: string,
-  { selectedPaths, setDragging, setDropTarget }: FilesPanelContextValue,
+  panelRef: PanelRef,
 ): Pick<React.HTMLAttributes<HTMLElement>, "draggable" | "onDragStart" | "onDragEnd"> {
   return {
     draggable: true,
     onDragStart: (e) => {
+      const { selectedPaths, setDragging } = panelRef.current
       const paths = selectedPaths.has(full) ? [...selectedPaths] : [full]
       e.dataTransfer.setData(DRAG_TYPE, paths.join("\n"))
       // Move within the tree; copy for the chat, which mentions the paths.
@@ -358,6 +476,7 @@ function dragHandlers(
       setDragging(paths)
     },
     onDragEnd: () => {
+      const { setDragging, setDropTarget } = panelRef.current
       setDragging(null)
       setDropTarget(null)
     },
@@ -376,24 +495,18 @@ function dragHandlers(
  */
 function dropHandlers({
   folder,
-  dragging,
-  dropTarget,
-  setDropTarget,
-  move,
+  panelRef,
   onHover,
   onLeave,
-  copyResource,
-  uploadFiles,
-}: Pick<
-  FilesPanelContextValue,
-  "dragging" | "dropTarget" | "setDropTarget" | "move" | "copyResource" | "uploadFiles"
-> & {
+}: {
   folder: string
+  panelRef: PanelRef
   onHover?: () => void
   onLeave?: () => void
 }): Pick<React.HTMLAttributes<HTMLElement>, "onDragOver" | "onDragLeave" | "onDrop"> {
   return {
     onDragOver: (e) => {
+      const { dragging, dropTarget, setDropTarget } = panelRef.current
       // A row from the sidebar's Resources, or files from the desktop:
       // always a copy, into any folder.
       if (carriesResource(e.dataTransfer) || carriesDesktopFiles(e.dataTransfer)) {
@@ -420,9 +533,11 @@ function dropHandlers({
       // Moving between the row's own children is not leaving it.
       if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
       onLeave?.()
+      const { dropTarget, setDropTarget } = panelRef.current
       if (dropTarget === folder) setDropTarget(null)
     },
     onDrop: (e) => {
+      const { dragging, setDropTarget, move, copyResource, uploadFiles } = panelRef.current
       const resource = readResourceDrag(e.dataTransfer)
       if (resource) {
         e.preventDefault()
@@ -474,43 +589,67 @@ function ChevronColumn({ children }: { children?: React.ReactNode }) {
   )
 }
 
-/** How many folders deep a path sits: 0 for a top-level node. */
-function treeDepth(full: string): number {
-  return full.split("/").length - 1
-}
-
 /** The depth a tree row, and the guide under its children, indent by. */
 function depthStyle(depth: number): React.CSSProperties {
   return { "--ucch-tree-depth": depth } as React.CSSProperties
 }
 
-function Tree({ node, path }: { node: FileNode; path: string }) {
-  const full = path ? `${path}/${node.name}` : node.name
-  return node.children ? (
-    <FolderRow name={node.name} full={full} children_={node.children} />
-  ) : (
-    <FileRow name={node.name} full={full} />
-  )
+/**
+ * The guide line under each open folder's chevron, running down beside its
+ * contents: one per level a row is nested, drawn in the row itself now that
+ * the rows are a flat list rather than nested ones.
+ */
+function GuideLines({ depth }: { depth: number }) {
+  const lines: React.ReactNode[] = []
+  for (let level = 0; level < depth; level++) {
+    lines.push(
+      <span
+        key={level}
+        aria-hidden
+        className="bg-sidebar-border pointer-events-none absolute inset-y-0 z-10 w-px opacity-60"
+        style={{
+          left: `calc(var(--tree-pad-x) + var(--tree-indent) * ${level} + var(--tree-chevron-size) / 2)`,
+        }}
+      />,
+    )
+  }
+  return lines
 }
 
-function FileRow({ name, full }: { name: string; full: string }) {
-  const panel = useFilesPanel()
-  const { openFile, selectRow, selectedPaths, dirty, loadingFiles, changed } = panel
-
-  // Your own unsaved edit wins over the agent's: it is the later of the two,
-  // and it is the one that is still only in this browser.
-  const edited = dirty.has(full)
-  const mark = edited ? "MM" : changed.has(full) ? "MA" : null
+/**
+ * A file's row. Memoised on what it shows, so a change elsewhere in the
+ * panel -- a keystroke in the editor, another row selected -- leaves it be.
+ */
+const FileRow = React.memo(function FileRow({
+  name,
+  full,
+  depth,
+  active,
+  mark,
+  loading,
+  panelRef,
+}: {
+  name: string
+  full: string
+  depth: number
+  active: boolean
+  mark: "MM" | "MA" | null
+  loading: boolean
+  panelRef: PanelRef
+}) {
+  const edited = mark === "MM"
 
   return (
-    <SidebarMenuItem style={depthStyle(treeDepth(full))}>
+    <SidebarMenuItem style={depthStyle(depth)}>
+      <GuideLines depth={depth} />
       <RowHover name={name}>
         {/* A plain click opens the file; with a modifier held it only changes
             the selection, so building a set to delete does not open each one. */}
         <SidebarMenuButton
-          isActive={selectedPaths.has(full)}
-          {...dragHandlers(full, panel)}
+          isActive={active}
+          {...dragHandlers(full, panelRef)}
           onClick={(e) => {
+            const { selectRow, openFile } = panelRef.current
             if (e.shiftKey || e.ctrlKey || e.metaKey) {
               selectRow(full, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey })
               return
@@ -525,8 +664,8 @@ function FileRow({ name, full }: { name: string; full: string }) {
               or a PDF will open into a preview rather than the editor. */}
           <FileTypeIcon name={name} />
           <span className="truncate">{name}</span>
-          {loadingFiles.has(full) && <Loader2Icon className="ml-auto size-3 animate-spin" />}
-          {mark && !loadingFiles.has(full) && (
+          {loading && <Loader2Icon className="ml-auto size-3 animate-spin" />}
+          {mark && !loading && (
             <span
               // In flow at the end of the row rather than absolutely placed,
               // so a long filename truncates before it instead of running
@@ -547,7 +686,7 @@ function FileRow({ name, full }: { name: string; full: string }) {
       </RowHover>
     </SidebarMenuItem>
   )
-}
+})
 
 /**
  * One row and its ⋯, as a hover group of their own.
@@ -708,30 +847,24 @@ function RowMenuLive({ full, kind }: { full: string; kind: "file" | "folder" }) 
   )
 }
 
-/**
- * Stops the collapsible from toggling on this click. Base UI runs the
- * element's own handler first and skips its own when asked to; the method is
- * added to the event at merge time, so it is not on React's type.
- */
-function preventToggle(e: React.MouseEvent) {
-  ;(e as React.MouseEvent & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.()
-}
-
-function FolderRow({
+/** A folder's row; its contents are rows of their own, listed after it. Memoised like `FileRow`. */
+const FolderRow = React.memo(function FolderRow({
   name,
   full,
-  children_,
+  depth,
+  open,
+  active,
+  dropping,
+  panelRef,
 }: {
   name: string
   full: string
-  children_: readonly FileNode[]
+  depth: number
+  open: boolean
+  active: boolean
+  dropping: boolean
+  panelRef: PanelRef
 }) {
-  const panel = useFilesPanel()
-  const { selectRow, selectedPaths, creating, createTarget, expanded, setExpanded, dropTarget } =
-    panel
-  const open = expanded.has(full)
-  const setOpen = (next: boolean) => setExpanded(full, next)
-
   // Hovering a shut folder with a drag for a moment opens it, so a drop can
   // reach something inside without letting go first.
   const expandTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -741,72 +874,45 @@ function FolderRow({
   }, [])
   React.useEffect(() => clearExpand, [clearExpand])
 
-  // This folder is where the node being named will land.
-  const isTarget = creating !== null && createTarget === full
-
-  // Naming something inside a shut folder would put the input out of sight,
-  // and so would the node it creates. Opening it here rather than forcing
-  // `open` also means it stays open afterwards, showing what was made.
-  React.useEffect(() => {
-    if (isTarget) setExpanded(full, true)
-  }, [isTarget, full, setExpanded])
-
   return (
-    <SidebarMenuItem style={depthStyle(treeDepth(full))}>
-      <Collapsible
-        className="group/collapsible [&[data-open]>div>button>[data-tree-chevron]>svg]:rotate-90"
-        open={open}
-        onOpenChange={setOpen}
-      >
-        {/* Clicking a folder both toggles it and selects it -- the selection
-            is what says where a new file or folder will be created, so it has
-            to be settable without opening anything. With a modifier held it
-            only joins the selection: toggling too would shift every row below
-            it while a range is being picked. */}
-        <RowHover name={name}>
-          <CollapsibleTrigger
-            render={
-              <SidebarMenuButton
-                isActive={selectedPaths.has(full)}
-                className={cn(
-                  dropTarget === full && "ring-ucch-active bg-ucch-active-bg/60 ring-1 ring-inset",
-                )}
-                {...dragHandlers(full, panel)}
-                {...dropHandlers({
-                  ...panel,
-                  folder: full,
-                  onHover: () => {
-                    if (!open && !expandTimer.current) {
-                      expandTimer.current = setTimeout(() => setExpanded(full, true), 600)
-                    }
-                  },
-                  onLeave: clearExpand,
-                })}
-                onClick={(e) => {
-                  const modified = e.shiftKey || e.ctrlKey || e.metaKey
-                  if (modified) preventToggle(e)
-                  selectRow(full, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey })
-                }}
-              />
-            }
-          >
-            <ChevronColumn>
-              <ChevronRightIcon className="transition-transform" />
-            </ChevronColumn>
-            <FileTypeIcon name={name} kind={open ? "folder-open" : "folder"} />
-            <span className="truncate">{name}</span>
-          </CollapsibleTrigger>
-          <RowMenu full={full} kind="folder" />
-        </RowHover>
-        <CollapsibleContent>
-          <SidebarMenuSub>
-            {isTarget && creating && <NameInput kind={creating} depth={treeDepth(full) + 1} />}
-            {children_.map((child) => (
-              <Tree key={child.name} node={child} path={full} />
-            ))}
-          </SidebarMenuSub>
-        </CollapsibleContent>
-      </Collapsible>
+    <SidebarMenuItem style={depthStyle(depth)}>
+      <GuideLines depth={depth} />
+      {/* Clicking a folder both toggles it and selects it -- the selection
+          is what says where a new file or folder will be created, so it has
+          to be settable without opening anything. With a modifier held it
+          only joins the selection: toggling too would shift every row below
+          it while a range is being picked. */}
+      <RowHover name={name}>
+        <SidebarMenuButton
+          isActive={active}
+          aria-expanded={open}
+          className={cn(dropping && "ring-ucch-active bg-ucch-active-bg/60 ring-1 ring-inset")}
+          {...dragHandlers(full, panelRef)}
+          {...dropHandlers({
+            folder: full,
+            panelRef,
+            onHover: () => {
+              if (!open && !expandTimer.current) {
+                expandTimer.current = setTimeout(() => panelRef.current.setExpanded(full, true), 600)
+              }
+            },
+            onLeave: clearExpand,
+          })}
+          onClick={(e) => {
+            const { selectRow, setExpanded } = panelRef.current
+            const modified = e.shiftKey || e.ctrlKey || e.metaKey
+            if (!modified) setExpanded(full, !open)
+            selectRow(full, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey })
+          }}
+        >
+          <ChevronColumn>
+            <ChevronRightIcon className={cn("transition-transform", open && "rotate-90")} />
+          </ChevronColumn>
+          <FileTypeIcon name={name} kind={open ? "folder-open" : "folder"} />
+          <span className="truncate">{name}</span>
+        </SidebarMenuButton>
+        <RowMenu full={full} kind="folder" />
+      </RowHover>
     </SidebarMenuItem>
   )
-}
+})

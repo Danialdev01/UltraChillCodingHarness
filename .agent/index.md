@@ -14,6 +14,10 @@ A cloud coding harness. Clone a GitHub repository into a container, run it, poin
 - Source: cloned from https://github.com/Danialdev01/UltraChillCodingHarness.git (branch `main`)
 - Stack: node
 
+## Office files
+
+The file editor previews and edits workspace `.docx` and `.xlsx` files. Word saves rebuild the document with basic formatting. Excel saves retain formulas and request recalculation when opened in Excel. Office files save explicitly and reject writes if the workspace file changed since it was opened.
+
 ## Development database
 
 PostgreSQL database `ucch_harness_dev` on the shared dev server (127.0.0.1:5432, role `dev`),
@@ -57,6 +61,7 @@ date by the harness.
 - `env.val`: the project's environment variables, values encrypted with the project key; managed from the app's Environment Variables section -- do not edit or try to decrypt it
 - `index.md`: this file: what the project is and what is in this folder
 - `notes/`: the Knowledge section as editable Markdown, synchronized with the app; preserve ucch frontmatter and ucch-node rich blocks
+- `progress/11b54798.md`
 - `progress/3d21bc6b.md`
 - `progress/90de9b28.md`
 - `todo.md`: the planned work: every task on the app's Tasks board by stage, with its description and attachments; generated -- read, do not edit

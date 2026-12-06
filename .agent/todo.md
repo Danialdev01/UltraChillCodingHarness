@@ -4,7 +4,12 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (2)
+## Inbox (3)
+
+### Add a preference setting to set when should the ai auto handoff the context
+
+<!-- task:7bf4607f-99d0-44ff-97de-fe12e07c3ff9 -->
+- stage: inbox · status: idle · updated: 2026-12-06T01:07:18.517Z
 
 ### Add .tex latex previewer inside the text editor view.
 
