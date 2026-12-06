@@ -547,6 +547,13 @@
       "when": 1796457035360,
       "tag": "0077_workspace_logo_background",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1796540601176,
+      "tag": "0078_context_handoff_percent",
+      "breakpoints": true
     }
   ]
 }

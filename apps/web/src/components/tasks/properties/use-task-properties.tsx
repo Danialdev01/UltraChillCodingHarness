@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   BotIcon,
   CalendarIcon,
@@ -111,8 +111,11 @@ function useKnownLabels(): string[] {
  * Project, Assignee, Labels, Due date -- with their pickers, for the chips
  * of New task and the rows of the panel alike.
  *
- * Project and Assignee wait for a workspace. Changing the workspace clears
- * the project, and the assignee when that person is not a member there.
+ * Project lists the projects of every workspace the person can file into,
+ * under their workspace's name: the task's workspace first, then the open
+ * one. Picking a project elsewhere moves the task to that workspace.
+ * Assignee waits for a workspace. Changing the workspace clears the
+ * project, and the assignee when that person is not a member there.
  */
 export function useTaskProperties({
   values,
@@ -131,17 +134,12 @@ export function useTaskProperties({
   stageChoices?: (stage: TaskStage) => string | undefined
 }): Record<PropertyKey, PropertyField> {
   const client = useQueryClient()
-  const { workspaces } = useShell()
+  const { workspaces, workspace: current } = useShell()
   const me = useMe()
   const { cards } = useProviders()
   const knownLabels = useKnownLabels()
   const workspaceId = values.workspace?.id ?? null
 
-  const projects = useQuery({
-    queryKey: qk.projects.list(workspaceId ?? ""),
-    queryFn: () => fetchWorkspaceProjects(workspaceId!),
-    enabled: workspaceId !== null,
-  })
   const members = useQuery({
     queryKey: qk.members.list(workspaceId ?? ""),
     queryFn: () => listMembers(workspaceId!),
@@ -149,6 +147,15 @@ export function useTaskProperties({
   })
 
   const filable = workspaces.filter((w) => w.kind === "project" && !w.archived && w.permissions.includes("project.write"))
+  // The task's workspace first, then the one open now, then the rest as the sidebar lists them.
+  const rank = (id: string) => (id === workspaceId ? 0 : id === current?.id ? 1 : 2)
+  const projectPlaces = filable.map((w, i) => ({ w, i })).sort((a, b) => rank(a.w.id) - rank(b.w.id) || a.i - b.i).map(({ w }) => w)
+  const projectLists = useQueries({
+    queries: projectPlaces.map((w) => ({
+      queryKey: qk.projects.list(w.id),
+      queryFn: () => fetchWorkspaceProjects(w.id),
+    })),
+  })
   const noWorkspace = "Choose a workspace first"
 
   // -- Status ----------------------------------------------------------------
@@ -199,9 +206,9 @@ export function useTaskProperties({
   }
 
   // -- Workspace -------------------------------------------------------------
-  async function moveTo(next: TaskPlace | null) {
+  async function moveTo(next: TaskPlace | null, project: TaskPlace | null = null) {
     if (next?.id === workspaceId) return
-    const patch: TaskFieldsPatch = { workspace: next, project: null }
+    const patch: TaskFieldsPatch = { workspace: next, project }
     const assigned = values.assignee
     if (assigned?.kind === "user" && assigned.userId !== me?.userId) {
       // Kept only when that person is a member of the new workspace too.
@@ -240,26 +247,43 @@ export function useTaskProperties({
   }
 
   // -- Project ---------------------------------------------------------------
+  const projectChoices = projectPlaces.flatMap((w, i) =>
+    (projectLists[i]?.data ?? []).map((p) => ({
+      place: { id: w.id, hash: w.hash, name: w.name },
+      project: { id: p.id, hash: p.hash, name: p.name },
+    })),
+  )
+  // Two workspaces may each hold an "api": the heading says whose it is.
+  const groupOf = (w: { id: string; name: string }) =>
+    w.id === current?.id ? `${w.name} · current` : w.id === workspaceId ? `${w.name} · selected` : w.name
   const project: PropertyField = {
     key: "project",
     name: "Project",
     shortcut: PROPERTY_SHORTCUTS.project,
     emptyIcon: <FolderIcon className={ICON} />,
     emptyLabel: "Set project",
-    disabledReason: locked ?? (workspaceId ? undefined : noWorkspace),
+    disabledReason: locked ?? (filable.length === 0 ? "No workspace you can add tasks to" : undefined),
     value: values.project ? { icon: <FolderIcon className={ICON} />, label: values.project.name } : null,
     picker: {
       placeholder: "Set project…",
-      loading: projects.isPending,
+      loading: projectLists.length > 0 && projectLists.every((q) => q.isPending),
       selected: [values.project?.id ?? ""],
       options: [
         { value: "", label: "No project", icon: <MinusIcon className={ICON} /> },
-        ...(projects.data ?? []).map((p) => ({ value: p.id, label: p.name, icon: <FolderIcon className={ICON} /> })),
+        ...projectChoices.map(({ place, project: p }) => ({
+          value: p.id,
+          label: p.name,
+          icon: <FolderIcon className={ICON} />,
+          group: groupOf(place),
+          keywords: [place.name],
+        })),
       ],
       onSelect: (id) => {
         if (id === (values.project?.id ?? "")) return
-        const p = projects.data?.find((x) => x.id === id)
-        onChange({ project: p ? { id: p.id, hash: p.hash, name: p.name } : null })
+        const choice = projectChoices.find((c) => c.project.id === id)
+        if (!choice) return onChange({ project: null })
+        if (choice.place.id === workspaceId) onChange({ project: choice.project })
+        else void moveTo(choice.place, choice.project)
       },
     },
   }

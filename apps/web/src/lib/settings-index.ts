@@ -47,7 +47,7 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
       {
         scope: "account",
         id: "preferences",
-        keywords: "general default model permission mode access keybindings shortcuts vim font size editor tree chat view transcript debug diff commands widget follow-up sendprompt credits balance hide hidden eye openrouter anonrouter",
+        keywords: "general default model permission mode access auto handoff handover compact compaction context window threshold percent keybindings shortcuts vim font size editor tree chat view transcript debug diff commands widget follow-up sendprompt credits balance hide hidden eye openrouter anonrouter",
       },
       {
         scope: "account",
@@ -55,6 +55,7 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
         keywords: "theme colour color accent hue dark light system contrast syntax presets palette",
       },
       { scope: "account", id: "activity", keywords: "activity log audit history" },
+      { scope: "account", id: "usage", keywords: "my usage ai tokens cost requests models codex claude openrouter anonrouter" },
     ],
   },
   {

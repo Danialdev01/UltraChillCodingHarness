@@ -170,10 +170,10 @@ export function UsageSectionCards({
 
   return (
     <div className="@container/main">
-      <div className="*:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card dark:*:data-[slot=card]:bg-card grid grid-cols-1 gap-4 *:data-[slot=card]:bg-linear-to-t *:data-[slot=card]:shadow-xs @xl/main:grid-cols-2 @5xl/main:grid-cols-3 @[90rem]/main:grid-cols-6">
+      <div className="*:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card dark:*:data-[slot=card]:bg-card grid grid-cols-1 gap-2.5 *:data-[slot=card]:bg-linear-to-t *:data-[slot=card]:shadow-xs @md/main:grid-cols-2 @2xl/main:grid-cols-3 @2xl/main:gap-3 @5xl/main:grid-cols-6">
         {!cards
           ? Array.from({ length: 6 }, (_, i) => (
-              <Card key={i} aria-hidden>
+              <Card key={i} aria-hidden className="gap-3 py-4">
                 <CardHeader>
                   <Skeleton className="h-4 w-24" />
                   <Skeleton className="h-8 w-3/5" />
@@ -185,17 +185,18 @@ export function UsageSectionCards({
               </Card>
             ))
           : cards.map((card) => (
-              <Card key={card.label} className="@container/card min-w-0">
-                <CardHeader>
-                  <CardDescription>{card.label}</CardDescription>
+              <Card key={card.label} className="@container/card min-w-0 gap-3 py-4 @5xl/main:gap-4 @5xl/main:py-5">
+                <CardHeader className="px-4 @5xl/main:px-5">
+                  <CardDescription className="truncate text-xs @[200px]/card:text-sm">{card.label}</CardDescription>
                   <CardTitle
-                    className="truncate text-2xl font-semibold tabular-nums @[250px]/card:text-3xl"
+                    className="truncate text-lg font-semibold tabular-nums @[180px]/card:text-xl @[250px]/card:text-2xl"
                     title={card.value}
                   >
                     {card.value}
                   </CardTitle>
                   {card.indicator && (
-                    <CardAction>
+                    // Beside the value on a roomy card; under it on a narrow one.
+                    <CardAction className="col-start-1 row-start-3 justify-self-start @[230px]/card:col-start-2 @[230px]/card:row-span-2 @[230px]/card:row-start-1 @[230px]/card:justify-self-end">
                       <Badge tone={card.indicator.tone} className="tabular-nums">
                         <TrendIcon direction={card.indicator.direction} />
                         {card.indicator.text}
@@ -203,7 +204,7 @@ export function UsageSectionCards({
                     </CardAction>
                   )}
                 </CardHeader>
-                <CardFooter className="mt-auto flex-col items-start gap-1.5 text-sm">
+                <CardFooter className="mt-auto flex-col items-start gap-1 px-4 text-xs @5xl/main:px-5 @[200px]/card:text-sm">
                   <div className="line-clamp-1 flex items-center gap-2 font-medium">
                     {card.headline}
                     <TrendIcon direction={card.indicator?.direction ?? null} className={cn("size-4 shrink-0")} />

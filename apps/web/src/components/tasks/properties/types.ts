@@ -14,6 +14,8 @@ export interface PickerOption {
   disabledReason?: string
   /** More words search should match. */
   keywords?: string[]
+  /** The heading it is listed under, e.g. a project's workspace. Options without one come first. */
+  group?: string
 }
 
 export interface PropertyField {

@@ -32,6 +32,7 @@ export function ContextMeter({
   tokens,
   limit,
   threshold = null,
+  forceRatio,
   live = false,
   unknown = false,
   cacheExpiresAt = null,
@@ -46,6 +47,8 @@ export function ContextMeter({
   limit: number | null
   /** Where the session hands over or compacts, in tokens, or null when unknown. */
   threshold?: number | null
+  /** Where the server compacts between turns, a share of the window: the account's Auto handoff. */
+  forceRatio?: number
   /** The provider measured it after its last model call, not a turn's usage. */
   live?: boolean
   /** The provider could not measure it (`status: "unavailable"`). */
@@ -66,9 +69,9 @@ export function ContextMeter({
   variant?: "ring" | "bar"
   className?: string
 }) {
-  const usage = contextUsage(unknown ? null : tokens, limit, threshold)
+  const usage = contextUsage(unknown ? null : tokens, limit, threshold, forceRatio)
   // Where the session is folded next: its own line, or the server's first.
-  const compactAt = limit ? Math.floor(limit * compactionLine(usage.thresholdRatio)) : null
+  const compactAt = limit ? Math.floor(limit * compactionLine(usage.thresholdRatio, forceRatio)) : null
   const [open, setOpen] = React.useState(false)
   const now = useMinuteClock(Boolean(cacheExpiresAt))
   const warm = now === null ? null : cacheWarmLabel(cacheExpiresAt, now)

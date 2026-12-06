@@ -103,6 +103,14 @@ describe("the line the ring turns red at (plan2 §3.1)", () => {
     expect(contextUsage(430, 1000, 550).tone).toBe("normal");
     expect(contextUsage(700, 1000, 967).tone).toBe("warn");
   });
+
+  it("moves with the account's Auto handoff line", () => {
+    expect(compactionLine(0.967, 0.9)).toBe(0.9);
+    expect(compactionLine(null, 0.5)).toBe(0.5);
+    expect(compactionLine(0.55, 0.9)).toBe(0.55);
+    expect(contextUsage(800, 1000, 967, 0.9).tone).toBe("warn");
+    expect(contextUsage(500, 1000, null, 0.5).tone).toBe("full");
+  });
 });
 
 describe("cacheWarmLabel (plan2 §2.2)", () => {

@@ -17,12 +17,18 @@ describe("settingsGroups", () => {
 
 describe("the Admin tree", () => {
   it("is its own tree, listed only to an admin of the application", () => {
-    expect(settingsGroups("account", { isServerAdmin: true }).flatMap((g) => g.entries).some((e) => e.id === "usage")).toBe(false);
+    expect(settingsGroups("account", { isServerAdmin: true }).flatMap((g) => g.entries).some((e) => e.id === "users")).toBe(false);
     expect(settingsGroups("admin", { isServerAdmin: false })).toEqual([]);
     expect(settingsEntries({ isServerAdmin: false }).some((e) => e.scope === "admin")).toBe(false);
-    const usage = settingsEntries({ isServerAdmin: true }).find((e) => e.id === "usage");
+    const usage = settingsEntries({ isServerAdmin: true }).find((e) => e.id === "usage" && e.scope === "admin");
     expect(usage?.scope).toBe("admin");
     expect(settingsEntryHref(usage!, "")).toBe("/admin/usage");
+  });
+
+  it("leaves the person's own Usage page under Settings", () => {
+    const mine = settingsEntries({ isServerAdmin: false }).find((e) => e.id === "usage");
+    expect(mine?.scope).toBe("account");
+    expect(settingsEntryHref(mine!, "")).toBe("/setting/usage");
   });
 
   it("holds the Resend key's page", () => {

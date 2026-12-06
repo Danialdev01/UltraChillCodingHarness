@@ -94,32 +94,45 @@ export interface ChartSeries {
   peak: number
 }
 
+/** What a stacked series measures per model. */
+export type SeriesMetric = "spend" | "tokens" | "requests"
+
+/** One bucket's per-model figures for a metric; older reports lack the token and request maps. */
+function perModel(bucket: UsageBucket, metric: SeriesMetric): Record<string, number> {
+  if (metric === "tokens") return bucket.tokensByModel ?? {}
+  if (metric === "requests") return bucket.requestsByModel ?? {}
+  return bucket.byModel
+}
+
 /**
- * The stacked bars: the `maxModels` most expensive models over the range,
- * each its own colour, and the rest as one "Other" band.
+ * The stacked bands: the `maxModels` biggest models over the range by the
+ * metric, each its own colour, and the rest as one "Other" band. Models
+ * with no spend (subscription harnesses like Codex, free routes) still have
+ * tokens and requests, so ranking by those keeps every harness on the chart.
  */
 export function chartSeries(
   series: readonly UsageBucket[],
   aliases: ReadonlyMap<string, string>,
   maxModels = 4,
+  metric: SeriesMetric = "spend",
 ): ChartSeries {
   const folded = series.map((bucket) => {
     const byModel = new Map<string, number>()
-    for (const [model, cost] of Object.entries(bucket.byModel)) {
+    for (const [model, value] of Object.entries(perModel(bucket, metric))) {
       const key = canonical(model || null, aliases) ?? UNKNOWN_KEY
-      byModel.set(key, (byModel.get(key) ?? 0) + cost)
+      byModel.set(key, (byModel.get(key) ?? 0) + value)
     }
     return { t: bucket.t, byModel, requests: bucket.requests }
   })
   const totals = new Map<string, number>()
-  for (const bucket of folded) for (const [key, cost] of bucket.byModel) totals.set(key, (totals.get(key) ?? 0) + cost)
-  const ranked = [...totals].filter(([, cost]) => cost > 0).sort((a, b) => b[1] - a[1]).map(([key]) => key)
+  for (const bucket of folded) for (const [key, value] of bucket.byModel) totals.set(key, (totals.get(key) ?? 0) + value)
+  const ranked = [...totals].filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]).map(([key]) => key)
   const keys = ranked.length > maxModels ? [...ranked.slice(0, maxModels - 1), OTHER_KEY] : ranked
   const shown = new Set(keys)
   const bars = folded.map((bucket) => {
     const values = keys.map((key) =>
       key === OTHER_KEY
-        ? [...bucket.byModel].filter(([model]) => !shown.has(model)).reduce((sum, [, cost]) => sum + cost, 0)
+        ? [...bucket.byModel].filter(([model]) => !shown.has(model)).reduce((sum, [, value]) => sum + value, 0)
         : (bucket.byModel.get(key) ?? 0),
     )
     return { t: bucket.t, values, total: values.reduce((a, b) => a + b, 0), requests: bucket.requests }

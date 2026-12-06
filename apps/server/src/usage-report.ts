@@ -1,5 +1,5 @@
 import { and, eq, gte, inArray, lt, sql, type SQL } from "drizzle-orm";
-import { projects, threads, turns, type Database } from "@ucch/db";
+import { projects, threads, turns, workspaces, type Database } from "@ucch/db";
 import { SUBSCRIPTION_PROVIDERS } from "@ucch/protocol/plain";
 import type { UsageBilling, UsageBucket, UsageRange, UsageReport } from "@ucch/protocol";
 
@@ -42,9 +42,19 @@ export function wallSteps(start: string, end: string, bucket: "hour" | "day"): s
   return out;
 }
 
+/**
+ * Whose turns a report counts: one workspace's, one person's (the payer of
+ * the session, else who started it, else the project's creator), both, or
+ * -- with neither -- every turn on the server.
+ */
+export interface UsageScope {
+  workspaceId?: string;
+  userId?: string;
+}
+
 export async function usageReport(
   db: Database,
-  workspaceId: string,
+  scope: UsageScope | string,
   range: UsageRange,
   timeZone: string,
   billing: UsageBilling = "all",
@@ -95,7 +105,12 @@ export async function usageReport(
       : billing === "api"
         ? sql`(${threads.provider} is null or not ${subscription})`
         : undefined;
-  const inWorkspace = and(eq(projects.workspaceId, workspaceId), billed);
+  const { workspaceId, userId } = typeof scope === "string" ? { workspaceId: scope, userId: undefined } : scope;
+  const inWorkspace = and(
+    workspaceId ? eq(projects.workspaceId, workspaceId) : undefined,
+    userId ? sql`coalesce(${threads.credentialUserId}, ${threads.createdByUserId}, ${projects.userId}) = ${userId}` : undefined,
+    billed,
+  );
   const tokenSum = (key: string) => sql<number>`coalesce(sum((${turns.usage} ->> ${key})::double precision), 0)`;
   const cost = sql<number>`coalesce(sum(${turns.costUsd})::double precision, 0)`;
   const allTokens = sql<number>`${tokenSum("inputTokens")} + ${tokenSum("outputTokens")} + ${tokenSum("cacheReadInputTokens")} + ${tokenSum("cacheCreationInputTokens")}`;
@@ -144,6 +159,8 @@ export async function usageReport(
         id: projects.id,
         hash: projects.hash,
         name: projects.name,
+        workspaceHash: workspaces.hash,
+        workspaceKind: workspaces.kind,
         costUsd: cost,
         requests: sql<number>`count(*)::int`,
         runs: sql<number>`count(distinct ${turns.threadId})::int`,
@@ -151,8 +168,9 @@ export async function usageReport(
       .from(turns)
       .innerJoin(threads, eq(turns.threadId, threads.id))
       .innerJoin(projects, eq(threads.projectId, projects.id))
+      .innerJoin(workspaces, eq(projects.workspaceId, workspaces.id))
       .where(where(from, to))
-      .groupBy(projects.id, projects.hash, projects.name),
+      .groupBy(projects.id, projects.hash, projects.name, workspaces.hash, workspaces.kind),
     db
       .select({
         ended: sql<number>`count(*) filter (where ${turns.endedAt} is not null or ${turns.error} is not null or ${turns.usage} is not null)::int`,
@@ -236,6 +254,10 @@ export async function usageReport(
     const entry = byBucket.get(row.t) ?? { t: row.t, byModel: {}, requests: 0, tokens: 0 };
     const key = row.model ?? "";
     entry.byModel[key] = (entry.byModel[key] ?? 0) + Number(row.costUsd);
+    const tokensByModel = (entry.tokensByModel ??= {});
+    tokensByModel[key] = (tokensByModel[key] ?? 0) + Number(row.tokens);
+    const requestsByModel = (entry.requestsByModel ??= {});
+    requestsByModel[key] = (requestsByModel[key] ?? 0) + Number(row.requests);
     entry.requests += Number(row.requests);
     entry.tokens += Number(row.tokens);
     byBucket.set(row.t, entry);
@@ -270,6 +292,8 @@ export async function usageReport(
         id: row.id,
         hash: row.hash,
         name: row.name,
+        workspaceHash: row.workspaceHash,
+        workspaceKind: (row.workspaceKind === "session" ? "session" : "project") as "project" | "session",
         costUsd: Number(row.costUsd),
         requests: Number(row.requests),
         runs: Number(row.runs),

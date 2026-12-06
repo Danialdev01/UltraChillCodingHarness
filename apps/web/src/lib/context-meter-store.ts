@@ -14,6 +14,8 @@ export interface ContextReading {
   tokens: number | null
   limit: number | null
   threshold: number | null
+  /** Where the server compacts between turns, a share of the window (Auto handoff). */
+  forceRatio: number
   live: boolean
   /** The provider said it could not measure the context: shown as unknown, never 0. */
   unknown: boolean
@@ -35,6 +37,12 @@ export interface ContextReading {
 
 const readings = new Map<string, ContextReading>()
 const handovers = new Map<string, () => void>()
+/**
+ * The thread each project's chat has open. A session workspace's page knows
+ * the project but not the thread (the chat finds it), so its card looks the
+ * thread up here.
+ */
+const projectThreads = new Map<string, string>()
 const listeners = new Set<() => void>()
 
 function same(a: ContextReading | null | undefined, b: ContextReading | null | undefined): boolean {
@@ -51,6 +59,25 @@ export function publishContextReading(threadId: string, next: ContextReading | n
   if (next) readings.set(threadId, next)
   else readings.delete(threadId)
   for (const listener of listeners) listener()
+}
+
+/** The chat of `projectId` has `threadId` open, or none when null. */
+export function publishProjectThread(projectId: string, threadId: string | null) {
+  if ((projectThreads.get(projectId) ?? null) === threadId) return
+  if (threadId) projectThreads.set(projectId, threadId)
+  else projectThreads.delete(projectId)
+  for (const listener of listeners) listener()
+}
+
+export function useProjectThread(projectId: string | null | undefined): string | null {
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    () => (projectId ? (projectThreads.get(projectId) ?? null) : null),
+    () => null,
+  )
 }
 
 /** Starts a handover in the conversation that published the reading. */

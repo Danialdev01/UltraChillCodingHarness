@@ -1,10 +1,12 @@
 import { AccountSettings } from "@/components/account-settings"
 import { ActivityFeed } from "@/components/activity/activity-feed"
 import { AgentPermissionSettings } from "@/components/agent-permission-settings"
+import { ContextHandoffSettings } from "@/components/context-handoff-settings"
 import { ChatViewSettings, CreditsVisibilitySettings, WidgetPromptSettings } from "@/components/chat-view-settings"
 import { DefaultSettings } from "@/components/default-settings"
 import { FontSizeSettings, LineHeightSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
 import { KeybindingSettings } from "@/components/keybinding-settings"
+import { MyUsage } from "@/components/usage/my-usage"
 import { GitProviderSettings } from "@/components/git-provider-settings"
 import { ProviderSettings } from "@/components/provider-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
@@ -31,6 +33,7 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
         <div className="flex flex-col gap-8">
           <DefaultSettings />
           <AgentPermissionSettings />
+          <ContextHandoffSettings />
           <ChatViewSettings />
           <WidgetPromptSettings />
           <CreditsVisibilitySettings />
@@ -52,6 +55,8 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
           <ActivityFeed source={{ kind: "account" }} />
         </div>
       )
+    case "usage":
+      return <MyUsage />
     case "theme":
       return (
         <div className="flex flex-col gap-8">

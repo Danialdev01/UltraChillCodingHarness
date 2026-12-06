@@ -6,6 +6,7 @@ import { PlusIcon } from "lucide-react"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { groupOptions } from "./group-options"
 import type { PropertyField } from "./types"
 
 /**
@@ -57,53 +58,54 @@ export function PropertyPicker({
             ) : (
               !canCreate && <CommandEmpty className="text-muted-foreground py-4 text-xs">Nothing matches.</CommandEmpty>
             )}
-            {!picker.loading && (
-              <CommandGroup>
-                {picker.options.map((option) => {
-                  const checked = picker.selected.includes(option.value)
-                  return (
+            {!picker.loading &&
+              groupOptions(picker.options).map(({ heading, options }, index, groups) => (
+                <CommandGroup key={heading ?? ""} heading={heading}>
+                  {options.map((option) => {
+                    const checked = picker.selected.includes(option.value)
+                    return (
+                      <CommandItem
+                        key={option.value || "none"}
+                        value={`${option.label} ${option.value}`}
+                        keywords={[...(option.keywords ?? []), ...(option.group ? [option.group] : [])]}
+                        disabled={!!option.disabledReason}
+                        title={option.disabledReason}
+                        data-checked={checked}
+                        aria-checked={checked}
+                        onSelect={() => {
+                          picker.onSelect(option.value)
+                          if (!picker.multiple) close()
+                        }}
+                        className="h-8 gap-2 text-[13px]"
+                      >
+                        {option.icon}
+                        <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                        {option.disabledReason ? (
+                          <span className="text-muted-foreground shrink-0 truncate text-2xs">{option.disabledReason}</span>
+                        ) : (
+                          option.hint && <span className="text-muted-foreground shrink-0 truncate text-2xs">{option.hint}</span>
+                        )}
+                      </CommandItem>
+                    )
+                  })}
+                  {index === groups.length - 1 && canCreate && (
                     <CommandItem
-                      key={option.value || "none"}
-                      value={`${option.label} ${option.value}`}
-                      keywords={option.keywords}
-                      disabled={!!option.disabledReason}
-                      title={option.disabledReason}
-                      data-checked={checked}
-                      aria-checked={checked}
+                      value={`__create__ ${search}`}
+                      forceMount
                       onSelect={() => {
-                        picker.onSelect(option.value)
-                        if (!picker.multiple) close()
+                        picker.onCreate!(search)
+                        setQuery("")
                       }}
                       className="h-8 gap-2 text-[13px]"
                     >
-                      {option.icon}
-                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                      {option.disabledReason ? (
-                        <span className="text-muted-foreground shrink-0 truncate text-2xs">{option.disabledReason}</span>
-                      ) : (
-                        option.hint && <span className="text-muted-foreground shrink-0 text-2xs">{option.hint}</span>
-                      )}
+                      <PlusIcon className="text-muted-foreground size-3.5" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {picker.createLabel ? picker.createLabel(search) : `Create “${search}”`}
+                      </span>
                     </CommandItem>
-                  )
-                })}
-                {canCreate && (
-                  <CommandItem
-                    value={`__create__ ${search}`}
-                    forceMount
-                    onSelect={() => {
-                      picker.onCreate!(search)
-                      setQuery("")
-                    }}
-                    className="h-8 gap-2 text-[13px]"
-                  >
-                    <PlusIcon className="text-muted-foreground size-3.5" />
-                    <span className="min-w-0 flex-1 truncate">
-                      {picker.createLabel ? picker.createLabel(search) : `Create “${search}”`}
-                    </span>
-                  </CommandItem>
-                )}
-              </CommandGroup>
-            )}
+                  )}
+                </CommandGroup>
+              ))}
           </CommandList>
           {picker.footer && <div className="border-t p-2">{picker.footer(close)}</div>}
         </Command>
@@ -111,3 +113,4 @@ export function PropertyPicker({
     </Popover>
   )
 }
+

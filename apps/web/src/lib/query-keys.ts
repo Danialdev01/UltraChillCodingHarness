@@ -68,6 +68,8 @@ export const qk = {
   /** Settings → Admin → Servers (plan10 I6); `one` is a server's own page. */
   servers: { all: ["servers"] as const, one: (id: string) => ["servers", "one", id] as const },
   placement: { all: ["placement"] as const, one: (workspaceId: string) => ["placement", workspaceId] as const },
+  /** The account's own settings (`GET /api/settings`). */
+  accountSettings: () => ["account-settings"] as const,
   /** A workspace's settings (`/api/workspaces/{id}/settings`): what its new sessions open on, among others. */
   workspaceSettings: (workspaceId: string) => ["workspace-settings", workspaceId] as const,
   members: {

@@ -174,7 +174,7 @@ export function TasksBoard({
                   }}
                   className="bg-ucch-active text-background hover:bg-ucch-active/90 focus-visible:ring-ring inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium outline-none focus-visible:ring-2"
                 >
-                  <PlayIcon className="size-3" /> {selection.length > 1 ? "Open in one session" : "Start session"}
+                  <PlayIcon className="size-3" /> {selection.length > 1 ? "Run in one session" : "Start session"}
                 </button>
                 <button
                   type="button"

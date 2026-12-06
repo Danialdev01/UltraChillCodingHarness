@@ -194,8 +194,9 @@ describe("settingsPageFromPath", () => {
   it("is null at the root and for anything Settings does not have", () => {
     expect(settingsPageFromPath("/setting")).toBeNull();
     expect(settingsPageFromPath("/setting/nope")).toBeNull();
+    // The person's own Usage; the server's is under Admin.
+    expect(settingsPageFromPath("/setting/usage")).toBe("usage");
     // Moved to Admin.
-    expect(settingsPageFromPath("/setting/usage")).toBeNull();
     expect(settingsPageFromPath("/setting/api")).toBeNull();
     expect(settingsPageFromPath(`/${WS}/p/${P}/keys`)).toBeNull();
   });

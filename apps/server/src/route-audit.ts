@@ -462,6 +462,11 @@ const TABLE: Record<string, Describe> = {
     account("account.skills", b?.enabled === false ? "Turned a skill off" : "Turned a skill on"),
   "DELETE /api/account/skills/:id": () => account("account.skills", "Deleted a skill"),
   "PUT /api/settings/agent-permission-mode": () => account("settings.permissions", "Changed the agent permission mode"),
+  "PUT /api/settings/context-handoff": (_p, b) =>
+    account(
+      "settings.context_handoff",
+      typeof b?.percent === "number" ? `Set auto handoff to ${b.percent}% of the context window` : "Reset auto handoff to the default",
+    ),
   "PUT /api/settings/default-model": () => account("settings.model", "Changed the default model"),
   "PUT /api/settings/default-provider": () => account("settings.provider", "Changed the default provider"),
   "DELETE /api/providers/:id/credentials": (p) => account("settings.credentials", `Signed out of ${p.id ?? "a provider"}`),

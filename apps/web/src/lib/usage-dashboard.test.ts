@@ -82,6 +82,22 @@ describe("chartSeries", () => {
     expect(chart.bars[1]!.total).toBe(0)
     expect(chart.peak).toBe(15)
   })
+
+  it("stacks models that cost nothing by their tokens or requests", () => {
+    const series: UsageBucket[] = [
+      {
+        t: "2026-11-28T00:00:00",
+        byModel: { "claude-opus-5-5": 2, "gpt-5-codex": 0, "free/router": 0 },
+        tokensByModel: { "claude-opus-5-5": 100, "gpt-5-codex": 300, "free/router": 50 },
+        requestsByModel: { "claude-opus-5-5": 1, "gpt-5-codex": 4, "free/router": 2 },
+        requests: 7,
+        tokens: 450,
+      },
+    ]
+    expect(chartSeries(series, new Map(), 6).keys).toEqual(["claude-opus-5-5"])
+    expect(chartSeries(series, new Map(), 6, "tokens").keys).toEqual(["gpt-5-codex", "claude-opus-5-5", "free/router"])
+    expect(chartSeries(series, new Map(), 6, "requests").bars[0]!.total).toBe(7)
+  })
 })
 
 describe("figures", () => {

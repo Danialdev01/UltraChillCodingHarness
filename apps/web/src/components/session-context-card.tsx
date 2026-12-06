@@ -1,8 +1,6 @@
 "use client"
 
 import { useQuery } from "@tanstack/react-query"
-import { fetchProjectBrowser, tabsOfSession } from "@/lib/browser-api"
-import { qk } from "@/lib/query-keys"
 import { bareModelId } from "@/lib/model-keys"
 import * as React from "react"
 import {
@@ -15,7 +13,6 @@ import {
   FolderIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
-  AppWindowIcon,
   GlobeIcon,
   Loader2Icon,
   PaletteIcon,
@@ -31,7 +28,7 @@ import { useFilesPanel } from "@/components/files-panel"
 import { HarnessIcon } from "@/components/harness-icon"
 import { HarnessLimit } from "@/components/harness-limit"
 import { formatDuration } from "@/lib/chat-messages"
-import { requestHandover, useContextReading } from "@/lib/context-meter-store"
+import { requestHandover, useContextReading, useProjectThread } from "@/lib/context-meter-store"
 import { fetchGitStatus } from "@/lib/git-api"
 import { formatUsd } from "@/lib/stats-format"
 import {
@@ -142,10 +139,6 @@ function CardBody({
   onHide?: () => void
 }) {
   const { setMode } = useFilesPanel()
-  const { data: browser } = useQuery({
-    queryKey: qk.browser.list(project.hash),
-    queryFn: () => fetchProjectBrowser(project.hash),
-  })
   const ws = useWorkspaceHash()
   const router = useTransitionRouter()
   const read = useGitStatus(project)
@@ -153,7 +146,10 @@ function CardBody({
   const status = read === "none" ? null : read
   const lineage = useLineage()
   const shells = useShellCalls()
-  const context = useContextReading(session?.id)
+  // A session workspace's page has no session row: the chat says which thread is open.
+  const openThread = useProjectThread(project.id)
+  const threadId = session?.id ?? openThread
+  const context = useContextReading(threadId)
   const branch = status?.branch ?? session?.branch ?? project.defaultBranch ?? null
   const manageable = project.workspaceKind !== "session"
   const running = lineage.filter((entry) => entry.run.status === "running").length
@@ -199,14 +195,6 @@ function CardBody({
           </span>
         </Row>
         <DesignRow project={project} session={session} onOpen={() => setMode("design")} />
-        {browser?.available && (
-          <Row icon={AppWindowIcon} onClick={() => setMode("browser")} title="Browser tabs open in this session, and the most it may have">
-            <span>Browser</span>
-            <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums" data-testid="browser-tab-count">
-              {tabsOfSession(browser.sessions, session?.id ?? null)}/{browser.maxTabs} tabs
-            </span>
-          </Row>
-        )}
         {manageable && (
           <>
             <Row
@@ -295,10 +283,11 @@ function CardBody({
             tokens={context.tokens}
             limit={context.limit}
             threshold={context.threshold}
+            forceRatio={context.forceRatio}
             live={context.live}
             unknown={context.unknown}
             cacheExpiresAt={context.cacheExpiresAt}
-            onHandover={() => session && requestHandover(session.id)}
+            onHandover={() => threadId && requestHandover(threadId)}
             handingOver={context.handingOver}
             disabled={context.disabled}
             disabledReason={context.disabledReason}
@@ -307,7 +296,7 @@ function CardBody({
           <HarnessLimit
             provider={context.provider}
             modelKeyId={context.modelKeyId}
-            threadId={session?.id ?? null}
+            threadId={threadId}
             profileId={context.profileId}
           />
         </div>

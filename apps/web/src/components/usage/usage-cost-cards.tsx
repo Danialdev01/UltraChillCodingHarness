@@ -242,13 +242,7 @@ export function ModelTable({
 const PROJECT_ROWS = 8
 
 /** §1.7: which projects the spend went to. */
-export function ProjectSpend({
-  report,
-  workspace,
-}: {
-  report: UsageReport | null
-  workspace: { hash: string; kind: "project" | "session" }
-}) {
+export function ProjectSpend({ report }: { report: UsageReport | null }) {
   const rows = report?.projects ?? []
   const total = report?.totals.costUsd ?? 0
   const shown = rows.slice(0, PROJECT_ROWS)
@@ -275,7 +269,7 @@ export function ProjectSpend({
           {shown.map((project) => (
             <li key={project.id}>
               <TransitionLink
-                href={projectHref(workspace.hash, workspace.kind, project.hash)}
+                href={projectHref(project.workspaceHash, project.workspaceKind, project.hash)}
                 className="hover:bg-muted/50 -mx-1.5 flex flex-col gap-1.5 rounded-md px-1.5 py-1"
               >
                 <span className="flex items-baseline justify-between gap-3 text-[13px]">

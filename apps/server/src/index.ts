@@ -37,6 +37,11 @@ import {
   UsageBilling,
   UsageRange,
   WorkspaceHash,
+  CONTEXT_HANDOFF_PERCENT_MAX,
+  CONTEXT_HANDOFF_PERCENT_MIN,
+  CONTEXT_HANDOFF_STEP,
+  handoffRatioOf,
+  isContextHandoffPercent,
   type ChangeOrigin,
   type Command,
   type DomainEvent,
@@ -165,6 +170,8 @@ import { TasksService } from "./tasks.js";
 import { TodoMirror } from "./agent-todo.js";
 import { NotesMirror, type MirroredNote } from "./agent-notes.js";
 import { registerTaskRoutes } from "./tasks-routes.js";
+import { SessionQueue } from "./session-queue.js";
+import { registerSessionQueueRoutes } from "./session-queue-routes.js";
 import { registerCommandRoutes } from "./commands-routes.js";
 import { registerTranscribeRoutes } from "./transcribe-routes.js";
 import { registerRuntimeRoutes } from "./runtimes-routes.js";
@@ -2540,6 +2547,42 @@ app.get<{ Params: { id: string }; Querystring: { range?: string; tz?: string; bi
 );
 
 /**
+ * Admin → Usage: the same report over every workspace on the server, or
+ * over one person's turns (`?userId=`). For an admin of the application.
+ */
+app.get<{ Querystring: { range?: string; tz?: string; billing?: string; userId?: string } }>(
+  "/api/usage-report",
+  async (request, reply) => {
+    const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const range = UsageRange.safeParse(request.query.range ?? "month");
+    if (!range.success) return reply.code(400).send({ error: "unknown range" });
+    const billing = UsageBilling.safeParse(request.query.billing ?? "all");
+    if (!billing.success) return reply.code(400).send({ error: "unknown billing" });
+    const userId = request.query.userId || undefined;
+    if (userId && !/^[0-9a-f-]{36}$/i.test(userId)) return reply.code(400).send({ error: "bad user id" });
+    if (!(await serverAdminCheck(principal.userId))) {
+      return reply.code(403).send({ error: "only an admin of the server can see this" });
+    }
+    return usageReport(db, { userId }, range.data, request.query.tz ?? "UTC", billing.data);
+  },
+);
+
+/** Settings → Usage: the signed-in person's own AI usage, across every workspace. */
+app.get<{ Querystring: { range?: string; tz?: string; billing?: string } }>(
+  "/api/me/usage-report",
+  async (request, reply) => {
+    const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const range = UsageRange.safeParse(request.query.range ?? "month");
+    if (!range.success) return reply.code(400).send({ error: "unknown range" });
+    const billing = UsageBilling.safeParse(request.query.billing ?? "all");
+    if (!billing.success) return reply.code(400).send({ error: "unknown billing" });
+    return usageReport(db, { userId: principal.userId }, range.data, request.query.tz ?? "UTC", billing.data);
+  },
+);
+
+/**
  * Disk and database footprint, for the same tab.
  *
  * Separate from `usage` because it walks every project directory, which is
@@ -4415,6 +4458,34 @@ registerTaskRoutes(app, {
       .limit(1);
     return !!row;
   },
+});
+
+// Planned tasks run one after the other in one session (`/queue`).
+const sessionQueue = new SessionQueue({
+  dispatch: (principal, command) => engine.dispatch(principal, command),
+  bus,
+  startTask: async (taskId, threadId) => {
+    const current = await tasksService.get(taskId);
+    if (!current) return "the task was deleted";
+    if (current.stage !== "in_progress") await tasksService.move(current.id, "in_progress");
+    const task = await tasksService.progress(current.id, { threadId });
+    if (task) await announceTask(task);
+    return null;
+  },
+  onError: (error, context) => app.log.error({ err: error }, context),
+});
+
+registerSessionQueueRoutes(app, {
+  queue: sessionQueue,
+  userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null,
+  threadProject: (userId, threadId) => access.threadProject(userId, threadId),
+  canWrite: async (userId, projectId) => {
+    const workspaceId = await tasksService.workspaceOfProject(projectId);
+    if (!workspaceId) return false;
+    const membership = await workspaceService.membership(workspaceId, userId);
+    return Boolean(membership && can(membership, "project.write"));
+  },
+  task: (taskId) => tasksService.get(taskId),
 });
 
 registerEnvRoutes(app, {
@@ -6559,6 +6630,7 @@ app.get("/api/settings", async (request, reply) => {
       defaultModel: users.defaultModel,
       defaultProvider: users.defaultProvider,
       agentPermissionMode: users.agentPermissionMode,
+      contextHandoffPercent: users.contextHandoffPercent,
     })
     .from(users)
     .where(eq(users.id, principal.userId))
@@ -6589,6 +6661,9 @@ app.get("/api/settings", async (request, reply) => {
     serverDefaultModel: config.DEFAULT_MODEL,
     defaultProvider: row?.defaultProvider ?? "native",
     agentPermissionMode: agentPermissionModeOf(row?.agentPermissionMode ?? null),
+    // The percent in force, and whether it is this account's choice or the default.
+    contextHandoffPercent: Math.round(handoffRatioOf(row?.contextHandoffPercent) * 100),
+    contextHandoffChosen: isContextHandoffPercent(row?.contextHandoffPercent),
     encryptionAvailable: Boolean(config.SECRET_KEY),
   };
 });
@@ -6621,6 +6696,33 @@ app.put("/api/settings/agent-permission-mode", async (request, reply) => {
     .where(eq(users.id, principal.userId));
 
   return { agentPermissionMode: parsed.data.mode };
+});
+
+const ContextHandoffBody = z.object({ percent: z.number().nullable() });
+
+/**
+ * When the server compacts this account's sessions between turns: a share
+ * of the context window (`CONTEXT_HANDOFF_PERCENT_MIN`-`_MAX`, in steps of
+ * `CONTEXT_HANDOFF_STEP`), or null for the default. Applies from the next
+ * turn that ends.
+ */
+app.put("/api/settings/context-handoff", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+
+  const parsed = ContextHandoffBody.safeParse(request.body);
+  const percent = parsed.success ? parsed.data.percent : undefined;
+  if (percent === undefined || (percent !== null && !isContextHandoffPercent(percent))) {
+    return reply.code(400).send({
+      error: `percent must be null or a whole number from ${CONTEXT_HANDOFF_PERCENT_MIN} to ${CONTEXT_HANDOFF_PERCENT_MAX} in steps of ${CONTEXT_HANDOFF_STEP}`,
+    });
+  }
+
+  await db.update(users).set({ contextHandoffPercent: percent }).where(eq(users.id, principal.userId));
+  return {
+    contextHandoffPercent: Math.round(handoffRatioOf(percent) * 100),
+    contextHandoffChosen: percent !== null,
+  };
 });
 
 // The account's own keys -- OpenRouter, Resend, GitHub -- and the older

@@ -33,6 +33,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "handoff", description: "Hand over: replace the context with a brief of the work so far", takesArg: "focus" },
   { name: "fresh", description: "Start the context afresh: the chat stays, the agent forgets it" },
   { name: "list", description: "List this project's planned tasks, the ones waiting to be started" },
+  { name: "queue", description: "Run this project's planned tasks one after the other in this session, in the order you set" },
   { name: "settle", description: "Settle this session and start the next on the same harness and model" },
   // Unlike the rest it is sent: answered on the side, while the agent works or not.
   { name: "btw", description: "Ask a quick side question without interrupting the agent", takesArg: "question" },

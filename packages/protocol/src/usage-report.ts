@@ -42,6 +42,12 @@ export interface UsageBucket {
   t: string;
   /** Cost per model in the bucket; the key `""` is the unknown model. */
   byModel: Record<string, number>;
+  /**
+   * Tokens and requests per model, keyed as `byModel`: subscription turns
+   * (Claude Code, Codex) and free routes cost $0, so only these show them.
+   */
+  tokensByModel?: Record<string, number>;
+  requestsByModel?: Record<string, number>;
   requests: number;
   /** Every token in the bucket, as `UsageTotals.tokens`. */
   tokens: number;
@@ -51,6 +57,9 @@ export interface UsageProjectRow {
   id: string;
   hash: string;
   name: string;
+  /** The workspace the project is in: a report can span several. */
+  workspaceHash: string;
+  workspaceKind: "project" | "session";
   costUsd: number;
   requests: number;
   /** Sessions with a turn in the range. */

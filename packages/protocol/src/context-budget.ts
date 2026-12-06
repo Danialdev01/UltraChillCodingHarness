@@ -24,6 +24,32 @@ export const CONTEXT_HANDOVER_RATIO = 0.55;
  */
 export const CONTEXT_FORCE_RATIO = 0.75;
 
+/**
+ * The account preference that moves that line (`users.context_handoff_percent`,
+ * Settings → Preferences → Auto handoff): a whole percent of the window,
+ * in steps of `CONTEXT_HANDOFF_STEP`. Null is the default, `CONTEXT_FORCE_RATIO`.
+ */
+export const CONTEXT_HANDOFF_PERCENT_MIN = 30;
+export const CONTEXT_HANDOFF_PERCENT_MAX = 90;
+export const CONTEXT_HANDOFF_STEP = 5;
+export const CONTEXT_HANDOFF_PERCENT_DEFAULT = Math.round(CONTEXT_FORCE_RATIO * 100);
+
+/** Whether `percent` is one the preference may hold. */
+export function isContextHandoffPercent(percent: unknown): percent is number {
+  return (
+    typeof percent === "number" &&
+    Number.isInteger(percent) &&
+    percent >= CONTEXT_HANDOFF_PERCENT_MIN &&
+    percent <= CONTEXT_HANDOFF_PERCENT_MAX &&
+    percent % CONTEXT_HANDOFF_STEP === 0
+  );
+}
+
+/** The stored preference as a share of the window: the default for null or a value out of range. */
+export function handoffRatioOf(percent: number | null | undefined): number {
+  return isContextHandoffPercent(percent) ? percent / 100 : CONTEXT_FORCE_RATIO;
+}
+
 /** The token count a runtime that follows UCCH's line compacts at, for a window. */
 export function compactAtTokens(windowTokens: number): number {
   return Math.floor(windowTokens * CONTEXT_HANDOVER_RATIO);
@@ -146,18 +172,26 @@ export function cacheHitRatio(call: TokenUsage): number | null {
 }
 
 /**
- * Whether a reading is past the server's line (`CONTEXT_FORCE_RATIO`).
+ * Whether a reading is past the server's line: `ratio`, the account's
+ * preference (`handoffRatioOf`), or `CONTEXT_FORCE_RATIO`.
  * Unknown windows and unavailable readings never are.
  */
-export function needsHandover(usedTokens: number | null | undefined, windowTokens: number | null | undefined): boolean {
+export function needsHandover(
+  usedTokens: number | null | undefined,
+  windowTokens: number | null | undefined,
+  ratio: number = CONTEXT_FORCE_RATIO,
+): boolean {
   if (!usedTokens || !windowTokens || windowTokens <= 0) return false;
-  return usedTokens / windowTokens >= CONTEXT_FORCE_RATIO;
+  return usedTokens / windowTokens >= ratio;
 }
 
 /** `needsHandover` for a whole reading: nothing for one that was not measured. */
-export function readingNeedsCompaction(reading: Pick<ContextReading, "usedTokens" | "windowTokens" | "status"> | null | undefined): boolean {
+export function readingNeedsCompaction(
+  reading: Pick<ContextReading, "usedTokens" | "windowTokens" | "status"> | null | undefined,
+  ratio: number = CONTEXT_FORCE_RATIO,
+): boolean {
   if (!reading || reading.status === "unavailable") return false;
-  return needsHandover(reading.usedTokens, reading.windowTokens);
+  return needsHandover(reading.usedTokens, reading.windowTokens, ratio);
 }
 
 /**

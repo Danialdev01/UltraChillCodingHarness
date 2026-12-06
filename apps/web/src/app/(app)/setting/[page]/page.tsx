@@ -19,10 +19,19 @@ export default async function Page({
   if (page === "providers") {
     redirect(settingsPageHref((await searchParams).type === "git" ? "git-provider" : "ai-provider"));
   }
-  // Usage, Users, Servers, Integrations and API keys moved to Admin, a
-  // tree of its own; old links follow them (Admin refuses non-admins).
-  if (isAdminPageId(page)) redirect(adminPageHref(page));
+  // Users, Servers, Integrations and API keys moved to Admin, a tree of its
+  // own; old links follow them (Admin refuses non-admins). Usage is in both:
+  // here the person's own, under Admin the server's.
+  if (isAdminPageId(page) && !isSettingsPageId(page)) redirect(adminPageHref(page));
   if (!isSettingsPageId(page)) notFound();
+
+  if (page === "usage") {
+    return (
+      <PageContainer width="wide">
+        <SettingsPage page={page} />
+      </PageContainer>
+    );
+  }
 
   if (page === "ai-provider" || page === "git-provider") {
     // Their own frame: the providers card lays a list beside a detail panel,

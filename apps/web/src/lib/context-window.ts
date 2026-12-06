@@ -23,8 +23,8 @@ export const HANDOVER_RATIO = CONTEXT_HANDOVER_RATIO;
  * first or nothing was reported. The ring is red from there, and amber as
  * it nears.
  */
-export function compactionLine(thresholdRatio: number | null): number {
-  return Math.min(thresholdRatio ?? CONTEXT_FORCE_RATIO, CONTEXT_FORCE_RATIO);
+export function compactionLine(thresholdRatio: number | null, forceRatio: number = CONTEXT_FORCE_RATIO): number {
+  return Math.min(thresholdRatio ?? forceRatio, forceRatio);
 }
 
 /** Amber from this share of the way to the line. */
@@ -75,7 +75,13 @@ export function formatContextTokens(tokens: number): string {
  * means the catalogue does not publish a window for this model. Either way
  * the meter shows what it does know rather than inventing the rest.
  */
-export function contextUsage(tokens: number | null, limit: number | null, threshold: number | null = null): ContextUsage {
+export function contextUsage(
+  tokens: number | null,
+  limit: number | null,
+  threshold: number | null = null,
+  /** The server's line, the account's Auto handoff preference (`handoffRatioOf`). */
+  forceRatio: number = CONTEXT_FORCE_RATIO,
+): ContextUsage {
   const thresholdRatio = limit && limit > 0 && threshold && threshold > 0 ? Math.min(1, threshold / limit) : null;
   if (tokens === null || tokens <= 0) {
     return {
@@ -95,7 +101,7 @@ export function contextUsage(tokens: number | null, limit: number | null, thresh
   // Capped at 1: a provider counting a little differently from the published
   // window should overflow the bar's colour, never its width.
   const ratio = Math.min(1, tokens / limit);
-  const line = compactionLine(thresholdRatio);
+  const line = compactionLine(thresholdRatio, forceRatio);
   return {
     tokens,
     limit,

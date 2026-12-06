@@ -4,7 +4,7 @@ import { ApiKeySettings } from "@/components/api-key-settings"
 import { IntegrationSettings } from "@/components/integration-settings"
 import { UsageDashboard } from "@/components/usage/usage-dashboard"
 import type { AdminPageId } from "@/lib/sections"
-import type { Workspace, WorkspaceStorage } from "@/lib/session"
+import type { WorkspaceStorage } from "@/lib/session"
 
 /**
  * The body of one Admin page: the application's settings rather than the
@@ -13,12 +13,9 @@ import type { Workspace, WorkspaceStorage } from "@/lib/session"
  */
 export function AdminPage({
   page,
-  workspace,
   storage,
 }: {
   page: AdminPageId
-  /** The last workspace open: the one Usage reports on. */
-  workspace: Workspace | null
   /** Only fetched for the Usage page; null elsewhere. */
   storage: WorkspaceStorage | null
 }) {
@@ -26,14 +23,7 @@ export function AdminPage({
     case "usage":
       // Cost, agent health and the server's capacity and limits, which live
       // only here.
-      return workspace ? (
-        <UsageDashboard
-          workspace={{ id: workspace.id, hash: workspace.hash, kind: workspace.kind, name: workspace.name }}
-          storage={storage}
-        />
-      ) : (
-        <p className="text-muted-foreground text-sm">There is no workspace to report on yet.</p>
-      )
+      return <UsageDashboard storage={storage} />
     case "users":
       return <AdminUsersSettings />
     case "servers":

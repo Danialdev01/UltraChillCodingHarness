@@ -18,7 +18,9 @@ import {
   usageAlerts,
 } from "@/lib/usage-dashboard"
 import { cn } from "@/lib/utils"
-import { fetchUsageReport } from "@/lib/workspace-api"
+import { listAdminUsers } from "@/lib/admin-users-api"
+import { fetchServerUsageReport } from "@/lib/workspace-api"
+import { NativeSelect } from "@/components/ui/native-select"
 
 import { AgentHealth, ModelTable, MonthCard, ProjectSpend } from "./usage-cost-cards"
 import { UsageAreaChart } from "./usage-area-chart"
@@ -31,18 +33,15 @@ import { CodeIndexCard, CodeIndexCohorts } from "./usage-code-index"
  * Settings → Admin → Usage: what agents cost, whether their turns succeed,
  * and how close the server is to pausing them, on one page.
  *
+ * The AI figures cover every workspace on the server; `?user=` narrows
+ * them to one person's turns. Storage is the last workspace open's.
+ *
  * The range (`?range=`) and who pays (`?billing=`: API, subscription or
  * both, the default) drive the cost and health cards; the server cards
  * are live, read every 5 s, whatever the range. The report is read in the
  * reader's own time zone, so "today" and the day buckets are their days.
  */
-export function UsageDashboard({
-  workspace,
-  storage,
-}: {
-  workspace: { id: string; hash: string; kind: "project" | "session"; name: string }
-  storage: WorkspaceStorage | null
-}) {
+export function UsageDashboard({ storage }: { storage: WorkspaceStorage | null }) {
   const params = useSearchParams()
   const requested = params.get("range")
   // Read from the URL once; after that the page owns it and writes it back.
@@ -53,11 +52,13 @@ export function UsageDashboard({
   const [billing, setBilling] = React.useState<UsageBilling>(() =>
     (USAGE_BILLING as readonly string[]).includes(requestedBilling ?? "") ? (requestedBilling as UsageBilling) : "all",
   )
+  const [userId, setUserId] = React.useState<string>(() => params.get("user") ?? "")
+  const users = useQuery({ queryKey: ["admin-users"], queryFn: listAdminUsers, staleTime: 60_000 })
   const timeZone = React.useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", [])
 
   const report = useQuery({
-    queryKey: ["usage-report", workspace.id, range, timeZone, billing],
-    queryFn: () => fetchUsageReport(workspace.id, range, timeZone, billing),
+    queryKey: ["usage-report", "server", range, timeZone, billing, userId],
+    queryFn: () => fetchServerUsageReport(range, timeZone, billing, userId || null),
     // Switching range keeps the last figures on screen until the new ones land.
     placeholderData: (previous) => previous,
     staleTime: 30_000,
@@ -88,19 +89,37 @@ export function UsageDashboard({
     setBilling(next)
     writeParam("billing", next, "all")
   }
+  const chooseUser = (next: string) => {
+    setUserId(next)
+    writeParam("user", next, "")
+  }
 
   return (
     <div className="flex flex-col gap-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-muted-foreground text-xs font-medium tracking-wide">Settings › Admin · {workspace.name}</p>
+          <p className="text-muted-foreground text-xs font-medium tracking-wide">Settings › Admin · every workspace</p>
           <h1 className="mt-1 text-2xl font-bold">Usage &amp; resources</h1>
           <p className="text-muted-foreground mt-1 text-sm">
-            Cost, agent health and server capacity in one place. Server figures update every 5 s.
+            AI usage from every harness (Claude Code, Codex, OpenRouter, AnonRouter) across all users and workspaces.
+            Server figures update every 5 s.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {report.isFetching && data && <RotateCwIcon className="text-muted-foreground size-4 animate-spin" aria-label="Refreshing" />}
+          <label htmlFor="usage-user" className="sr-only">
+            User
+          </label>
+          <div className="w-48">
+            <NativeSelect id="usage-user" value={userId} onChange={chooseUser}>
+              <option value="">All users</option>
+              {(users.data ?? []).map((user) => (
+                <option key={user.id} value={user.id}>
+                  {user.name || user.email || user.id}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
           <SegmentedTabs label="Billing" options={USAGE_BILLING} labels={BILLING_LABELS} value={billing} onChange={chooseBilling} />
           <SegmentedTabs label="Time range" options={USAGE_RANGES} labels={RANGE_LABELS} value={range} onChange={chooseRange} />
         </div>
@@ -134,7 +153,7 @@ export function UsageDashboard({
       />
 
       <div className="flex flex-wrap gap-4">
-        <ProjectSpend report={data} workspace={workspace} />
+        <ProjectSpend report={data} />
         <AgentHealth report={data} />
       </div>
 

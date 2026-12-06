@@ -267,6 +267,7 @@ export const SETTINGS_PAGES = [
   settingsPage("ai-provider", "AI Provider", BotIcon),
   settingsPage("git-provider", "Git Provider", GitBranchIcon),
   settingsPage("activity", "Activity", ActivityIcon),
+  settingsPage("usage", "Usage", ChartColumnIcon),
   settingsPage("theme", "Appearance", PaletteIcon),
 ] as const satisfies readonly SettingsPage[];
 

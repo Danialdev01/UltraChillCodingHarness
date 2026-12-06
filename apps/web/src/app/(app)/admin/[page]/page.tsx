@@ -24,7 +24,7 @@ export default async function Page({ params }: { params: Promise<{ page: string 
     return (
       <div className="flex flex-1 flex-col">
         <div className="mx-auto flex w-full max-w-[1400px] flex-col px-4 pt-6 pb-16 sm:px-8 sm:pt-7">
-          <AdminPage page={page} workspace={active ?? null} storage={storage} />
+          <AdminPage page={page} storage={storage} />
         </div>
       </div>
     );
@@ -34,7 +34,7 @@ export default async function Page({ params }: { params: Promise<{ page: string 
     // Users is a table of every account: as wide as Members & roles. The
     // rest are forms, bounded so a label and its field stay close.
     <PageContainer width={page === "users" ? "wide" : "prose"}>
-      <AdminPage page={page} workspace={null} storage={null} />
+      <AdminPage page={page} storage={null} />
     </PageContainer>
   );
 }

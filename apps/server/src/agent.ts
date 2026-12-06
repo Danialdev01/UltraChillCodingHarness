@@ -43,6 +43,7 @@ import {
   offerCompactOnResume,
   overWindow,
   readingNeedsCompaction,
+  handoffRatioOf,
   type ContextReading,
   type SessionPrefix,
   DEFAULT_AGENT_PERMISSION_MODE,
@@ -1793,8 +1794,20 @@ export class AgentTurnReactor {
       .limit(1);
     if (!thread || thread.parentThreadId) return false;
     if (thread.provider !== "claude" && thread.provider !== "codex" && thread.provider !== "omp") return false;
-    if (!readingNeedsCompaction(thread.contextReading)) return false;
-    const by = principal ?? (await this.#internalPrincipal(thread));
+    // The line is the thread owner's preference (Settings → Preferences →
+    // Auto handoff), whoever sent the message that ended the turn.
+    const owner = await this.#internalPrincipal(thread);
+    let ratio = handoffRatioOf(null);
+    if (owner) {
+      const [row] = await this.db
+        .select({ percent: users.contextHandoffPercent })
+        .from(users)
+        .where(eq(users.id, owner.userId))
+        .limit(1);
+      ratio = handoffRatioOf(row?.percent);
+    }
+    if (!readingNeedsCompaction(thread.contextReading, ratio)) return false;
+    const by = principal ?? owner;
     if (!by) return false;
     const result = await dispatch(by, { type: "thread.handoff", threadId, auto: true });
     if (!result.ok) this.onError(new Error(`automatic compaction of ${threadId} refused: ${result.message}`));

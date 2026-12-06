@@ -141,6 +141,12 @@ export const users = pgTable("users", {
    */
   agentPermissionMode: text("agent_permission_mode"),
   /**
+   * The share of the context window, a whole percent, past which the server
+   * compacts this account's Claude Code, Codex and OMP sessions between
+   * turns (auto handoff). Null is the default (`CONTEXT_FORCE_RATIO`).
+   */
+  contextHandoffPercent: integer("context_handoff_percent"),
+  /**
    * `sessions` or `projects`: how the sidebar lists a project workspace's
    * sessions. Null is `projects`. Mirrored in the browser's localStorage so
    * the first paint does not wait on it.

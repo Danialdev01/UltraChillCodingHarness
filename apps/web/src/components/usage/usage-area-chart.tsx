@@ -10,18 +10,20 @@ import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartToo
 import { Skeleton } from "@/components/ui/skeleton"
 import { compactNumber, formatUsd } from "@/lib/stats-format"
 import { modelLabel } from "@/lib/usage-breakdown"
-import { bucketLabel, chartSeries, OTHER_KEY, RANGE_LABELS, UNKNOWN_KEY } from "@/lib/usage-dashboard"
+import { bucketLabel, chartSeries, OTHER_KEY, RANGE_LABELS, UNKNOWN_KEY, type SeriesMetric } from "@/lib/usage-dashboard"
 import { cn } from "@/lib/utils"
 
 import { NUM, ScrollTable, SegmentedTabs, TD, TH } from "./usage-parts"
 
-/** What the chart plots: spend stacked by model, or the bucket's tokens or requests. */
-type Metric = "spend" | "tokens" | "requests"
+/** What the chart plots, stacked by model: spend, tokens or requests. */
+type Metric = SeriesMetric
 const METRICS = ["spend", "tokens", "requests"] as const
 const METRIC_LABELS: Record<Metric, string> = { spend: "Spend", tokens: "Tokens", requests: "Requests" }
 
 /** Stack colours, bottom first; "Other" takes the last. Theme tokens only. */
-const SERIES_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)"] as const
+const SERIES_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"] as const
+/** Models with their own band before the rest fold into "Other". */
+const MAX_MODELS = 6
 const OTHER_COLOR = "var(--chart-6)"
 
 /** The reader's today as `YYYY-MM-DD`, in their own zone. */
@@ -42,39 +44,42 @@ export function UsageAreaChart({
   names,
   range,
   onRangeChange,
+  title = "AI usage",
+  className,
 }: {
   report: UsageReport | null
   aliases: ReadonlyMap<string, string>
   names: ReadonlyMap<string, string>
   range: UsageRange
   onRangeChange: (next: UsageRange) => void
+  title?: string
+  className?: string
 }) {
-  const [metric, setMetric] = React.useState<Metric>("spend")
+  // Tokens by default: subscription harnesses (Claude Code, Codex) and free
+  // routes bill $0, so a spend chart would hide them.
+  const [metric, setMetric] = React.useState<Metric>("tokens")
   const today = localToday()
   const unit = report?.bucket === "hour" ? "hour" : "day"
   const gradientId = React.useId().replace(/:/g, "")
 
   const view = React.useMemo(() => {
     if (!report) return null
-    const spend = chartSeries(report.series, aliases)
+    const stacked = chartSeries(report.series, aliases, MAX_MODELS, metric)
+    const spend = new Map(report.series.map((bucket) => [bucket.t, Object.values(bucket.byModel).reduce((a, b) => a + b, 0)]))
     const tokens = new Map(report.series.map((bucket) => [bucket.t, bucket.tokens ?? 0]))
-    const rows = spend.bars.map((bar) => ({
+    const rows = stacked.bars.map((bar) => ({
       t: bar.t,
       ...Object.fromEntries(bar.values.map((value, i) => [`m${i}`, value])),
-      spend: bar.total,
+      spend: spend.get(bar.t) ?? 0,
       tokens: tokens.get(bar.t) ?? 0,
       requests: bar.requests,
     }))
     const name = (key: string) => (key === OTHER_KEY ? "Other models" : modelLabel(key === UNKNOWN_KEY ? null : key, names))
-    const config: ChartConfig = {
-      tokens: { label: "Tokens", color: "var(--chart-1)" },
-      requests: { label: "Requests", color: "var(--chart-1)" },
-      ...Object.fromEntries(
-        spend.keys.map((key, i) => [`m${i}`, { label: name(key), color: key === OTHER_KEY ? OTHER_COLOR : (SERIES_COLORS[i] ?? OTHER_COLOR) }]),
-      ),
-    }
-    return { rows, keys: spend.keys, config }
-  }, [report, aliases, names])
+    const config: ChartConfig = Object.fromEntries(
+      stacked.keys.map((key, i) => [`m${i}`, { label: name(key), color: key === OTHER_KEY ? OTHER_COLOR : (SERIES_COLORS[i] ?? OTHER_COLOR) }]),
+    )
+    return { rows, keys: stacked.keys, config }
+  }, [report, aliases, names, metric])
 
   const total = report
     ? metric === "spend"
@@ -85,7 +90,7 @@ export function UsageAreaChart({
     : null
   const format = (value: number) =>
     metric === "spend" ? formatUsd(value) : metric === "tokens" ? compactNumber(value) : value.toLocaleString("en-US")
-  const series = view ? (metric === "spend" ? view.keys.map((_, i) => `m${i}`) : [metric]) : []
+  const series = view ? view.keys.map((_, i) => `m${i}`) : []
   const empty = !view || view.rows.every((row) => row[metric] === 0)
   const label = (t: unknown) => {
     const value = String(t)
@@ -93,9 +98,9 @@ export function UsageAreaChart({
   }
 
   return (
-    <Card id="spend-chart" className="@container/card min-w-0 flex-[999_1_560px] scroll-mt-4">
+    <Card id="spend-chart" className={cn("@container/card min-w-0 flex-[999_1_560px] scroll-mt-4", className)}>
       <CardHeader>
-        <CardTitle>AI usage</CardTitle>
+        <CardTitle>{title}</CardTitle>
         <CardDescription>
           {total === null ? (
             <Skeleton className="h-4 w-40" />
@@ -104,7 +109,7 @@ export function UsageAreaChart({
               <span className={cn(NUM, "text-foreground font-medium")}>{total}</span>{" "}
               <span className="hidden @[540px]/card:inline">
                 {METRIC_LABELS[metric].toLowerCase()} per {unit}, {RANGE_LABELS[range].toLowerCase()}
-                {metric === "spend" && " · stacked by model"}
+                {" · stacked by model"}
               </span>
               <span className="@[540px]/card:hidden">{RANGE_LABELS[range]}</span>
             </>
@@ -162,7 +167,7 @@ export function UsageAreaChart({
                     isAnimationActive={false}
                   />
                 ))}
-                {metric === "spend" && series.length > 0 && <ChartLegend content={<ChartLegendContent />} />}
+                {series.length > 0 && <ChartLegend content={<ChartLegendContent />} />}
               </AreaChart>
             </ChartContainer>
           </div>

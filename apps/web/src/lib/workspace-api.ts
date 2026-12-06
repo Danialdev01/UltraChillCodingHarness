@@ -281,6 +281,24 @@ export function fetchUsageReport(
   return json(`/api/workspaces/${workspaceId}/usage-report?${params}`);
 }
 
+/** Every workspace's usage, or one person's (`userId`): server admins only. */
+export function fetchServerUsageReport(
+  range: UsageRange,
+  timeZone: string,
+  billing: UsageBilling = "all",
+  userId?: string | null,
+): Promise<UsageReport> {
+  const params = new URLSearchParams({ range, tz: timeZone, billing });
+  if (userId) params.set("userId", userId);
+  return json(`/api/usage-report?${params}`);
+}
+
+/** The signed-in person's own usage, across every workspace. */
+export function fetchMyUsageReport(range: UsageRange, timeZone: string, billing: UsageBilling = "all"): Promise<UsageReport> {
+  const params = new URLSearchParams({ range, tz: timeZone, billing });
+  return json(`/api/me/usage-report?${params}`);
+}
+
 /** The server-wide CPU and memory limits, with live figures (plan6 §1). */
 export function fetchServerResources(): Promise<ServerResourcesView> {
   return json(`/api/server/resources`);

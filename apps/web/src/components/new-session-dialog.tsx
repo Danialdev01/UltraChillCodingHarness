@@ -7,7 +7,10 @@ import { FOCUS, FormDialog, FormDialogFooter, FormField, PopoverSelect } from "@
 import { HarnessIcon } from "@/components/harness-icon"
 import { BranchPicker } from "@/components/new-project-dialog"
 import { useProviders } from "@/components/provider-picker"
+import { Segmented } from "@/components/ui/segmented"
 import { Skeleton } from "@/components/ui/skeleton"
+import { TaskOrderList } from "@/components/tasks/task-order-list"
+import { moveItem, startQueue } from "@/lib/session-queue"
 import { fetchGitBranches } from "@/lib/git-api"
 import { getHarness } from "@/lib/harnesses"
 import { readLastModel, readLastProvider, rememberLastModel, rememberLastProvider } from "@/lib/model-preference"
@@ -22,6 +25,12 @@ import { cn } from "@/lib/utils"
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useWorkspaceHash } from "@/lib/workspace-context"
 import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults"
+
+type RunMode = "queue" | "together"
+const RUN_MODES: { value: RunMode; label: string }[] = [
+  { value: "queue", label: "One after another" },
+  { value: "together", label: "All in one message" },
+]
 
 /** The harnesses a new session can start on, in the order the picker shows them. */
 export const HARNESS_CHOICES: ProviderId[] = ["claude", "codex", "native"]
@@ -56,13 +65,33 @@ export function NewSessionDialog({
    */
   task?: Task
   /**
-   * Several tasks, all in `project`, worked on in this one session: each is
-   * linked to it, and the first message is their plans, numbered.
+   * Several tasks, all in `project`, worked on in this one session, in the
+   * order picked here: by default one after the other, each its own message
+   * sent once the one before it is answered (a queue the server runs); or
+   * all together, their plans numbered in the first message.
    */
   tasks?: readonly Task[]
 }) {
-  const work = manyTasks && manyTasks.length > 0 ? manyTasks : task ? [task] : []
+  const given = manyTasks && manyTasks.length > 0 ? manyTasks : task ? [task] : []
+  const givenKey = given.map((t) => t.id).join(",")
+  const [order, setOrder] = React.useState<Task[]>(() => [...given])
+  const [runMode, setRunMode] = React.useState<RunMode>("queue")
+  React.useEffect(() => {
+    if (!open) return
+    setOrder([...given])
+    setRunMode("queue")
+    // `given` is a new array each render; its ids are what matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, givenKey])
+  const work = order.length === given.length ? order : given
   const several = work.length > 1
+  const queued = several && runMode === "queue"
+  // What the server's queue refuses: only Planned tasks, and not an agent's.
+  const unqueueable = work.filter((t) => t.stage !== "planned" || t.assignee?.kind === "agent")
+  const queueProblem =
+    queued && unqueueable.length > 0
+      ? `Only Planned tasks assigned to a person can run one after another: ${unqueueable.map((t) => `“${t.title}”`).join(", ")}.`
+      : null
   const [projectId, setProjectId] = React.useState(initialProject.id)
   React.useEffect(() => {
     if (open) setProjectId(initialProject.id)
@@ -137,7 +166,7 @@ export function NewSessionDialog({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!client || !branch || pending) return
+    if (!client || !branch || pending || queueProblem) return
     setPending(true)
     setError(null)
     try {
@@ -151,7 +180,12 @@ export function NewSessionDialog({
         baseBranch: branch,
         ...(work.length > 0 ? { title: tasksSessionTitle(work) } : {}),
       })
-      if (work.length > 0) {
+      if (queued) {
+        // Sent by the server, one task per message, in this order; the
+        // first waits for the session's worktree.
+        if (!provider) throw new Error("Pick a harness to run the tasks on.")
+        await startQueue(session.threadId, work, { provider, ...(model ? { model } : {}) })
+      } else if (work.length > 0) {
         // Not sent: the plan and the tasks' files wait in the new session's
         // box, to be edited or added to first. Sending it is what starts the
         // tasks (`takePendingTasks` in the chat); the harness and model
@@ -188,7 +222,7 @@ export function NewSessionDialog({
     }
   }
 
-  const ready = Boolean(branch && client)
+  const ready = Boolean(branch && client) && !queueProblem
   const anyBlocked = Boolean(cards) && HARNESS_CHOICES.some((id) => !cards![id] || providerBlocker(cards![id]))
 
   return (
@@ -199,7 +233,9 @@ export function NewSessionDialog({
       icon={GitBranchIcon}
       title={several ? `Start working on ${work.length} tasks` : work.length > 0 ? "Start working on the task" : "New session"}
       description={
-        several
+        queued
+          ? `One session in ${project.name}, on its own branch. The tasks run one after the other in the order below, each sent once the one before it is answered.`
+          : several
           ? `One session in ${project.name}, on its own branch, with the ${work.length} tasks' plans and files in the message box. Edit them or add more, then send to start.`
           : work.length > 0
           ? `A session in ${project.name}, on its own branch, with the task's plan and files in the message box. Edit it or add more, then send to start.`
@@ -208,10 +244,42 @@ export function NewSessionDialog({
       onSubmit={(event) => void submit(event)}
       footer={
         <FormDialogFooter busy={pending} disabled={!ready} hint="Forks a new branch from the base" hintIcon={GitForkIcon}>
-          {pending ? "Opening…" : several ? "Open with the plans" : work.length > 0 ? "Open with the plan" : "Start session"}
+          {pending ? "Opening…" : queued ? `Run ${work.length} tasks` : several ? "Open with the plans" : work.length > 0 ? "Open with the plan" : "Start session"}
         </FormDialogFooter>
       }
     >
+      {several && (
+        <FormField
+          label="Run"
+          labelId="new-session-run-label"
+          helper={
+            queued
+              ? "Each task is its own message, sent when the one before it is answered. Runs on the server, so you can close the tab."
+              : "All the plans go in the first message, numbered, for you to edit before sending."
+          }
+        >
+          <Segmented
+            aria-labelledby="new-session-run-label"
+            options={RUN_MODES}
+            value={runMode}
+            onChange={setRunMode}
+            disabled={pending}
+          />
+        </FormField>
+      )}
+
+      {several && (
+        <FormField label="Order" labelId="new-session-order-label" error={queueProblem}>
+          <div aria-labelledby="new-session-order-label" role="group" className="max-h-56 overflow-y-auto rounded-[8px] border border-(--fd-border) bg-(--fd-field) p-1">
+            <TaskOrderList
+              rows={work.map((t) => ({ id: t.id, title: t.title }))}
+              onMove={(index, delta) => setOrder(moveItem(work, index, delta))}
+              disabled={pending}
+            />
+          </div>
+        </FormField>
+      )}
+
       {projects && projects.length > 1 && (
         <FormField label="Project" labelId="new-session-project-label">
           <PopoverSelect

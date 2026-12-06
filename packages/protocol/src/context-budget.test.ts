@@ -18,6 +18,8 @@ import {
   offerCompactOnResume,
   overWindow,
   readingNeedsCompaction,
+  handoffRatioOf,
+  isContextHandoffPercent,
   workReserveTokens,
   type ContextReading,
   type IdleCompactionState,
@@ -71,6 +73,24 @@ describe("where each CLI compacts on its own (plan2 §3.1)", () => {
     expect(readingNeedsCompaction(at(null))).toBe(false);
     expect(readingNeedsCompaction({ usedTokens: 900_000, windowTokens: null, status: "partial" })).toBe(false);
     expect(readingNeedsCompaction(null)).toBe(false);
+  });
+
+  it("follows the account's Auto handoff line when one is set", () => {
+    const at = (usedTokens: number) => ({ usedTokens, windowTokens: 1_000_000, status: "complete" as const });
+    expect(readingNeedsCompaction(at(499_999), handoffRatioOf(50))).toBe(false);
+    expect(readingNeedsCompaction(at(500_000), handoffRatioOf(50))).toBe(true);
+    expect(readingNeedsCompaction(at(850_000), handoffRatioOf(90))).toBe(false);
+  });
+
+  it("takes only whole percents in range and in steps, else the default", () => {
+    expect(handoffRatioOf(null)).toBe(0.75);
+    expect(handoffRatioOf(60)).toBe(0.6);
+    for (const bad of [25, 95, 62, 60.5, Number.NaN]) {
+      expect(isContextHandoffPercent(bad)).toBe(false);
+      expect(handoffRatioOf(bad)).toBe(0.75);
+    }
+    expect(isContextHandoffPercent(30)).toBe(true);
+    expect(isContextHandoffPercent(90)).toBe(true);
   });
 });
 

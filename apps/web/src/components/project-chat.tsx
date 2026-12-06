@@ -17,6 +17,7 @@ import {
   CompassIcon,
   ListChecksIcon,
   ListTodoIcon,
+  ListOrderedIcon,
   SquareArrowOutUpRightIcon,
   MessageCircleQuestionIcon,
   CheckIcon,
@@ -101,7 +102,8 @@ import { discardUpload, stageLink, stageUpload, uploadContentUrl } from "@/lib/u
 import { carriesResource, readResourceDrag, resourceAsFile, type ResourceDragPayload } from "@/lib/resources-api";
 import { AccessSelect } from "@/components/access-select";
 import { ContextMeter } from "@/components/context-meter";
-import { publishContextReading, type ContextReading } from "@/lib/context-meter-store";
+import { useContextHandoffRatio } from "@/lib/context-handoff";
+import { publishContextReading, publishProjectThread, type ContextReading } from "@/lib/context-meter-store";
 import { HarnessIcon } from "@/components/harness-icon";
 import { InlineError } from "@/components/layout/inline-error";
 import { Markdown, StreamingMarkdown } from "@/components/markdown";
@@ -219,6 +221,8 @@ import { ServerError } from "@/lib/client";
 import { createComposerSync, type ComposerSync } from "@/lib/composer-sync";
 import { isOwnChange, othersAt, usePresence, usePresenceLocation, useProjectEvents, useRealtime } from "@/lib/realtime";
 import { isTaskThreadTitle, listWorkspaceTasks, plannedTasks, startTask, type Task } from "@/lib/tasks-api";
+import { queueActive, useSessionQueue } from "@/lib/session-queue";
+import { TaskQueueCard } from "@/components/tasks/task-queue-card";
 import { addPendingTasks, appendToDraft, isTaskUpload, takePendingTasks, taskDraft } from "@/lib/task-draft";
 import { TASK_PRIORITY_LABELS } from "@ucch/protocol/plain";
 import {
@@ -639,6 +643,15 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // rather than being sent to be refused.
   const sentEffort: ReasoningEffort =
     effortLevels?.includes(effort) ? effort : "off";
+  /** What a `/queue` started here runs on: the box's harness, model and effort, as a send would. */
+  const queueAgent = useMemo(
+    () => ({
+      provider,
+      ...(activeModel ? { model: activeModel } : {}),
+      ...(effortLevels ? { effort: sentEffort } : {}),
+    }),
+    [provider, activeModel, effortLevels, sentEffort],
+  );
 
   /**
    * Pictures attached to a model that cannot look at them.
@@ -1240,6 +1253,24 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     }
   }, [project.workspaceHash, project.hash]);
   useEffect(() => setPlannedList(null), [project.hash]);
+
+  /**
+   * `/queue`: planned tasks run one after the other in this session, by the
+   * server. `queueSetup` is the card picking and ordering them; once a queue
+   * exists the card shows it, polled while it runs.
+   */
+  const [queueSetup, setQueueSetup] = useState(false);
+  const { queue: sessionQueue, set: setSessionQueue } = useSessionQueue(threadId);
+  const [queueDismissed, setQueueDismissed] = useState(false);
+  useEffect(() => {
+    setQueueSetup(false);
+    setQueueDismissed(false);
+  }, [threadId]);
+  const openQueue = useCallback(() => {
+    setPlannedList(null);
+    setQueueDismissed(false);
+    setQueueSetup(true);
+  }, []);
 
   /**
    * A task picked from `/list`: its plan goes into the box after whatever is
@@ -2090,13 +2121,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     } else if (isBareCommand(draft, "list") && project.workspaceHash) {
       replaceDraft("", 0);
       void listPlanned();
+    } else if (isBareCommand(draft, "queue") && project.workspaceHash && threadId) {
+      replaceDraft("", 0);
+      openQueue();
     } else if (isBareCommand(draft, "settle") && threadId && !running) {
       replaceDraft("", 0);
       void settleAndContinue();
     } else if (question) void ask(question);
     else if (running) void steer();
     else void send();
-  }, [ask, draft, exportChat, freshContext, listPlanned, project.workspaceHash, running, send, settleAndContinue, steer, threadId]);
+  }, [ask, draft, exportChat, freshContext, listPlanned, openQueue, project.workspaceHash, running, send, settleAndContinue, steer, threadId]);
 
   /**
    * Compact and Hand off (solution §5.3), for a thread on OMP between
@@ -2151,6 +2185,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    */
   // The reading the composer's ring shows, shared with the session card,
   // which draws it as a bar beside the chat on wide screens.
+  const handoffRatio = useContextHandoffRatio();
   const contextReading = useMemo<ContextReading>(
     () => ({
       // The provider's own reading only (plan2 §1.4): a turn's usage is a
@@ -2158,6 +2193,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       tokens: measuredContext?.usedTokens ?? null,
       limit: windowTokens,
       threshold: measuredWindow?.thresholdTokens ?? null,
+      forceRatio: handoffRatio,
       live: measuredContext !== null,
       unknown: measuredContext?.status === "unavailable",
       cacheExpiresAt: measuredContext?.cacheExpiresAt ?? null,
@@ -2174,7 +2210,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       modelKeyId: provider === "native" ? modelKeyId : null,
       profileId: cli ? currentProfileId : null,
     }),
-    [measuredContext, measuredWindow, windowTokens, compacting, switching, hasRun, running, sending, threadId, provider, modelKeyId, cli, currentProfileId],
+    [handoffRatio, measuredContext, measuredWindow, windowTokens, compacting, switching, hasRun, running, sending, threadId, provider, modelKeyId, cli, currentProfileId],
   );
   const handover = useCallback(() => void compactThread("handoff", ""), [compactThread]);
   useEffect(() => {
@@ -2184,6 +2220,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     if (!threadId) return;
     return () => publishContextReading(threadId, null);
   }, [threadId]);
+  // For the details card of a session workspace, which is not told the thread.
+  useEffect(() => {
+    if (!threadId) return;
+    publishProjectThread(project.id, threadId);
+    return () => publishProjectThread(project.id, null);
+  }, [project.id, threadId]);
 
   const switchHarness = useCallback(
     async (target: ProviderId) => {
@@ -2518,6 +2560,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 ? { row: { ...row, icon: icon(EraserIcon), disabled: true, detail: why }, pick: () => {} }
                 : { row: { ...row, icon: icon(EraserIcon) }, pick: () => (done(), void freshContext()) };
             }
+            case "queue":
+              return !project.workspaceHash || !threadId
+                ? { row: { ...row, icon: icon(ListOrderedIcon), disabled: true, detail: "Only in a workspace's project session" }, pick: () => {} }
+                : { row: { ...row, icon: icon(ListOrderedIcon) }, pick: () => (done(), openQueue()) };
             case "list":
               return !project.workspaceHash
                 ? { row: { ...row, icon: icon(ListTodoIcon), disabled: true, detail: "Only in a workspace's project" }, pick: () => {} }
@@ -3035,6 +3081,27 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               />
             </div>
           )}
+          {threadId && project.workspaceHash && (queueSetup || (sessionQueue && !queueDismissed)) && (
+            <div className="pb-1.5">
+              <TaskQueueCard
+                threadId={threadId}
+                workspaceHash={project.workspaceHash}
+                projectHash={project.hash}
+                queue={sessionQueue}
+                onQueue={(next) => {
+                  setSessionQueue(next);
+                  if (next) setQueueSetup(false);
+                }}
+                setup={queueSetup}
+                onClose={() => {
+                  setQueueSetup(false);
+                  setQueueDismissed(true);
+                }}
+                agent={queueAgent}
+                turnRunning={running && !queueActive(sessionQueue)}
+              />
+            </div>
+          )}
           {asides.length > 0 && (
             <div className="flex flex-col gap-1.5 pb-1.5" data-testid="aside-cards">
               {asides.map((aside) => (
@@ -3449,6 +3516,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   tokens={contextReading.tokens}
                   limit={contextReading.limit}
                   threshold={contextReading.threshold}
+                  forceRatio={contextReading.forceRatio}
                   live={contextReading.live}
                   unknown={contextReading.unknown}
                   cacheExpiresAt={contextReading.cacheExpiresAt}

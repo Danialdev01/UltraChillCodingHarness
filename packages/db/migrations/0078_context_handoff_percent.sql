@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "context_handoff_percent" integer;
