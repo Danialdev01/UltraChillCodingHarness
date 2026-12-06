@@ -8,14 +8,7 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (2)
-
-### Add .tex latex previewer inside the text editor view.
-
-<!-- task:8e9f5d84-6845-46b7-8acb-57e387fa1712 -->
-- stage: planned · status: idle · updated: 2026-12-06T06:52:29.801Z
-
-.
+## Planned (1)
 
 ### Add function to share member files only. the view is like a gdrive but with website and output preview.
 
@@ -24,7 +17,7 @@ _Nothing here._
 
 .
 
-## In progress (1)
+## In progress (2)
 
 ### Add a preference setting to set when should the ai auto handoff the context
 
@@ -32,6 +25,17 @@ _Nothing here._
 - stage: in_progress · status: idle · updated: 2026-12-06T07:00:06.538Z
 
 .
+
+### Fix the AI usage graph
+
+<!-- task:e4970834-a4d2-48b4-a9b5-65e93850d2c6 -->
+- stage: in_progress · status: idle · updated: 2026-12-06T07:48:14.610Z
+
+the issue is that even some models that have 0 but have their line the same as the used models. make sure the graph is based on the actual numbers.
+
+References:
+
+- ![ArcoLinux_2026-12-06_15-42-34.png](references/todo/e4970834-a4d2-48b4-a9b5-65e93850d2c6/ArcoLinux_2026-12-06_15-42-34.png)
 
 ## In review (0)
 

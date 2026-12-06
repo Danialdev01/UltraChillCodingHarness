@@ -15,12 +15,12 @@ import { cn } from "@/lib/utils"
 
 import { NUM, ScrollTable, SegmentedTabs, TD, TH } from "./usage-parts"
 
-/** What the chart plots, stacked by model: spend, tokens or requests. */
+/** What the chart plots, one line per model: spend, tokens or requests. */
 type Metric = SeriesMetric
 const METRICS = ["spend", "tokens", "requests"] as const
 const METRIC_LABELS: Record<Metric, string> = { spend: "Spend", tokens: "Tokens", requests: "Requests" }
 
-/** Stack colours, bottom first; "Other" takes the last. Theme tokens only. */
+/** Series colours, biggest model first; "Other" takes the last. Theme tokens only. */
 const SERIES_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"] as const
 /** Models with their own band before the rest fold into "Other". */
 const MAX_MODELS = 6
@@ -34,7 +34,7 @@ function localToday(): string {
 
 /**
  * AI usage over the range: shadcn's interactive area chart (dashboard-01).
- * The card's own toggles pick what is plotted -- spend stacked by model,
+ * The card's own toggles pick what is plotted -- spend by model,
  * tokens or requests -- and the time range, which is the page's range, so
  * the stat cards above move with it.
  */
@@ -109,7 +109,7 @@ export function UsageAreaChart({
               <span className={cn(NUM, "text-foreground font-medium")}>{total}</span>{" "}
               <span className="hidden @[540px]/card:inline">
                 {METRIC_LABELS[metric].toLowerCase()} per {unit}, {RANGE_LABELS[range].toLowerCase()}
-                {" · stacked by model"}
+                {" · by model"}
               </span>
               <span className="@[540px]/card:hidden">{RANGE_LABELS[range]}</span>
             </>
@@ -137,8 +137,8 @@ export function UsageAreaChart({
                 <defs>
                   {series.map((key) => (
                     <linearGradient key={key} id={`${gradientId}-${key}`} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor={`var(--color-${key})`} stopOpacity={0.8} />
-                      <stop offset="95%" stopColor={`var(--color-${key})`} stopOpacity={0.1} />
+                      <stop offset="5%" stopColor={`var(--color-${key})`} stopOpacity={0.4} />
+                      <stop offset="95%" stopColor={`var(--color-${key})`} stopOpacity={0.05} />
                     </linearGradient>
                   ))}
                 </defs>
@@ -155,7 +155,8 @@ export function UsageAreaChart({
                   cursor={false}
                   content={<ChartTooltipContent indicator="dot" labelFormatter={(_, payload) => label(payload?.[0]?.payload?.t)} valueFormatter={format} />}
                 />
-                {/* Stacked bottom first, so the biggest model sits on the axis. */}
+                {/* Not stacked: each line sits at its model's own value, so a model
+                    with 0 stays on the axis. Biggest first, so it is drawn at the back. */}
                 {series.map((key) => (
                   <Area
                     key={key}
@@ -163,7 +164,6 @@ export function UsageAreaChart({
                     type="monotone"
                     fill={`url(#${gradientId}-${key})`}
                     stroke={`var(--color-${key})`}
-                    stackId="a"
                     isAnimationActive={false}
                   />
                 ))}
