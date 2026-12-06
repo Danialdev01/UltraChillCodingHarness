@@ -1,6 +1,6 @@
 import type { ScheduledResume } from "@ucch/protocol";
 import type { DomainEvent, FileDiff, MessageMode, PlanStage } from "@ucch/protocol";
-import { estimateTokens, isUcchAgentTool, PLAN_CLOSE, PLAN_OPEN, proposedPlanIn, stripPlanTags } from "@ucch/protocol/plain";
+import { estimateTokens, isUcchAgentTool, PLAN_CLOSE, PLAN_OPEN, planQuestionsIn, proposedPlanIn, QUESTIONS_OPEN, renderPlanQuestions, stripPlanTags, type PlanQuestion } from "@ucch/protocol/plain";
 import { foldDeliberation, isDeliberationEvent, type DeliberationState } from "./deliberations";
 import { parseAttachments, type MessageAttachment } from "./attachments.js";
 
@@ -303,6 +303,11 @@ export interface ChatMessage {
    * prose in `parts` keeps the plan's Markdown and loses the tags.
    */
   proposedPlan?: string;
+  /**
+   * A plan-mode draft's questions (`<plan_questions>`), for the form above
+   * the composer; the prose draws them as a list.
+   */
+  planQuestions?: PlanQuestion[];
   /**
    * The brief a handoff opened this thread with (`<handoff-brief>`, solution
    * §5.4), split from the request after it, which is `text`.
@@ -1137,6 +1142,16 @@ export function toMessages(
     const plan = proposedPlanIn(prose.map((part) => part.text).join(""));
     if (plan) message.proposedPlan = plan;
     for (const part of prose) part.text = stripPlanTags(part.text);
+  }
+
+  // Questions a draft asked: found the same way, and drawn as a list.
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const prose = message.parts.filter((part): part is TextPart => part.kind === "text");
+    if (!prose.some((part) => part.text.includes(QUESTIONS_OPEN))) continue;
+    const questions = planQuestionsIn(prose.map((part) => part.text).join(""));
+    if (questions) message.planQuestions = questions;
+    for (const part of prose) part.text = renderPlanQuestions(part.text);
   }
 
   return {

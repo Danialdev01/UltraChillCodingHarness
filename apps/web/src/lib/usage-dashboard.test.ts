@@ -73,8 +73,8 @@ describe("aliases", () => {
 describe("chartSeries", () => {
   it("keeps the top models and bands the rest as Other", () => {
     const series: UsageBucket[] = [
-      { t: "2026-11-28T00:00:00", byModel: { a: 5, b: 4, c: 3, d: 2, e: 1 }, requests: 5 },
-      { t: "2026-11-29T00:00:00", byModel: {}, requests: 0 },
+      { t: "2026-11-28T00:00:00", byModel: { a: 5, b: 4, c: 3, d: 2, e: 1 }, requests: 5, tokens: 50 },
+      { t: "2026-11-29T00:00:00", byModel: {}, requests: 0, tokens: 0 },
     ]
     const chart = chartSeries(series, new Map(), 4)
     expect(chart.keys).toEqual(["a", "b", "c", OTHER_KEY])

@@ -57,6 +57,7 @@ date by the harness.
 - `env.val`: the project's environment variables, values encrypted with the project key; managed from the app's Environment Variables section -- do not edit or try to decrypt it
 - `index.md`: this file: what the project is and what is in this folder
 - `notes/`: the Knowledge section as editable Markdown, synchronized with the app; preserve ucch frontmatter and ucch-node rich blocks
+- `progress/3d21bc6b.md`
 - `progress/90de9b28.md`
 - `todo.md`: the planned work: every task on the app's Tasks board by stage, with its description and attachments; generated -- read, do not edit
 <!-- agent:files:end -->

@@ -80,6 +80,9 @@ describe("components use semantic colour tokens", () => {
         // A painting, not interface: the sun, moon and stars are drawn in
         // their own light, whatever the theme. No text sits in these colours.
         ["sky-backdrop.tsx", ""],
+        // shadcn's chart: selectors that find recharts' own default strokes
+        // (#ccc, #fff) and repaint them in theme tokens.
+        ["ui/chart.tsx", "[&_.recharts-cartesian-axis-tick_text]:fill-muted-foreground"],
       ]),
     ).toEqual([])
   })

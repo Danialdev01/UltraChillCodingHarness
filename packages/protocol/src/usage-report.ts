@@ -43,6 +43,8 @@ export interface UsageBucket {
   /** Cost per model in the bucket; the key `""` is the unknown model. */
   byModel: Record<string, number>;
   requests: number;
+  /** Every token in the bucket, as `UsageTotals.tokens`. */
+  tokens: number;
 }
 
 export interface UsageProjectRow {
@@ -102,7 +104,7 @@ export interface UsageReport {
   timeZone: string;
   totals: UsageTotals;
   /** The same length of time just before `from`. */
-  previous: { costUsd: number; requests: number; tokens: number };
+  previous: { costUsd: number; requests: number; tokens: number; inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
   models: UsageModelRow[];
   series: UsageBucket[];
   projects: UsageProjectRow[];

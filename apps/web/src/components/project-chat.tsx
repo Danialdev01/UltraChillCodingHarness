@@ -207,6 +207,7 @@ import { parseDirectives } from "@ucch/protocol/plain";
 import { asideQuestion, isBareCommand, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
 import { downloadChatExport } from "@/lib/chat-export";
 import { PlanReadyCard } from "@/components/plan-ready";
+import { PlanQuestionsCard } from "@/components/plan-questions";
 import { KnowledgeBaseSelect, KnowledgeModeSubmenu, useKnowledgeChoice } from "@/components/knowledge/knowledge-picker";
 import { toMessageKnowledge, type KnowledgeChoice } from "@/lib/knowledge-api";
 import { ComposerMenu, type MenuRow } from "@/components/composer-menu";
@@ -1109,6 +1110,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const planReady = useMemo(() => {
     const last = messages.at(-1);
     return Boolean(last?.role === "assistant" && last.proposedPlan && !last.streaming && !last.error);
+  }, [messages]);
+  /**
+   * The newest answer asked questions (`<plan_questions>`) nobody has
+   * answered yet: the form above the composer, unless closed to answer in
+   * the chat instead (remembered per message).
+   */
+  const [dismissedQuestions, setDismissedQuestions] = useState<string | null>(null);
+  const planQuestions = useMemo(() => {
+    const last = messages.at(-1);
+    if (last?.role !== "assistant" || !last.planQuestions || last.streaming || last.error || last.proposedPlan) return null;
+    return { id: last.turnId ?? `${messages.length}`, questions: last.planQuestions };
   }, [messages]);
 
   // A CLI's built-in subagent, opened from the session card: its own view
@@ -2975,6 +2987,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               resume={scheduledResume}
               harness={providerLabel(scheduledResume.provider)}
               onUpdate={updateResume}
+            />
+          )}
+          {planQuestions && planQuestions.id !== dismissedQuestions && !running && !sending && !choices[0] && !prompts[0] && (
+            <PlanQuestionsCard
+              key={planQuestions.id}
+              questions={planQuestions.questions}
+              onSubmit={(text) => dispatchMessage(text, [], "draft")}
+              onDismiss={() => {
+                setDismissedQuestions(planQuestions.id);
+                draftRef.current?.focus({ preventScroll: true });
+              }}
             />
           )}
           {planReady && !running && !sending && !choices[0] && !prompts[0] && (

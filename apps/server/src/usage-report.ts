@@ -119,13 +119,20 @@ export async function usageReport(
       .where(where(from, to))
       .groupBy(turns.model),
     db
-      .select({ costUsd: cost, requests: sql<number>`count(*)::int`, tokens: allTokens })
+      .select({
+        costUsd: cost,
+        requests: sql<number>`count(*)::int`,
+        tokens: allTokens,
+        inputTokens: tokenSum("inputTokens"),
+        cacheReadTokens: tokenSum("cacheReadInputTokens"),
+        cacheWriteTokens: tokenSum("cacheCreationInputTokens"),
+      })
       .from(turns)
       .innerJoin(threads, eq(turns.threadId, threads.id))
       .innerJoin(projects, eq(threads.projectId, projects.id))
       .where(where(previousFrom, from)),
     db
-      .select({ t: bucketExpr, model: turns.model, costUsd: cost, requests: sql<number>`count(*)::int` })
+      .select({ t: bucketExpr, model: turns.model, costUsd: cost, requests: sql<number>`count(*)::int`, tokens: allTokens })
       .from(turns)
       .innerJoin(threads, eq(turns.threadId, threads.id))
       .innerJoin(projects, eq(threads.projectId, projects.id))
@@ -224,12 +231,13 @@ export async function usageReport(
   );
 
   const byBucket = new Map<string, UsageBucket>();
-  for (const step of wallSteps(bounds.from_wall, bounds.to_wall, bucket)) byBucket.set(step, { t: step, byModel: {}, requests: 0 });
+  for (const step of wallSteps(bounds.from_wall, bounds.to_wall, bucket)) byBucket.set(step, { t: step, byModel: {}, requests: 0, tokens: 0 });
   for (const row of seriesRows) {
-    const entry = byBucket.get(row.t) ?? { t: row.t, byModel: {}, requests: 0 };
+    const entry = byBucket.get(row.t) ?? { t: row.t, byModel: {}, requests: 0, tokens: 0 };
     const key = row.model ?? "";
     entry.byModel[key] = (entry.byModel[key] ?? 0) + Number(row.costUsd);
     entry.requests += Number(row.requests);
+    entry.tokens += Number(row.tokens);
     byBucket.set(row.t, entry);
   }
   const series = [...byBucket.values()].sort((a, b) => a.t.localeCompare(b.t));
@@ -251,6 +259,9 @@ export async function usageReport(
       costUsd: Number(previous?.costUsd ?? 0),
       requests: Number(previous?.requests ?? 0),
       tokens: Number(previous?.tokens ?? 0),
+      inputTokens: Number(previous?.inputTokens ?? 0),
+      cacheReadTokens: Number(previous?.cacheReadTokens ?? 0),
+      cacheWriteTokens: Number(previous?.cacheWriteTokens ?? 0),
     },
     models,
     series,

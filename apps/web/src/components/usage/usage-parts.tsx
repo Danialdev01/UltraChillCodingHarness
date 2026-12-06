@@ -150,3 +150,55 @@ export function Pill({ tone, children }: { tone: "running" | "paused" | "failed"
   }
   return <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium", tones[tone])}>{children}</span>
 }
+
+/** A segmented control with tab semantics: arrow keys move between options. */
+export function SegmentedTabs<T extends string>({
+  label,
+  options,
+  labels,
+  value,
+  onChange,
+}: {
+  label: string
+  options: readonly T[]
+  labels: Record<T, string>
+  value: T
+  onChange: (next: T) => void
+}) {
+  const refs = React.useRef<(HTMLButtonElement | null)[]>([])
+  const move = (from: number, by: number) => {
+    const next = (from + by + options.length) % options.length
+    onChange(options[next]!)
+    refs.current[next]?.focus()
+  }
+  return (
+    <div role="tablist" aria-label={label} className="bg-card flex max-w-full overflow-x-auto rounded-lg border p-[3px]">
+      {options.map((option, i) => {
+        const selected = option === value
+        return (
+          <button
+            key={option}
+            ref={(el) => {
+              refs.current[i] = el
+            }}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            tabIndex={selected ? 0 : -1}
+            onClick={() => onChange(option)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") move(i, 1)
+              else if (e.key === "ArrowLeft") move(i, -1)
+            }}
+            className={cn(
+              "focus-visible:ring-ring h-[30px] shrink-0 rounded-md px-3 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 max-md:h-11",
+              selected ? "bg-ucch-active-bg text-ucch-active" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {labels[option]}
+          </button>
+        )
+      })}
+    </div>
+  )
+}

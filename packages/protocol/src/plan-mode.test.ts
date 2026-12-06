@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planDraftPrompt, planRoundOf, planRunPrompt, proposedPlanIn, stripPlanTags } from "./plan-mode.js";
+import { planAnswersText, planDraftPrompt, planQuestionsIn, planRoundOf, planRunPrompt, proposedPlanIn, renderPlanQuestions, stripPlanTags } from "./plan-mode.js";
 
 describe("plan mode", () => {
   it("finds the newest finished plan, and none while one is still being written", () => {
@@ -43,5 +43,36 @@ describe("plan mode", () => {
     expect(planRoundOf([{}, { plan: "draft" }])).toBe("first");
     expect(planRoundOf([{ plan: "run" }, { plan: "draft" }])).toBe("first");
     expect(planRoundOf([{ plan: "draft" }, { plan: "draft" }])).toBe("followup");
+  });
+
+  it("reads a draft's questions leniently, and draws them as a list", () => {
+    const text = `Found X.\n<plan_questions>\n\`\`\`json\n[
+      {"question": "Theme?", "type": "select", "options": ["Dark", {"label": "Light", "description": "the default"}], "recommended": "Dark"},
+      {"question": "Pages?", "type": "multi", "options": ["Home", "Settings"], "recommended": ["Home", "Nope"]},
+      {"question": "Name?", "type": "text", "placeholder": "e.g. Night"},
+      {"question": "Odd?", "type": "select", "options": []},
+      {"nothing": true}
+    ]\n\`\`\`\n</plan_questions>`;
+    const questions = planQuestionsIn(text);
+    expect(questions).toEqual([
+      { question: "Theme?", type: "select", options: [{ label: "Dark" }, { label: "Light", description: "the default" }], recommended: ["Dark"] },
+      { question: "Pages?", type: "multi", options: [{ label: "Home" }, { label: "Settings" }], recommended: ["Home"] },
+      { question: "Name?", type: "text", options: [], recommended: [], placeholder: "e.g. Night" },
+      { question: "Odd?", type: "text", options: [], recommended: [] },
+    ]);
+    expect(planQuestionsIn("<plan_questions>[{\"question\"")).toBeNull();
+    expect(planQuestionsIn("<plan_questions>not json</plan_questions>")).toBeNull();
+    const shown = renderPlanQuestions(text);
+    expect(shown).toContain("Found X.");
+    expect(shown).toContain("1. **Theme?**");
+    expect(shown).toContain("   - Dark _(recommended)_");
+    expect(shown).not.toContain("plan_questions");
+    expect(renderPlanQuestions("Hi <plan_questions>[{\"q")).toBe("Hi ");
+    expect(planDraftPrompt("x")).toContain("<plan_questions>");
+  });
+
+  it("writes the form's answers as the reply", () => {
+    const questions = planQuestionsIn('<plan_questions>[{"question":"A?","options":["x","y"]},{"question":"B?"}]</plan_questions>')!;
+    expect(planAnswersText(questions, [{ picked: ["x"], text: "and z" }, undefined])).toBe("1. A?\n   x; and z\n2. B?\n   Your recommendation.");
   });
 });
