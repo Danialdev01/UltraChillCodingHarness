@@ -1700,9 +1700,9 @@ async function startSession(
 // Without the bundle Claude Code and Codex turns get no `ucch_agent`: their
 // built-in subagents can run only their own vendor's models.
 if (!existsSync(config.OMP_BRIDGE_BIN)) {
-  app.log.warn(
+  app.log.error(
     { path: config.OMP_BRIDGE_BIN },
-    "ucch_agent unavailable: omp-bridge bundle not found; run `pnpm --filter @ucch/omp-bridge build` or set OMP_BRIDGE_BIN",
+    "omp-bridge bundle not found: Claude Code and Codex turns get no ucch_agent, browser, widget, knowledge or image tools; run `pnpm --filter @ucch/omp-bridge build` or set OMP_BRIDGE_BIN",
   );
 }
 if (recovered.reset.length > 0) {
@@ -5176,6 +5176,19 @@ registerFileShareRoutes(app, {
     const [row] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
     return row?.email ?? null;
   },
+  isMemberEmail: async (workspaceId, email) => {
+    const [row] = await db
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(workspaceMembers, eq(workspaceMembers.userId, users.id))
+      .where(and(eq(workspaceMembers.workspaceId, workspaceId), sql`lower(${users.email}) = ${email}`))
+      .limit(1);
+    return !!row;
+  },
+  // Derived from SECRET_KEY so a website preview survives a restart; without one, until the next.
+  grantKey: config.SECRET_KEY
+    ? createHash("sha256").update(`share-site-grant:${config.SECRET_KEY}`).digest()
+    : randomBytes(32),
   files: workspaceFiles,
   emailSignIn,
   changed: async (projectId, path, change, userId) => {

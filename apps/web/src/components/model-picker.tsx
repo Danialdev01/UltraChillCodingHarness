@@ -357,11 +357,18 @@ export const NATIVE_EFFORTS: readonly ReasoningEffort[] = ["off", "low", "medium
  * no flag and the CLI uses the model's own default -- which is not the same as
  * not reasoning, so it is not called that.
  */
-export function describeEffort(effort: ReasoningEffort, offMeansDefault?: boolean) {
-  return effort === "off" && offMeansDefault
+export function describeEffort(effort: ReasoningEffort, offMeansDefault?: OffMeansDefault) {
+  if (effort !== "off" || !offMeansDefault) return LEVELS[effort]
+  return offMeansDefault === true
     ? { label: "Default", hint: "The model's own setting" }
-    : LEVELS[effort]
+    : { label: `Default (${LEVELS[offMeansDefault].label.toLowerCase()})`, hint: "UCCH's default for this harness" }
 }
+
+/**
+ * What `off` means for the harness: nothing (it really is off), the CLI's
+ * own default (`true`), or the level UCCH sends in its place.
+ */
+export type OffMeansDefault = boolean | ReasoningEffort
 
 /**
  * The reasoning effort, in the same popover as the model picker so the two
@@ -385,8 +392,9 @@ export function EffortSelect({
   /**
    * Under a CLI, `off` passes no flag and the CLI uses the model's own
    * default -- which is not the same as not reasoning, so it is not called that.
+   * A level: UCCH sends that one instead (Claude Code's `medium`).
    */
-  offMeansDefault?: boolean
+  offMeansDefault?: OffMeansDefault
   onChange: (effort: ReasoningEffort) => void
   disabled?: boolean
   look?: PickerLook

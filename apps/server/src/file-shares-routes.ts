@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { applyRange, unsatisfiable } from "./http-range.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -17,7 +18,14 @@ type Principal = { userId: string };
 
 export interface FileShareRouteDeps {
   principalFor(cookies: Record<string, string | undefined>): Promise<Principal | null>;
-  shares: Pick<FileShareService, "create" | "list" | "update" | "revoke" | "resolve" | "recipientAccess">;
+  shares: Pick<
+    FileShareService,
+    "create" | "list" | "update" | "revoke" | "resolve" | "recipientAccess" | "sharedWith" | "isMember"
+  >;
+  /** Whether an address belongs to an account that is a member of the workspace. */
+  isMemberEmail(workspaceId: string, email: string): Promise<boolean>;
+  /** Signs the short-lived grants a shared website's sandboxed page loads its files with. */
+  grantKey: Buffer;
   /** The caller's project by its hash, with its workspace, or null. */
   findProject(hash: string, userId: string): Promise<{ id: string; workspaceId: string } | null>;
   /** The address an account signs in with, or null. */
@@ -30,7 +38,7 @@ export interface FileShareRouteDeps {
 
 const Access = z.enum(["view", "edit"]);
 const ShareBody = z.object({
-  audience: z.enum(["public", "users"]),
+  audience: z.enum(["public", "users", "members"]),
   publicAccess: Access.default("view"),
   recipients: z
     .array(z.object({ email: z.string().trim().max(320).email(), access: Access }))
@@ -45,6 +53,75 @@ const SaveBody = z.object({
   content: z.string(),
   ifVersion: z.string().max(64).optional(),
 });
+
+/** How long a website preview's grant lasts: a page open longer reloads for a new one. */
+export const SITE_GRANT_TTL_MS = 2 * 60 * 60 * 1000;
+
+/** `{expiry}.{signature}` over the share and the expiry. */
+export function siteGrant(key: Buffer, shareId: string, now = Date.now()): string {
+  const exp = Math.floor((now + SITE_GRANT_TTL_MS) / 1000).toString(36);
+  return `${exp}.${createHmac("sha256", key).update(`${shareId}.${exp}`).digest("base64url")}`;
+}
+
+export function checkSiteGrant(key: Buffer, shareId: string, grant: string, now = Date.now()): boolean {
+  const match = /^([0-9a-z]{1,12})\.([A-Za-z0-9_-]{43})$/.exec(grant);
+  if (!match) return false;
+  const [, exp, sig] = match;
+  if (parseInt(exp!, 36) * 1000 < now) return false;
+  const want = createHmac("sha256", key).update(`${shareId}.${exp}`).digest();
+  const got = Buffer.from(sig!, "base64url");
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+
+/**
+ * Media types a shared website is served under. Anything else goes out as
+ * bytes: the page is sandboxed, so even a guessed type runs nowhere that
+ * matters.
+ */
+const SITE_TYPES: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  mjs: "text/javascript; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  map: "application/json; charset=utf-8",
+  txt: "text/plain; charset=utf-8",
+  md: "text/plain; charset=utf-8",
+  csv: "text/plain; charset=utf-8",
+  xml: "application/xml",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  ico: "image/x-icon",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  wasm: "application/wasm",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  pdf: "application/pdf",
+};
+
+/**
+ * A shared website runs in its own opaque origin: the CSP `sandbox` without
+ * `allow-same-origin` keeps its script away from the app's cookies and
+ * storage, and the session cookie (SameSite=Lax) is not sent on its requests.
+ */
+const SITE_CSP = [
+  "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
+  "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'",
+  "connect-src 'self' https:",
+  "frame-ancestors 'self'",
+].join("; ");
 
 const STATUS = { not_found: 404, forbidden: 403, invalid: 400 } as const;
 const Uuid = z.string().uuid();
@@ -141,6 +218,20 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
     if (share.audience === "public") {
       return { share, access: share.publicAccess, userId: principal?.userId ?? null, email };
     }
+    if (share.audience === "members") {
+      if (principal && (await shares.isMember(share.workspaceId, principal.userId))) {
+        return { share, access: share.publicAccess, userId: principal.userId, email };
+      }
+      void reply.code(401).send({
+        error: email
+          ? `${email} is not a member of the workspace these files are in; sign in with a member's account`
+          : "sign in with an account in the workspace these files are shared with",
+        signIn: true,
+        projectName: share.projectName,
+        signedInAs: email,
+      });
+      return null;
+    }
     const access = email ? await shares.recipientAccess(share.id, email) : null;
     if (!access) {
       void reply.code(401).send({
@@ -173,6 +264,22 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
     return path;
   }
 
+  /** Whether an address may sign in to a link: on a named-people link, or a member's on a members-only one. */
+  async function mayOpen(share: LiveShare, email: string): Promise<boolean> {
+    if (share.audience === "users") return (await shares.recipientAccess(share.id, email)) !== null;
+    if (share.audience === "members") return deps.isMemberEmail(share.workspaceId, normalizeEmail(email));
+    return false;
+  }
+
+  app.get<{ Params: { id: string } }>("/api/workspaces/:id/shared", async (request, reply) => {
+    const principal = await principalFor(request.cookies);
+    if (!principal) return reply.code(401).send(unauthorized);
+    if (!Uuid.safeParse(request.params.id).success) return reply.code(404).send({ error: "workspace not found" });
+    const list = await shares.sharedWith(request.params.id, principal.userId, await deps.emailOf(principal.userId));
+    if (!list) return reply.code(404).send({ error: "workspace not found" });
+    return { shares: list };
+  });
+
   app.get<{ Params: Token }>("/api/shares/:token", async (request, reply) => {
     const seen = await visit(request, reply);
     if (!seen) return reply;
@@ -190,6 +297,7 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
       access: seen.access,
       audience: seen.share.audience,
       signedInAs: seen.email,
+      siteGrant: siteGrant(deps.grantKey, seen.share.id),
     };
   });
 
@@ -202,7 +310,7 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
       if (!share) return reply.code(404).send(gone);
       const parsed = EmailBody.safeParse(request.body);
       if (!parsed.success) return reply.code(400).send({ error: "an email address is required" });
-      if (share.audience !== "users" || !(await shares.recipientAccess(share.id, parsed.data.email))) {
+      if (!(await mayOpen(share, parsed.data.email))) {
         return reply.code(403).send({ error: "this link was not shared with that address" });
       }
       return { next: await deps.emailSignIn.next(parsed.data.email), minPassword: NEW_PASSWORD_MIN };
@@ -217,7 +325,7 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
       if (!share) return reply.code(404).send(gone);
       const parsed = SignInBody.safeParse(request.body);
       if (!parsed.success) return reply.code(400).send({ error: "an email address and a password are required" });
-      if (share.audience !== "users" || !(await shares.recipientAccess(share.id, parsed.data.email))) {
+      if (!(await mayOpen(share, parsed.data.email))) {
         return reply.code(403).send({ error: "this link was not shared with that address" });
       }
       const userId = await deps.emailSignIn.signIn(request, reply, normalizeEmail(parsed.data.email), parsed.data.password);
@@ -278,6 +386,51 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
             "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
           )
           .header("content-disposition", mediaType ? "inline" : "attachment")
+          .header("cache-control", "private, no-store")
+          .send(result.stream);
+      } catch (error) {
+        if (error instanceof PathError) return reply.code(404).send({ error: "this file is no longer in the project" });
+        throw error;
+      }
+    },
+  );
+
+  /**
+   * A shared website, file by file: `.../site/{grant}/index.html` and the
+   * CSS, scripts and pictures it names relatively. The grant stands in for
+   * the visitor's session, which the sandboxed page does not send; it was
+   * handed only to someone the link let in, and only for a while.
+   */
+  app.get<{ Params: Token & { grant: string; "*": string } }>(
+    "/api/shares/:token/site/:grant/*",
+    { config: { rateLimit: { max: 600, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const share = await shares.resolve(request.params.token);
+      if (!share || !checkSiteGrant(deps.grantKey, share.id, request.params.grant)) {
+        return reply.code(404).type("text/plain").send("This preview has expired. Reload the page to open it again.");
+      }
+      let path: string;
+      try {
+        path = decodeURIComponent(request.params["*"] ?? "");
+      } catch {
+        return reply.code(404).send({ error: "that file is not part of this link" });
+      }
+      if (path === "" || path.endsWith("/")) path += "index.html";
+      if (!sharedPath(share, path, reply)) return reply;
+      try {
+        const result = await files.readBytesPublic(share.projectId, path, request.headers.range);
+        if (result.kind === "unsatisfiable") return unsatisfiable(reply, result.size);
+        if (result.kind === "too_large") return reply.code(413).send({ error: "this file is too large to serve here" });
+        if (result.kind !== "file") return reply.code(404).send({ error: "this file is no longer in the project" });
+        applyRange(reply, result.range, result.size);
+        const ext = path.split("/").pop()!.split(".").pop()?.toLowerCase() ?? "";
+        return reply
+          .header("content-type", SITE_TYPES[ext] ?? "application/octet-stream")
+          .header("x-content-type-options", "nosniff")
+          .header("content-security-policy", SITE_CSP)
+          // The share page frames it; the baseline's DENY would refuse that.
+          .header("x-frame-options", "SAMEORIGIN")
+          .header("referrer-policy", "no-referrer")
           .header("cache-control", "private, no-store")
           .send(result.stream);
       } catch (error) {

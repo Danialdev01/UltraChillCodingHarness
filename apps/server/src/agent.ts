@@ -25,6 +25,7 @@ import {
 } from "@ucch/agent";
 import {
   AgentPermissionMode,
+  effectiveEffort,
   modelProfile,
   parseDirectives,
   resolveHarness,
@@ -4029,6 +4030,10 @@ export class AgentTurnReactor {
       );
     }
 
+    // What the turn really runs at: Claude Code's UCCH default when none
+    // was picked, so the flag and the runtime info say the same thing.
+    const effort = effectiveEffort(provider, input.effort);
+
     // Before anything else, so a missing key fails the turn at once with
     // the message that says where to add one.
     const openrouterKey = provider === "omp" ? this.#decryptKey(input.owner.openrouterKeyEncrypted) : undefined;
@@ -4137,7 +4142,7 @@ export class AgentTurnReactor {
       const build = {
         workspace: input.workspace,
         model: input.model,
-        effort: input.effort,
+        effort,
         knowledge,
         mode: input.mode,
         planDraft: input.readOnly === true && !input.sealed,
@@ -4152,6 +4157,8 @@ export class AgentTurnReactor {
         codeIndexMap: code.map,
         // OMP has it among its host tools; Claude Code on the bridge.
         imageTools: provider === "omp" ? Boolean(this.#images) && !input.sealed : imageTools && Boolean(bridge),
+        // Whether it can look at what it built (`VISUAL_CHECK_RULES`).
+        browserTools: !input.sealed && (provider === "omp" ? this.#browserOn(input.agentSettings) : Boolean(browserTools && bridge)),
         // OMP has `use_skill` among its host tools; Claude Code and Codex on the bridge.
         skillTools: provider === "omp" ? skills !== null : skillTools && Boolean(bridge),
         skills: skills?.catalog ?? null,
@@ -4267,7 +4274,7 @@ export class AgentTurnReactor {
         turnId: input.turnId,
         ...(input.resumeToken ? { resumeToken: input.resumeToken } : {}),
         ...(input.model ? { model: input.model } : {}),
-        ...(input.effort ? { effort: input.effort } : {}),
+        ...(effort ? { effort } : {}),
         permissionMode,
         ...(input.readOnly ? { readOnly: true } : {}),
         ...(input.noWeb ? { noWeb: true } : {}),

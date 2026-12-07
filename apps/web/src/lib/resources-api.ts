@@ -17,6 +17,7 @@ import type {
 import { RESOURCE_DRAG_TYPE, mediaTypeFor } from "@ucch/protocol/plain"
 
 import { projectApiUrl, type ProjectTarget } from "./project-target"
+import { uploadWithProgress } from "./upload-progress"
 
 export { RESOURCE_DRAG_TYPE, type ResourceDragPayload }
 
@@ -118,11 +119,9 @@ export function resourceContentUrl(
 /** Uploads one file as raw bytes, the way chat attachments are sent. */
 export async function uploadResource(workspaceId: string, storeId: string, key: string, file: File): Promise<void> {
   const query = new URLSearchParams({ key, type: file.type || "" })
-  const response = await fetch(`${files(workspaceId, storeId)}?${query}`, {
-    method: "POST",
-    credentials: "include",
+  const response = await uploadWithProgress(`${files(workspaceId, storeId)}?${query}`, file, {
+    name: file.name,
     headers: { "content-type": "application/octet-stream" },
-    body: file,
   })
   if (!response.ok) await fail(response, `Could not upload ${file.name}.`)
 }

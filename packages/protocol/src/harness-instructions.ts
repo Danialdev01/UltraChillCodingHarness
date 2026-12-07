@@ -92,6 +92,47 @@ export const WEB_GUIDANCE_RULES = [
 ].join("\n");
 
 /**
+ * Visual quality for user-facing pages. The web guidance above is about
+ * APIs; without this a model falls back to the look every generated site
+ * has: system fonts, stock indigo gradients, emoji icons, centred
+ * everything. Short, because it goes in every CLI session's prefix.
+ */
+export const DESIGN_QUALITY_RULES = [
+  "## Design quality",
+  "",
+  "When a task builds or restyles a user-facing page or UI, design it as a senior product designer would, not as a template:",
+  "- Decide a visual direction first (mood, references, audience) and keep to it. Follow the project's existing design system when it has one.",
+  "- Typography carries the design: a deliberate pairing of real typefaces (self-hosted or a font service), never the bare system stack; a clear type scale, tight headings, comfortable line length.",
+  "- A restrained palette: neutrals plus one accent with real contrast. Avoid the stock AI look: indigo/violet/navy gradients, glassmorphism cards, glowing blobs, emoji as icons, every section centred.",
+  "- Generous, consistent spacing on one scale; a grid with intentional asymmetry; fewer, larger elements over many small cards.",
+  "- Real imagery, or none: no placeholder stock photos or clip-art. Use a proper icon set.",
+  "- Motion only where it explains something, and respect reduced motion. Design the mobile layout, not just let it wrap.",
+].join("\n");
+
+/**
+ * Checking the result by eye: added only when the turn has the browser
+ * tools, since a page built blind cannot be judged.
+ */
+export const VISUAL_CHECK_RULES = [
+  "## Check your UI by eye",
+  "",
+  "After building or changing a user-facing page, run it and look at it with the browser tools: screenshot it at desktop width and at a phone width, judge it against the design rules as a critical reviewer would (alignment, hierarchy, spacing, contrast, anything that looks generic or broken), fix what you find, and check once more. Do not report UI work as done without having seen it.",
+].join("\n");
+
+/**
+ * Keeping a turn's context small. Every tool call re-reads the whole
+ * context, so what sits in it is paid for again on every later call.
+ */
+export const TOKEN_RULES = [
+  "## Spend context carefully",
+  "",
+  "Every tool call re-reads the whole conversation, so everything you put in it is paid for again on every later call.",
+  "- A build that spans many files (a site, a feature across layers): split it into parts and hand each part to a subagent with a precise brief (files, conventions, what done looks like). Each starts with a fresh context; you review and integrate.",
+  "- Never print a large file or output whole: search it, read the part you need, or read it in ranges. Pipe long command output through `head`, `tail` or `grep`.",
+  "- Read an image only when you need to see it. Write each file once, complete, rather than in many small rewrites.",
+].join("\n");
+
+/**
  * The project's running dev server, as a turn sees it:
  * `localUrl` is what the agent's own browser opens (loopback, which the
  * browser policy allows and which needs no preview ticket), `publicUrl`
@@ -262,7 +303,8 @@ export function buildRuntimeInfo(input: {
   const model = input.model ? singleLine(input.model) : "";
   const named = model && !/^(?:auto|default)$/i.test(model) ? ` as ${model}` : "";
   const effort =
-    input.effort === "off" ? " with reasoning off" : input.effort ? ` with ${singleLine(input.effort)} effort` : "";
+    // `off` sends no effort flag: the CLI's own default, not thinking switched off.
+    input.effort === "off" ? " with its default effort" : input.effort ? ` with ${singleLine(input.effort)} effort` : "";
   return [
     "<runtime_info>",
     `In case you're asked: you're running in UCCH through the ${HARNESS_LABELS[input.harness]} harness${named}${effort}. No need to mention this otherwise.`,

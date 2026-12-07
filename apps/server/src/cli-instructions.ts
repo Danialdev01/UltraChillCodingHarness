@@ -4,16 +4,19 @@ import {
   buildRuntimeInfo,
   CODE_INDEX_RULES,
   DEFAULT_MODE_RULES,
+  DESIGN_QUALITY_RULES,
   IMAGE_TOOL_GUIDE,
   LONG_TASK_RULES,
   PREVIEW_STOPPED_NOTE,
   progressFileFor,
+  TOKEN_RULES,
   limitSection,
   MAX_CLI_KNOWLEDGE_BYTES,
   UCCH_AGENT_GUIDE,
   UCCH_AGENT_UNAVAILABLE_NOTE,
   UCCH_SUBAGENT_RULES,
   UCCH_WORKING_RULES,
+  VISUAL_CHECK_RULES,
   WEB_GUIDANCE_RULES,
   WIDGET_PROMPT,
   type CliProviderId,
@@ -131,6 +134,8 @@ export interface CliInstructionsInput {
   codeIndexTools?: boolean;
   /** `image_generate` is on the turn: on the bridge (Claude Code), or OMP's host tools. */
   imageTools?: boolean;
+  /** The browser tools are on the turn: on the bridge (Claude Code, Codex), or OMP's host tools. */
+  browserTools?: boolean;
   /** `use_skill` is on the turn: on the bridge (Claude Code, Codex), or OMP's host tools. */
   skillTools?: boolean;
   /** The owner's skills catalog (`skillCatalog`, `<skills>`), or null when none is enabled. */
@@ -178,7 +183,11 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
     ...(input.provider === "omp" && input.preview ? { preview: input.preview } : {}),
   });
   // Every CLI has a shell to run it from: only an install without it goes without.
-  const webGuidance = input.webGuidance ? WEB_GUIDANCE_RULES : null;
+  // How it should look, beside how to build it: the design rules go with
+  // the web guidance, on every install.
+  const webGuidance = input.webGuidance ? `${WEB_GUIDANCE_RULES}\n\n${DESIGN_QUALITY_RULES}` : DESIGN_QUALITY_RULES;
+  // Looking at the result needs the browser; a plan draft builds nothing.
+  const visualCheck = input.browserTools && !input.planDraft ? VISUAL_CHECK_RULES : null;
   // Only with a file to keep: the rule points at the path in the runtime info.
   const longTask = input.planDraft || !input.threadId ? null : LONG_TASK_RULES;
   const widgetRules = input.widgets && input.fresh ? WIDGET_PROMPT : null;
@@ -197,6 +206,8 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.imageTools ? IMAGE_TOOL_GUIDE : null,
       input.skillTools ? (input.skills ?? null) : null,
       webGuidance,
+      visualCheck,
+      TOKEN_RULES,
       widgetRules,
       runtime,
     ].filter((part): part is string => Boolean(part));
@@ -216,7 +227,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   }
 
   const knowledge = input.knowledge ? limitSection(input.knowledge.trimEnd(), MAX_CLI_KNOWLEDGE_BYTES) : null;
-  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null, webGuidance]
+  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null, TOKEN_RULES, webGuidance, visualCheck]
     .filter((part): part is string => Boolean(part))
     .join("\n\n");
   const guide = bridge

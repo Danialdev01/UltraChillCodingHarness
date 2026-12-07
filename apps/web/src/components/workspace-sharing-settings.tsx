@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CheckIcon, CopyIcon, FileIcon, GlobeIcon, Loader2Icon, PencilIcon, TrashIcon, UsersRoundIcon } from "lucide-react"
+import { BuildingIcon, CheckIcon, CopyIcon, FileIcon, GlobeIcon, Loader2Icon, PencilIcon, TrashIcon, UsersRoundIcon } from "lucide-react"
 
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { useOutcome } from "@/components/settings-outcome"
@@ -102,12 +102,16 @@ function ShareRow({
   const who =
     share.audience === "public"
       ? `Anyone with the link · ${share.publicAccess === "edit" ? "can edit" : "can view"}`
-      : share.recipients.map((r) => `${r.email} (${r.access === "edit" ? "edit" : "view"})`).join(", ")
+      : share.audience === "members"
+        ? `Workspace members · ${share.publicAccess === "edit" ? "can edit" : "can view"}`
+        : share.recipients.map((r) => `${r.email} (${r.access === "edit" ? "edit" : "view"})`).join(", ")
 
   return (
     <li className="flex items-center gap-3 py-2 text-sm first:pt-0 last:pb-0">
       {share.audience === "public" ? (
         <GlobeIcon className="text-muted-foreground size-4 shrink-0" aria-hidden />
+      ) : share.audience === "members" ? (
+        <BuildingIcon className="text-muted-foreground size-4 shrink-0" aria-hidden />
       ) : (
         <UsersRoundIcon className="text-muted-foreground size-4 shrink-0" aria-hidden />
       )}

@@ -39,6 +39,7 @@ COPY packages/providers/package.json packages/providers/
 COPY packages/browser/package.json packages/browser/
 COPY packages/node-link/package.json packages/node-link/
 COPY packages/workspace-fs/package.json packages/workspace-fs/
+COPY packages/omp-bridge/package.json packages/omp-bridge/
 COPY apps/headless/package.json apps/headless/
 
 # --- web build ---------------------------------------------------------------
@@ -95,7 +96,7 @@ RUN test -f apps/web/.next/standalone/apps/web/node_modules/material-icon-theme/
 # production dependencies beside it: no tsx, no devDependencies at runtime.
 FROM deps AS server-build
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
-    pnpm install --frozen-lockfile --store-dir /pnpm/store --filter @ucch/server...
+    pnpm install --frozen-lockfile --store-dir /pnpm/store --filter @ucch/server... --filter @ucch/omp-bridge...
 COPY tsconfig.base.json ./
 COPY packages/protocol ./packages/protocol
 COPY packages/db ./packages/db
@@ -104,8 +105,16 @@ COPY packages/providers ./packages/providers
 COPY packages/browser ./packages/browser
 COPY packages/node-link ./packages/node-link
 COPY packages/workspace-fs ./packages/workspace-fs
+COPY packages/omp-bridge ./packages/omp-bridge
 COPY apps/server ./apps/server
 RUN cd apps/server && node build.mjs
+# The MCP bridge Claude Code and Codex turns get `ucch_agent`, the browser,
+# widgets, knowledge and images through. One self-contained file; without it
+# every CLI turn is told subagents are unavailable, so the build fails here.
+RUN pnpm --filter @ucch/omp-bridge build \
+  && test -f packages/omp-bridge/dist/omp-bridge.mjs \
+  && mkdir -p /out/bridge \
+  && cp packages/omp-bridge/dist/omp-bridge.mjs* /out/bridge/
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm --filter @ucch/server --prod deploy --legacy --store-dir /pnpm/store /out/server \
   && rm -rf /out/server/src /out/server/dist \
@@ -395,6 +404,8 @@ COPY --from=web-build --chown=node:node /app/apps/web/public ./apps/web/public
 # when BUILD_ID is empty.
 COPY --from=web-build /app/build-id /app/BUILD_ID
 COPY --from=server-build /out/server ./server
+# Where `IMAGE_BRIDGE_BIN` (apps/server/src/config.ts) looks for it.
+COPY --from=server-build /out/bridge/ /opt/ucch/
 # What `/api/nodes/install.sh` hands a new node to build itself from (plan10 I3).
 COPY --from=headless-build /out/node-dist ./node-dist
 COPY deploy/s6/ /etc/s6-overlay/

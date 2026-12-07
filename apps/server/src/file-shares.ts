@@ -1,19 +1,20 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { fileShareRecipients, fileShares, projects, users, type Database } from "@ucch/db";
 import { decryptSecret, encryptSecret } from "./crypto.js";
 import { isSecretPath } from "./files.js";
 import type { WorkspaceService } from "./workspaces.js";
 
 export type ShareAccess = "view" | "edit";
-export type ShareAudience = "public" | "users";
+/** `members`: anyone signed in who belongs to the project's workspace. */
+export type ShareAudience = "public" | "users" | "members";
 
 export interface ShareRecipient {
   email: string;
   access: ShareAccess;
 }
 
-/** A share as Workspace Settings lists it. */
+/** A share as Workspace Settings lists it. `publicAccess` is also what members get on a `members` share. */
 export interface ShareSummary {
   id: string;
   projectId: string;
@@ -111,6 +112,37 @@ export class FileShareService {
   }
 
   /** The workspace's live shares: all of them for a manager, else the caller's own. */
+  /**
+   * The shares a member of the workspace can open, newest first: every
+   * members-only link, every link naming their address, and their own. Another
+   * member's public link is left out -- it is theirs to hand around.
+   */
+  async sharedWith(workspaceId: string, actorId: string, email: string | null): Promise<ShareSummary[] | null> {
+    if (!(await this.workspaces.canView(workspaceId, actorId))) return null;
+    const named = email
+      ? this.db
+          .select({ id: fileShareRecipients.shareId })
+          .from(fileShareRecipients)
+          .where(eq(fileShareRecipients.email, normalizeEmail(email)))
+      : null;
+    return this.#summaries(
+      and(
+        eq(fileShares.workspaceId, workspaceId),
+        isNull(fileShares.revokedAt),
+        or(
+          eq(fileShares.audience, "members"),
+          eq(fileShares.createdBy, actorId),
+          named ? and(eq(fileShares.audience, "users"), inArray(fileShares.id, named)) : undefined,
+        ),
+      )!,
+    );
+  }
+
+  /** Whether an account belongs to the workspace a `members` share is in. */
+  isMember(workspaceId: string, userId: string): Promise<boolean> {
+    return this.workspaces.canView(workspaceId, userId);
+  }
+
   async list(workspaceId: string, actorId: string): Promise<ShareSummary[] | null> {
     if (!(await this.workspaces.canView(workspaceId, actorId))) return null;
     const manages = await this.workspaces.allows(workspaceId, actorId, "members.manage");
@@ -200,7 +232,7 @@ export class FileShareService {
     return this.workspaces.allows(workspaceId, actorId, "members.manage");
   }
 
-  async #summaries(where: ReturnType<typeof eq>): Promise<ShareSummary[]> {
+  async #summaries(where: SQL): Promise<ShareSummary[]> {
     const rows = await this.db
       .select({
         id: fileShares.id,
@@ -275,7 +307,7 @@ function cleanPaths(paths: readonly string[]): { paths: string[] } | { error: Sh
 }
 
 function cleanRecipients(input: ShareInput): { list: ShareRecipient[] } | { error: ShareError; message: string } {
-  if (input.audience === "public") return { list: [] };
+  if (input.audience !== "users") return { list: [] };
   const byEmail = new Map<string, ShareAccess>();
   for (const r of input.recipients) byEmail.set(normalizeEmail(r.email), r.access);
   if (byEmail.size === 0) return { error: "invalid", message: "add the email address of at least one person" };

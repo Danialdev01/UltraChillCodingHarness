@@ -216,6 +216,7 @@ import { ComposerMenu, type MenuRow } from "@/components/composer-menu";
 import { FileTypeIcon } from "@/components/file-type-icon";
 import { ConversationSkeleton } from "@/components/page-skeletons";
 import type { ComposerDraft, MessageImage, MessageMode, PlanStage, ReasoningEffort } from "@ucch/protocol";
+import { CLAUDE_DEFAULT_EFFORT } from "@ucch/protocol/plain";
 import type { Project, ProjectSession } from "@/lib/session";
 import { ServerError } from "@/lib/client";
 import { createComposerSync, type ComposerSync } from "@/lib/composer-sync";
@@ -416,6 +417,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const provider: ProviderId =
     boundProvider ?? chosenProvider ?? workspaceDefaults.provider ?? providers.defaultProvider ?? "native";
   const cli = provider !== "native";
+  // What the effort picker calls `off`: Claude Code runs at UCCH's default.
+  const offMeans = provider === "claude" ? CLAUDE_DEFAULT_EFFORT : cli;
   // The subscription account: the session's own once bound to one, else
   // the person's default for this project (the account a first turn uses).
   const { accounts } = useAccounts();
@@ -2615,8 +2618,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             pick: () => (done(), chooseModel(m.id)),
           }));
       case "effort":
-        return matchOptions(effortLevels ?? [], slash.arg, (e) => describeEffort(e, cli).label).map((e) => {
-          const { label, hint } = describeEffort(e, cli);
+        return matchOptions(effortLevels ?? [], slash.arg, (e) => describeEffort(e, offMeans).label).map((e) => {
+          const { label, hint } = describeEffort(e, offMeans);
           return {
             row: { key: e, icon: icon(GaugeIcon), label, detail: hint, current: e === sentEffort },
             pick: () => (done(), setEffort(e)),
@@ -3498,7 +3501,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 <EffortSelect
                   value={sentEffort}
                   levels={effortLevels}
-                  offMeansDefault={cli}
+                  offMeansDefault={offMeans}
                   onChange={setEffort}
                   look="inline"
                   disabled={sending}

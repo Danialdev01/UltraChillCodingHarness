@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CheckIcon, CopyIcon, GlobeIcon, LinkIcon, PlusIcon, Share2Icon, UsersRoundIcon, XIcon } from "lucide-react"
+import { BuildingIcon, CheckIcon, CopyIcon, GlobeIcon, LinkIcon, PlusIcon, Share2Icon, UsersRoundIcon, XIcon } from "lucide-react"
 
 import {
   FIELD,
@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils"
 
 const AUDIENCES = [
   { value: "public", label: "Anyone with the link" },
+  { value: "members", label: "Workspace members" },
   { value: "users", label: "Specific people" },
 ] as const satisfies readonly { value: ShareAudience; label: string }[]
 
@@ -86,7 +87,7 @@ export function ShareFilesDialog({
   // A typed address not yet added still counts: pressing Share should not drop it.
   const pending = draftValid ? [{ email: draft.trim().toLowerCase(), access: draftAccess }] : []
   const allRecipients = [...recipients.filter((r) => !pending.some((p) => p.email === r.email)), ...pending]
-  const ready = audience === "public" || allRecipients.length > 0
+  const ready = audience !== "users" || allRecipients.length > 0
 
   const title = paths.length === 1 ? `Share ${basename(paths[0]!)}` : `Share ${paths.length} files`
 
@@ -100,7 +101,9 @@ export function ShareFilesDialog({
         description={
           audience === "public"
             ? `Anyone with this link ${publicAccess === "edit" ? "can view and edit" : "can view"} ${folder ? "the folder and every file in it" : paths.length === 1 ? "the file" : "these files"}, without signing in.`
-            : "Only the people you added can open it. The first time, each sets a password for their address."
+            : audience === "members"
+              ? `Only members of this workspace can open it, signed in${publicAccess === "edit" ? ", and they can edit" : ""}. It also shows on the workspace's Shared page.`
+              : "Only the people you added can open it. The first time, each sets a password for their address."
         }
         onSubmit={(e) => {
           e.preventDefault()
@@ -184,6 +187,19 @@ export function ShareFilesDialog({
             }
           >
             <Segmented options={ACCESS} value={publicAccess} onChange={setPublicAccess} labelledBy="share-public-access" />
+          </FormField>
+        ) : audience === "members" ? (
+          <FormField
+            label="What they can do"
+            labelId="share-members-access"
+            helper={
+              <span className="flex items-center gap-1.5">
+                <BuildingIcon className="size-3 shrink-0" />
+                Members sign in with their own account; anyone else is turned away. Listed on the workspace&apos;s Shared page.
+              </span>
+            }
+          >
+            <Segmented options={ACCESS} value={publicAccess} onChange={setPublicAccess} labelledBy="share-members-access" />
           </FormField>
         ) : (
           <FormField

@@ -59,8 +59,9 @@ describe("occupancy (plan2 §1.2)", () => {
 });
 
 describe("where each CLI compacts on its own (plan2 §3.1)", () => {
-  it("is the window less the summary buffer for Claude Code, nine tenths of it for Codex", () => {
-    expect(claudeCompactThreshold(1_000_000)).toBe(967_000);
+  it("is the window less the summary buffer for Claude Code, capped at 400k, nine tenths of it for Codex", () => {
+    expect(claudeCompactThreshold(1_000_000)).toBe(400_000);
+    expect(claudeCompactThreshold(433_000)).toBe(400_000);
     expect(claudeCompactThreshold(200_000)).toBe(167_000);
     expect(codexCompactThreshold(475_000)).toBe(427_500);
   });

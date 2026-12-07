@@ -9,6 +9,7 @@
  */
 
 import type { AttachmentExtract } from "./attachments";
+import { uploadWithProgress } from "./upload-progress";
 
 /** One staged file. Mirrors the server's `StagedUpload`. */
 export interface StagedUpload {
@@ -48,11 +49,9 @@ async function fail(response: Response, fallback: string): Promise<never> {
  */
 export async function stageUpload(hash: string, file: File): Promise<Staged> {
   const query = new URLSearchParams({ name: file.name, type: file.type || "" });
-  const response = await fetch(`/api/projects/${hash}/uploads?${query}`, {
-    method: "POST",
-    credentials: "include",
+  const response = await uploadWithProgress(`/api/projects/${hash}/uploads?${query}`, file, {
+    name: file.name,
     headers: { "content-type": "application/octet-stream" },
-    body: file,
   });
   if (!response.ok) await fail(response, `Could not upload ${file.name}.`);
   return (await response.json()) as Staged;

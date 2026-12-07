@@ -2,6 +2,7 @@ import { isAbsolute, join, relative } from "node:path";
 import {
   cacheExpiry,
   cacheHitRatio,
+  CLAUDE_AUTO_COMPACT_WINDOW,
   claudeCompactThreshold,
   cliContextWindow,
   occupancy,
@@ -305,11 +306,14 @@ export const CLAUDE_WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
 /**
  * How a Claude Code turn manages its context.
  *
- * No `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (plan2 §3.1): the CLI compacts at its
- * own default, the window less its summary buffer
- * (`claudeCompactThreshold`). Each compaction leaves the prompt cache cold,
- * so compacting later and less often is the cheaper of the two; the server
- * compacts between turns (`/compact`) before the window can fill.
+ * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` caps the window the CLI compacts
+ * against, so a 1M model compacts at ~400k instead of ~967k
+ * (`claudeCompactThreshold`) and a 200k one is untouched. plan2 §3.1 left
+ * the CLI's default alone because each compaction leaves the prompt cache
+ * cold; but every tool call re-reads the whole context, and a long turn at
+ * 250k+ costs far more than one cold start. Not the percent override: it
+ * applies to a 200k window too. The server still compacts between turns
+ * (`/compact`) before the window can fill.
  *
  * `ENABLE_TOOL_SEARCH=true`, as t3code forces it: every MCP tool -- the
  * bridge's -- is deferred behind ToolSearch, so only the few the bridge
@@ -317,7 +321,7 @@ export const CLAUDE_WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
  * already; this keeps it so whatever the account's settings say.
  */
 export function claudeContextEnv(): Record<string, string> {
-  return { ENABLE_TOOL_SEARCH: "true" };
+  return { ENABLE_TOOL_SEARCH: "true", CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(CLAUDE_AUTO_COMPACT_WINDOW) };
 }
 
 /** The tools that spawn a subagent: `Task`, renamed `Agent` by 2.1.316. */
@@ -551,6 +555,13 @@ export class ClaudeNormaliser implements Normaliser {
     cacheReadInputTokens: 0,
     cacheCreationInputTokens: 0,
   };
+  /**
+   * Each model call's usage, by message id (the CLI repeats a call's usage
+   * on every block it streams). What a failed turn reports when the CLI
+   * died before its `result` line, or wrote one with no usage: a turn cut
+   * off by the plan's limit spent its tokens all the same.
+   */
+  #calls = new Map<string, TokenUsage>();
 
   constructor(
     private readonly ctx: {
@@ -857,6 +868,7 @@ export class ClaudeNormaliser implements Normaliser {
         const id = line.message?.id ?? "";
         if (this.#message && this.#message.id !== id) events.push(...this.#flushMessage());
         events.push(...this.#contextReading(line.message?.usage));
+        if (id && line.message?.usage) this.#calls.set(id, mapUsage(line.message.usage));
         if (!this.#message) this.#message = { id, content: [] };
         for (const block of blocks) {
           this.#message.content.push(block);
@@ -1013,6 +1025,7 @@ export class ClaudeNormaliser implements Normaliser {
             ...ids,
             error: explainClaudeError(error),
             ...(this.#limited || isLimitLine(line) || isClaudeLimit(error) ? { limit: true as const } : {}),
+            ...this.#spent(Math.max(0, line.total_cost_usd ?? 0)),
           });
         } else {
           events.push({
@@ -1070,8 +1083,21 @@ export class ClaudeNormaliser implements Normaliser {
       ...ids,
       error: explainClaudeError(`claude exited with ${why}`),
       ...(this.#limited || isClaudeLimit(why) ? { limit: true as const } : {}),
+      // No result line, so no cost: the tokens are still counted.
+      ...this.#spent(this.#heldResult?.costUsd ?? 0),
     });
     return events;
+  }
+
+  /**
+   * What a failed turn spent: the CLI's own total when it gave one, else
+   * its calls' sum. Nothing when it spent nothing, as a turn that failed
+   * before its first call did.
+   */
+  #spent(costUsd: number): { usage?: TokenUsage; costUsd?: number } {
+    let usage = this.#usage;
+    if (usageTotal(usage) === 0) for (const call of this.#calls.values()) usage = addUsage(usage, call);
+    return usageTotal(usage) > 0 || costUsd > 0 ? { usage, costUsd } : {};
   }
 
   #now(): number {
@@ -1460,6 +1486,10 @@ export function mapUsage(usage: Record<string, unknown> | undefined): TokenUsage
     cacheReadInputTokens: n("cache_read_input_tokens"),
     cacheCreationInputTokens: n("cache_creation_input_tokens"),
   };
+}
+
+function usageTotal(usage: TokenUsage): number {
+  return usage.inputTokens + usage.outputTokens + usage.cacheReadInputTokens + usage.cacheCreationInputTokens;
 }
 
 function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {

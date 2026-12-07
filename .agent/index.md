@@ -65,6 +65,7 @@ date by the harness.
 - `progress/3a8017f1.md`
 - `progress/3d21bc6b.md`
 - `progress/90de9b28.md`
+- `progress/b0aadcb2.md`
 - `progress/ce455c45.md`
 - `references/todo/`: images and files attached to the todos in `todo.md`, one folder per task; generated -- read, do not edit
 - `todo.md`: the planned work: every task on the app's Tasks board by stage, with its description and attachments; generated -- read, do not edit

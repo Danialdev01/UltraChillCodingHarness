@@ -469,6 +469,17 @@ describe("project_stats", () => {
     expect(failed.sql).toContain(`"t".stop_reason like 'error%'`);
   });
 
+  it("records and adds what a failed turn spent, when its provider said", async () => {
+    const usage = { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 300, cacheCreationInputTokens: 4 };
+    const statements = await apply([{ type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "limit", limit: true, usage, costUsd: 1.5 }]);
+    const turn = statements.find((s) => s.table === "turns");
+    expect(turn!.values).toMatchObject({ error: "limit", usage, costUsd: 1.5 });
+    const [sums, flag] = stats(statements);
+    expect(rendered(sums!.values.tokens)).toEqual({ sql: '"project_stats"."tokens" + $1', params: [307] });
+    expect(rendered(sums!.values.costUsd)).toEqual({ sql: '"project_stats"."cost_usd" + $1', params: [1.5] });
+    expect(Object.keys(flag!.values).sort()).toEqual(["lastTurnFailed", "updatedAt"]);
+  });
+
   it("sets the failed flag when a turn fails", async () => {
     const statements = await apply([{ type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "boom" }]);
     const [flag] = stats(statements);

@@ -1038,6 +1038,13 @@ const AgentTurnFailed = z.object({
    * failure.
    */
   limit: z.literal(true).optional(),
+  /**
+   * What the turn spent before it failed, when the provider could tell (the
+   * Claude Code normaliser). A turn cut off by a usage limit has usually
+   * spent the most; without this it counted as nothing.
+   */
+  usage: TokenUsage.optional(),
+  costUsd: z.number().nonnegative().optional(),
 });
 
 // -- Subagents ----------------------------------------------------------------

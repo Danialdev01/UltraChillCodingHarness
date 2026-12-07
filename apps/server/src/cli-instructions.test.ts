@@ -3,11 +3,14 @@ import {
   buildWorkspaceMap,
   CODE_INDEX_RULES,
   DEFAULT_MODE_RULES,
+  DESIGN_QUALITY_RULES,
   LONG_TASK_RULES,
   UCCH_AGENT_GUIDE,
   UCCH_AGENT_UNAVAILABLE_NOTE,
   UCCH_SUBAGENT_RULES,
+  TOKEN_RULES,
   UCCH_WORKING_RULES,
+  VISUAL_CHECK_RULES,
   WEB_GUIDANCE_RULES,
   WIDGET_PROMPT,
   type CliProviderId,
@@ -42,7 +45,7 @@ describe("assembleCliInstructions", () => {
       expect(instructions).toBe(
         [
           "<project-knowledge>\n# Project\nUses pnpm.\n</project-knowledge>",
-          `${UCCH_WORKING_RULES}\n\n${DEFAULT_MODE_RULES}\n\n${LONG_TASK_RULES}`,
+          `${UCCH_WORKING_RULES}\n\n${DEFAULT_MODE_RULES}\n\n${LONG_TASK_RULES}\n\n${TOKEN_RULES}\n\n${DESIGN_QUALITY_RULES}`,
           injected.at(-1)!.content,
         ].join("\n\n"),
       );
@@ -69,6 +72,18 @@ describe("assembleCliInstructions", () => {
       expect(assemble({ provider, planDraft: true }).instructions).not.toContain(LONG_TASK_RULES);
       expect(assemble({ provider, planDraft: true }).instructions).not.toContain("Progress file");
       expect(assemble({ provider, threadId: undefined }).instructions).not.toContain(LONG_TASK_RULES);
+    }
+  });
+
+  it("gives every harness the design and token rules, and the visual check only with a browser to look through", () => {
+    for (const provider of ["claude", "codex", "omp"] as const) {
+      const plain = assemble({ provider }).instructions!;
+      expect(plain).toContain(DESIGN_QUALITY_RULES);
+      expect(plain).toContain(TOKEN_RULES);
+      expect(plain).not.toContain(VISUAL_CHECK_RULES);
+      expect(assemble({ provider, browserTools: true }).instructions).toContain(VISUAL_CHECK_RULES);
+      // A plan draft builds nothing to look at.
+      expect(assemble({ provider, browserTools: true, planDraft: true }).instructions).not.toContain(VISUAL_CHECK_RULES);
     }
   });
 

@@ -8,40 +8,24 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (1)
+## Planned (0)
+
+_Nothing here._
+
+## In progress (1)
 
 ### Add function to share member files only. the view is like a gdrive but with website and output preview.
 
 <!-- task:3f6e235b-2d61-4dd3-976f-2be4c8332a85 -->
-- stage: planned · status: idle · updated: 2026-12-06T06:52:46.502Z
+- stage: in_progress · status: idle · updated: 2026-12-07T03:31:01.269Z
 
 .
-
-## In progress (2)
-
-### Add a preference setting to set when should the ai auto handoff the context
-
-<!-- task:7bf4607f-99d0-44ff-97de-fe12e07c3ff9 -->
-- stage: in_progress · status: idle · updated: 2026-12-06T07:00:06.538Z
-
-.
-
-### Fix the AI usage graph
-
-<!-- task:e4970834-a4d2-48b4-a9b5-65e93850d2c6 -->
-- stage: in_progress · status: idle · updated: 2026-12-06T07:48:14.610Z
-
-the issue is that even some models that have 0 but have their line the same as the used models. make sure the graph is based on the actual numbers.
-
-References:
-
-- ![ArcoLinux_2026-12-06_15-42-34.png](references/todo/e4970834-a4d2-48b4-a9b5-65e93850d2c6/ArcoLinux_2026-12-06_15-42-34.png)
 
 ## In review (0)
 
 _Nothing here._
 
-## Done (11)
+## Done (13)
 
 ### Fix above the chat section progress
 
@@ -63,6 +47,24 @@ Make sure the /plan inside the chat section really plans and ask questions.
 - stage: done · status: idle · updated: 2026-12-06T06:53:47.167Z
 
 Make sure inside the New session modal there is a search input for the project select option
+
+### Fix the AI usage graph
+
+<!-- task:e4970834-a4d2-48b4-a9b5-65e93850d2c6 -->
+- stage: done · status: idle · updated: 2026-12-07T03:31:08.947Z
+
+the issue is that even some models that have 0 but have their line the same as the used models. make sure the graph is based on the actual numbers.
+
+References:
+
+- ![ArcoLinux_2026-12-06_15-42-34.png](references/todo/e4970834-a4d2-48b4-a9b5-65e93850d2c6/ArcoLinux_2026-12-06_15-42-34.png)
+
+### Add a preference setting to set when should the ai auto handoff the context
+
+<!-- task:7bf4607f-99d0-44ff-97de-fe12e07c3ff9 -->
+- stage: done · status: idle · updated: 2026-12-07T03:31:07.204Z
+
+.
 
 ### Add context window and session limit indicator for session based workspace too
 

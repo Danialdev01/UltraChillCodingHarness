@@ -62,9 +62,25 @@ export function compactAtTokens(windowTokens: number): number {
  */
 export const CLAUDE_AUTOCOMPACT_BUFFER_TOKENS = 33_000;
 
-/** Where Claude Code compacts on its own, for a window. */
+/**
+ * Where UCCH has Claude Code compact at the latest: 400k tokens. On a 1M
+ * window the CLI's own line is ~967k, and a long turn re-reads everything
+ * below it on every tool call -- one 109-call turn at ~250k read ~15M
+ * cached tokens. A compaction leaves the cache cold once; that is cheaper.
+ */
+export const CLAUDE_COMPACT_AT_TOKENS = 400_000;
+
+/**
+ * What `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set to: the CLI takes the
+ * smaller of it and the model's window, less its summary buffer, so a
+ * window above this compacts at `CLAUDE_COMPACT_AT_TOKENS` and a 200k one
+ * is untouched.
+ */
+export const CLAUDE_AUTO_COMPACT_WINDOW = CLAUDE_COMPACT_AT_TOKENS + CLAUDE_AUTOCOMPACT_BUFFER_TOKENS;
+
+/** Where Claude Code compacts under UCCH, for a window. */
 export function claudeCompactThreshold(windowTokens: number): number {
-  return Math.max(0, windowTokens - CLAUDE_AUTOCOMPACT_BUFFER_TOKENS);
+  return Math.max(0, Math.min(windowTokens, CLAUDE_AUTO_COMPACT_WINDOW) - CLAUDE_AUTOCOMPACT_BUFFER_TOKENS);
 }
 
 /**

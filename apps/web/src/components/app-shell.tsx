@@ -12,6 +12,7 @@ import { ViewerProvider } from "@/components/viewer"
 import { MAIN_CONTENT_ID, SkipLink } from "@/components/skip-link"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { WorkspacePage } from "@/components/workspace-page"
+import { UploadProgress } from "@/components/upload-progress"
 import { UpdateToast } from "@/components/update-toast"
 import { LastLocation } from "@/lib/last-location"
 import { BootstrapSeed } from "@/lib/queries/bootstrap"
@@ -76,6 +77,8 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
         <RouteWarmup />
         {/* "New version available", when a deploy lands while this tab is open. */}
         <UpdateToast />
+        {/* How far the files dropped in the chat, the file tree or Resources have got. */}
+        <UploadProgress />
         <RealtimeProvider>
           {/* A new device of this account waiting for approval (plan9 §E4). */}
           <DeviceApprovalPrompt />

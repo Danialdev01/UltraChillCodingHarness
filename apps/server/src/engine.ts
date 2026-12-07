@@ -1007,14 +1007,36 @@ export async function applyProjection(
         break;
       }
 
-      case "agent.turn_failed":
-        await tx.update(turns).set({ error: event.error, endedAt: sql`now()` }).where(eq(turns.id, event.turnId));
+      case "agent.turn_failed": {
+        await tx
+          .update(turns)
+          .set({
+            error: event.error,
+            endedAt: sql`now()`,
+            // What it spent before failing, when the provider said: a turn
+            // cut off by a usage limit is often the costliest of all.
+            ...(event.usage ? { usage: event.usage } : {}),
+            ...(event.costUsd !== undefined ? { costUsd: event.costUsd } : {}),
+          })
+          .where(eq(turns.id, event.turnId));
         await tx
           .update(threads)
           .set({ status: "error", lastActivityAt: sql`now()` })
           .where(eq(threads.id, event.threadId));
+        if (event.usage) {
+          const { inputTokens, outputTokens, cacheReadInputTokens, cacheCreationInputTokens } = event.usage;
+          await tx
+            .update(projectStats)
+            .set({
+              tokens: sql`${projectStats.tokens} + ${inputTokens + outputTokens + cacheReadInputTokens + cacheCreationInputTokens}`,
+              costUsd: sql`${projectStats.costUsd} + ${event.costUsd ?? 0}`,
+              updatedAt: sql`now()`,
+            })
+            .where(eq(projectStats.projectId, projectOfThread(event.threadId)));
+        }
         await markLastTurnFailed(tx, event.turnId);
         break;
+      }
 
       case "agent.tool_use":
         // A read or a search by hand: the usage report's code index cohorts (plan7 §8).

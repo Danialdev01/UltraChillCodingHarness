@@ -346,7 +346,18 @@ function renderEvent(stored: StoredEvent, turnById: Map<string, ExportTurn>, too
       return lines;
     }
     case "agent.turn_failed":
-      return [`#### Turn ${turnById.get(event.turnId)?.seq ?? "?"} failed${event.limit ? " (usage limit)" : ""} — ${at}`, "", fence(event.error)];
+      return [
+        `#### Turn ${turnById.get(event.turnId)?.seq ?? "?"} failed${event.limit ? " (usage limit)" : ""} — ${at}`,
+        "",
+        ...(event.usage
+          ? [
+              `- Tokens: input ${n(event.usage.inputTokens)} · output ${n(event.usage.outputTokens)} · cache read ${n(event.usage.cacheReadInputTokens)} · cache write ${n(event.usage.cacheCreationInputTokens)}`,
+              `- Cost: ${usd(event.costUsd ?? 0)}`,
+              "",
+            ]
+          : []),
+        fence(event.error),
+      ];
     case "agent.subagent_started":
       return [
         `#### Subagent started: \`${event.subagentId}\` (${event.agent}) — ${at}`,

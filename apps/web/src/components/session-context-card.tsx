@@ -214,36 +214,16 @@ function CardBody({
               title="Review, stage, and commit this session's changes"
             >
               <span>Commit</span>
-              {status && <span className="text-muted-foreground ml-auto text-2xs tabular-nums">{status.files.length}{status.truncated ? "+" : ""} changed</span>}
+              <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums" aria-live="polite">
+                {!read
+                  ? "…"
+                  : noRepo
+                    ? "unavailable"
+                    : status
+                      ? `${status.files.length}${status.truncated ? "+" : ""} changed`
+                      : null}
+              </span>
             </Row>
-            <div className="px-1.5 pb-1 pl-8" aria-label="Working tree changes" aria-live="polite">
-              {!read ? (
-                <p className="text-muted-foreground text-xs">Loading changes…</p>
-              ) : noRepo ? (
-                <p className="text-muted-foreground text-xs">Git status unavailable.</p>
-              ) : status?.files.length === 0 ? (
-                <p className="text-muted-foreground text-xs">No local changes.</p>
-              ) : (
-                <ul className="max-h-40 overflow-y-auto text-xs">
-                  {status?.files.map((file) => (
-                    <li key={file.path}>
-                      <button
-                        type="button"
-                        onClick={() => setMode("git")}
-                        title={file.origPath ? `${file.origPath} → ${file.path}` : file.path}
-                        className="hover:bg-muted focus-visible:ring-ring flex w-full min-w-0 items-center gap-1.5 rounded px-1 py-1 text-left outline-none focus-visible:ring-2"
-                      >
-                        <span className={cn("shrink-0 font-mono text-2xs", file.conflicted ? "text-destructive" : "text-muted-foreground")} aria-label={file.conflicted ? "Conflicted" : file.untracked ? "Untracked" : `Git status ${file.index}${file.worktree}`}>
-                          {file.conflicted ? "!" : file.untracked ? "?" : `${file.index}${file.worktree}`.replaceAll(".", " ").trim()}
-                        </span>
-                        <span className="truncate">{file.path}</span>
-                      </button>
-                    </li>
-                  ))}
-                  {status?.truncated && <li className="text-muted-foreground py-1">More changes available in Git.</li>}
-                </ul>
-              )}
-            </div>
           </>
         )}
       </div>

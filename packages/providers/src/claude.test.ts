@@ -753,6 +753,40 @@ describe("ClaudeNormaliser on a turn that writes a file", () => {
 describe("ClaudeNormaliser edge cases", () => {
   const n = () => new ClaudeNormaliser({ ...ids, workspace: WORKSPACE });
 
+  it("carries what a failed turn spent: the result's usage and cost", () => {
+    const events = n().push(
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        result: "You've hit your limit",
+        total_cost_usd: 1.25,
+        usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 40 },
+      }),
+    );
+    expect(events.at(-1)).toMatchObject({
+      type: "agent.turn_failed",
+      usage: { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 300, cacheCreationInputTokens: 40 },
+      costUsd: 1.25,
+    });
+  });
+
+  it("sums a failed turn's calls when the CLI died before its result, once per call", () => {
+    const normaliser = n();
+    const call = (id: string, usage: Record<string, unknown>) =>
+      JSON.stringify({ type: "assistant", message: { id, content: [{ type: "text", text: "x" }], usage } });
+    // A call's usage repeats on every block it streams: counted once, the last one.
+    normaliser.push(call("m1", { input_tokens: 1, output_tokens: 5, cache_read_input_tokens: 100 }));
+    normaliser.push(call("m1", { input_tokens: 1, output_tokens: 9, cache_read_input_tokens: 100 }));
+    normaliser.push(call("m2", { input_tokens: 2, output_tokens: 3, cache_read_input_tokens: 200 }));
+    const events = normaliser.finish({ code: 1, signal: null, interrupted: false, stderrTail: "boom" });
+    expect(events.at(-1)).toMatchObject({
+      type: "agent.turn_failed",
+      usage: { inputTokens: 3, outputTokens: 12, cacheReadInputTokens: 300, cacheCreationInputTokens: 0 },
+      costUsd: 0,
+    });
+  });
+
   it("maps a failed result to turn_failed", () => {
     const events = n().push(
       JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true, result: "hit the cap" }),
@@ -954,8 +988,10 @@ describe("ClaudeProvider.run", () => {
       message: { role: "user", content: "say pong" },
     });
     expect(host.spawned[0]?.env.CLAUDE_CONFIG_DIR).toBe("/creds");
-    // The CLI compacts at its own default (plan2 §3.1), and defers MCP tools.
+    // The CLI compacts at 400k on a large window (not by percent, which
+    // would move a 200k window's line too), and defers MCP tools.
     expect(host.spawned[0]?.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined();
+    expect(host.spawned[0]?.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("433000");
     expect(host.spawned[0]?.env.ENABLE_TOOL_SEARCH).toBe("true");
     expect(events[0]?.type).toBe("agent.session_started");
     expect(events.at(-1)?.type).toBe("agent.turn_completed");
@@ -1085,7 +1121,8 @@ describe("prompt cache and compaction readings (plan2 §2.1, §2.2, §3.2)", () 
     const [first] = usages(n.push(answer("m1", { input_tokens: 2, cache_creation_input_tokens: 20333, cache_read_input_tokens: 0, output_tokens: 4 })));
     expect(first).toMatchObject({
       usedTokens: 20339,
-      thresholdTokens: 1_000_000 - 33_000,
+      // Capped at 400k by `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+      thresholdTokens: 400_000,
       cacheExpiresAt: "2026-11-21T11:00:00.000Z",
       cacheTtlMs: 3_600_000,
       cacheHitRatio: 0,

@@ -10,6 +10,7 @@
  */
 
 import { projectApiUrl, type ProjectTarget } from "./project-target";
+import { uploadWithProgress } from "./upload-progress";
 
 /** A directory is `{ name, children }`; a file is `{ name }`. */
 export interface FileNode {
@@ -126,11 +127,9 @@ export async function uploadIntoProject(
   dir: string,
   file: File,
 ): Promise<{ path: string }> {
-  const response = await fetch(projectApiUrl(target, "file/upload", { name: file.name, dir }), {
-    method: "POST",
+  const response = await uploadWithProgress(projectApiUrl(target, "file/upload", { name: file.name, dir }), file, {
+    name: file.name,
     headers: { "content-type": "application/octet-stream" },
-    credentials: "include",
-    body: file,
   });
   if (!response.ok) await fail(response, `Could not upload ${file.name}.`);
   return (await response.json()) as { path: string };

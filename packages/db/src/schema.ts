@@ -346,7 +346,8 @@ export const workspaceInvites = pgTable(
  * `audience` is `public` -- the link alone is the grant, with `publicAccess`
  * saying whether it views or also edits -- or `users`, when only the
  * addresses in `file_share_recipients` get in, each signing in with a
- * password on the share page. The token is kept encrypted, so the link can
+ * password on the share page -- or `members`, when any signed-in member of
+ * the workspace gets in with `publicAccess`. The token is kept encrypted, so the link can
  * be copied again from Workspace Settings; lookups go by its sha256.
  */
 export const fileShares = pgTable(
@@ -365,7 +366,7 @@ export const fileShares = pgTable(
     /** Project-relative file paths, as the tree names them. */
     paths: jsonb("paths").$type<string[]>().notNull(),
     audience: text("audience").notNull().default("public"),
-    /** `view` or `edit`; read only when the audience is public. */
+    /** `view` or `edit`; read when the audience is `public` or `members`. */
     publicAccess: text("public_access").notNull().default("view"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),

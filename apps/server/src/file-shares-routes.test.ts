@@ -1,13 +1,17 @@
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import { describe, expect, it } from "vitest";
-import { registerFileShareRoutes, type FileShareRouteDeps } from "./file-shares-routes.js";
+import { Readable } from "node:stream";
+import { checkSiteGrant, registerFileShareRoutes, siteGrant, type FileShareRouteDeps } from "./file-shares-routes.js";
 import type { LiveShare, ShareAccess } from "./file-shares.js";
 import { contentVersion } from "./files.js";
 
 const PROJECT = "00000000-0000-4000-8000-000000000001";
 const ALICE = "00000000-0000-4000-8000-0000000000a1";
 const BOB = "00000000-0000-4000-8000-0000000000b1";
+/** Alice is a member of workspace `w`; Bob is not. */
+const MEMBERS = new Set([ALICE]);
+const KEY = Buffer.alloc(32, 7);
 const EMAILS: Record<string, string> = { [ALICE]: "alice@example.com", [BOB]: "bob@example.com" };
 
 const SHARES: Record<string, LiveShare & { recipients: Record<string, ShareAccess> }> = {
@@ -23,6 +27,10 @@ const SHARES: Record<string, LiveShare & { recipients: Record<string, ShareAcces
     id: "s4", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["docs"],
     audience: "public", publicAccess: "view", recipients: {},
   },
+  members000000000000000: {
+    id: "s5", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["site"],
+    audience: "members", publicAccess: "view", recipients: {},
+  },
   people0000000000000000: {
     id: "s3", workspaceId: "w", projectId: PROJECT, projectName: "Demo", paths: ["a.txt", "b.png"],
     audience: "users", publicAccess: "view", recipients: { "alice@example.com": "edit", "bob@example.com": "view" },
@@ -35,6 +43,8 @@ async function build() {
     [".env", "SECRET=1"],
     ["docs/intro.md", "# Intro\n"],
     ["docs/guide/setup.md", "setup\n"],
+    ["site/index.html", "<link rel=stylesheet href=style.css>"],
+    ["site/style.css", "body{}"],
   ]);
   const signIns: string[] = [];
   const deps: FileShareRouteDeps = {
@@ -49,8 +59,12 @@ async function build() {
         const share = Object.values(SHARES).find((s) => s.id === shareId);
         return share?.recipients[email.toLowerCase()] ?? null;
       },
+      async sharedWith() { return []; },
+      async isMember(_workspaceId, userId) { return MEMBERS.has(userId); },
     },
     findProject: async () => null,
+    isMemberEmail: async (_workspaceId, email) => email === EMAILS[ALICE],
+    grantKey: KEY,
     emailOf: async (userId) => EMAILS[userId] ?? null,
     files: {
       async readPublic(_tree, path) {
@@ -58,7 +72,11 @@ async function build() {
         const content = disk.get(path);
         return content === undefined ? { kind: "missing" } : { kind: "text", content, version: contentVersion(content) };
       },
-      async readBytesPublic() { return { kind: "missing" }; },
+      async readBytesPublic(_tree, path) {
+        const content = disk.get(path);
+        if (content === undefined) return { kind: "missing" };
+        return { kind: "file", size: content.length, range: null, stream: Readable.from([content]) };
+      },
       async filesUnder(_tree, folder) {
         const paths = [...disk.keys()].filter((p) => p.startsWith(`${folder}/`));
         return paths.length > 0 ? { folder, paths, truncated: false } : null;
@@ -186,5 +204,70 @@ describe("share links, as a visitor", () => {
     const { app } = await build();
     const res = await app.inject({ method: "GET", url: "/api/shares/unknown000000000000000" });
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe("members-only links", () => {
+  it("opens for a signed-in member of the workspace, and for no one else", async () => {
+    const { app } = await build();
+    const anonymous = await app.inject({ method: "GET", url: "/api/shares/members000000000000000" });
+    expect(anonymous.statusCode).toBe(401);
+    expect(anonymous.json()).toMatchObject({ signIn: true });
+    const outsider = await app.inject({ method: "GET", url: "/api/shares/members000000000000000", headers: as(BOB) });
+    expect(outsider.statusCode).toBe(401);
+    const member = await app.inject({ method: "GET", url: "/api/shares/members000000000000000", headers: as(ALICE) });
+    expect(member.statusCode).toBe(200);
+    expect(member.json()).toMatchObject({ access: "view", paths: ["site/index.html", "site/style.css"] });
+  });
+
+  it("signs in only a member's address", async () => {
+    const { app } = await build();
+    const outsider = await app.inject({
+      method: "POST",
+      url: "/api/shares/members000000000000000/identify",
+      payload: { email: "bob@example.com" },
+    });
+    expect(outsider.statusCode).toBe(403);
+    const member = await app.inject({
+      method: "POST",
+      url: "/api/shares/members000000000000000/identify",
+      payload: { email: "alice@example.com" },
+    });
+    expect(member.statusCode).toBe(200);
+  });
+});
+
+describe("website previews", () => {
+  it("serve the shared site sandboxed, with a grant, and only its own files", async () => {
+    const { app } = await build();
+    const open = await app.inject({ method: "GET", url: "/api/shares/members000000000000000", headers: as(ALICE) });
+    const grant = open.json().siteGrant as string;
+    const base = `/api/shares/members000000000000000/site/${grant}`;
+
+    const page = await app.inject({ method: "GET", url: `${base}/site/index.html` });
+    expect(page.statusCode).toBe(200);
+    expect(page.headers["content-type"]).toContain("text/html");
+    expect(page.headers["content-security-policy"]).toMatch(/^sandbox allow-scripts/);
+    expect(page.headers["content-security-policy"]).not.toContain("allow-same-origin");
+    expect(page.headers["x-frame-options"]).toBe("SAMEORIGIN");
+    const css = await app.inject({ method: "GET", url: `${base}/site/style.css` });
+    expect(css.body).toBe("body{}");
+    const folder = await app.inject({ method: "GET", url: `${base}/site/` });
+    expect(folder.statusCode).toBe(200);
+
+    const outside = await app.inject({ method: "GET", url: `${base}/a.txt` });
+    expect(outside.statusCode).toBe(404);
+    const climb = await app.inject({ method: "GET", url: `${base}/site/..%2Fa.txt` });
+    expect(climb.statusCode).toBe(404);
+    const forged = await app.inject({ method: "GET", url: `/api/shares/members000000000000000/site/zz.${"A".repeat(43)}/site/index.html` });
+    expect(forged.statusCode).toBe(404);
+  });
+
+  it("grants are tied to one share and expire", () => {
+    const now = Date.now();
+    const grant = siteGrant(KEY, "s5", now);
+    expect(checkSiteGrant(KEY, "s5", grant, now)).toBe(true);
+    expect(checkSiteGrant(KEY, "s1", grant, now)).toBe(false);
+    expect(checkSiteGrant(KEY, "s5", grant, now + 3 * 60 * 60 * 1000)).toBe(false);
   });
 });

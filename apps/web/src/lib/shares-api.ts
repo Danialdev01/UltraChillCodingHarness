@@ -8,7 +8,8 @@ import { projectApiUrl, type ProjectTarget } from "./project-target";
 import type { EmailStep } from "./workspace-api";
 
 export type ShareAccess = "view" | "edit";
-export type ShareAudience = "public" | "users";
+/** `members`: anyone signed in who belongs to the project's workspace; `publicAccess` is their access. */
+export type ShareAudience = "public" | "users" | "members";
 
 export interface ShareRecipient {
   email: string;
@@ -17,7 +18,7 @@ export interface ShareRecipient {
 
 export interface ShareInput {
   audience: ShareAudience;
-  /** Read only when the audience is public. */
+  /** Read when the audience is public or members. */
   publicAccess: ShareAccess;
   /** Read only when the audience is named people. */
   recipients: ShareRecipient[];
@@ -45,6 +46,8 @@ export interface SharedView {
   access: ShareAccess;
   audience: ShareAudience;
   signedInAs: string | null;
+  /** Lets a shared website's sandboxed page load its own files for a while; see `sharedSiteUrl`. */
+  siteGrant: string;
 }
 
 /** A named-people link the visitor has not signed in to yet. */
@@ -95,6 +98,11 @@ export function createShare(
   // Always the project's own files: a link outlives any one session's tree.
   const hash = typeof target === "string" ? target : target.hash;
   return call(projectApiUrl(hash, "shares"), { method: "POST", body: JSON.stringify({ paths, ...input }) });
+}
+
+/** The shares a member can open in the workspace: members-only links, links naming them, and their own. */
+export async function listSharedWithMe(workspaceId: string): Promise<FileShare[]> {
+  return (await call<{ shares: FileShare[] }>(`/api/workspaces/${workspaceId}/shared`)).shares;
 }
 
 export async function listShares(workspaceId: string): Promise<FileShare[]> {
@@ -148,4 +156,12 @@ export function saveSharedFile(
 
 export function sharedRawUrl(token: string, path: string, download = false): string {
   return `${base(token)}/raw?${new URLSearchParams({ path, ...(download ? { download: "1" } : {}) })}`;
+}
+
+/**
+ * A shared web page, rendered: served sandboxed in its own origin, so its
+ * relative links (CSS, scripts, pictures) resolve to the other shared files.
+ */
+export function sharedSiteUrl(token: string, grant: string, path: string): string {
+  return `${base(token)}/site/${encodeURIComponent(grant)}/${path.split("/").map(encodeURIComponent).join("/")}`;
 }

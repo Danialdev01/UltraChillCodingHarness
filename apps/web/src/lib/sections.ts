@@ -6,6 +6,7 @@ import {
   ChartColumnIcon,
   DatabaseIcon,
   GitBranchIcon,
+  HardDriveIcon,
   HomeIcon,
   KeyRoundIcon,
   LayersIcon,
@@ -146,6 +147,14 @@ export const SECTIONS = [
     "Knowledge",
     LibraryBigIcon,
     "The workspace's shared notes, linked into a graph, and folders of documents: what every agent in the workspace can look up.",
+  ),
+  // A drive of the files shared in the workspace: members-only links, links
+  // naming you, and your own -- web pages and outputs previewed in place.
+  section(
+    "shared",
+    "Shared",
+    HardDriveIcon,
+    "Files shared with the workspace's members, with you by address, and by you: browse them like a drive, with web pages and outputs previewed.",
   ),
 ] as const satisfies readonly Section[];
 
