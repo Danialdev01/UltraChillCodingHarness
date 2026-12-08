@@ -66,6 +66,7 @@ import { emptyTrash, removeProjectFolders, stopProjectProcesses } from "./projec
 import { projectDeletionCheck } from "./project-deletion.js";
 import { sessionFilesBeyondAgent, sessionProjectHasWork } from "./session-settle.js";
 import { projectIdOfPath, projectOf, projectRoot, sessionTree, treeFor, worktreeIdOf, type TreeTarget } from "./trees.js";
+import { removeSessionArtifacts, sessionArtifactPaths } from "./session-artifacts.js";
 import {
   ConflictError,
   PathError,
@@ -3600,9 +3601,11 @@ const sessionLifecycle = new SessionLifecycle({
               settleError: outcome.pushError ? `merged, but pushing ${outcome.baseBranch} failed: ${outcome.pushError}` : null,
               settleConflicts: null,
               settleBaseBranch: outcome.baseBranch,
-              mergeCommitSha: outcome.mergeCommitSha,
+              mergeCommitSha: session.branch ? outcome.mergeCommitSha : null,
               settledAt: new Date(),
-              worktreeState: "settled",
+              // Only a session with a worktree of its own lost one. One in the
+              // project's checkout keeps working there once revived.
+              ...(session.branch ? { worktreeState: "settled" as const } : {}),
             }
           : {
               settleState: "failed",
@@ -3698,15 +3701,41 @@ async function deleteThreadsCompletely(threadId: string, onlyIfEmpty?: boolean):
       ) s on true
     `);
     const ids = [...new Set(family.map((r) => r.id))];
+    // What they left in the tree they worked in -- browser shots, attachment
+    // copies -- read off their events before the cascade drops those.
+    const trees = await tx
+      .select({
+        projectId: threads.projectId,
+        hash: threads.hash,
+        treeHash: threads.treeHash,
+        branch: threads.branch,
+        worktreeState: threads.worktreeState,
+      })
+      .from(threads)
+      .where(inArray(threads.id, ids));
+    const mentions = await tx
+      .select({ text: sql<string>`${dbEvents.payload}::text` })
+      .from(dbEvents)
+      .where(and(inArray(dbEvents.threadId, ids), sql`${dbEvents.payload}::text ~ '(browser/shots/|attachments/|uploadId)'`));
+    const artifacts = sessionArtifactPaths(mentions.map((m) => m.text));
     await tx.delete(threads).where(inArray(threads.id, ids));
     await recomputeProjectStats(tx, row.projectId);
     return {
       projectId: row.projectId,
       ids,
       sessionIds: family.map((r) => r.session_id).filter((id): id is string => Boolean(id)),
+      artifacts,
+      folders: [...new Set(trees.map((t) => treeFor(config.WORKSPACE_ROOT, t.projectId, { ...t, hash: t.hash ?? "" })))],
     };
   });
   if (!gone) return false;
+  // Its screenshots and attachment copies, wherever it worked (a worktree of
+  // its own goes whole with the session anyway).
+  for (const folder of gone.folders) {
+    await removeSessionArtifacts(folder, gone.artifacts).catch((error) =>
+      app.log.error({ err: error, threadId }, "could not delete a session's screenshots and attachments"),
+    );
+  }
   // What it remembered goes with it: no later run recalls it.
   for (const id of gone.ids) {
     composer.forget(id);
@@ -5479,6 +5508,27 @@ registerGitRoutes(app, {
   credentialsFor: ownerCredentials,
   worktreeIdOf: (tree) => worktreeIdOf(config.WORKSPACE_ROOT, tree),
   remoteChanged: (projectId, url) => workspaceService.setRepoUrl(projectId, url),
+  askSummaryAgent: async (request, project, prompt, cwd): Promise<string> => {
+    const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+    if (!principal) throw new Error("unauthorized");
+    const [row] = await db
+      .select({ provider: users.summaryAgentProvider, model: users.summaryAgentModel })
+      .from(users)
+      .where(eq(users.id, principal.userId))
+      .limit(1);
+    const stored = row?.provider;
+    const provider = stored === "claude" || stored === "codex" || stored === "native" ? stored : null;
+    const reactor: AgentTurnReactor = agentTurns;
+    return reactor.askOnce({
+      userId: principal.userId,
+      projectId: project.id,
+      provider,
+      model: row?.model ?? null,
+      prompt,
+      cwd,
+      signal: AbortSignal.timeout(120_000),
+    });
+  },
   pullContextFor: async (request, project, remoteUrl) => {
     const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
     if (!principal) return null;
@@ -6671,6 +6721,8 @@ app.get("/api/settings", async (request, reply) => {
       defaultProvider: users.defaultProvider,
       agentPermissionMode: users.agentPermissionMode,
       contextHandoffPercent: users.contextHandoffPercent,
+      summaryAgentProvider: users.summaryAgentProvider,
+      summaryAgentModel: users.summaryAgentModel,
     })
     .from(users)
     .where(eq(users.id, principal.userId))
@@ -6704,6 +6756,8 @@ app.get("/api/settings", async (request, reply) => {
     // The percent in force, and whether it is this account's choice or the default.
     contextHandoffPercent: Math.round(handoffRatioOf(row?.contextHandoffPercent) * 100),
     contextHandoffChosen: isContextHandoffPercent(row?.contextHandoffPercent),
+    // Who drafts commit messages in the Changes view; nulls follow the defaults.
+    summaryAgent: { provider: row?.summaryAgentProvider ?? null, model: row?.summaryAgentModel ?? null },
     encryptionAvailable: Boolean(config.SECRET_KEY),
   };
 });
@@ -6763,6 +6817,31 @@ app.put("/api/settings/context-handoff", async (request, reply) => {
     contextHandoffPercent: Math.round(handoffRatioOf(percent) * 100),
     contextHandoffChosen: percent !== null,
   };
+});
+
+const SummaryAgentBody = z.object({
+  /** null follows the account's default model on the native loop. */
+  provider: z.enum(["native", "claude", "codex"]).nullable(),
+  /** null is the harness's own first model (or the account default, for native). */
+  model: z.string().trim().min(1).max(200).nullable(),
+});
+
+/**
+ * The summary agent: which harness and model draft a commit's summary and
+ * description from its diff (the brain button in the Changes view).
+ */
+app.put("/api/settings/summary-agent", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  const parsed = SummaryAgentBody.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "provider must be native, claude, codex or null" });
+  const provider = parsed.data.provider;
+  const model = provider ? parsed.data.model : null;
+  await db
+    .update(users)
+    .set({ summaryAgentProvider: provider, summaryAgentModel: model })
+    .where(eq(users.id, principal.userId));
+  return { summaryAgent: { provider, model } };
 });
 
 // The account's own keys -- OpenRouter, Resend, GitHub -- and the older
@@ -7101,9 +7180,13 @@ app.delete<{ Params: { hash: string; sessionHash: string }; Querystring: { ifEmp
           conflicts: result.conflicts,
         });
       }
+      // A session in the project's own checkout had nothing to merge.
+      const merged = Boolean(session.branch);
       await record(
-        `Settled “${session.title}”: merged into ${result.baseBranch} at ${result.mergeCommitSha.slice(0, 7)}` +
-          (result.pushed ? `, pushed` : ""),
+        merged
+          ? `Settled “${session.title}”: merged into ${result.baseBranch} at ${result.mergeCommitSha.slice(0, 7)}` +
+              (result.pushed ? `, pushed` : "")
+          : `Settled “${session.title}”`,
       );
       return {
         removed: false,
@@ -7111,7 +7194,7 @@ app.delete<{ Params: { hash: string; sessionHash: string }; Querystring: { ifEmp
         pushed: result.pushed ? result.baseBranch : null,
         pushError: result.pushError,
         baseBranch: result.baseBranch,
-        mergeCommitSha: result.mergeCommitSha,
+        mergeCommitSha: merged ? result.mergeCommitSha : null,
       };
     } catch (error) {
       if (

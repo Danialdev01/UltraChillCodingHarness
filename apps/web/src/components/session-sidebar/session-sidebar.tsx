@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { SETTLED_SESSION_RETENTION_DAYS } from "@ucch/protocol/plain"
 import { ArchiveIcon, ChevronRightIcon, CircleCheckIcon, SquarePenIcon } from "lucide-react"
 
 import { DeleteProjectDialog, NewProjectDialog, NewSessionDialog } from "@/components/on-demand"
@@ -370,9 +371,19 @@ export function SessionSidebar({
           // under its row, capped so the main list above keeps its room.
           <div className="border-sidebar-border flex shrink-0 flex-col gap-0.5 border-t px-2 pt-1.5 pb-2">
             {[
-              { label: "Settled", sessions: settled, open: settledOpen, setOpen: setSettledOpen, icon: CircleCheckIcon },
-              { label: "Archived", sessions: archived, open: archivedOpen, setOpen: setArchivedOpen, icon: ArchiveIcon },
-            ].map(({ label, sessions, open, setOpen, icon: Icon }) => (
+              {
+                label: "Settled",
+                sessions: settled,
+                open: settledOpen,
+                setOpen: setSettledOpen,
+                icon: CircleCheckIcon,
+                // The server deletes a project workspace's settled sessions after this (`sweepSettledSessions`).
+                note: sessionWorkspace
+                  ? null
+                  : `Deleted ${SETTLED_SESSION_RETENTION_DAYS} days after settling, with their screenshots and attachments. Pinned ones are kept.`,
+              },
+              { label: "Archived", sessions: archived, open: archivedOpen, setOpen: setArchivedOpen, icon: ArchiveIcon, note: null },
+            ].map(({ label, sessions, open, setOpen, icon: Icon, note }) => (
               <Collapsible key={label} open={open} onOpenChange={setOpen}>
                 <CollapsibleTrigger className="text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-hover aria-expanded:text-sidebar-foreground focus-visible:ring-focus-ring flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors duration-150 outline-none focus-visible:ring-2">
                   <ChevronRightIcon
@@ -384,6 +395,7 @@ export function SessionSidebar({
                   <span className="text-text-subtle tabular-nums">{sessions.length}</span>
                 </CollapsibleTrigger>
                 <CollapsibleContent className="max-h-[25vh] overflow-y-auto [scrollbar-width:thin]">
+                  {open && note && <p className="text-text-subtle px-2 pt-1 text-2xs leading-snug">{note}</p>}
                   {open &&
                     (sessions.length > 0 ? (
                       <ul className="mt-1 mb-1 flex flex-col gap-1">{sessions.map((s) => card(s, false))}</ul>

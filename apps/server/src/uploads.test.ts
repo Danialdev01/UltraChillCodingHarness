@@ -339,15 +339,15 @@ describe("reading documents for the model", () => {
 });
 
 describe("materializing an attachment into a workspace", () => {
-  it("copies the file and its text under a self-ignoring .attachments folder", async () => {
+  it("copies the file and its text under a self-ignoring .agent/attachments folder", async () => {
     const upload = await stage("data.csv", "text/csv", "a,b\n1,2\n");
     const workspace = files.root(PROJECT);
     const placed = await store.materialize(PROJECT, upload.id, workspace);
-    expect(placed?.file).toBe(`.attachments/${upload.id.slice(0, 8)}/data.csv`);
-    expect(placed?.text).toBe(`.attachments/${upload.id.slice(0, 8)}/data.csv.txt`);
+    expect(placed?.file).toBe(`.agent/attachments/${upload.id.slice(0, 8)}/data.csv`);
+    expect(placed?.text).toBe(`.agent/attachments/${upload.id.slice(0, 8)}/data.csv.txt`);
     expect(await readFile(join(workspace, placed!.file), "utf8")).toBe("a,b\n1,2\n");
     expect(await readFile(join(workspace, placed!.text!), "utf8")).toBe("a,b\n1,2");
-    expect(await readFile(join(workspace, ".attachments/.gitignore"), "utf8")).toContain("*");
+    expect(await readFile(join(workspace, ".agent/attachments/.gitignore"), "utf8")).toContain("*");
     // Still staged: placing it in the project proper is a separate decision.
     expect(await store.find(PROJECT, upload.id)).not.toBeNull();
   });
@@ -365,11 +365,33 @@ describe("materializing an attachment into a workspace", () => {
     expect(await store.materialize(PROJECT, upload.id, workspace)).toEqual(first);
   });
 
-  it("refuses a workspace whose .attachments is not a folder", async () => {
+  it("refuses a workspace whose .agent/attachments is not a folder", async () => {
     const upload = await stage("notes.txt");
     const workspace = files.root(PROJECT);
-    await writeFile(join(workspace, ".attachments"), "mine");
+    await mkdir(join(workspace, ".agent"), { recursive: true });
+    await writeFile(join(workspace, ".agent", "attachments"), "mine");
     expect(await store.materialize(PROJECT, upload.id, workspace)).toBeNull();
+  });
+
+  it("moves the harness's old top-level .attachments folder into .agent/", async () => {
+    const upload = await stage("notes.txt");
+    const workspace = files.root(PROJECT);
+    const legacy = join(workspace, ".attachments");
+    await mkdir(join(legacy, "abcdef12"), { recursive: true });
+    await writeFile(join(legacy, ".gitignore"), "# Attachments copied in for the agent to read.\n*\n");
+    await writeFile(join(legacy, "abcdef12", "old.txt"), "old");
+    await store.materialize(PROJECT, upload.id, workspace);
+    expect(await readFile(join(workspace, ".agent/attachments/abcdef12/old.txt"), "utf8")).toBe("old");
+    await expect(readFile(join(legacy, ".gitignore"), "utf8")).rejects.toThrow();
+  });
+
+  it("leaves a project's own .attachments folder alone", async () => {
+    const upload = await stage("notes.txt");
+    const workspace = files.root(PROJECT);
+    await mkdir(join(workspace, ".attachments"), { recursive: true });
+    await writeFile(join(workspace, ".attachments", "mine.txt"), "mine");
+    await store.materialize(PROJECT, upload.id, workspace);
+    expect(await readFile(join(workspace, ".attachments", "mine.txt"), "utf8")).toBe("mine");
   });
 
   it("never writes through a symlink planted at the destination", async () => {
@@ -378,7 +400,7 @@ describe("materializing an attachment into a workspace", () => {
     const workspace = files.root(PROJECT);
     const outside = join(root, "outside.txt");
     await writeFile(outside, "untouched");
-    const dir = join(workspace, ".attachments", upload.id.slice(0, 8));
+    const dir = join(workspace, ".agent", "attachments", upload.id.slice(0, 8));
     await mkdir(dir, { recursive: true });
     await symlink(outside, join(dir, "notes.txt"));
     await store.materialize(PROJECT, upload.id, workspace);

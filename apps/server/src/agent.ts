@@ -1738,6 +1738,45 @@ export class AgentTurnReactor {
     return completion.text;
   }
 
+  /**
+   * One prompt, one answer, no tools and nothing kept: the summary agent
+   * (Settings → Preferences) writing a commit message. Claude Code or Codex
+   * on the person's subscription, or the native loop on OpenRouter -- the
+   * account's default model when none is named. Billed to `userId`.
+   */
+  async askOnce(input: {
+    userId: string;
+    projectId: string;
+    provider: "native" | "claude" | "codex" | null;
+    model: string | null;
+    prompt: string;
+    signal: AbortSignal;
+    cwd?: string;
+  }): Promise<string> {
+    const owner = await this.#person(input.userId);
+    if (!owner) throw new Error("account not found");
+    const provider = input.provider ?? "native";
+    if (provider === "claude" || provider === "codex") {
+      if (!this.options.providers || !this.options.cliEnabled) throw new Error(`${harnessLabel(provider)} is disabled on this server`);
+      const account = await this.#profileFor(input.projectId, owner, null, provider);
+      const resolved = await this.options.providers.resolve(owner.id, provider, account ? { profile: toRef(account) } : {});
+      const asker = resolved.provider as { ask?: (input: import("@ucch/providers").ProviderAskInput) => Promise<string> };
+      if (!asker.ask) throw new Error(`this server's ${harnessLabel(provider)} provider cannot answer a one-off prompt`);
+      return asker.ask({
+        ctx: resolved.ctx(input.cwd ?? treeFor(this.options.workspaceRoot, input.projectId)),
+        prompt: input.prompt,
+        ...(input.model ? { model: input.model } : {}),
+        signal: input.signal,
+      });
+    }
+    const route = await this.#nativeRoute(owner, resolveModel(input.model ?? undefined, owner.defaultModel, this.options.defaultModel));
+    const completion = await route.complete(
+      { apiKey: route.apiKey, model: route.model, messages: [{ role: "user", content: input.prompt }], maxTokens: ASIDE_MAX_TOKENS, tools: [], signal: input.signal },
+      () => {},
+    );
+    return completion.text;
+  }
+
   async #dequeue(threadId: string, reason: "error" | "cancelled"): Promise<void> {
     const [thread] = await this.db.select({ projectId: threads.projectId }).from(threads).where(eq(threads.id, threadId)).limit(1);
     if (!thread) return;

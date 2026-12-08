@@ -57,6 +57,60 @@ export interface GitRouteDeps {
    * no connected account covers the remote.
    */
   pullContextFor?(request: ProjectRequest, project: ProjectSummary, remoteUrl: string): Promise<PullContext | null>;
+  /**
+   * The caller's summary agent answering a prompt once (Settings →
+   * Preferences), in `cwd`. Absent, the commit-message route is off.
+   */
+  askSummaryAgent?(request: ProjectRequest, project: ProjectSummary, prompt: string, cwd: string): Promise<string>;
+}
+
+/** The prompt the summary agent gets: the change, then what to write. */
+export function commitMessagePrompt(preview: {
+  staged: boolean;
+  stat: string;
+  patch: string;
+  truncated: boolean;
+  untracked: string[];
+}, branch: string | null): string {
+  const parts = [
+    "Write a git commit message for the change below.",
+    "",
+    "Answer with exactly this shape and nothing else -- no code fences, no preamble:",
+    "SUMMARY: <one line, imperative mood, at most 72 characters, no trailing period>",
+    "DESCRIPTION:",
+    "<a short body: what changed and why, as a few plain sentences or '- ' bullets, wrapped at 72 characters. Leave it empty for a trivial change.>",
+    "",
+    "Follow the repository's apparent conventions (e.g. a `feat:`/`fix:` prefix) only if the diff makes them obvious.",
+    "",
+    `Branch: ${branch ?? "HEAD"}`,
+    preview.staged ? "These are the staged changes." : "Nothing is staged; these are all uncommitted changes.",
+    "",
+    "<stat>",
+    preview.stat || "(no tracked changes)",
+    "</stat>",
+  ];
+  if (preview.untracked.length > 0) {
+    parts.push("", "<untracked_files>", ...preview.untracked, "</untracked_files>");
+  }
+  parts.push("", "<diff>", preview.patch, preview.truncated ? "[diff cut short]" : "", "</diff>");
+  return parts.join("\n");
+}
+
+/** The summary agent's answer as a summary line and a description. */
+export function parseCommitMessage(text: string): { summary: string; description: string } {
+  const clean = text.replace(/^```[a-z]*\n?|```\s*$/gim, "").trim();
+  const summaryMatch = /^\s*\**SUMMARY\**\s*:\s*(.*)$/im.exec(clean);
+  const descriptionMatch = /^\s*\**DESCRIPTION\**\s*:\s*([\s\S]*)$/im.exec(clean);
+  let summary = summaryMatch?.[1]?.trim() ?? "";
+  let description = descriptionMatch?.[1]?.trim() ?? "";
+  if (!summaryMatch) {
+    // No labels: the first line is the summary, the rest the body.
+    const [first = "", ...rest] = clean.split("\n");
+    summary = first.trim();
+    description = rest.join("\n").trim();
+  }
+  summary = summary.replace(/^["'`]+|["'`]+$/g, "").replace(/\.$/, "").slice(0, 200);
+  return { summary, description: description.slice(0, 5000) };
 }
 
 const Sha = z.string().regex(/^[0-9a-f]{4,40}$/);
@@ -319,6 +373,28 @@ export function registerGitRoutes(app: FastifyInstance, deps: GitRouteDeps): voi
       ]);
       return { sha, branch, status: await fresh(project.id, tree) };
     });
+  });
+
+  app.post<{ Params: Hash; Body: unknown }>("/api/projects/:hash/git/commit-message", async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send(notFound);
+    const tree = await treeFor(request, project);
+    if (!tree) return reply.code(404).send({ error: "session not found" });
+    if (!deps.askSummaryAgent) return reply.code(501).send({ error: "the summary agent is not available on this server" });
+    const preview = await git.commitPreview(tree).catch(() => null);
+    if (!preview) return reply.code(409).send({ error: "could not read the changes" });
+    if (!preview.stat && preview.untracked.length === 0) {
+      return reply.code(409).send({ error: "there are no changes to describe" });
+    }
+    const status = await git.status(tree).catch(() => null);
+    try {
+      const answer = await deps.askSummaryAgent(request, project, commitMessagePrompt(preview, status?.branch ?? null), git.dir(tree));
+      const message = parseCommitMessage(answer);
+      if (!message.summary) return reply.code(502).send({ error: "the summary agent gave no summary" });
+      return { ...message, staged: preview.staged };
+    } catch (error) {
+      return reply.code(502).send({ error: error instanceof Error ? error.message : String(error) });
+    }
   });
 
   // ---- branches -----------------------------------------------------------

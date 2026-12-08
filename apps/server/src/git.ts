@@ -179,6 +179,40 @@ export class GitService {
   }
 
   /**
+   * What the next commit would hold, for the summary agent to describe: the
+   * staged changes, or every tracked change when nothing is staged yet. The
+   * stat names every file; the patch is cut at `maxBytes` (and says so).
+   */
+  async commitPreview(
+    projectId: GitTarget,
+    maxBytes = 60_000,
+  ): Promise<{ staged: boolean; stat: string; patch: string; truncated: boolean; untracked: string[] }> {
+    const cwd = this.dir(projectId);
+    const base = ["diff", "--no-color", "--no-ext-diff", "-M"];
+    let staged = true;
+    let stat = await this.#git(cwd, [...base, "--cached", "--stat=200"], { read: true });
+    if (!stat.trim()) {
+      staged = false;
+      stat = await this.#git(cwd, [...base, "--stat=200"], { read: true });
+    }
+    const patch = await this.#git(cwd, [...base, ...(staged ? ["--cached"] : []), "-U2"], { read: true });
+    // New files git has not been told about yet: named, not read.
+    const untracked = staged
+      ? []
+      : (await this.#git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], { read: true }))
+          .split("\0")
+          .filter(Boolean)
+          .slice(0, 200);
+    return {
+      staged,
+      stat: stat.trim(),
+      patch: patch.length > maxBytes ? patch.slice(0, maxBytes) : patch,
+      truncated: patch.length > maxBytes,
+      untracked,
+    };
+  }
+
+  /**
    * A file's text as HEAD has it, for the editor's change markers: what the
    * buffer is compared against as it is typed. Null for a file HEAD does not
    * hold (untracked, new, or a branch with no commits yet), one too large to

@@ -47,6 +47,7 @@ export * from "./design.js";
 export * from "./git-providers.js";
 export * from "./context-budget.js";
 export * from "./attachments.js";
+export * from "./settled-sessions.js";
 
 // --- Projects ----------------------------------------------------------------
 

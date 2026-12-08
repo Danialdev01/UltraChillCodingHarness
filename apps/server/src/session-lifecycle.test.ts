@@ -242,11 +242,14 @@ describe("settle", () => {
     expect(deleted).toEqual([]);
   });
 
-  it("removes a session with no worktree of its own, as before", async () => {
+  it("keeps a session with no worktree of its own, marked settled at the checkout's HEAD", async () => {
     turns = 3;
     const main = session({ branch: null, baseBranch: null, worktreeState: null });
-    expect(await lifecycle.settle(main)).toEqual({ state: "removed" });
-    expect(deleted).toHaveLength(1);
+    const head = (await sh(["rev-parse", "HEAD"])).trim();
+    expect(await lifecycle.settle(main)).toMatchObject({ state: "settled", baseBranch: "main", mergeCommitSha: head });
+    expect(deleted).toEqual([]);
+    expect(marked).toEqual([expect.objectContaining({ state: "settled", mergeCommitSha: head })]);
+    expect(announced).toEqual([expect.objectContaining({ type: "thread.settled", state: "settled" })]);
   });
 });
 

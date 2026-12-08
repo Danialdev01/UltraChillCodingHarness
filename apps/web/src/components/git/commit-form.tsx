@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import type { GitStatus } from "@ucch/protocol"
-import { GitCommitHorizontalIcon, Loader2Icon } from "lucide-react"
+import { BrainIcon, GitCommitHorizontalIcon, Loader2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -14,18 +14,27 @@ import { Textarea } from "@/components/ui/textarea"
  * The button is the only place the target is stated, which is how GitHub
  * Desktop stops people committing to the wrong branch: it is written on the
  * thing they press. ⌘/Ctrl+Enter from either field commits.
+ *
+ * The brain beside the summary asks the summary agent (Settings →
+ * Preferences) to write both fields from the changes: the staged ones, or
+ * every change when none are staged. It overwrites what is in the fields.
  */
 export function CommitForm({
   status,
   busy,
   onCommit,
+  onGenerate,
 }: {
   status: GitStatus
   busy: boolean
   onCommit(summary: string, description: string): Promise<boolean>
+  /** Drafts a message from the changes; throws with what went wrong. */
+  onGenerate?(): Promise<{ summary: string; description: string }>
 }) {
   const [summary, setSummary] = React.useState("")
   const [description, setDescription] = React.useState("")
+  const [generating, setGenerating] = React.useState(false)
+  const [generateError, setGenerateError] = React.useState<string | null>(null)
   const staged = status.files.filter((f) => !f.untracked && f.index !== ".").length
   const unresolved = status.files.filter((f) => f.conflicted).length
   const merging = status.mergeInProgress || status.rebaseInProgress
@@ -46,6 +55,22 @@ export function CommitForm({
     }
   }
 
+  const generate = async () => {
+    if (!onGenerate || generating) return
+    setGenerating(true)
+    setGenerateError(null)
+    try {
+      const message = await onGenerate()
+      setSummary(message.summary)
+      setDescription(message.description)
+    } catch (e) {
+      setGenerateError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setGenerating(false)
+    }
+  }
+  const canGenerate = Boolean(onGenerate) && status.files.length > 0 && !busy && !generating
+
   const target = status.detached ? "detached HEAD" : (status.branch ?? "HEAD")
   const hint =
     unresolved > 0
@@ -62,16 +87,33 @@ export function CommitForm({
         void submit()
       }}
     >
-      <Input
-        value={summary}
-        onChange={(e) => setSummary(e.target.value)}
-        onKeyDown={onKeyDown}
-        placeholder={merging ? "Merge commit" : "Summary (required)"}
-        maxLength={200}
-        disabled={busy}
-        aria-label="Commit summary"
-        className="h-8 text-xs"
-      />
+      <div className="flex items-center gap-1.5">
+        <Input
+          value={summary}
+          onChange={(e) => setSummary(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder={generating ? "Writing a summary…" : merging ? "Merge commit" : "Summary (required)"}
+          maxLength={200}
+          disabled={busy || generating}
+          aria-label="Commit summary"
+          className="h-8 min-w-0 flex-1 text-xs"
+        />
+        {onGenerate && (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="shrink-0"
+            disabled={!canGenerate}
+            onClick={() => void generate()}
+            aria-label="Write the summary and description with AI"
+            title="Write the summary and description with the summary agent (Settings → Preferences)"
+            data-testid="commit-generate"
+          >
+            {generating ? <Loader2Icon className="animate-spin" /> : <BrainIcon />}
+          </Button>
+        )}
+      </div>
       <Textarea
         value={description}
         onChange={(e) => setDescription(e.target.value)}
@@ -79,7 +121,7 @@ export function CommitForm({
         placeholder="Description"
         rows={3}
         maxLength={5000}
-        disabled={busy}
+        disabled={busy || generating}
         aria-label="Commit description"
         className="min-h-16 resize-none text-xs"
       />
@@ -90,6 +132,11 @@ export function CommitForm({
         </span>
         {staged > 0 && <span className="text-muted-foreground ml-auto text-xs tabular-nums">{staged}</span>}
       </Button>
+      {generateError && (
+        <p role="alert" className="text-destructive text-xs">
+          {generateError}
+        </p>
+      )}
       {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
     </form>
   )

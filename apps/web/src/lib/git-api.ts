@@ -109,6 +109,18 @@ export const gitDiscard = (hash: ProjectTarget, paths: Paths) =>
 export const gitCommit = (hash: ProjectTarget, summary: string, description?: string) =>
   post<GitCommitResult>(hash, "commit", { summary, description }, "Could not commit.")
 
+/**
+ * A commit message drafted from the changes by the summary agent (Settings →
+ * Preferences): from the staged changes, or every change when none are staged.
+ */
+export const gitCommitMessage = (hash: ProjectTarget) =>
+  post<{ summary: string; description: string; staged: boolean }>(
+    hash,
+    "commit-message",
+    {},
+    "Could not write a commit message.",
+  )
+
 export const gitCheckout = (hash: ProjectTarget, branch: string, remote = false) =>
   post<GitStatus>(hash, "checkout", { branch, remote }, "Could not switch branches.")
 

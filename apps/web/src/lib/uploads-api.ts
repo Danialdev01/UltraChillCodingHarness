@@ -81,6 +81,11 @@ export async function stageLink(hash: string, url: string): Promise<Staged> {
  * to `application/octet-stream` with a filename, which is what makes it a
  * saved file rather than something the browser tries to render.
  */
+/** A staged PDF's or Word file's first page as a small PNG, for the chat's preview tile. */
+export function uploadThumbnailUrl(hash: string, uploadId: string): string {
+  return `/api/projects/${hash}/uploads/${encodeURIComponent(uploadId)}/thumbnail`;
+}
+
 export function uploadContentUrl(
   hash: string,
   uploadId: string,

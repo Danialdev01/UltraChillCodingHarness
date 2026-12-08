@@ -47,7 +47,7 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
       {
         scope: "account",
         id: "preferences",
-        keywords: "general default model permission mode access auto handoff handover compact compaction context window threshold percent keybindings shortcuts vim font size editor tree chat view transcript debug diff commands widget follow-up sendprompt credits balance hide hidden eye openrouter anonrouter",
+        keywords: "general default model permission mode access auto handoff handover compact compaction context window threshold percent keybindings shortcuts vim font size editor tree chat view transcript debug diff commands widget follow-up sendprompt summary agent commit message brain ai generate credits balance hide hidden eye openrouter anonrouter",
       },
       {
         scope: "account",

@@ -125,7 +125,7 @@ export const browserAct = {
 export const browserScreenshot = {
   name: "browser_screenshot",
   description:
-    "Screenshot the tab, the full page, or one element, saved as a PNG under .agent/browser/shots/ and returned " +
+    "Screenshot the tab, the full page, or one element, saved as a PNG under .agent/session/shots/ and returned " +
     "as an image. Use it to check a layout or to show the person a result.",
   permission: "read",
   schema: z.strictObject({
@@ -159,7 +159,7 @@ export const browserDesign = {
   description:
     "Capture a page's design so you can reproduce or match it: colour palette, fonts and type scale, spacing, radii, " +
     "shadows, CSS custom properties, breakpoints, and the layout tree with boxes and flex/grid settings. Saves " +
-    "design.json and a screenshot under .agent/browser/designs/; with html, also a standalone HTML copy of the " +
+    "design.json and a screenshot under .agent/session/designs/; with html, also a standalone HTML copy of the " +
     "section with its computed styles inlined.",
   permission: "read",
   schema: z.strictObject({
@@ -242,7 +242,7 @@ export const browserMotion = {
     "activity, animation libraries, canvases, videos). frames: a contact sheet of frames over time (CSS/WAAPI " +
     "animations are paused and seeked to exact times; JS/canvas motion is captured in real time). scroll: steps " +
     "the scroll position and captures each step, with what changed (transform, opacity, clip) at each one. " +
-    "Frames and the sheet are saved under .agent/browser/motion/. Start with inspect, then frames or scroll.",
+    "Frames and the sheet are saved under .agent/session/motion/. Start with inspect, then frames or scroll.",
   permission: "read",
   schema: z.strictObject({
     session,
@@ -278,7 +278,7 @@ export const browserRecord = {
     "animation, a responsive layout. clip: records `seconds` now, scrolling the page top to bottom if `scroll` is " +
     "true, and returns the file. start: begins recording and returns at once; then drive the tab with browser_act, " +
     "browser_navigate and the rest, and call stop to get the file (it stops by itself after `seconds`). Saved under " +
-    ".agent/browser/videos/; the chat plays it under this call, and you can embed it in your reply as " +
+    ".agent/session/videos/; the chat plays it under this call, and you can embed it in your reply as " +
     "![what it shows](path). Set the viewport first (browser_screenshot or browser_open) to record at phone width.",
   permission: "read",
   schema: z.strictObject({

@@ -145,9 +145,20 @@ function confined(worktree: string, path: string): string {
   return full;
 }
 
+/**
+ * The per-session scratch every capture goes under: `.agent/session/` with a
+ * `.gitignore` of `*`, so screenshots and recordings never reach a commit,
+ * and the server deletes a session's own with it. The attachments copied in
+ * for the agent live beside them (`ATTACHMENTS_DIR` in @ucch/protocol).
+ */
+const SESSION_DIR = [".agent", "session"] as const;
+
 async function artifact(scope: BrowserScope, folder: string, name: string): Promise<{ full: string; rel: string }> {
-  const dir = join(scope.worktree, ".agent", "browser", folder);
+  const session = join(scope.worktree, ...SESSION_DIR);
+  const dir = join(session, folder);
   await mkdir(dir, { recursive: true });
+  const ignore = join(session, ".gitignore");
+  await writeFile(ignore, "# Per-session files (screenshots, attachments): never committed.\n*\n", { flag: "wx" }).catch(() => {});
   const full = join(dir, name);
   return { full, rel: relative(scope.worktree, full) };
 }

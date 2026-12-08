@@ -147,6 +147,14 @@ export const users = pgTable("users", {
    */
   contextHandoffPercent: integer("context_handoff_percent"),
   /**
+   * The summary agent (Settings → Preferences): the harness -- `native`,
+   * `claude` or `codex` -- and model that write a commit's summary and
+   * description from its diff in the Changes view. Null provider follows the
+   * account's default model on the native loop; null model, the harness's own.
+   */
+  summaryAgentProvider: text("summary_agent_provider"),
+  summaryAgentModel: text("summary_agent_model"),
+  /**
    * `sessions` or `projects`: how the sidebar lists a project workspace's
    * sessions. Null is `projects`. Mirrored in the browser's localStorage so
    * the first paint does not wait on it.

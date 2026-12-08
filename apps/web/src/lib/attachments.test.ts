@@ -159,8 +159,8 @@ describe("composing the message that is actually sent", () => {
 
     const { attachments } = parseAttachments(sent);
     expect(attachments).toEqual([
-      { name: "a.pdf", size: 2048, type: "application/pdf", uploadId: "up-1", path: ".attachments/up-1/a.pdf" },
-      { name: "b.png", size: 99, type: "image/png", uploadId: "up-2", path: ".attachments/up-2/b.png" },
+      { name: "a.pdf", size: 2048, type: "application/pdf", uploadId: "up-1", path: ".agent/attachments/up-1/a.pdf" },
+      { name: "b.png", size: 99, type: "image/png", uploadId: "up-2", path: ".agent/attachments/up-2/b.png" },
     ]);
   });
 
@@ -177,11 +177,11 @@ describe("composing the message that is actually sent", () => {
     ]);
     const [entry] = parseAttachments(sent).attachments;
     expect(entry).toMatchObject({
-      path: ".attachments/abcdef12/report.pdf",
-      textPath: ".attachments/abcdef12/report.pdf.txt",
+      path: ".agent/attachments/abcdef12/report.pdf",
+      textPath: ".agent/attachments/abcdef12/report.pdf.txt",
       summary: "PDF, 3 pages",
     });
-    expect(sent).toContain("--- report.pdf (PDF, 3 pages) — .attachments/abcdef12/report.pdf.txt ---");
+    expect(sent).toContain("--- report.pdf (PDF, 3 pages) — .agent/attachments/abcdef12/report.pdf.txt ---");
     expect(sent).toContain("Page one");
     expect(sent).not.toContain("Excerpt:");
   });
@@ -198,7 +198,7 @@ describe("composing the message that is actually sent", () => {
       10_000,
     );
     expect(sent).toContain("short a");
-    expect(sent).toMatch(/Excerpt: the first \d+ of 80000 characters\. Read the rest from \.attachments\/u-b\/big\.csv/);
+    expect(sent).toMatch(/Excerpt: the first \d+ of 80000 characters\. Read the rest from \.agent\/attachments\/u-b\/big\.csv/);
     expect(sent.length).toBeLessThan(34_000);
   });
 

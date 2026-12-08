@@ -22,6 +22,7 @@ import {
   gitAbortMerge,
   gitCheckout,
   gitCommit,
+  gitCommitMessage,
   gitConnectRemote,
   gitCreateBranch,
   gitDiscard,
@@ -276,6 +277,7 @@ export function GitView({
                 const result = await git.mutate("Commit", () => gitCommit(hash, summary, description || undefined))
                 return result !== null
               }}
+              onGenerate={() => gitCommitMessage(hash)}
             />
           </TabsPanel>
           <TabsPanel value="history" className="flex min-h-0 flex-1 flex-col">

@@ -1,12 +1,14 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
+import { ChevronRightIcon } from "lucide-react"
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { USAGE_RANGES } from "@ucch/protocol/plain"
 import type { UsageRange, UsageReport } from "@ucch/protocol"
 
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
+import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart"
 import { Skeleton } from "@/components/ui/skeleton"
 import { compactNumber, formatUsd } from "@/lib/stats-format"
 import { modelLabel } from "@/lib/usage-breakdown"
@@ -36,6 +38,102 @@ function localToday(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
 }
 
+/** `2026-11-30` as "Nov 30" for the axis, in the bucket's own (UTC) day. */
+function axisDay(t: string, bucket: "hour" | "day"): string {
+  if (bucket === "hour") return `${t.slice(11, 13)}:00`
+  const [y, m, d] = t.slice(0, 10).split("-").map(Number)
+  return new Date(Date.UTC(y!, m! - 1, d!)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })
+}
+
+/** `2026-11-30` as "November 30, 2026" for the tooltip's heading; an hour adds ", 14:00". */
+function longDay(t: string, bucket: "hour" | "day"): string {
+  const [y, m, d] = t.slice(0, 10).split("-").map(Number)
+  const day = new Date(Date.UTC(y!, m! - 1, d!)).toLocaleDateString("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  })
+  return bucket === "hour" ? `${day}, ${t.slice(11, 13)}:00` : day
+}
+
+interface TooltipEntry {
+  dataKey?: string | number
+  value?: number | string
+  payload?: { t?: string }
+}
+
+/**
+ * The hovered bucket: its date in a pill, then a panel of the models that
+ * used anything in it, biggest first, each beside its colour, and the total.
+ */
+function UsageTooltip({
+  active,
+  payload,
+  config,
+  bucket,
+  format,
+}: {
+  active?: boolean
+  payload?: readonly TooltipEntry[]
+  config: ChartConfig
+  bucket: "hour" | "day"
+  format: (value: number) => string
+}) {
+  if (!active || !payload?.length) return null
+  const t = payload[0]?.payload?.t
+  const rows = payload
+    .map((entry) => ({ key: String(entry.dataKey), value: Number(entry.value) || 0 }))
+    .filter((row) => row.value > 0)
+    .sort((a, b) => b.value - a.value)
+  const total = rows.reduce((sum, row) => sum + row.value, 0)
+  return (
+    <div className="pointer-events-none flex flex-col items-start gap-1.5">
+      {t && (
+        <span className="bg-foreground text-background rounded-md px-2 py-1 text-xs font-medium shadow-sm">
+          {longDay(t, bucket)}
+        </span>
+      )}
+      <div className="bg-popover text-popover-foreground min-w-52 rounded-lg border p-2.5 text-xs shadow-lg">
+        {rows.length === 0 ? (
+          <p className="text-muted-foreground">No usage</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {rows.map((row) => (
+              <li key={row.key} className="flex items-center gap-2">
+                <span aria-hidden className="h-4 w-1 shrink-0 rounded-full" style={{ background: `var(--color-${row.key})` }} />
+                <span className="min-w-0 flex-1 truncate">{config[row.key]?.label ?? row.key}</span>
+                <span className={cn(NUM, "font-medium")}>{format(row.value)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {rows.length > 1 && (
+          <div className="mt-2.5 flex items-center justify-between border-t pt-2">
+            <span>Total</span>
+            <span className={cn(NUM, "font-medium")}>{format(total)}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Every model in the chart, a square of its colour before its name, along the card's foot. */
+function UsageLegend({ keys, config }: { keys: readonly string[]; config: ChartConfig }) {
+  if (keys.length === 0) return null
+  return (
+    <ul className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t px-2 pt-3 text-xs sm:px-0" aria-label="Models">
+      {keys.map((key) => (
+        <li key={key} className="flex items-center gap-1.5">
+          <span aria-hidden className="size-2.5 shrink-0 rounded-[3px]" style={{ background: `var(--color-${key})` }} />
+          <span className="text-foreground/90">{config[key]?.label}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /**
  * AI usage over the range: shadcn's interactive area chart (dashboard-01).
  * The card's own toggles pick what is plotted -- spend by model,
@@ -49,6 +147,7 @@ export function UsageAreaChart({
   range,
   onRangeChange,
   title = "AI usage",
+  exploreHref,
   className,
 }: {
   report: UsageReport | null
@@ -57,6 +156,8 @@ export function UsageAreaChart({
   range: UsageRange
   onRangeChange: (next: UsageRange) => void
   title?: string
+  /** Where "Explore" goes: the page's fuller breakdown. No link when absent. */
+  exploreHref?: string
   className?: string
 }) {
   // Tokens by default: subscription harnesses (Claude Code, Codex) and free
@@ -83,6 +184,8 @@ export function UsageAreaChart({
     const config: ChartConfig = Object.fromEntries(
       stacked.keys.map((key, i) => [`m${i}`, { label: name(key), color: key === OTHER_KEY ? OTHER_COLOR : (SERIES_COLORS[i] ?? OTHER_COLOR) }]),
     )
+    // OpenRouter's legend reads "Other", not "Other models".
+    for (const [i, key] of stacked.keys.entries()) if (key === OTHER_KEY) config[`m${i}`]!.label = "Other"
     return { rows, keys: stacked.keys, config }
   }, [report, aliases, names, metric])
 
@@ -97,10 +200,7 @@ export function UsageAreaChart({
     metric === "spend" ? formatUsd(value) : metric === "tokens" ? compactNumber(value) : value.toLocaleString("en-US")
   const series = view ? view.keys.map((_, i) => `m${i}`) : []
   const empty = !view || view.rows.every((row) => row[metric] === 0)
-  const label = (t: unknown) => {
-    const value = String(t)
-    return `${bucketLabel(value, report?.bucket ?? "day", today)}${report?.bucket === "hour" ? "" : ` ${value.slice(0, 4)}`}`
-  }
+  const bucket = report?.bucket ?? "day"
 
   return (
     <Card id="spend-chart" className={cn("@container/card min-w-0 flex-[999_1_560px] scroll-mt-4", className)}>
@@ -126,48 +226,59 @@ export function UsageAreaChart({
           <div className="hidden @[767px]/card:block">
             <SegmentedTabs label="Chart range" options={USAGE_RANGES} labels={RANGE_LABELS} value={range} onChange={onRangeChange} />
           </div>
+          {exploreHref && (
+            <Link
+              href={exploreHref}
+              className="text-foreground hover:text-foreground/80 flex h-7 items-center gap-0.5 text-sm underline underline-offset-4"
+            >
+              Explore
+              <ChevronRightIcon aria-hidden className="size-3.5" />
+            </Link>
+          )}
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 px-2 pt-2 sm:px-6">
         {!view ? (
           <Skeleton className="h-[250px] w-full" />
         ) : (
-          <div className="relative">
+          <div className="relative flex flex-col gap-3">
             {empty && (
               <p className="text-muted-foreground absolute inset-0 z-10 flex items-center justify-center text-sm">
                 No usage in this range
               </p>
             )}
-            <ChartContainer config={view.config} className="aspect-auto h-[250px] w-full">
+            <ChartContainer config={view.config} className="aspect-auto h-[280px] w-full">
               {kind === "bars" ? (
-                <BarChart data={view.rows} margin={{ left: 4, right: 12 }} accessibilityLayer>
-                  <CartesianGrid vertical={false} />
-                <XAxis
+                <BarChart data={view.rows} margin={{ top: 8, left: 0, right: 8 }} barCategoryGap="22%" accessibilityLayer>
+                  {/* A dashed grid both ways, as OpenRouter draws it: each day has its column. */}
+                  <CartesianGrid strokeDasharray="3 3" className="[&_line]:stroke-border/70" />
+                  <XAxis
                     dataKey="t"
                     tickLine={false}
-                    axisLine={false}
+                    axisLine={{ stroke: "var(--border)" }}
                     tickMargin={8}
-                    minTickGap={32}
-                    tickFormatter={(t: string) => bucketLabel(t, report?.bucket ?? "day", today)}
+                    minTickGap={16}
+                    tickFormatter={(t: string) => axisDay(t, bucket)}
                   />
-                  <YAxis tickLine={false} axisLine={false} width={48} tickMargin={4} tickFormatter={(value: number) => format(value)} />
+                  <YAxis tickLine={false} axisLine={false} width={52} tickMargin={6} tickCount={5} tickFormatter={(value: number) => format(value)} />
                   <ChartTooltip
-                    cursor={{ fill: "var(--muted)", opacity: 0.5 }}
-                    content={<ChartTooltipContent indicator="dot" labelFormatter={(_, payload) => label(payload?.[0]?.payload?.t)} valueFormatter={format} />}
+                    cursor={{ fill: "var(--muted)", opacity: 0.6 }}
+                    offset={16}
+                    allowEscapeViewBox={{ x: false, y: true }}
+                    content={<UsageTooltip config={view.config} bucket={bucket} format={format} />}
                   />
-                  {/* Stacked, biggest model at the bottom; only the top band rounds its corners. */}
-                  {series.map((key, i) => (
+                  {/* Stacked, biggest model at the bottom; square-cornered, like the reference. */}
+                  {series.map((key) => (
                     <Bar
                       key={key}
                       dataKey={key}
                       stackId="usage"
                       fill={`var(--color-${key})`}
-                      radius={i === series.length - 1 ? [3, 3, 0, 0] : 0}
-                      maxBarSize={28}
+                      radius={0}
+                      maxBarSize={40}
                       isAnimationActive={false}
                     />
                   ))}
-                  {series.length > 0 && <ChartLegend content={<ChartLegendContent />} />}
                 </BarChart>
               ) : (
               <AreaChart data={view.rows} margin={{ left: 12, right: 12 }} accessibilityLayer>
@@ -179,18 +290,20 @@ export function UsageAreaChart({
                     </linearGradient>
                   ))}
                 </defs>
-                <CartesianGrid vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" className="[&_line]:stroke-border/70" />
                 <XAxis
                   dataKey="t"
                   tickLine={false}
-                  axisLine={false}
+                  axisLine={{ stroke: "var(--border)" }}
                   tickMargin={8}
-                  minTickGap={32}
-                  tickFormatter={(t: string) => bucketLabel(t, report?.bucket ?? "day", today)}
+                  minTickGap={16}
+                  tickFormatter={(t: string) => axisDay(t, bucket)}
                 />
+                <YAxis tickLine={false} axisLine={false} width={52} tickMargin={6} tickCount={5} tickFormatter={(value: number) => format(value)} />
                 <ChartTooltip
-                  cursor={false}
-                  content={<ChartTooltipContent indicator="dot" labelFormatter={(_, payload) => label(payload?.[0]?.payload?.t)} valueFormatter={format} />}
+                  cursor={{ stroke: "var(--border)" }}
+                  offset={16}
+                  content={<UsageTooltip config={view.config} bucket={bucket} format={format} />}
                 />
                 {/* Not stacked: each line sits at its model's own value, so a model
                     with 0 stays on the axis. Biggest first, so it is drawn at the back. */}
@@ -204,10 +317,10 @@ export function UsageAreaChart({
                     isAnimationActive={false}
                   />
                 ))}
-                {series.length > 0 && <ChartLegend content={<ChartLegendContent />} />}
               </AreaChart>
               )}
             </ChartContainer>
+            <UsageLegend keys={series} config={view.config} />
           </div>
         )}
         {view && report && (

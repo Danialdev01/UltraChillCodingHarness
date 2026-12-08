@@ -147,6 +147,7 @@ export function UsageDashboard({ storage }: { storage: WorkspaceStorage | null }
           range={range}
           onRangeChange={chooseRange}
           title="Usage by model"
+          exploreHref="#cost-by-model"
         />
         <MonthCard report={data} />
       </div>

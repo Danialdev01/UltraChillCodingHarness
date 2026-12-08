@@ -104,6 +104,7 @@ export function QuickActions({
           onClick={newTask}
           unavailable={taskUnavailable}
         />
+        {/* New session beside New task, in either kind of workspace. */}
         {sessionWorkspace ? (
           <Action
             icon={MessageSquarePlusIcon}
@@ -112,20 +113,6 @@ export function QuickActions({
             unavailable={canStartSession ? undefined : "Your role cannot start sessions here"}
           />
         ) : (
-          <Action
-            icon={FolderPlusIcon}
-            label="New project"
-            onClick={() => setCreating(true)}
-            unavailable={canCreateProject ? undefined : "Your role cannot create projects here"}
-          />
-        )}
-        <Action
-          icon={DatabaseZapIcon}
-          label="New database connection"
-          onClick={() => setConnecting(true)}
-          unavailable={permissions.includes("workspace.manage") ? undefined : "Only an admin can add connections"}
-        />
-        {!sessionWorkspace && (
           <Action
             icon={SquarePenIcon}
             label="New session"
@@ -141,6 +128,20 @@ export function QuickActions({
             }
           />
         )}
+        {!sessionWorkspace && (
+          <Action
+            icon={FolderPlusIcon}
+            label="New project"
+            onClick={() => setCreating(true)}
+            unavailable={canCreateProject ? undefined : "Your role cannot create projects here"}
+          />
+        )}
+        <Action
+          icon={DatabaseZapIcon}
+          label="New database connection"
+          onClick={() => setConnecting(true)}
+          unavailable={permissions.includes("workspace.manage") ? undefined : "Only an admin can add connections"}
+        />
       </div>
 
       {/* Outside the grid: the dialogs render no element of their own, and a

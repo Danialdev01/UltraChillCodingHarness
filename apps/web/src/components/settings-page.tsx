@@ -10,6 +10,7 @@ import { KeybindingSettings } from "@/components/keybinding-settings"
 import { MyUsage } from "@/components/usage/my-usage"
 import { GitProviderSettings } from "@/components/git-provider-settings"
 import { ProviderSettings } from "@/components/provider-settings"
+import { SummaryAgentSettings } from "@/components/summary-agent-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
 import { ThemeSettings } from "@/components/theme-settings"
@@ -35,6 +36,7 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
           <DefaultSettings />
           <AgentPermissionSettings />
           <ContextHandoffSettings />
+          <SummaryAgentSettings />
           <ChatViewSettings />
           <WidgetPromptSettings />
           <CreditsVisibilitySettings />

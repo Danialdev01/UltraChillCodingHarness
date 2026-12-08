@@ -33,7 +33,7 @@ import {
   type UploadStaging,
 } from "@ucch/agent";
 import { assertRealpathInside } from "@ucch/agent";
-import { ATTACHMENTS_DIR, attachmentPaths } from "@ucch/protocol/plain";
+import { ATTACHMENTS_DIR, LEGACY_ATTACHMENTS_DIR, attachmentPaths } from "@ucch/protocol/plain";
 import { estimateTokens, extractDocument, type ExtractOptions } from "./extract.js";
 import { PathError, type WorkspaceFiles } from "./files.js";
 
@@ -199,13 +199,13 @@ export class UploadStore implements UploadStaging {
 
   /**
    * Copies a staged file -- and the text read out of it -- into a workspace's
-   * `.attachments/` folder, where every harness can read it with its own
+   * `.agent/attachments/` folder, where every harness can read it with its own
    * tools: the native loop's `read_file`, Claude Code's `Read`, Codex's
    * shell, OMP's `read`. The upload stays staged, so `attach_upload` can still
    * place it in the project proper.
    *
    * The folder ignores itself (a `.gitignore` of `*`), so nothing in it
-   * reaches `git status`. A repository that ships its own `.attachments` as a
+   * reaches `git status`. A repository that ships its own `.agent/attachments` as a
    * symlink or a file is left alone: following it could write outside the
    * workspace. Copies older than a week are pruned on the way, so the folder
    * does not grow without end.
@@ -222,11 +222,15 @@ export class UploadStore implements UploadStaging {
     if (!upload) return null;
 
     const folder = join(root, ATTACHMENTS_DIR);
+    // `.agent` itself must be a real folder in the workspace, not a link out of it.
+    const agentDir = await lstat(dirname(folder)).catch(() => null);
+    if (agentDir && !agentDir.isDirectory()) return null;
+    await moveLegacyAttachments(root, folder);
     const existing = await lstat(folder).catch(() => null);
     if (existing && !existing.isDirectory()) return null;
     if (!existing) {
       await mkdir(folder, { recursive: true });
-      await writeFile(join(folder, ".gitignore"), "# Attachments copied in for the agent to read.\n*\n", "utf8");
+      await writeFile(join(folder, ".gitignore"), `${ATTACHMENTS_GITIGNORE_MARK}\n*\n`, "utf8");
     } else {
       await pruneOld(folder);
     }
@@ -563,10 +567,37 @@ function isId(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
-/** How long a copy in `.attachments/` is kept after it was last placed. */
+/** The marker the harness writes in the folder's `.gitignore`, so a project's own folder is never taken for it. */
+const ATTACHMENTS_GITIGNORE_MARK = "# Attachments copied in for the agent to read.";
+
+/**
+ * Moves a workspace's old top-level `.attachments/` (the harness's, by its
+ * `.gitignore`) into `.agent/attachments/`, or drops it when the new one is
+ * already there: every copy in it can be placed again from the staged upload.
+ * A link, a file, or a project's own folder of that name is left alone.
+ */
+async function moveLegacyAttachments(root: string, folder: string): Promise<void> {
+  const legacy = join(root, LEGACY_ATTACHMENTS_DIR);
+  const info = await lstat(legacy).catch(() => null);
+  if (!info?.isDirectory()) return;
+  const mark = await readFile(join(legacy, ".gitignore"), "utf8").catch(() => "");
+  if (!mark.startsWith(ATTACHMENTS_GITIGNORE_MARK)) return;
+  try {
+    if (await lstat(folder).catch(() => null)) {
+      await rm(legacy, { recursive: true, force: true });
+    } else {
+      await mkdir(dirname(folder), { recursive: true });
+      await rename(legacy, folder);
+    }
+  } catch {
+    // Left where it was; the new folder is made beside it.
+  }
+}
+
+/** How long a copy in `.agent/attachments/` is kept after it was last placed. */
 const ATTACHMENT_COPY_TTL_MS = 7 * 24 * 3600_000;
 
-/** Drops `.attachments/<id>/` folders nobody has placed for a week. */
+/** Drops `.agent/attachments/<id>/` folders nobody has placed for a week. */
 async function pruneOld(folder: string, now = Date.now()): Promise<void> {
   const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {

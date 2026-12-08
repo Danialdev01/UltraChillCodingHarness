@@ -32,7 +32,7 @@ Everything runs on the server's own headless Chromium through `playwright-core`.
 | `browser_logs` | Returns console messages, page errors, and failed or erroring requests after a cursor |
 | `browser_close` | Closes a tab, or all of your tabs in a session |
 | `browser_motion` | Studies motion: `inspect` lists CSS animations, transitions and Web Animations (keyframes, timing, easing, scroll/view timelines) and JS-driven motion (inline-style churn, rAF rate, GSAP/Lenis/Framer/Lottie/three.js, canvases, videos); `frames` makes a contact sheet over time; `scroll` steps the scroll position and reports what changed at each step. Optional hover/focus/reload trigger and reduced-motion emulation. |
-| `browser_record` | Records a tab as a VP9 WebM under `.agent/browser/videos/`. `clip` records `seconds` (≤30) now, optionally scrolling the page top to bottom; `start` returns at once and keeps recording while the agent drives the tab with the other tools, until `stop` (or its own `seconds` limit, ≤120). Needs ffmpeg (in the image; `BROWSER_FFMPEG` names another). |
+| `browser_record` | Records a tab as a VP9 WebM under `.agent/session/videos/`. `clip` records `seconds` (≤30) now, optionally scrolling the page top to bottom; `start` returns at once and keeps recording while the agent drives the tab with the other tools, until `stop` (or its own `seconds` limit, ≤120). Needs ffmpeg (in the image; `BROWSER_FFMPEG` names another). |
 
 `viewport` takes a preset or an exact `{ width, height }` (240–3840 by 240–2400), for checking a layout at a breakpoint's edge.
 
@@ -54,9 +54,9 @@ The server decides per turn: a thread with any `browser_*` tool use in its log, 
 - **inspect** watches for `duration_ms` (1.5 s by default). Short-lived transitions are caught because it polls `getAnimations()` every 40 ms, not only once at the end. Inline-style changes (what GSAP, Framer Motion and most JS animation set) are counted with a MutationObserver. The rAF rate misses a library that saved `requestAnimationFrame` before watching began.
 - **frames** with `timing: seek` pauses every CSS/Web Animation on the document timeline and sets `currentTime` for each frame, so the frames land at exact times. With no duration given, they cover the animations' own length (one iteration for infinite ones). Script, canvas and video motion cannot be seeked, so `auto` captures those in real time; the labels give the real times. A ref or selector crops each frame to the element, with room for it to grow.
 - **scroll** scrolls with the mouse wheel, not `scrollTo`, so smooth-scroll libraries and scroll listeners react. It settles longer when Lenis or Locomotive is present. With a ref or selector, the range is where that element crosses the viewport.
-- Each capture is saved as numbered PNGs plus `sheet.png` under `.agent/browser/motion/<host>-<mode>-<time>/`. The sheet is the image the model sees, as a JPEG when the PNG is over 3 MB.
+- Each capture is saved as numbered PNGs plus `sheet.png` under `.agent/session/motion/<host>-<mode>-<time>/`. The sheet is the image the model sees, as a JPEG when the PNG is over 3 MB.
 
-Screenshots and captures are saved under the agent's worktree in `.agent/browser/shots/`, `.agent/browser/designs/`, `.agent/browser/motion/` and `.agent/browser/videos/`, so an agent can commit them or put them in a PR.
+Screenshots and captures are saved under the agent's worktree in `.agent/session/shots/`, `.agent/session/designs/`, `.agent/session/motion/` and `.agent/session/videos/`, so an agent can commit them or put them in a PR.
 
 ## Recording
 

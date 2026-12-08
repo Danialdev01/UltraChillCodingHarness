@@ -17,3 +17,10 @@ playwright-report/
 load-out/
 apps/web/next-env.d.ts
 .dev-data/
+
+# Per-session scratch: browser screenshots and chat attachments, never committed.
+.agent/session/
+# Where they were before .agent/session/.
+.attachments/
+.agent/attachments/
+.agent/browser/

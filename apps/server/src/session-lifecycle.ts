@@ -172,6 +172,36 @@ export class SessionLifecycle {
     SessionLifecycle.#idle(inspection, "settle");
 
     const tree = this.#tree(session);
+    // Worked in the project's own checkout (a project workspace's sessions
+    // usually do): its work is already on the base, so there is nothing to
+    // merge. It is kept and marked settled at the checkout's HEAD, so it
+    // lists under Settled like any other -- not removed, which made it
+    // vanish from the sidebar.
+    if (!session.branch && inspection.sharers.count === 0) {
+      const settings = await this.deps.projectSettings(session.projectId);
+      const head = await this.deps.git.log(session.projectId, { limit: 1 }).then((page) => page.commits[0]?.sha ?? "", () => "");
+      const outcome: SettleOutcome = {
+        state: "settled",
+        baseBranch: settings.baseBranch,
+        mergeCommitSha: head,
+        pushed: false,
+        pushError: null,
+        cleanupError: null,
+      };
+      await this.deps.markSettled(session, outcome);
+      await this.deps.announce(session.projectId, {
+        type: "thread.settled",
+        projectId: session.projectId,
+        threadId: session.id,
+        hash: session.hash,
+        state: "settled",
+        baseBranch: outcome.baseBranch,
+        mergeCommitSha: head || null,
+        conflicts: [],
+        error: null,
+      });
+      return outcome;
+    }
     if (!tree || !session.branch || inspection.sharers.count > 0) {
       await this.#remove(session, null, inspection.sharers.count > 0);
       return { state: "removed" };

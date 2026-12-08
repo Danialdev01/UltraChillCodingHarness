@@ -122,8 +122,8 @@ describe.skipIf(!executable)("BrowserManager", () => {
       await m.call(a(), "browser_open", { session: null, url: base, new_tab: null, viewport: "desktop" });
       const shot = await m.call(a(), "browser_screenshot", { session: null, tab: null, full_page: false, ref: null, selector: null, viewport: null, name: "home" });
       expect(shot.isError).toBeFalsy();
-      expect(shot.images?.[0]?.path).toBe(join(".agent", "browser", "shots", "home.png"));
-      expect((await stat(join(worktree, ".agent/browser/shots/home.png"))).size).toBeGreaterThan(1000);
+      expect(shot.images?.[0]?.path).toBe(join(".agent", "session", "shots", "home.png"));
+      expect((await stat(join(worktree, ".agent/session/shots/home.png"))).size).toBeGreaterThan(1000);
 
       const design = await m.call(a(), "browser_design", { session: null, tab: null, selector: null, depth: 4, html: true, name: "fixture" });
       expect(design.isError).toBeFalsy();
@@ -132,14 +132,14 @@ describe.skipIf(!executable)("BrowserManager", () => {
       expect(design.text).toContain("Georgia");
       expect(design.text).toContain("max 600px");
       expect(design.text).toMatch(/header .*\{flex row.*justify space-between/);
-      const html = await readFile(join(worktree, ".agent/browser/designs/fixture.html"), "utf8");
+      const html = await readFile(join(worktree, ".agent/session/designs/fixture.html"), "utf8");
       expect(html).toContain("justify-content:space-between");
       expect(html).not.toContain("onclick");
 
-      const same = await m.call(a(), "browser_compare", { baseline: ".agent/browser/shots/home.png", candidate: null, session: null, tab: null, full_page: false, threshold: null });
+      const same = await m.call(a(), "browser_compare", { baseline: ".agent/session/shots/home.png", candidate: null, session: null, tab: null, full_page: false, threshold: null });
       expect(same.text).toContain("0.00% of pixels differ");
       await m.call(a(), "browser_eval", { session: null, tab: null, script: "document.querySelector('header').style.background = '#ff0000'" });
-      const changed = await m.call(a(), "browser_compare", { baseline: ".agent/browser/shots/home.png", candidate: null, session: null, tab: null, full_page: false, threshold: null });
+      const changed = await m.call(a(), "browser_compare", { baseline: ".agent/session/shots/home.png", candidate: null, session: null, tab: null, full_page: false, threshold: null });
       expect(Number(/([\d.]+)% of pixels differ/.exec(changed.text)?.[1])).toBeGreaterThan(1);
       expect(changed.images).toHaveLength(1);
 
@@ -354,7 +354,7 @@ describe.skipIf(!executable)("BrowserManager", () => {
       expect(frames.isError, frames.text).toBeFalsy();
       expect(frames.text).toContain("Seeked 1 paused animation(s) through 0–1000ms in 4 frames");
       expect(frames.text).toMatch(/[34] of 4 frames differ/);
-      expect(frames.images?.[0]?.path).toMatch(/^\.agent\/browser\/motion\/127\.0\.0\.1-frames-.*\/sheet\.png$/);
+      expect(frames.images?.[0]?.path).toMatch(/^\.agent\/session\/motion\/127\.0\.0\.1-frames-.*\/sheet\.png$/);
       await stat(join(worktree, frames.images![0]!.path.replace("sheet.png", "04.png")));
 
       const js = await m.call(a(), "browser_motion", { ...motionArgs, mode: "frames", selector: "#js", count: 3, duration_ms: 300 });
@@ -375,11 +375,11 @@ describe.skipIf(!executable)("BrowserManager", () => {
       await m.call(a(), "browser_open", { session: null, url: `${base}/motion`, new_tab: null, viewport: "mobile" });
       const clip = await m.call(a(), "browser_record", { session: null, tab: null, action: "clip", seconds: 2, scroll: true, name: "scroll" });
       expect(clip.isError, clip.text).toBeFalsy();
-      expect(clip.text).toContain("Saved .agent/browser/videos/scroll.webm");
-      expect(clip.text).toContain("![recording](.agent/browser/videos/scroll.webm)");
+      expect(clip.text).toContain("Saved .agent/session/videos/scroll.webm");
+      expect(clip.text).toContain("![recording](.agent/session/videos/scroll.webm)");
       const probe = (file: string) =>
         execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,width,height:format=duration", "-of", "json", join(worktree, file)]).toString();
-      const info = JSON.parse(probe(".agent/browser/videos/scroll.webm"));
+      const info = JSON.parse(probe(".agent/session/videos/scroll.webm"));
       expect(info.streams[0].codec_name).toBe("vp9");
       expect(info.streams[0].width).toBe(390);
       expect(Number(info.format.duration)).toBeGreaterThan(1.2);
@@ -392,7 +392,7 @@ describe.skipIf(!executable)("BrowserManager", () => {
       await new Promise((r) => setTimeout(r, 800));
       const stopped = await m.call(a(), "browser_record", { session: null, tab: null, action: "stop", seconds: null, scroll: null, name: null });
       expect(stopped.isError, stopped.text).toBeFalsy();
-      expect(JSON.parse(probe(".agent/browser/videos/flow.webm")).streams[0].width).toBe(390);
+      expect(JSON.parse(probe(".agent/session/videos/flow.webm")).streams[0].width).toBe(390);
 
       const none = await m.call(a(), "browser_record", { session: null, tab: null, action: "stop", seconds: null, scroll: null, name: null });
       expect(none.text).toContain("is not being recorded");

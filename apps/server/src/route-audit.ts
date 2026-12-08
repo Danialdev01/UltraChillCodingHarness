@@ -114,6 +114,8 @@ const IGNORED = new Set([
   "POST /api/projects/:hash/notes/assets",
   // Dictation turns a clip into draft text; the message it ends up in is logged.
   "POST /api/projects/:hash/transcribe",
+  // Drafting a commit message fills the form; the commit it ends up in is logged.
+  "POST /api/projects/:hash/git/commit-message",
   // A diagram generation announces its own start and end (see index.ts).
   "POST /api/projects/:hash/diagrams/:kind/generate",
 ]);
@@ -467,6 +469,7 @@ const TABLE: Record<string, Describe> = {
       "settings.context_handoff",
       typeof b?.percent === "number" ? `Set auto handoff to ${b.percent}% of the context window` : "Reset auto handoff to the default",
     ),
+  "PUT /api/settings/summary-agent": () => account("settings.summary_agent", "Changed the summary agent"),
   "PUT /api/settings/default-model": () => account("settings.model", "Changed the default model"),
   "PUT /api/settings/default-provider": () => account("settings.provider", "Changed the default provider"),
   "DELETE /api/providers/:id/credentials": (p) => account("settings.credentials", `Signed out of ${p.id ?? "a provider"}`),

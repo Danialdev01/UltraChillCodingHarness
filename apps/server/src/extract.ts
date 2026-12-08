@@ -996,6 +996,60 @@ function run(argv: string[], timeoutMs: number, maxBuffer = 64 * 1024 * 1024): P
   });
 }
 
+/** The documents a first-page thumbnail can be drawn for: a PDF, and what LibreOffice opens as text. */
+const THUMBNAIL_DOCUMENTS = new Set(["pdf", "doc", "docx", "odt", "rtf"]);
+
+/** Whether `renderFirstPage` can draw this file, by its name. */
+export function canRenderFirstPage(name: string): boolean {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && THUMBNAIL_DOCUMENTS.has(name.slice(dot + 1).toLowerCase());
+}
+
+/**
+ * A document's first page as a small PNG (at most `size` pixels on its long
+ * side), for the chat's attachment preview: a PDF through `pdftoppm`, a Word
+ * file through LibreOffice to PDF first. Null when the file cannot be drawn
+ * -- the tools missing, a damaged file, a timeout -- and the chat then shows
+ * a plain tile.
+ */
+export async function renderFirstPage(
+  name: string,
+  bytes: Buffer,
+  options: { size?: number; timeoutMs?: number } = {},
+): Promise<Buffer | null> {
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  if (!THUMBNAIL_DOCUMENTS.has(ext)) return null;
+  const size = options.size ?? 360;
+  const timeout = options.timeoutMs ?? 60_000;
+  return withTemp(async (dir) => {
+    let input = join(dir, `in.${ext}`);
+    await writeFile(input, bytes);
+    if (ext !== "pdf") {
+      let converted = false;
+      for (const bin of ["soffice", "libreoffice"]) {
+        try {
+          await run([bin, "--headless", "--norestore", `-env:UserInstallation=file://${dir}/profile`, "--convert-to", "pdf", "--outdir", dir, input], timeout);
+          converted = true;
+          break;
+        } catch (error) {
+          if (missing(error)) continue;
+          return null;
+        }
+      }
+      if (!converted) return null;
+      input = join(dir, "in.pdf");
+    }
+    const stem = join(dir, "thumb");
+    try {
+      await run(["pdftoppm", "-png", "-singlefile", "-f", "1", "-l", "1", "-scale-to", String(size), input, stem], timeout);
+      return await readFile(`${stem}.png`);
+    } catch {
+      return null;
+    }
+  });
+}
+
 function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT";
 }

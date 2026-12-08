@@ -1,5 +1,6 @@
 "use client";
 
+import { AttachmentThumb, thumbKindOf } from "@/components/attachment-thumb";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type Ref } from "react";
 import {
   AlertCircleIcon,
@@ -3157,7 +3158,32 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 onPick={(index) => menuItems[index]?.pick()}
               />
             )}
-            {(attachments.length > 0 || reference) && (
+            {attachments.some((file) => thumbKindOf(file.name)) && (
+              // Images, PDFs and Word files as small previews, above the
+              // chips: what you attached is shown, not just named.
+              <div className="flex flex-wrap gap-2 px-3 pt-3" aria-label="Attached files">
+                {attachments
+                  .filter((file) => thumbKindOf(file.name))
+                  .map((file) => (
+                    <AttachmentThumb
+                      key={file.id}
+                      hash={project.hash}
+                      name={file.name}
+                      uploadId={file.uploadId}
+                      status={file.status === "failed" ? "failed" : isPlaceable(file) ? "ready" : "uploading"}
+                      error={file.error}
+                      onOpen={isPlaceable(file) ? () => setPreviewing(file) : undefined}
+                      onEdit={
+                        isPlaceable(file) && previewKindOf(file) === "image"
+                          ? () => setEditing({ source: file, replaceId: file.id })
+                          : undefined
+                      }
+                      onRemove={() => removeAttachment(file.id)}
+                    />
+                  ))}
+              </div>
+            )}
+            {(attachments.some((file) => !thumbKindOf(file.name)) || reference) && (
               // Inside the box and above the text: what you attached is part
               // of the message you are writing, not a separate tray.
               <div className="flex flex-wrap gap-1.5 px-3 pt-3">
@@ -3185,7 +3211,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                     </button>
                   </span>
                 )}
-                {attachments.map((file) => (
+                {attachments.filter((file) => !thumbKindOf(file.name)).map((file) => (
                   <span
                     key={file.id}
                     title={
@@ -3981,9 +4007,25 @@ const Message = memo(function Message({
             A tag with an upload behind it is two controls: the name opens the
             file, and the arrow saves it. A failed upload is neither -- there
             are no bytes to offer -- so it stays a label. */}
-        {message.attachments && (
+        {message.attachments?.some((file) => file.uploadId && thumbKindOf(file.name)) && (
           <div className="flex max-w-[92%] flex-wrap justify-end gap-1.5 @md:max-w-[85%]">
-            {message.attachments.map((file, i) => (
+            {message.attachments
+              .filter((file) => file.uploadId && thumbKindOf(file.name))
+              .map((file, i) => (
+                <AttachmentThumb
+                  key={`${file.name}-${i}`}
+                  hash={hash}
+                  name={file.name}
+                  uploadId={file.uploadId}
+                  size="sm"
+                  onOpen={() => onPreview(file)}
+                />
+              ))}
+          </div>
+        )}
+        {message.attachments?.some((file) => !(file.uploadId && thumbKindOf(file.name))) && (
+          <div className="flex max-w-[92%] flex-wrap justify-end gap-1.5 @md:max-w-[85%]">
+            {message.attachments.filter((file) => !(file.uploadId && thumbKindOf(file.name))).map((file, i) => (
               <span
                 key={`${file.name}-${i}`}
                 title={`${file.type || "file"} · ${formatBytes(file.size)}${
