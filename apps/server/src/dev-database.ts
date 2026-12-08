@@ -268,8 +268,7 @@ const FILES_START = "<!-- agent:files:start -->";
 const FILES_END = "<!-- agent:files:end -->";
 /** Folders listed as one line rather than file by file: their contents are generated. */
 const COLLAPSED: Record<string, string> = {
-  "attachments/": "files attached to chat messages, copied in for the agent to read (git-ignored); removed with the session that placed them",
-  "browser/": "the browser tools' output (screenshots in `browser/shots/`); a session's shots are removed with it",
+  "session/": "per-session scratch, never committed: browser screenshots (`session/shots/`), recordings and captures, and chat attachments (`session/attachments/`); a session's files are deleted with it",
   "cache/": "the harness's cache; safe to delete",
   "doc-cache/": "documents converted for reading (PDF pages, sources); safe to delete",
   "notes/": "the Knowledge section as editable Markdown, synchronized with the app; preserve ucch frontmatter and ucch-node rich blocks",

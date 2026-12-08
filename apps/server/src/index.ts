@@ -128,7 +128,7 @@ import { applyRange, unsatisfiable } from "./http-range.js";
 import { exists as routedExists } from "@ucch/workspace-fs/fs";
 import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
 import { bridgeHandlers } from "./nodes/bridge.js";
-import { LOCAL_NODE_ID, NODE_RELEASE, type NodeCapacity, type WorkspaceHostLoad } from "@ucch/protocol";
+import { LOCAL_NODE_ID, NODE_RELEASE, SETTLED_SESSION_RETENTION_DAYS, type NodeCapacity, type WorkspaceHostLoad } from "@ucch/protocol";
 import { loadFromCapacity } from "./nodes/host-load.js";
 import { DrizzleNodeStore } from "./nodes/store.js";
 import { StorageResolver } from "./nodes/storage.js";
@@ -3716,7 +3716,7 @@ async function deleteThreadsCompletely(threadId: string, onlyIfEmpty?: boolean):
     const mentions = await tx
       .select({ text: sql<string>`${dbEvents.payload}::text` })
       .from(dbEvents)
-      .where(and(inArray(dbEvents.threadId, ids), sql`${dbEvents.payload}::text ~ '(browser/shots/|attachments/|uploadId)'`));
+      .where(and(inArray(dbEvents.threadId, ids), sql`${dbEvents.payload}::text ~ '(\.agent/(session|browser)/|attachments/|uploadId)'`));
     const artifacts = sessionArtifactPaths(mentions.map((m) => m.text));
     await tx.delete(threads).where(inArray(threads.id, ids));
     await recomputeProjectStats(tx, row.projectId);
@@ -3957,6 +3957,46 @@ async function sweepEmptySessions(): Promise<void> {
 setInterval(() => {
   sweepEmptySessions().catch((error) => app.log.error({ err: error }, "could not sweep empty sessions"));
 }, 5 * 60_000).unref();
+
+/**
+ * Deletes a project workspace's settled sessions once they have sat in the
+ * Settled list for `SETTLED_SESSION_RETENTION_DAYS`: the conversation, and
+ * the screenshots and attachments it left in `.agent/session/`
+ * (`deleteThreadsCompletely`). Their work is merged already. Pinned ones are
+ * kept, as is one somebody revived (it is no longer settled). Through the
+ * lifecycle, so every open sidebar hears `thread.removed`.
+ */
+async function sweepSettledSessions(): Promise<void> {
+  const cutoff = new Date(Date.now() - SETTLED_SESSION_RETENTION_DAYS * 86_400_000);
+  const expired: SessionRecord[] = await db
+    .select(SESSION_COLUMNS)
+    .from(threads)
+    .innerJoin(projects, eq(projects.id, threads.projectId))
+    .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+    .where(
+      and(
+        eq(workspaces.kind, "project"),
+        eq(threads.settleState, "settled"),
+        lt(threads.settledAt, cutoff),
+        eq(threads.pinned, false),
+        eq(threads.status, "idle"),
+        isNull(threads.parentThreadId),
+      ),
+    )
+    .limit(100);
+  for (const session of expired) {
+    await sessionLifecycle
+      .discard(session)
+      .catch((error) => app.log.error({ err: error, threadId: session.id }, "could not delete an expired settled session"));
+  }
+}
+
+setInterval(() => {
+  sweepSettledSessions().catch((error) => app.log.error({ err: error }, "could not sweep settled sessions"));
+}, 60 * 60_000).unref();
+setTimeout(() => {
+  sweepSettledSessions().catch((error) => app.log.error({ err: error }, "could not sweep settled sessions"));
+}, 60_000).unref();
 const notesService = new NotesService(db);
 
 /** `.agent/notes/`: the Knowledge notes as Markdown, rewritten after every save (live edits too). */
@@ -6248,6 +6288,29 @@ app.get<{ Params: { hash: string; id: string }; Querystring: { download?: string
       // Staging is per-user and expires; a cached copy would outlive it.
       .header("cache-control", "private, no-store")
       .send(file.stream);
+  },
+);
+
+/**
+ * The first page of a staged PDF or Word file as a small PNG, for the chat's
+ * preview tile (`UploadStore.thumbnail`). Drawn by the server, so the page is
+ * a picture and nothing in the document runs. 404 when it cannot be drawn;
+ * the tile then shows the file's kind instead.
+ */
+app.get<{ Params: { hash: string; id: string } }>(
+  "/api/projects/:hash/uploads/:id/thumbnail",
+  async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    const png = await uploads.thumbnail(project.id, request.params.id);
+    if (!png) return reply.code(404).send({ error: "no preview for this attachment" });
+    return reply
+      .header("content-type", "image/png")
+      .header("x-content-type-options", "nosniff")
+      .header("content-security-policy", "default-src 'none'; sandbox")
+      // The upload's own content never changes; the copy expires with the session's tab.
+      .header("cache-control", "private, max-age=3600")
+      .send(png);
   },
 );
 

@@ -71,5 +71,13 @@ date by the harness.
 - `progress/b0aadcb2.md`
 - `progress/ce455c45.md`
 - `references/todo/`: images and files attached to the todos in `todo.md`, one folder per task; generated -- read, do not edit
+- `session/.gitignore`
+- `session/attachments/.gitignore`
+- `session/attachments/392d3e39/identify-what-is-the-best-techstack-for-a-landingpage-and-habpeaj1wqmr-2026-12-07.md`
+- `session/attachments/5ed1ab72/identify-what-is-the-best-techstack-for-a-landingpage-and-habpeaj1wqmr-2026-12-07.md`
+- `session/attachments/6ef1a5a8/ArcoLinux_2026-12-08_10-23-06.png`
+- `session/attachments/bd7e5cb5/ArcoLinux_2026-12-08_10-45-12.png`
+- `session/attachments/c2c04113/ArcoLinux_2026-12-07_19-41-55.png`
+- `session/attachments/f5708060/ArcoLinux_2026-12-06_15-42-34.png`
 - `todo.md`: the planned work: every task on the app's Tasks board by stage, with its description and attachments; generated -- read, do not edit
 <!-- agent:files:end -->

@@ -33,8 +33,8 @@ import {
   type UploadStaging,
 } from "@ucch/agent";
 import { assertRealpathInside } from "@ucch/agent";
-import { ATTACHMENTS_DIR, LEGACY_ATTACHMENTS_DIR, attachmentPaths } from "@ucch/protocol/plain";
-import { estimateTokens, extractDocument, type ExtractOptions } from "./extract.js";
+import { ATTACHMENTS_DIR, LEGACY_ATTACHMENTS_DIRS, SESSION_DIR, SESSION_DIR_GITIGNORE, attachmentPaths } from "@ucch/protocol/plain";
+import { canRenderFirstPage, estimateTokens, extractDocument, renderFirstPage, type ExtractOptions } from "./extract.js";
 import { PathError, type WorkspaceFiles } from "./files.js";
 
 export interface UploadChange {
@@ -180,6 +180,38 @@ export class UploadStore implements UploadStaging {
     return readFile(resolve(this.#directory(projectId), `${uploadId}.description.txt`), "utf8").catch(() => null);
   }
 
+  /** Thumbnails being drawn, so a chat asking twice at once draws once. */
+  readonly #thumbnails = new Map<string, Promise<Buffer | null>>();
+
+  /**
+   * The first page of a staged PDF or Word file as a small PNG, for the
+   * chat's preview tile. Drawn once (`renderFirstPage`) and kept beside the
+   * upload as `<id>.thumb.png`; it goes when the upload does. Null when the
+   * upload is gone or the file cannot be drawn.
+   */
+  async thumbnail(projectId: string, uploadId: string): Promise<Buffer | null> {
+    if (!isId(uploadId)) return null;
+    const directory = this.#directory(projectId);
+    const cached = resolve(directory, `${uploadId}.thumb.png`);
+    const hit = await readFile(cached).catch(() => null);
+    if (hit) return hit;
+    const key = `${projectId}/${uploadId}`;
+    let pending = this.#thumbnails.get(key);
+    if (!pending) {
+      pending = (async () => {
+        const upload = await this.find(projectId, uploadId);
+        if (!upload || !canRenderFirstPage(upload.name)) return null;
+        const bytes = await readFile(resolve(directory, uploadId)).catch(() => null);
+        if (!bytes) return null;
+        const png = await renderFirstPage(upload.name, bytes);
+        if (png) await writeFile(cached, png).catch(() => {});
+        return png;
+      })().finally(() => this.#thumbnails.delete(key));
+      this.#thumbnails.set(key, pending);
+    }
+    return pending;
+  }
+
   async saveDescription(projectId: string, uploadId: string, text: string): Promise<void> {
     if (!isId(uploadId) || !(await this.find(projectId, uploadId))) return;
     await writeFile(resolve(this.#directory(projectId), `${uploadId}.description.txt`), text, "utf8");
@@ -199,13 +231,13 @@ export class UploadStore implements UploadStaging {
 
   /**
    * Copies a staged file -- and the text read out of it -- into a workspace's
-   * `.agent/attachments/` folder, where every harness can read it with its own
+   * `.agent/session/attachments/` folder, where every harness can read it with its own
    * tools: the native loop's `read_file`, Claude Code's `Read`, Codex's
    * shell, OMP's `read`. The upload stays staged, so `attach_upload` can still
    * place it in the project proper.
    *
    * The folder ignores itself (a `.gitignore` of `*`), so nothing in it
-   * reaches `git status`. A repository that ships its own `.agent/attachments` as a
+   * reaches `git status`. A repository that ships its own `.agent/session/attachments` as a
    * symlink or a file is left alone: following it could write outside the
    * workspace. Copies older than a week are pruned on the way, so the folder
    * does not grow without end.
@@ -222,9 +254,12 @@ export class UploadStore implements UploadStaging {
     if (!upload) return null;
 
     const folder = join(root, ATTACHMENTS_DIR);
-    // `.agent` itself must be a real folder in the workspace, not a link out of it.
-    const agentDir = await lstat(dirname(folder)).catch(() => null);
-    if (agentDir && !agentDir.isDirectory()) return null;
+    // `.agent` and `.agent/session` must be real folders in the workspace, not links out of it.
+    for (const dir of [dirname(join(root, SESSION_DIR)), join(root, SESSION_DIR)]) {
+      const info = await lstat(dir).catch(() => null);
+      if (info && !info.isDirectory()) return null;
+    }
+    await ignoreSessionDir(root);
     await moveLegacyAttachments(root, folder);
     const existing = await lstat(folder).catch(() => null);
     if (existing && !existing.isDirectory()) return null;
@@ -435,6 +470,7 @@ export class UploadStore implements UploadStaging {
     await rm(resolve(directory, `${uploadId}.json`), { force: true });
     await rm(resolve(directory, `${uploadId}.txt`), { force: true });
     await rm(resolve(directory, `${uploadId}.description.txt`), { force: true });
+    await rm(resolve(directory, `${uploadId}.thumb.png`), { force: true });
     this.onChange?.({ projectId, uploadId, change: "deleted" });
     return true;
   }
@@ -471,6 +507,7 @@ export class UploadStore implements UploadStaging {
         await rm(resolve(directory, `${upload.id}.json`), { force: true });
         await rm(resolve(directory, `${upload.id}.txt`), { force: true });
         await rm(resolve(directory, `${upload.id}.description.txt`), { force: true });
+        await rm(resolve(directory, `${upload.id}.thumb.png`), { force: true });
         removed++;
       }
     }
@@ -571,33 +608,47 @@ function isId(value: string): boolean {
 const ATTACHMENTS_GITIGNORE_MARK = "# Attachments copied in for the agent to read.";
 
 /**
- * Moves a workspace's old top-level `.attachments/` (the harness's, by its
- * `.gitignore`) into `.agent/attachments/`, or drops it when the new one is
- * already there: every copy in it can be placed again from the staged upload.
- * A link, a file, or a project's own folder of that name is left alone.
+ * `.agent/session/` with its `.gitignore` of `*`, so nothing the harness
+ * puts there -- attachments, the browser's shots -- reaches a commit.
+ */
+async function ignoreSessionDir(root: string): Promise<void> {
+  const dir = join(root, SESSION_DIR);
+  await mkdir(dir, { recursive: true });
+  const ignore = join(dir, ".gitignore");
+  if (!(await lstat(ignore).catch(() => null))) await writeFile(ignore, SESSION_DIR_GITIGNORE, "utf8");
+}
+
+/**
+ * Moves a workspace's older attachments folders -- the top-level
+ * `.attachments/`, then `.agent/attachments/` (the harness's, by their
+ * `.gitignore`) -- into `.agent/session/attachments/`, or drops them when the
+ * new one is already there: every copy can be placed again from the staged
+ * upload. A link, a file, or a project's own folder of that name is left alone.
  */
 async function moveLegacyAttachments(root: string, folder: string): Promise<void> {
-  const legacy = join(root, LEGACY_ATTACHMENTS_DIR);
-  const info = await lstat(legacy).catch(() => null);
-  if (!info?.isDirectory()) return;
-  const mark = await readFile(join(legacy, ".gitignore"), "utf8").catch(() => "");
-  if (!mark.startsWith(ATTACHMENTS_GITIGNORE_MARK)) return;
-  try {
-    if (await lstat(folder).catch(() => null)) {
-      await rm(legacy, { recursive: true, force: true });
-    } else {
-      await mkdir(dirname(folder), { recursive: true });
-      await rename(legacy, folder);
+  for (const old of LEGACY_ATTACHMENTS_DIRS) {
+    const legacy = join(root, old);
+    const info = await lstat(legacy).catch(() => null);
+    if (!info?.isDirectory()) continue;
+    const mark = await readFile(join(legacy, ".gitignore"), "utf8").catch(() => "");
+    if (!mark.startsWith(ATTACHMENTS_GITIGNORE_MARK)) continue;
+    try {
+      if (await lstat(folder).catch(() => null)) {
+        await rm(legacy, { recursive: true, force: true });
+      } else {
+        await mkdir(dirname(folder), { recursive: true });
+        await rename(legacy, folder);
+      }
+    } catch {
+      // Left where it was; the new folder is made beside it.
     }
-  } catch {
-    // Left where it was; the new folder is made beside it.
   }
 }
 
-/** How long a copy in `.agent/attachments/` is kept after it was last placed. */
+/** How long a copy in `.agent/session/attachments/` is kept after it was last placed. */
 const ATTACHMENT_COPY_TTL_MS = 7 * 24 * 3600_000;
 
-/** Drops `.agent/attachments/<id>/` folders nobody has placed for a week. */
+/** Drops `.agent/session/attachments/<id>/` folders nobody has placed for a week. */
 async function pruneOld(folder: string, now = Date.now()): Promise<void> {
   const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {

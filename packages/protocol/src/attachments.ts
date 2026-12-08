@@ -6,7 +6,7 @@
  * JSON manifest (one line), then the readable text of each file, inlined up
  * to a budget that follows the model's context window. Whatever does not fit
  * is not lost: the server writes every attachment, and the text extracted
- * from it, into the workspace's `.agent/attachments/` folder before the turn runs
+ * from it, into the workspace's `.agent/session/attachments/` folder before the turn runs
  * (`UploadStore.materialize`), and the message names those paths. Every
  * harness can read a workspace file with its own tools, so a 300-page PDF is
  * an excerpt in the message and a file to search, whichever model answers.
@@ -17,15 +17,22 @@ import { CHARS_PER_TOKEN } from "./tokens.js";
 export const ATTACHMENTS_MARKER = "<ucch:attachments>";
 
 /**
- * Where attachments are copied for the agent to read, relative to the
- * workspace root: inside `.agent/`, with the harness's other generated
- * files. Ignored by git through a `.gitignore` of its own, so nothing here
- * shows in `git status` or the next commit.
+ * A workspace's per-session scratch, relative to its root: the browser
+ * tools' screenshots, recordings and captures (`shots/`, `videos/`,
+ * `motion/`, `designs/`) and the attachments copied in for the agent
+ * (`attachments/`). Never committed: it holds a `.gitignore` of `*`, and a
+ * session's files in it are deleted with the session.
  */
-export const ATTACHMENTS_DIR = ".agent/attachments";
+export const SESSION_DIR = ".agent/session";
 
-/** Where they were copied before they moved into `.agent/`; moved on the next copy. */
-export const LEGACY_ATTACHMENTS_DIR = ".attachments";
+/** The `.gitignore` written in `SESSION_DIR`, so nothing in it reaches a commit. */
+export const SESSION_DIR_GITIGNORE = "# Per-session files (screenshots, attachments): never committed.\n*\n";
+
+/** Where attachments are copied for the agent to read, relative to the workspace root. */
+export const ATTACHMENTS_DIR = `${SESSION_DIR}/attachments`;
+
+/** Where they were copied before; the harness's own copy is moved on the next attachment. */
+export const LEGACY_ATTACHMENTS_DIRS = [".attachments", ".agent/attachments"] as const;
 
 /** One attachment as the manifest carries it, for the tag and for the model. */
 export interface MessageAttachment {
@@ -110,7 +117,7 @@ export const MAX_INLINE_ATTACHMENT_CHARS = 600_000;
  * well under the line where the session folds its context
  * (`CONTEXT_HANDOVER_RATIO`). Small windows get at least 8k so a short file
  * is never excerpted for nothing; an unknown window is treated as a modest
- * 128k model. What does not fit is read from `.agent/attachments/` instead.
+ * 128k model. What does not fit is read from `.agent/session/attachments/` instead.
  */
 export function attachmentBudgetTokens(windowTokens: number | null | undefined): number {
   const window = windowTokens && windowTokens > 0 ? windowTokens : 128_000;
@@ -173,7 +180,7 @@ export const ELIDE_INLINE_CHARS = 16_000;
 /**
  * A message as an older turn of the conversation carries it: the typed text
  * and the manifest, without the files' inlined text, which the model already
- * read and which is still in `.agent/attachments/` at the paths the manifest names.
+ * read and which is still in `.agent/session/attachments/` at the paths the manifest names.
  * Returns the message unchanged when there is little to save.
  */
 export function elideInlinedAttachments(message: string): string {

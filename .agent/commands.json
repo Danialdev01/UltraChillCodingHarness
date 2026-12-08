@@ -24,10 +24,10 @@
     {
       "id": "clear-shots-attachments",
       "label": "Clear shots & attachments",
-      "command": "rm -rf .agent/browser/shots .agent/attachments .attachments && echo 'Cleared .agent/browser/shots/ and .agent/attachments/'",
+      "command": "rm -rf .agent/session/shots .agent/session/attachments && echo 'Cleared .agent/session/shots/ and .agent/session/attachments/'",
       "cwd": ".",
       "icon": "sparkles",
-      "description": "Deletes browser screenshots in .agent/browser/shots/ and the .agent/attachments/ resources folder"
+      "description": "Deletes browser screenshots in .agent/session/shots/ and chat attachments in .agent/session/attachments/"
     }
   ]
 }
