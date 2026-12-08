@@ -4,11 +4,6 @@ import { z } from "zod";
 import { projects, threads, turns, users, workspaces, type Database } from "@ucch/db";
 import { LIMIT_STOP_REASONS } from "@ucch/protocol";
 
-/** A thread the Tasks pipeline opened (`task-pipeline.ts`), not a conversation. */
-function isTaskThreadTitle(title: string): boolean {
-  return title.startsWith("Task: ") || title.startsWith("Verify: ");
-}
-
 /** One session as the sidebar lists it, with its project. */
 export interface WorkspaceSessionRow {
   id: string;
@@ -128,8 +123,10 @@ export async function listWorkspaceSessions(
     .where(eq(projects.workspaceId, workspaceId));
 
   return {
+    // Every session is listed. Hiding by title ("Task: …") also hid ordinary
+    // sessions auto-titled from a first message like "# Task: …", so a
+    // running session could drop out of the sidebar mid-turn.
     sessions: rows
-      .filter((r) => !isTaskThreadTitle(r.title))
       .map(({ projectId, projectHash, projectName, projectStack, projectBaseBranch, projectRepoUrl, ...row }) => ({
         ...row,
         project: {

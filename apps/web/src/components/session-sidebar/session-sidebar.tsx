@@ -131,9 +131,16 @@ export function SessionSidebar({
     )
   }, [data, filters, me?.userId, statusFor])
 
-  const visible = matching.filter((s) => !s.archivedAt && s.settleState !== "settled")
-  const settled = sortSessions(matching.filter((s) => !s.archivedAt && s.settleState === "settled"))
-  const archived = sortSessions(matching.filter((s) => Boolean(s.archivedAt)))
+  // A session with a turn going is always in the main list, even one that was
+  // settled or archived before it was picked up again: it never drops out of
+  // sight while it works. The rest go to the Settled and Archived dropdowns.
+  const working = (s: SidebarSession) => {
+    const status = statusFor({ ...s, archivedAt: null })
+    return status === "running" || status === "waiting_input"
+  }
+  const visible = matching.filter((s) => working(s) || (!s.archivedAt && s.settleState !== "settled"))
+  const settled = sortSessions(matching.filter((s) => !working(s) && !s.archivedAt && s.settleState === "settled"))
+  const archived = sortSessions(matching.filter((s) => !working(s) && Boolean(s.archivedAt)))
   const navigable = [...visible, ...(settledOpen ? settled : []), ...(archivedOpen ? archived : [])]
 
   const narrowed = filtersActive(filters)

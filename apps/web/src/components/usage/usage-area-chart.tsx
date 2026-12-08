@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { Area, AreaChart, CartesianGrid, XAxis } from "recharts"
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { USAGE_RANGES } from "@ucch/protocol/plain"
 import type { UsageRange, UsageReport } from "@ucch/protocol"
 
@@ -19,6 +19,10 @@ import { NUM, ScrollTable, SegmentedTabs, TD, TH } from "./usage-parts"
 type Metric = SeriesMetric
 const METRICS = ["spend", "tokens", "requests"] as const
 const METRIC_LABELS: Record<Metric, string> = { spend: "Spend", tokens: "Tokens", requests: "Requests" }
+/** How it is drawn: OpenRouter's stacked bars per bucket, or one area per model. */
+type Kind = "bars" | "area"
+const KINDS = ["bars", "area"] as const
+const KIND_LABELS: Record<Kind, string> = { bars: "Bars", area: "Lines" }
 
 /** Series colours, biggest model first; "Other" takes the last. Theme tokens only. */
 const SERIES_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"] as const
@@ -58,6 +62,7 @@ export function UsageAreaChart({
   // Tokens by default: subscription harnesses (Claude Code, Codex) and free
   // routes bill $0, so a spend chart would hide them.
   const [metric, setMetric] = React.useState<Metric>("tokens")
+  const [kind, setKind] = React.useState<Kind>("bars")
   const today = localToday()
   const unit = report?.bucket === "hour" ? "hour" : "day"
   const gradientId = React.useId().replace(/:/g, "")
@@ -116,6 +121,7 @@ export function UsageAreaChart({
           )}
         </CardDescription>
         <CardAction className="flex flex-wrap justify-end gap-2">
+          <SegmentedTabs label="Chart style" options={KINDS} labels={KIND_LABELS} value={kind} onChange={setKind} />
           <SegmentedTabs label="Chart metric" options={METRICS} labels={METRIC_LABELS} value={metric} onChange={setMetric} />
           <div className="hidden @[767px]/card:block">
             <SegmentedTabs label="Chart range" options={USAGE_RANGES} labels={RANGE_LABELS} value={range} onChange={onRangeChange} />
@@ -133,6 +139,37 @@ export function UsageAreaChart({
               </p>
             )}
             <ChartContainer config={view.config} className="aspect-auto h-[250px] w-full">
+              {kind === "bars" ? (
+                <BarChart data={view.rows} margin={{ left: 4, right: 12 }} accessibilityLayer>
+                  <CartesianGrid vertical={false} />
+                <XAxis
+                    dataKey="t"
+                    tickLine={false}
+                    axisLine={false}
+                    tickMargin={8}
+                    minTickGap={32}
+                    tickFormatter={(t: string) => bucketLabel(t, report?.bucket ?? "day", today)}
+                  />
+                  <YAxis tickLine={false} axisLine={false} width={48} tickMargin={4} tickFormatter={(value: number) => format(value)} />
+                  <ChartTooltip
+                    cursor={{ fill: "var(--muted)", opacity: 0.5 }}
+                    content={<ChartTooltipContent indicator="dot" labelFormatter={(_, payload) => label(payload?.[0]?.payload?.t)} valueFormatter={format} />}
+                  />
+                  {/* Stacked, biggest model at the bottom; only the top band rounds its corners. */}
+                  {series.map((key, i) => (
+                    <Bar
+                      key={key}
+                      dataKey={key}
+                      stackId="usage"
+                      fill={`var(--color-${key})`}
+                      radius={i === series.length - 1 ? [3, 3, 0, 0] : 0}
+                      maxBarSize={28}
+                      isAnimationActive={false}
+                    />
+                  ))}
+                  {series.length > 0 && <ChartLegend content={<ChartLegendContent />} />}
+                </BarChart>
+              ) : (
               <AreaChart data={view.rows} margin={{ left: 12, right: 12 }} accessibilityLayer>
                 <defs>
                   {series.map((key) => (
@@ -169,6 +206,7 @@ export function UsageAreaChart({
                 ))}
                 {series.length > 0 && <ChartLegend content={<ChartLegendContent />} />}
               </AreaChart>
+              )}
             </ChartContainer>
           </div>
         )}

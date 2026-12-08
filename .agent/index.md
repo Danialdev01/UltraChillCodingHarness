@@ -63,7 +63,9 @@ date by the harness.
 - `notes/`: the Knowledge section as editable Markdown, synchronized with the app; preserve ucch frontmatter and ucch-node rich blocks
 - `progress/11b54798.md`
 - `progress/3a8017f1.md`
+- `progress/3ca18acc.md`
 - `progress/3d21bc6b.md`
+- `progress/86825816.md`
 - `progress/90de9b28.md`
 - `progress/b0aadcb2.md`
 - `progress/ce455c45.md`

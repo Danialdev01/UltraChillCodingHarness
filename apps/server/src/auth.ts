@@ -10,6 +10,7 @@ import {
   type SessionVia,
 } from "@ucch/protocol";
 import type { Config } from "./config.js";
+import { isApiKeyToken, type ApiKeyAccess, type ApiKeyStore } from "./api-keys.js";
 import { hashPassword, verifyPassword } from "./password.js";
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -58,7 +59,14 @@ export interface Principal {
    * has been let in, or sign out. Every route but those refuses it.
    */
   pending?: true;
+  /**
+   * Made from a personal API key (`Authorization: Bearer ucch_pat_...`), not
+   * a sign-in. `sessionId` is then `apikey:<id>`.
+   */
+  apiKey?: { id: string; access: ApiKeyAccess };
 }
+
+const API_KEY_SESSION = "apikey:";
 
 /**
  * Sessions live in Postgres; WebSocket tickets live in memory.
@@ -92,6 +100,7 @@ export class AuthService {
   constructor(
     private readonly db: Database,
     private readonly config: Config,
+    private readonly apiKeys?: ApiKeyStore,
   ) {
     // Expired tickets and cached sessions are also rejected on use; this
     // sweep only bounds memory.
@@ -361,6 +370,13 @@ export class AuthService {
   }
 
   async resolveSession(token: string | undefined): Promise<Principal | null> {
+    // Checked even with DEV_AUTH_BYPASS, so a key's limits hold in development too.
+    if (this.apiKeys && isApiKeyToken(token)) {
+      const key = await this.apiKeys.resolve(token);
+      if (!key) return null;
+      const scopes: Scope[] = key.access === "read" ? ["read"] : ["read", "write", "exec"];
+      return { userId: key.userId, sessionId: API_KEY_SESSION + key.id, scopes, apiKey: { id: key.id, access: key.access } };
+    }
     if (this.config.DEV_AUTH_BYPASS) return this.#devPrincipal();
     if (!token) return null;
 
@@ -378,6 +394,7 @@ export class AuthService {
    * cookie -- asks this instead.
    */
   async sessionActive(sessionId: string): Promise<boolean> {
+    if (this.apiKeys && sessionId.startsWith(API_KEY_SESSION)) return this.apiKeys.active(sessionId.slice(API_KEY_SESSION.length));
     if (this.config.DEV_AUTH_BYPASS) return true;
     const now = Date.now();
     const cached = this.#sessionCache.get(sessionId);

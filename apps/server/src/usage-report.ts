@@ -147,7 +147,16 @@ export async function usageReport(
       .innerJoin(projects, eq(threads.projectId, projects.id))
       .where(where(previousFrom, from)),
     db
-      .select({ t: bucketExpr, model: turns.model, costUsd: cost, requests: sql<number>`count(*)::int`, tokens: allTokens })
+      .select({
+        t: bucketExpr,
+        model: turns.model,
+        costUsd: cost,
+        requests: sql<number>`count(*)::int`,
+        tokens: allTokens,
+        inputTokens: tokenSum("inputTokens"),
+        cacheReadTokens: tokenSum("cacheReadInputTokens"),
+        cacheWriteTokens: tokenSum("cacheCreationInputTokens"),
+      })
       .from(turns)
       .innerJoin(threads, eq(turns.threadId, threads.id))
       .innerJoin(projects, eq(threads.projectId, projects.id))
@@ -163,6 +172,7 @@ export async function usageReport(
         workspaceKind: workspaces.kind,
         costUsd: cost,
         requests: sql<number>`count(*)::int`,
+        tokens: allTokens,
         runs: sql<number>`count(distinct ${turns.threadId})::int`,
       })
       .from(turns)
@@ -249,7 +259,7 @@ export async function usageReport(
   );
 
   const byBucket = new Map<string, UsageBucket>();
-  for (const step of wallSteps(bounds.from_wall, bounds.to_wall, bucket)) byBucket.set(step, { t: step, byModel: {}, requests: 0, tokens: 0 });
+  for (const step of wallSteps(bounds.from_wall, bounds.to_wall, bucket)) byBucket.set(step, { t: step, byModel: {}, requests: 0, tokens: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
   for (const row of seriesRows) {
     const entry = byBucket.get(row.t) ?? { t: row.t, byModel: {}, requests: 0, tokens: 0 };
     const key = row.model ?? "";
@@ -260,6 +270,9 @@ export async function usageReport(
     requestsByModel[key] = (requestsByModel[key] ?? 0) + Number(row.requests);
     entry.requests += Number(row.requests);
     entry.tokens += Number(row.tokens);
+    entry.inputTokens = (entry.inputTokens ?? 0) + Number(row.inputTokens);
+    entry.cacheReadTokens = (entry.cacheReadTokens ?? 0) + Number(row.cacheReadTokens);
+    entry.cacheWriteTokens = (entry.cacheWriteTokens ?? 0) + Number(row.cacheWriteTokens);
     byBucket.set(row.t, entry);
   }
   const series = [...byBucket.values()].sort((a, b) => a.t.localeCompare(b.t));
@@ -296,6 +309,7 @@ export async function usageReport(
         workspaceKind: (row.workspaceKind === "session" ? "session" : "project") as "project" | "session",
         costUsd: Number(row.costUsd),
         requests: Number(row.requests),
+        tokens: Number(row.tokens),
         runs: Number(row.runs),
       }))
       .sort((a, b) => b.costUsd - a.costUsd || b.requests - a.requests),

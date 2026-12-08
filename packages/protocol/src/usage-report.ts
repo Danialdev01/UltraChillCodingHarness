@@ -51,6 +51,10 @@ export interface UsageBucket {
   requests: number;
   /** Every token in the bucket, as `UsageTotals.tokens`. */
   tokens: number;
+  /** The input split, for a per-bucket cache hit rate; absent in older reports. */
+  inputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 export interface UsageProjectRow {
@@ -62,6 +66,8 @@ export interface UsageProjectRow {
   workspaceKind: "project" | "session";
   costUsd: number;
   requests: number;
+  /** Every token the project's turns used; absent in older reports. */
+  tokens?: number;
   /** Sessions with a turn in the range. */
   runs: number;
 }

@@ -1,4 +1,5 @@
 import { AccountSettings } from "@/components/account-settings"
+import { ApiAccessSettings } from "@/components/api-access-settings"
 import { ActivityFeed } from "@/components/activity/activity-feed"
 import { AgentPermissionSettings } from "@/components/agent-permission-settings"
 import { ContextHandoffSettings } from "@/components/context-handoff-settings"
@@ -47,6 +48,8 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
       return <ProviderSettings />
     case "git-provider":
       return <GitProviderSettings />
+    case "api-access":
+      return <ApiAccessSettings />
     case "activity":
       // Framed like the project's Activity tab: the feed's toolbar is a
       // full-bleed bar, which needs an edge to sit against.

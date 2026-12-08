@@ -275,6 +275,7 @@ export const SETTINGS_PAGES = [
   settingsPage("preferences", "Preferences", SlidersHorizontalIcon),
   settingsPage("ai-provider", "AI Provider", BotIcon),
   settingsPage("git-provider", "Git Provider", GitBranchIcon),
+  settingsPage("api-access", "API access", KeyRoundIcon),
   settingsPage("activity", "Activity", ActivityIcon),
   settingsPage("usage", "Usage", ChartColumnIcon),
   settingsPage("theme", "Appearance", PaletteIcon),

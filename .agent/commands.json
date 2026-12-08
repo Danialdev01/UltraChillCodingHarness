@@ -20,6 +20,14 @@
       "command": "pnpm typecheck",
       "cwd": ".",
       "icon": "check"
+    },
+    {
+      "id": "clear-shots-attachments",
+      "label": "Clear shots & attachments",
+      "command": "rm -rf .agent/browser/shots .attachments && echo 'Cleared .agent/browser/shots/ and .attachments/'",
+      "cwd": ".",
+      "icon": "sparkles",
+      "description": "Deletes browser screenshots in .agent/browser/shots/ and the .attachments/ resources folder"
     }
   ]
 }

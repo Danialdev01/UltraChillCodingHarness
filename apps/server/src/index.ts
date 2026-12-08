@@ -140,6 +140,8 @@ import { registerNoteRoutes } from "./notes-routes.js";
 import { registerWorkspaceNoteRoutes } from "./workspace-notes-routes.js";
 import { registerEnvRoutes } from "./env-routes.js";
 import { registerAccountKeyRoutes } from "./account-keys-routes.js";
+import { ApiKeyStore, apiKeyRefusal, bearerApiKey } from "./api-keys.js";
+import { registerApiKeyRoutes } from "./api-keys-routes.js";
 import { registerSkillRoutes } from "./skills-routes.js";
 import { gitAuthFor, type GitAuthFor, type GitAuthSource } from "./git-auth.js";
 import { DbGitAccounts, GITHUB_URL, checkTokenLive } from "./git-accounts.js";
@@ -422,7 +424,8 @@ for (const thread of dequeued) {
     applyProjection(tx, [event], null),
   );
 }
-const auth = new AuthService(db, config);
+const apiKeyStore = new ApiKeyStore(db);
+const auth = new AuthService(db, config, apiKeyStore);
 
 // UCCH Connect (plan9): the tunnel, its settings, and pairing links. Made
 // here, before the routes, because the origin check and every sign-in ask
@@ -1546,7 +1549,26 @@ await app.register(rateLimit, { global: false, keyGenerator: (request) => client
 
 const configuredOrigins = new Set([webOrigin(config), `${config.PUBLIC_SCHEME}://${config.ROOT_DOMAIN}`]);
 
+/**
+ * A personal API key (`Authorization: Bearer ucch_pat_...`) stands in for the
+ * session cookie, so every route that resolves the cookie accepts it with no
+ * change of its own. A key carries no cookie a browser could send for it, so
+ * the cross-origin check below does not apply to it.
+ */
+const API_KEY_REQUEST = Symbol("apiKeyRequest");
 app.addHook("onRequest", async (request, reply) => {
+  const token = bearerApiKey(request.headers.authorization);
+  if (!token) return;
+  const principal = await auth.resolveSession(token);
+  if (!principal?.apiKey) return reply.code(401).send({ error: "invalid, expired or revoked API key" });
+  const refusal = apiKeyRefusal(request.method, request.url, principal.apiKey.access);
+  if (refusal) return reply.code(403).send({ error: refusal });
+  request.cookies[SESSION_COOKIE] = token;
+  (request as unknown as Record<symbol, boolean>)[API_KEY_REQUEST] = true;
+});
+
+app.addHook("onRequest", async (request, reply) => {
+  if ((request as unknown as Record<symbol, boolean>)[API_KEY_REQUEST]) return;
   // The tunnel's origin is allowed only while the tunnel is up.
   const allowedOrigins = allowedOriginsWith(configuredOrigins, connect.tunnelUrl);
   if (!originAllowed(request.method, request.headers.origin, allowedOrigins, config.NODE_ENV !== "production")) {
@@ -4592,6 +4614,11 @@ const stepUpStore = new DbStepUpStore(db);
 registerSkillRoutes(app, {
   db,
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+});
+
+registerApiKeyRoutes(app, {
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  store: apiKeyStore,
 });
 
 registerAccountKeyRoutes(app, {

@@ -4,20 +4,53 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (0)
+## Inbox (2)
 
-_Nothing here._
+### Fix when i switch urls or go to another tab, the currently running session just vanishes.
+
+<!-- task:9fb3067a-08a9-4b0d-a024-b3ba1a00bb00 -->
+- stage: inbox · status: idle · updated: 2026-12-08T02:20:30.296Z
+
+### Make sure for the /queue command, it also include the attachments for each task on each task ran.
+
+<!-- task:d451a105-39df-4958-9296-2a78d984cf0d -->
+- stage: inbox · status: idle · updated: 2026-12-08T02:19:21.005Z
 
 ## Planned (0)
 
 _Nothing here._
 
-## In progress (1)
+## In progress (4)
 
 ### Add function to share member files only. the view is like a gdrive but with website and output preview.
 
 <!-- task:3f6e235b-2d61-4dd3-976f-2be4c8332a85 -->
 - stage: in_progress · status: idle · updated: 2026-12-07T03:31:01.269Z
+
+.
+
+### Refer openrouter metrics to show the ai usage.
+
+<!-- task:b513d8f9-75f5-40c9-a227-fe04166b55fe -->
+- stage: in_progress · status: idle · updated: 2026-12-08T02:16:16.707Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-07_19-41-55.png](references/todo/b513d8f9-75f5-40c9-a227-fe04166b55fe/ArcoLinux_2026-12-07_19-41-55.png)
+
+### Create a button to clear the ./agent/browser/shots/ images and .attachments resources folder.
+
+<!-- task:387b7eb8-13cb-4a46-819a-d4d56d140b4e -->
+- stage: in_progress · status: idle · updated: 2026-12-08T02:22:04.226Z
+
+.
+
+### Create a API access with API key so that my other app can CRUD.
+
+<!-- task:5cd96110-c5c2-421d-b7cf-51a6f1147e0a -->
+- stage: in_progress · status: idle · updated: 2026-12-08T02:22:43.824Z
 
 .
 

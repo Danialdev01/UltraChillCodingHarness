@@ -1573,6 +1573,31 @@ export const sessions = pgTable(
 );
 
 /**
+ * Personal API keys: another app calls the REST API as the account with
+ * `Authorization: Bearer ucch_pat_...`. Only the token's hash is kept; the
+ * token itself is shown once, when it is made. `read` keys may only GET.
+ */
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** The token's first characters, shown so a person can tell keys apart. */
+    prefix: text("prefix").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    access: text("access").$type<"read" | "write">().notNull().default("write"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("api_keys_user_idx").on(t.userId)],
+);
+
+/**
  * One-time links that sign another device in to the account (plan9 §D):
  * shown as a QR code, spent once, gone in five minutes. Only the token's
  * hash is kept.

@@ -61,6 +61,8 @@ export const qk = {
   adminUsers: { all: ["admin-users"] as const },
   /** The account's signed-in devices, waiting ones included (Settings → Account → Devices). */
   devices: { all: ["devices"] as const },
+  /** The account's personal API keys (Settings → API access). */
+  personalApiKeys: { all: ["personal-api-keys"] as const },
   /** The account's skills (Settings → Account → Skills); one with its body for the editor. */
   skills: { all: ["skills"] as const, one: (id: string) => ["skills", id] as const },
   /** UCCH Connect's tunnel and settings (Settings → Admin → Remote access). */
