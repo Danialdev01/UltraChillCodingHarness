@@ -19,7 +19,7 @@ import type {
   ProviderRunInput,
   RunContext,
 } from "./types.js";
-import { forbiddenEnvPresent } from "./types.js";
+import { forbiddenEnvPresent, RateLimitsAuthError } from "./types.js";
 
 /**
  * Codex as a provider: `codex exec --json`, JSONL on stdout.
@@ -166,7 +166,12 @@ export async function readCodexRateLimits(ctx: RunContext, bin: string): Promise
           continue;
         }
         if (message.id !== 2) continue;
-        if (message.error) throw new Error("Codex could not read its usage");
+        if (message.error) {
+          const reason = typeof message.error.message === "string" ? message.error.message : "";
+          // 0.166 answers a signed-out home with -32600 "codex account authentication required to read rate limits".
+          if (/authentication required|not (logged|signed) in|login required/i.test(reason)) throw new RateLimitsAuthError(reason);
+          throw new Error(reason ? `Codex could not read its usage: ${reason}` : "Codex could not read its usage");
+        }
         return codexRateLimits(message.result);
       }
       throw new Error("Codex exited before reporting its usage");

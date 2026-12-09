@@ -40,6 +40,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm typecheck:tsc
 
+      # Oxlint with @cloudflare/oxlint-config (oxlint.config.ts), type-aware.
+      - run: pnpm lint
+
       - run: pnpm test
 
       # As the image builds it: the API on the container's loopback, and the

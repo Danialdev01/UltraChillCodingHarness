@@ -104,6 +104,8 @@ export const qk = {
   hostLoad: { all: ["host-load"] as const, workspace: (workspaceId: string) => ["host-load", workspaceId] as const },
   quotas: {
     all: ["quotas"] as const,
+    /** Every account's reading, for the rail. */
+    accounts: ["quotas", "accounts"] as const,
     credits: (keyId: string) => ["quotas", "credits", keyId] as const,
     // Keyed by the account too, so switching accounts reads the new one at once.
     thread: (threadId: string, provider: string, profileId: string | null) =>

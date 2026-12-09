@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RateLimitsAuthError } from "@ucch/providers";
 import { SubscriptionQuotaService, type QuotaSource } from "./quotas.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -31,6 +32,19 @@ describe("subscription quotas", () => {
     expect(await failing.get("member", "codex")).toEqual({ provider: "codex", status: "unavailable", error: "timed out" });
     const out = new SubscriptionQuotaService(source({ signedIn: async () => false }));
     expect(await out.get("member", "codex")).toEqual({ provider: "codex", status: "no_auth" });
+  });
+
+  it("believes the CLI over a stale status check when it refuses for want of a login", async () => {
+    let refuse = false;
+    const service = new SubscriptionQuotaService(source({ rateLimits: async () => {
+      if (refuse) throw new RateLimitsAuthError("codex account authentication required to read rate limits");
+      return reading;
+    } }));
+    expect((await service.get("member", "codex")).status).toBe("ok");
+    refuse = true;
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_001);
+    // Not the kept reading: it belongs to the login that is gone.
+    expect(await service.get("member", "codex")).toEqual({ provider: "codex", status: "no_auth" });
   });
 
   it("asks Claude Code outside a turn, and a turn's reading refreshes it without asking", async () => {

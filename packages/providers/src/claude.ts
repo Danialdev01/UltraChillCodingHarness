@@ -26,7 +26,7 @@ import type {
   ProviderRunInput,
   RunContext,
 } from "./types.js";
-import { forbiddenEnvPresent } from "./types.js";
+import { forbiddenEnvPresent, RateLimitsAuthError } from "./types.js";
 
 /**
  * Claude Code as a provider: `claude -p` with the JSONL stream on stdout.
@@ -1357,9 +1357,14 @@ export function claudeRateLimit(info: ClaudeRateLimitInfo): {
   return { status: info.status ?? "allowed", resetsAt: epochIso(info.resetsAt), windows };
 }
 
-/** One window of a `get_usage` answer: `utilization` is already 0-100. */
+/**
+ * One window of a `get_usage` answer: `utilization` is already 0-100, and
+ * rounded (2.1.318 sends 58 beside `utilization_precise: 57.1`, the figure
+ * `/usage` draws).
+ */
 interface ClaudeUsageWindow {
   utilization?: number | null;
+  utilization_precise?: number | null;
   resets_at?: string | null;
 }
 
@@ -1373,11 +1378,12 @@ export function claudeUsageRateLimits(response: unknown): ProviderRateLimits {
   const windows: ProviderRateLimits["windows"] = [];
   for (const [key, id, minutes] of [["five_hour", "session", 300], ["seven_day", "weekly", 7 * 24 * 60]] as const) {
     const window = limits?.[key];
-    if (typeof window?.utilization !== "number" || !Number.isFinite(window.utilization)) continue;
-    const at = typeof window.resets_at === "string" ? Date.parse(window.resets_at) : NaN;
+    const used = [window?.utilization_precise, window?.utilization].find((v): v is number => typeof v === "number" && Number.isFinite(v));
+    if (used === undefined) continue;
+    const at = typeof window!.resets_at === "string" ? Date.parse(window!.resets_at) : NaN;
     windows.push({
       id,
-      usedPercent: Math.min(100, Math.max(0, window.utilization)),
+      usedPercent: Math.min(100, Math.max(0, used)),
       resetsAt: Number.isNaN(at) ? null : new Date(at).toISOString(),
       minutes,
     });
@@ -1412,7 +1418,8 @@ export async function readClaudeRateLimits(ctx: RunContext, bin: string): Promis
         try { message = JSON.parse(line); } catch { continue; }
         if (message?.type !== "control_response" || message.response?.request_id !== "ucch-usage") continue;
         if (message.response.subtype !== "success") {
-          throw new Error(typeof message.response.error === "string" ? message.response.error : "Claude Code could not read its usage");
+          const reason = typeof message.response.error === "string" ? message.response.error : "Claude Code could not read its usage";
+          throw AUTH_FAILURE.test(reason) ? new RateLimitsAuthError(reason) : new Error(reason);
         }
         const reply = message.response.response;
         if (reply?.rate_limits_available === false) throw new Error("Claude Code has no plan usage to report for this login");

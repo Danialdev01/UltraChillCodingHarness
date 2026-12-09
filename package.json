@@ -12,16 +12,20 @@
     "dev:up": "bash scripts/dev.sh",
     "dev:down": "docker compose -f docker-compose.dev.yml down; docker stop ucch-pg-dev 2>/dev/null || true",
     "dev:nested": "bash scripts/dev-nested.sh",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r --workspace-concurrency=2 typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "pnpm --filter @ucch/db generate",
     "db:migrate": "pnpm --filter @ucch/db migrate",
-    "typecheck:tsc": "pnpm -r typecheck:tsc"
+    "typecheck:tsc": "pnpm -r --workspace-concurrency=2 typecheck:tsc",
+    "lint": "oxlint ."
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.2.0",
     "@types/node": "^22.10.2",
+    "oxlint": "^1.97.0",
     "tsc-rs": "0.8.0",
+    "tsrs": "7.1.0-rc.2",
     "tsx": "^4.19.2",
     "typescript": "^7.0.2",
     "vite": "^7.3.8",

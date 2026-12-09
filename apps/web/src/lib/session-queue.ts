@@ -2,7 +2,8 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
-import { taskPrompt, type Task } from "@/lib/tasks-api"
+import { taskMessages } from "@/lib/task-draft"
+import type { Task } from "@/lib/tasks-api"
 
 /**
  * A session's task queue (`/api/threads/:id/queue`): planned tasks the
@@ -54,10 +55,22 @@ async function call(threadId: string, method: string, body?: unknown): Promise<S
 
 export const fetchQueue = (threadId: string) => call(threadId, "GET")
 
-/** Starts the queue: `tasks` in the order they run, each sent as its own message. */
-export function startQueue(threadId: string, tasks: readonly Task[], agent: QueueAgent): Promise<SessionQueueView | null> {
+/**
+ * Starts the queue: `tasks` in the order they run, each sent as its own
+ * message with the task's attachments (`taskMessage`).
+ */
+export async function startQueue(
+  threadId: string,
+  projectHash: string,
+  tasks: readonly Task[],
+  agent: QueueAgent,
+): Promise<SessionQueueView | null> {
+  const messages = await taskMessages(projectHash, tasks)
   return call(threadId, "PUT", {
-    tasks: tasks.map((task) => ({ taskId: task.id, text: taskPrompt(task) })),
+    tasks: tasks.map((task, i) => {
+      const { text, images } = messages[i]!
+      return { taskId: task.id, text, ...(images.length ? { images } : {}) }
+    }),
     provider: agent.provider,
     ...(agent.model ? { model: agent.model } : {}),
     ...(agent.effort ? { effort: agent.effort } : {}),

@@ -67,6 +67,16 @@ describe("SessionQueue", () => {
     expect(view.items.map((i) => i.state)).toEqual(["done", "done", "done"]);
   });
 
+  it("sends each task's pictures with its own message only", async () => {
+    const { queue, dispatch } = harness([]);
+    const image = { uploadId: "u1", name: "shot.png", type: "image/png" };
+    queue.start(THREAD, USER, [{ ...task(1), images: [image] }, task(2)], { provider: "claude" });
+    await settled(queue);
+    const sends = dispatch.mock.calls.map(([, command]) => command).filter((c) => c.type === "thread.send");
+    expect(sends[0]).toMatchObject({ text: "Plan 1", images: [image] });
+    expect(sends[1]).not.toHaveProperty("images");
+  });
+
   it("waits while the session is busy, then sends", async () => {
     const { queue, sent } = harness(["busy", "busy", "end_turn"]);
     queue.start(THREAD, USER, [task(1)], { provider: "codex", model: "gpt-5" });

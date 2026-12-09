@@ -12,13 +12,20 @@ import type { ServerResourceSettings } from "@ucch/protocol";
  *   one per sample. One turn is always left running, so the server cannot
  *   freeze itself to a standstill, and a turn frozen for `maxFrozenMs` is
  *   stopped and continued later instead of sitting there forever.
- * - **Memory** over its limit: freezing frees no memory, so new turns are
- *   held back (`holding`), and if it stays over, the newest turn is stopped
- *   safely -- interrupted the way the stop button does it, which keeps its
- *   session -- to continue on that session once there is room again
- *   (`roomToContinue`). One every `memoryStepMs`, so what a stop frees shows
- *   up before the next.
- *
+ * - **Memory** over its limit, or under pressure (PSI: time stalled waiting
+ *   for memory), in steps, so a turn is cut off only as a last resort:
+ *   1. new turns are held back (`holding`) and idle browser sessions are
+ *      closed (`reclaim`), at once;
+ *   2. still over after `memoryGraceMs`: the newest turn is frozen, one per
+ *      `memoryStepMs`, always leaving one running. Freezing frees nothing,
+ *      but it stops the growth;
+ *   3. only at `memoryHardLimitPercent` (or frozen past `maxFrozenMs`) is a
+ *      turn stopped safely -- interrupted the way the stop button does it,
+ *      which keeps its session -- to continue once there is room
+ *      (`roomToContinue`). One between tool calls is picked first; when
+ *      every turn has a call open, the stop waits up to `toolWaitMs` for one
+ *      to finish.
+ *   Under the resume line again, memory-frozen turns thaw, oldest first.
  * Pure policy: readings, clock and turns are injected, and a turn's
  * `freeze`, `thaw` and `checkpointStop` do the work and record it.
  */
@@ -32,12 +39,14 @@ export interface GovernedTurn {
   /** ms, the governor's clock. */
   startedAt: number;
   /** Freeze it. False when it cannot be frozen now (no process yet, already ending). */
-  freeze(reason: "cpu"): boolean;
+  freeze(reason: "cpu" | "memory"): boolean;
   thaw(): void;
   /** Stop it safely and have it continue by itself later. */
   checkpointStop(reason: "cpu" | "memory"): void;
   /** The process at the root of the turn's tree, when it runs in one of its own. */
   pid?(): number | null;
+  /** Whether a tool call is open: a stop now would cut it off. Unknown counts as none. */
+  toolCallRunning?(): boolean;
 }
 
 /** An open turn as Settings → Admin → Usage lists it. */
@@ -53,7 +62,8 @@ export interface RunningTurn {
 export interface GovernorReadings {
   /** Smoothed CPU percent of what the server may use. */
   cpu(): { percent: number; at: number } | null;
-  memory(): { usedBytes: number; limitBytes: number; at: number } | null;
+  /** `pressureSome`: PSI `some avg10`, percent of time stalled on memory; null or absent without PSI. */
+  memory(): { usedBytes: number; limitBytes: number; pressureSome?: number | null; at: number } | null;
 }
 
 export interface ResourceGovernorOptions {
@@ -68,12 +78,18 @@ export interface ResourceGovernorOptions {
   memoryGraceMs?: number;
   /** Between two memory stops. Default 15 s. */
   memoryStepMs?: number;
+  /** At the hard limit, how long a stop waits for an open tool call to finish. Default 60 s. */
+  toolWaitMs?: number;
+  /** Frees what can go without touching a turn (idle browser sessions). Resolves to how many things it freed. */
+  reclaim?: () => Promise<number>;
   log?: (message: string, details: Record<string, unknown>) => void;
 }
 
 interface Entry {
   turn: GovernedTurn;
   frozenAt: number | null;
+  /** What it was frozen for: each limit thaws only its own. */
+  frozenFor: "cpu" | "memory" | null;
   stopping: boolean;
 }
 
@@ -83,7 +99,9 @@ export class ResourceGovernor {
   readonly #turns = new Map<string, Entry>();
   #cpuOverSince: number | null = null;
   #memoryOverSince: number | null = null;
-  #lastMemoryStopAt = Number.NEGATIVE_INFINITY;
+  #lastMemoryStepAt = Number.NEGATIVE_INFINITY;
+  #lastReclaimAt = Number.NEGATIVE_INFINITY;
+  #hardSince: number | null = null;
   #holding = false;
 
   constructor(options: ResourceGovernorOptions) {
@@ -93,7 +111,7 @@ export class ResourceGovernor {
 
   /** A turn that has opened. Returns what to call however it ends. */
   register(turn: GovernedTurn): () => void {
-    const entry: Entry = { turn, frozenAt: null, stopping: false };
+    const entry: Entry = { turn, frozenAt: null, frozenFor: null, stopping: false };
     this.#turns.set(turn.threadId, entry);
     return () => {
       if (this.#turns.get(turn.threadId) === entry) this.#turns.delete(turn.threadId);
@@ -124,6 +142,7 @@ export class ResourceGovernor {
     const entry = this.#turns.get(threadId);
     if (!entry || entry.frozenAt === null) return false;
     entry.frozenAt = null;
+    entry.frozenFor = null;
     entry.turn.thaw();
     this.#cpuOverSince = null;
     return true;
@@ -154,6 +173,8 @@ export class ResourceGovernor {
     if (cpu && cpu.percent >= resumeThreshold(settings.cpuLimitPercent, settings.resumeMarginPercent)) return false;
     const memory = this.#memoryPercent();
     if (memory !== null && memory >= resumeThreshold(settings.memoryLimitPercent, settings.resumeMarginPercent)) return false;
+    const pressure = this.#pressure();
+    if (pressure !== null && pressure >= settings.memoryPressurePercent / 2) return false;
     return true;
   }
 
@@ -166,6 +187,7 @@ export class ResourceGovernor {
       for (const entry of this.#frozen()) this.#thaw(entry, "limits off");
       this.#cpuOverSince = null;
       this.#memoryOverSince = null;
+      this.#hardSince = null;
       this.#holding = false;
       return;
     }
@@ -174,7 +196,7 @@ export class ResourceGovernor {
     // Frozen too long: stopped and continued later, rather than held open.
     for (const entry of this.#frozen()) {
       if (!entry.stopping && now - entry.frozenAt! >= (this.#options.maxFrozenMs ?? 10 * 60_000)) {
-        this.#stop(entry, "cpu", "frozen too long");
+        this.#stop(entry, entry.frozenFor ?? "cpu", "frozen too long");
       }
     }
   }
@@ -191,6 +213,7 @@ export class ResourceGovernor {
       for (const entry of running.sort(newestFirst)) {
         if (entry.turn.freeze("cpu")) {
           entry.frozenAt = now;
+          entry.frozenFor = "cpu";
           this.#options.log?.("froze an agent turn: CPU at its limit", {
             threadId: entry.turn.threadId,
             cpuPercent: Math.round(cpu.percent),
@@ -203,27 +226,73 @@ export class ResourceGovernor {
     }
     this.#cpuOverSince = null;
     if (cpu.percent < resumeThreshold(settings.cpuLimitPercent, settings.resumeMarginPercent)) {
-      const [oldest] = this.#frozen().sort((a, b) => a.frozenAt! - b.frozenAt!);
+      const [oldest] = this.#frozen("cpu").sort((a, b) => a.frozenAt! - b.frozenAt!);
       if (oldest) this.#thaw(oldest, "CPU below its resume line");
     }
   }
 
   #memory(settings: ServerResourceSettings, now: number): void {
     const percent = this.#memoryPercent();
-    if (percent === null) return;
-    if (percent >= settings.memoryLimitPercent) {
-      this.#holding = true;
-      this.#memoryOverSince ??= now;
-      if (now - this.#memoryOverSince < (this.#options.memoryGraceMs ?? 10_000)) return;
-      if (now - this.#lastMemoryStopAt < (this.#options.memoryStepMs ?? 15_000)) return;
-      const [newest] = this.#active().sort(newestFirst);
-      if (!newest) return;
-      this.#lastMemoryStopAt = now;
-      this.#stop(newest, "memory", `memory at ${Math.round(percent)}%`);
+    const pressure = this.#pressure();
+    if (percent === null && pressure === null) return;
+    const over = (percent !== null && percent >= settings.memoryLimitPercent) || (pressure !== null && pressure >= settings.memoryPressurePercent);
+    if (!over) {
+      this.#memoryOverSince = null;
+      this.#hardSince = null;
+      const underResume =
+        (percent === null || percent < resumeThreshold(settings.memoryLimitPercent, settings.resumeMarginPercent)) &&
+        (pressure === null || pressure < settings.memoryPressurePercent / 2);
+      if (underResume) {
+        this.#holding = false;
+        const [oldest] = this.#frozen("memory").sort((a, b) => a.frozenAt! - b.frozenAt!);
+        if (oldest) this.#thaw(oldest, "memory below its resume line");
+      }
       return;
     }
-    this.#memoryOverSince = null;
-    if (percent < resumeThreshold(settings.memoryLimitPercent, settings.resumeMarginPercent)) this.#holding = false;
+    const why = `memory at ${percent === null ? "?" : Math.round(percent)}%${pressure ? `, ${Math.round(pressure)}% stalled` : ""}`;
+    // 1. Hold new turns, and free what costs no turn anything.
+    this.#holding = true;
+    this.#memoryOverSince ??= now;
+    const step = this.#options.memoryStepMs ?? 15_000;
+    if (this.#options.reclaim && now - this.#lastReclaimAt >= step) {
+      this.#lastReclaimAt = now;
+      this.#options
+        .reclaim()
+        .then((freed) => {
+          if (freed > 0) this.#options.log?.("freed idle browser sessions: memory at its limit", { freed, why });
+        })
+        .catch(() => {});
+    }
+    if (now - this.#memoryOverSince < (this.#options.memoryGraceMs ?? 10_000)) return;
+    if (now - this.#lastMemoryStepAt < step) return;
+    const hard = percent !== null && percent >= Math.max(settings.memoryHardLimitPercent, settings.memoryLimitPercent);
+    if (!hard) {
+      this.#hardSince = null;
+      // 2. Freeze the newest, leaving one running.
+      const running = this.#active().filter((entry) => entry.frozenAt === null);
+      if (running.length <= 1) return;
+      for (const entry of running.sort(newestFirst)) {
+        if (entry.turn.freeze("memory")) {
+          entry.frozenAt = now;
+          entry.frozenFor = "memory";
+          this.#lastMemoryStepAt = now;
+          this.#options.log?.("froze an agent turn: memory at its limit", { threadId: entry.turn.threadId, why });
+          return;
+        }
+      }
+      return;
+    }
+    // 3. The hard limit: stop one, between tool calls when there is one.
+    this.#hardSince ??= now;
+    const candidates = this.#active().sort(newestFirst);
+    if (candidates.length === 0) return;
+    const idle = candidates.find((entry) => !entry.turn.toolCallRunning?.());
+    const waited = now - this.#hardSince >= (this.#options.toolWaitMs ?? 60_000);
+    const target = idle ?? (waited ? candidates[0] : undefined);
+    if (!target) return;
+    this.#lastMemoryStepAt = now;
+    this.#hardSince = null;
+    this.#stop(target, "memory", `${why}: at the hard limit`);
   }
 
   #stop(entry: Entry, reason: "cpu" | "memory", why: string): void {
@@ -234,6 +303,7 @@ export class ResourceGovernor {
 
   #thaw(entry: Entry, why: string): void {
     entry.frozenAt = null;
+    entry.frozenFor = null;
     this.#options.log?.("thawed an agent turn", { threadId: entry.turn.threadId, why });
     entry.turn.thaw();
   }
@@ -242,6 +312,10 @@ export class ResourceGovernor {
     const memory = this.#fresh(this.#options.readings.memory());
     if (!memory || memory.limitBytes <= 0) return null;
     return (memory.usedBytes / memory.limitBytes) * 100;
+  }
+
+  #pressure(): number | null {
+    return this.#fresh(this.#options.readings.memory())?.pressureSome ?? null;
   }
 
   #fresh<T extends { at: number }>(reading: T | null): T | null {
@@ -253,8 +327,8 @@ export class ResourceGovernor {
     return [...this.#turns.values()].filter((entry) => !entry.stopping);
   }
 
-  #frozen(): Entry[] {
-    return [...this.#turns.values()].filter((entry) => entry.frozenAt !== null);
+  #frozen(reason?: "cpu" | "memory"): Entry[] {
+    return [...this.#turns.values()].filter((entry) => entry.frozenAt !== null && (!reason || entry.frozenFor === reason));
   }
 }
 

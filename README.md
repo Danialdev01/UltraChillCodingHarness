@@ -200,6 +200,7 @@ There are three ways to authenticate, and the server refuses to start unless at 
 ```bash
 pnpm test                        # every unit test (vitest, from the root)
 pnpm typecheck                   # every package
+pnpm lint                        # oxlint, @cloudflare/oxlint-config (oxlint.config.ts)
 ```
 
 For an end-to-end check against the built image, see `scripts/smoke-container.sh`.
@@ -314,7 +315,7 @@ The `dev` user may create as many databases as you like on both servers; add the
 | `LOG_LEVEL` | `info` (`debug` outside production) | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
 | `LOG_SLOW_MS` | `1000` | Requests are not logged one by one: only those slower than this, and every 5xx. `/metrics` counts them all. |
 | `CHILD_OOM_ADJ` / `CHILD_NICE` | `800` / `10` | What everything the server starts for someone (CLIs, the agent's tool calls, dev servers) runs with: an `oom_score_adj` (higher is killed sooner) and a `nice` value, plus the lowest best-effort I/O priority. Terminals, and so what you run in them, get at most `500` and `5`. The server and PostgreSQL keep `0`, so a runaway dev server is killed first. Without `choom`, `nice` or `ionice` children run at the server's own priority, and the log says so. |
-| `PG_SHARED_BUFFERS` | `1GB` | On a 2–4 GB VPS, `256MB`. |
+| `PG_SHARED_BUFFERS` | `512MB` | On a 2–4 GB VPS, `256MB`. |
 | `PG_EFFECTIVE_CACHE_SIZE` | `3GB` | A planner hint; on a 2–4 GB VPS, `768MB`. |
 | `PG_WORK_MEM` | `8MB` | Per sort or hash, per connection. |
 | `PG_MAINTENANCE_WORK_MEM` | `128MB` | Index builds and vacuum. |

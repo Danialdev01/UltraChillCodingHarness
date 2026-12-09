@@ -8,9 +8,16 @@ describe("readServerResources", () => {
       enabled: false,
       cpuLimitPercent: 85,
       memoryLimitPercent: 85,
+      memoryHardLimitPercent: 95,
+      memoryPressurePercent: 20,
       resumeMarginPercent: 10,
       sustainSeconds: 30,
     });
+  });
+
+  it("keeps the hard memory limit at or above the memory limit", () => {
+    expect(readServerResources({ memoryLimitPercent: 98, memoryHardLimitPercent: 90 }).memoryHardLimitPercent).toBe(98);
+    expect(readServerResources({ memoryLimitPercent: 70, memoryHardLimitPercent: 90 }).memoryHardLimitPercent).toBe(90);
   });
 
   it("keeps each valid field and drops each invalid one to its default", () => {

@@ -16,5 +16,6 @@ export default defineConfig({
     ],
     setupFiles: ["tests/nodes/remote-setup.ts"],
     environment: "node",
+    maxWorkers: "50%",
   },
 });

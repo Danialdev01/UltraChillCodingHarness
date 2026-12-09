@@ -31,7 +31,7 @@ const GB = 1024 ** 3
 function view(over: Partial<ServerResourcesView["live"]> = {}, enabled = true): ServerResourcesView {
   return {
     canEdit: true,
-    settings: { enabled, cpuLimitPercent: 85, memoryLimitPercent: 85, resumeMarginPercent: 10, sustainSeconds: 30 },
+    settings: { enabled, cpuLimitPercent: 85, memoryLimitPercent: 85, memoryHardLimitPercent: 95, memoryPressurePercent: 20, resumeMarginPercent: 10, sustainSeconds: 30 },
     live: {
       cpuPercent: 9,
       cores: 16,

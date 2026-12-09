@@ -23,6 +23,12 @@ The file editor previews and edits workspace `.docx` and `.xlsx` files. Word sav
 PostgreSQL database `ucch_harness_dev` on the shared dev server (127.0.0.1:5432, role `dev`),
 set as `DATABASE_URL` in the root `.env` (gitignored). Migrations apply on server boot.
 
+## Linting
+
+`pnpm lint` runs Oxlint with `@cloudflare/oxlint-config`, type-aware via tsrs ([oxlint.config.ts](../oxlint.config.ts)); CI runs it.
+The rules that failed on adoption are temporarily off in `failingOnAdoption`; take them on one rule at a time.
+Type-aware rules need workspace packages linked: run `pnpm install` first, or imports read as `any`.
+
 ## Running in development (inside this container)
 
 `pnpm dev:nested` ([scripts/dev-nested.sh](../scripts/dev-nested.sh)), also the "Run dev" button.
@@ -70,14 +76,8 @@ date by the harness.
 - `progress/90de9b28.md`
 - `progress/b0aadcb2.md`
 - `progress/ce455c45.md`
+- `progress/d5a8edda.md`
 - `references/todo/`: images and files attached to the todos in `todo.md`, one folder per task; generated -- read, do not edit
-- `session/.gitignore`
-- `session/attachments/.gitignore`
-- `session/attachments/392d3e39/identify-what-is-the-best-techstack-for-a-landingpage-and-habpeaj1wqmr-2026-12-07.md`
-- `session/attachments/5ed1ab72/identify-what-is-the-best-techstack-for-a-landingpage-and-habpeaj1wqmr-2026-12-07.md`
-- `session/attachments/6ef1a5a8/ArcoLinux_2026-12-08_10-23-06.png`
-- `session/attachments/bd7e5cb5/ArcoLinux_2026-12-08_10-45-12.png`
-- `session/attachments/c2c04113/ArcoLinux_2026-12-07_19-41-55.png`
-- `session/attachments/f5708060/ArcoLinux_2026-12-06_15-42-34.png`
+- `session/`: per-session scratch, never committed: browser screenshots (`session/shots/`), recordings and captures, and chat attachments (`session/attachments/`); a session's files are deleted with it
 - `todo.md`: the planned work: every task on the app's Tasks board by stage, with its description and attachments; generated -- read, do not edit
 <!-- agent:files:end -->

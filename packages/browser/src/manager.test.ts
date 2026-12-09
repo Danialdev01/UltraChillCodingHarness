@@ -249,6 +249,22 @@ describe.skipIf(!executable)("BrowserManager", () => {
     }
   }, 60_000);
 
+  it("reclaims idle sessions for memory, but not a watched one or one used just now", async () => {
+    const m = manager();
+    try {
+      await m.call(a(), "browser_open", { session: "idle", url: base, new_tab: null, viewport: null });
+      await m.call(a(), "browser_open", { session: "watched", url: base, new_tab: null, viewport: null });
+      const stop = await m.watch("p1", "watched", "t1", () => {});
+      // Just used: too fresh to close.
+      expect(await m.reclaim()).toBe(0);
+      expect(await m.reclaim(0)).toBe(1);
+      expect(m.list("p1").map((s) => s.name)).toEqual(["watched"]);
+      stop();
+    } finally {
+      await m.close();
+    }
+  }, 60_000);
+
   it("opens named tabs the agent may use, within one limit for both", async () => {
     const m = new BrowserManager({ executablePath: executable!, stateDir, tabLimit: async () => 3 });
     try {

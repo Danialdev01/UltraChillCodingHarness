@@ -512,8 +512,9 @@ export function LimitsCard({ resources }: { resources: ServerResources }) {
             />
           </div>
           <p className="text-muted-foreground text-xs">
-            When a limit is hit: over CPU the newest agents are frozen and thawed once there is room; over memory new
-            turns wait, and the newest running one stops safely and continues later.
+            When a limit is hit: over CPU the newest agents are frozen and thawed once there is room. Over memory new
+            turns wait, idle browser sessions close, then the newest agents are frozen; only at the hard limit does one
+            stop safely (between tool calls when it can) and continue later.
           </p>
           <details className="text-sm">
             <summary className="text-muted-foreground hover:text-foreground cursor-pointer text-xs">Advanced</summary>
@@ -527,6 +528,26 @@ export function LimitsCard({ resources }: { resources: ServerResources }) {
                 step={1}
                 disabled={!editable || !settings.enabled}
                 onChange={(resumeMarginPercent) => void resources.save({ resumeMarginPercent })}
+              />
+              <LimitTile
+                label="Hard memory limit"
+                hint="% of memory at which a paused agent stops and continues later"
+                value={settings.memoryHardLimitPercent}
+                min={Math.max(50, settings.memoryLimitPercent)}
+                max={100}
+                step={1}
+                disabled={!editable || !settings.enabled}
+                onChange={(memoryHardLimitPercent) => void resources.save({ memoryHardLimitPercent })}
+              />
+              <LimitTile
+                label="Memory pressure"
+                hint="% of time stalled waiting for memory that counts as over the limit"
+                value={settings.memoryPressurePercent}
+                min={5}
+                max={100}
+                step={5}
+                disabled={!editable || !settings.enabled}
+                onChange={(memoryPressurePercent) => void resources.save({ memoryPressurePercent })}
               />
               <LimitTile
                 label="CPU over the limit for"

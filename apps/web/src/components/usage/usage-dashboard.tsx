@@ -25,6 +25,7 @@ import { NativeSelect } from "@/components/ui/native-select"
 import { AgentHealth, ModelTable, MonthCard, ProjectSpend } from "./usage-cost-cards"
 import { UsageAreaChart } from "./usage-area-chart"
 import { UsageSectionCards } from "./usage-section-cards"
+import { UsageHistory } from "./usage-history"
 import { UsageTopLists } from "./usage-top-lists"
 import { SegmentedTabs } from "./usage-parts"
 import { LimitsCard, ServerUsage, StorageCards, useServerResources } from "./usage-server-cards"
@@ -65,6 +66,7 @@ export function UsageDashboard({ storage }: { storage: WorkspaceStorage | null }
     staleTime: 30_000,
   })
   const resources = useServerResources()
+  const historyScope = React.useMemo(() => ({ kind: "admin" as const, userId: userId || null }), [userId])
 
   const { models: catalogue } = useModels()
   const names = React.useMemo(() => new Map(catalogue.map((model) => [model.id, model.name])), [catalogue])
@@ -153,6 +155,8 @@ export function UsageDashboard({ storage }: { storage: WorkspaceStorage | null }
       </div>
 
       <UsageTopLists report={data} />
+
+      <UsageHistory scope={historyScope} names={names} />
 
       <ModelTable
         rows={modelRows}

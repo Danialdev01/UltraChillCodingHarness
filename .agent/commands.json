@@ -22,6 +22,13 @@
       "icon": "check"
     },
     {
+      "id": "lint",
+      "label": "Lint",
+      "command": "pnpm lint",
+      "cwd": ".",
+      "icon": "check"
+    },
+    {
       "id": "clear-shots-attachments",
       "label": "Clear shots & attachments",
       "command": "rm -rf .agent/session/shots .agent/session/attachments && echo 'Cleared .agent/session/shots/ and .agent/session/attachments/'",

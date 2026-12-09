@@ -9,5 +9,8 @@ export default defineConfig({
   test: {
     include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts", "tests/**/*.test.ts"],
     environment: "node",
+    // Half the cores: several agents running the suite at once must not
+    // each take every core.
+    maxWorkers: "50%",
   },
 });

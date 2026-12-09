@@ -688,7 +688,26 @@ export class BrowserManager {
         .launch({
           executablePath: this.options.executablePath,
           headless: this.options.headless ?? true,
-          args: ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--mute-audio", "--hide-scrollbars"],
+          args: [
+            "--disable-dev-shm-usage",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--mute-audio",
+            "--hide-scrollbars",
+            // No GPU in a container: Chromium otherwise emulates one in
+            // software, and its GPU process burns a core doing it.
+            "--disable-gpu",
+            "--disable-software-rasterizer",
+            "--disable-extensions",
+            "--disable-component-extensions-with-background-pages",
+            // Background services nobody here uses (the on-device model
+            // service alone is a process of its own).
+            "--disable-features=Translate,OptimizationHints,MediaRouter,OnDeviceModel,OptimizationGuideModelDownloading",
+            // Tabs share renderers past this many processes.
+            "--renderer-process-limit=4",
+            "--js-flags=--max-old-space-size=512",
+          ],
         })
         .then((browser) => {
           browser.on("disconnected", () => {
@@ -705,13 +724,28 @@ export class BrowserManager {
   }
 
   async #makeRoom(): Promise<void> {
-    const max = this.options.maxContexts ?? 8;
+    const max = this.options.maxContexts ?? 4;
     if (this.#sessions.size < max) return;
     const idle = [...this.#sessions.values()]
       .filter((s) => s.inFlight === 0 && ![...s.tabs.values()].some((t) => t.screencast || t.controlledBy))
       .sort((a, b) => a.lastUsed - b.lastUsed)[0];
     if (!idle) throw new BrowserError(`All ${max} browser sessions on this server are in use; try again shortly.`);
     await this.closeSession(idle);
+  }
+
+  /**
+   * Memory at the server's limit: saves and closes every session nobody is
+   * using or watching and that has sat for `minIdleMs`, least recently used
+   * first, then the browser itself when nothing is left. Resolves to how
+   * many it closed.
+   */
+  async reclaim(minIdleMs = 30_000, now = Date.now()): Promise<number> {
+    const idle = [...this.#sessions.values()]
+      .filter((s) => s.inFlight === 0 && now - s.lastUsed >= minIdleMs && ![...s.tabs.values()].some((t) => t.screencast || t.controlledBy))
+      .sort((a, b) => a.lastUsed - b.lastUsed);
+    for (const s of idle) await this.closeSession(s);
+    if (idle.length > 0) await this.sweep(now);
+    return idle.length;
   }
 
   #startSweeper(): void {
@@ -722,7 +756,7 @@ export class BrowserManager {
 
   /** Saves and closes sessions nobody has used or watched for `idleMs`, then the browser if nothing is left. */
   async sweep(now = Date.now()): Promise<void> {
-    const idleMs = this.options.idleMs ?? 15 * 60_000;
+    const idleMs = this.options.idleMs ?? 3 * 60_000;
     for (const s of [...this.#sessions.values()]) {
       const watched = [...s.tabs.values()].some((t) => t.screencast || t.controlledBy);
       if (s.inFlight === 0 && !watched && now - s.lastUsed > idleMs) await this.closeSession(s);

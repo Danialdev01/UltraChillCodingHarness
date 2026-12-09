@@ -1,5 +1,5 @@
 import type { ProviderId } from "@ucch/protocol";
-import type { ProviderRateLimits } from "@ucch/providers";
+import { RateLimitsAuthError, type ProviderRateLimits } from "@ucch/providers";
 import type { KeyQuota } from "./openrouter.js";
 import { profileKey, type ProfileRef } from "./profile-ref.js";
 
@@ -204,6 +204,12 @@ export class SubscriptionQuotaService {
       this.lastGood.set(key, value);
       return value;
     } catch (error) {
+      // The CLI itself says it has no login: its status check was stale (or
+      // could not run), and a kept reading would belong to the login it lost.
+      if (error instanceof RateLimitsAuthError) {
+        this.lastGood.delete(key);
+        return { provider, status: "no_auth" };
+      }
       const last = this.lastGood.get(key);
       if (last) return last;
       return { provider, status: "unavailable", error: error instanceof Error ? error.message : String(error) };

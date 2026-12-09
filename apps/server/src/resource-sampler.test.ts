@@ -12,6 +12,7 @@ import {
   parseCpuMax,
   parseKeyValues,
   parseMemoryMax,
+  parsePressure,
   parseProcStatCpu,
   parseStat,
   parseStatm,
@@ -57,6 +58,11 @@ describe("/proc parsers", () => {
     expect(parseKeyValues("low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n").get("oom_kill")).toBe(1);
     expect(parseMemoryMax("max\n")).toBeNull();
     expect(parseMemoryMax("8589934592\n")).toBe(8589934592);
+    expect(
+      parsePressure("some avg10=12.50 avg60=3.00 avg300=0.10 total=123\nfull avg10=4.00 avg60=1.00 avg300=0.00 total=45\n"),
+    ).toBe(12.5);
+    expect(parsePressure("full avg10=4.00 avg60=1.00 avg300=0.00 total=45\n")).toBeNull();
+    expect(parsePressure("")).toBeNull();
   });
 });
 
@@ -245,13 +251,14 @@ describe("ResourceSampler", () => {
     await writeFile(join(cgroup, "memory.current"), `${600 * MB}\n`);
     await writeFile(join(cgroup, "memory.max"), `${1000 * MB}\n`);
     await writeFile(join(cgroup, "memory.stat"), `inactive_file ${100 * MB}\n`);
+    await writeFile(join(cgroup, "memory.pressure"), "some avg10=7.25 avg60=1.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
     await writeFile(join(proc, "meminfo"), "MemTotal:       16000000 kB\nMemFree: 1 kB\nMemAvailable:   15000000 kB\n");
     let samples = 0;
     const sampler = new ResourceSampler({ procRoot: proc, cgroupRoot: cgroup, registry: new Registry(), now: () => 42, onSample: () => samples++ });
     expect(sampler.memoryReading).toBeNull();
     await sampler.sample();
     expect(samples).toBe(1);
-    expect(sampler.memoryReading).toEqual({ usedBytes: 500 * MB, limitBytes: 1000 * MB, at: 42 });
+    expect(sampler.memoryReading).toEqual({ usedBytes: 500 * MB, limitBytes: 1000 * MB, pressureSome: 7.25, at: 42 });
   });
 
   it("reads CPU percent from the cgroup's usage over its quota, smoothed", async () => {

@@ -86,9 +86,9 @@ A model that can see (`supportsImages`) gets each picture in a user message that
 - **Locks.** One call at a time per tab. A second call waits (for up to a minute) instead of interleaving with the first.
 - **Persistence.** On close and on idle, a session's cookies and storage are saved to `CREDS_ROOT/browser/<project>/<name>.json` and restored when the session is next opened. Logins survive restarts.
 - **Limits.**
-  - `BROWSER_MAX_CONTEXTS` (default 8) caps open sessions across the server; the least recently used idle session makes room.
+  - `BROWSER_MAX_CONTEXTS` (default 4) caps open sessions across the server; the least recently used idle session makes room.
   - **Browser tabs per session** (workspace settings, default 5, 1–20) caps one chat session's open tabs: all of its private session's, whoever opened them, plus those its agent opened in shared sessions. A popup past the limit is closed. `BROWSER_MAX_TABS_PER_AGENT` (default 20) is the server's ceiling above it.
-  - `BROWSER_IDLE_MS` (default 15 min) closes unwatched idle sessions. Chromium itself exits when no session is left.
+  - `BROWSER_IDLE_MS` (default 3 min) closes unwatched idle sessions. Chromium itself exits when no session is left.
 
 ## People in the loop
 

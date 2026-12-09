@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "@ucch/protocol";
-import { addPendingTasks, appendToDraft, isTaskUpload, takePendingTasks, taskAttachments } from "./task-draft.js";
+import { addPendingTasks, appendToDraft, isTaskUpload, takePendingTasks, taskAttachments, taskMessage } from "./task-draft.js";
+import { parseAttachments } from "./attachments.js";
 import type { StagedUpload } from "./uploads-api.js";
 
 const task = (id: string, title: string, references: Task["references"] = []) =>
@@ -63,5 +64,31 @@ describe("tasks waiting for the message that starts them", () => {
     addPendingTasks("t2", [task("b", "Add search")]);
     expect(takePendingTasks("t1", "Fix login, Add search")).toEqual(["a"]);
     expect(takePendingTasks("t2", "Add search")).toEqual(["b"]);
+  });
+});
+
+describe("a queued task's message", () => {
+  it("carries the task's files as a manifest, and its pictures for the model", () => {
+    const t = {
+      ...task("a", "Fix login", [
+        { kind: "upload", uploadId: "u1", name: "spec.txt" },
+        { kind: "upload", uploadId: "u2", name: "shot.png" },
+      ]),
+    } as Task;
+    const picture = { ...staged("u2", "shot.png"), contentType: "image/png" };
+    const { text, images } = taskMessage(t, [staged("u1", "spec.txt"), picture]);
+    const parsed = parseAttachments(text);
+    expect(parsed.text).toContain("# Task: Fix login");
+    expect(parsed.attachments.map((a) => [a.name, a.uploadId])).toEqual([
+      ["spec.txt", "u1"],
+      ["shot.png", "u2"],
+    ]);
+    expect(images).toEqual([{ uploadId: "u2", name: "shot.png", type: "image/png" }]);
+  });
+
+  it("is the plain plan when the task has no files", () => {
+    const { text, images } = taskMessage(task("a", "Fix login"), []);
+    expect(text).toBe("# Task: Fix login");
+    expect(images).toEqual([]);
   });
 });

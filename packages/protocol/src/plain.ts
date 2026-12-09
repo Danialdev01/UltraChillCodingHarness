@@ -31,6 +31,7 @@ export * from "./project-command-limits.js";
 export * from "./effort.js";
 export * from "./runtime-names.js";
 export * from "./usage-ranges.js";
+export * from "./usage-history.js";
 export * from "./frameworks.js";
 export * from "./model-routing.js";
 export * from "./agent-directives.js";

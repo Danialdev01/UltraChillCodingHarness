@@ -182,10 +182,10 @@ const Env = z.object({
     .transform((v) => v !== "false" && v !== "0"),
   BROWSER_EXECUTABLE: z.string().optional(),
   /** Browser contexts open at once, across every project; the least recently used idle one makes room. */
-  BROWSER_MAX_CONTEXTS: z.coerce.number().int().positive().default(8),
+  BROWSER_MAX_CONTEXTS: z.coerce.number().int().positive().default(4),
   BROWSER_MAX_TABS_PER_AGENT: z.coerce.number().int().positive().default(20),
   /** A session idle (and unwatched) this long is saved and closed. */
-  BROWSER_IDLE_MS: z.coerce.number().int().positive().default(15 * 60_000),
+  BROWSER_IDLE_MS: z.coerce.number().int().positive().default(3 * 60_000),
   /**
    * Pages may reach private networks (10/8, 192.168/16, …). Off by default:
    * loopback is allowed for the projects' dev servers, everything else

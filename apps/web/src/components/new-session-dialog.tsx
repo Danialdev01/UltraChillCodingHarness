@@ -184,7 +184,7 @@ export function NewSessionDialog({
         // Sent by the server, one task per message, in this order; the
         // first waits for the session's worktree.
         if (!provider) throw new Error("Pick a harness to run the tasks on.")
-        await startQueue(session.threadId, work, { provider, ...(model ? { model } : {}) })
+        await startQueue(session.threadId, project.hash, work, { provider, ...(model ? { model } : {}) })
       } else if (work.length > 0) {
         // Not sent: the plan and the tasks' files wait in the new session's
         // box, to be edited or added to first. Sending it is what starts the

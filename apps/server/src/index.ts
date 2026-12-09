@@ -107,6 +107,8 @@ import { ResourceGovernor } from "./resource-governor.js";
 import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
 import { AccountAccessService, areaOfRoute, areaRefusal } from "./account-access.js";
 import { usageReport } from "./usage-report.js";
+import { UsageHistoryJob } from "./usage-history.js";
+import { registerUsageHistoryRoutes } from "./usage-history-routes.js";
 import { ResourceHistory } from "./resource-history.js";
 import { listConsumers } from "./resource-consumers.js";
 import { EventStore } from "./eventstore.js";
@@ -158,7 +160,8 @@ import {
   checkModelKeyLive,
   setModelKeyBase,
 } from "./model-keys.js";
-import { anonRouterCredits, openRouterCredits } from "./key-credits.js";
+import { anonRouterCredits, openRouterCredits, type KeyCredits } from "./key-credits.js";
+import { accountQuotasFor } from "./account-quotas.js";
 import { AgentProfiles, toRef } from "./agent-profiles.js";
 import { registerAgentProfileRoutes } from "./agent-profiles-routes.js";
 import { backfillSessionTitles } from "./session-titles.js";
@@ -360,6 +363,9 @@ let resourceReadings: {
 const governor = new ResourceGovernor({
   readings: { cpu: () => resourceReadings?.cpu() ?? null, memory: () => resourceReadings?.memory() ?? null },
   settings: () => serverSettings.resources,
+  // Idle browser sessions go first when memory is at its limit. `browser` is
+  // declared further down; the governor only ticks once the sampler runs.
+  reclaim: () => browser?.reclaim() ?? Promise.resolve(0),
   log: (message, details) => console.warn(JSON.stringify({ msg: message, ...details })),
 });
 
@@ -2605,6 +2611,22 @@ app.get<{ Querystring: { range?: string; tz?: string; billing?: string } }>(
   },
 );
 
+// Usage history: each person's AI usage, one record per UTC day, kept after
+// the sessions it counts are deleted. Written hourly; yesterday is closed
+// once it is over, and missed days of the last month on start.
+const usageHistory = new UsageHistoryJob({
+  db,
+  onError: (error, context) => app.log.error({ err: error }, context),
+});
+usageHistory.start();
+
+registerUsageHistoryRoutes(app, {
+  db,
+  job: usageHistory,
+  userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null,
+  isServerAdmin: serverAdminCheck,
+});
+
 /**
  * Disk and database footprint, for the same tab.
  *
@@ -4613,18 +4635,21 @@ app.addHook("onResponse", async (request, reply) => {
   if (principal) providerService.invalidate(principal.userId);
 });
 
+/** What one model key has left, read from its vendor. */
+async function readKeyCredits(kind: "openrouter" | "anonrouter", key: string, keyName: string | null): Promise<KeyCredits> {
+  const checkedAt = new Date().toISOString();
+  return kind === "openrouter"
+    ? openRouterCredits(await keyQuota(key, AbortSignal.timeout(10_000)), keyName, checkedAt)
+    : anonRouterCredits(await anonBalance(key, fetch, AbortSignal.timeout(10_000)), keyName, checkedAt);
+}
+
 registerModelKeyRoutes(app, {
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   keys: modelKeyStore,
   encryptionAvailable: Boolean(config.SECRET_KEY),
   check: (kind, key) => checkModelKeyLive(kind, key),
   checkBalanceKey: (key) => checkBalanceKeyLive(key),
-  credits: async (kind, key, keyName) => {
-    const checkedAt = new Date().toISOString();
-    return kind === "openrouter"
-      ? openRouterCredits(await keyQuota(key, AbortSignal.timeout(10_000)), keyName, checkedAt)
-      : anonRouterCredits(await anonBalance(key), keyName, checkedAt);
-  },
+  credits: readKeyCredits,
   defaultOpenRouterKey: async (userId) => {
     const [row] = await db
       .select({ openrouter: accountOpenRouterKey })
@@ -6724,6 +6749,51 @@ app.get("/api/account/quotas", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
   return sessionQuotasFor(principal.userId);
+});
+
+/**
+ * The icon rail's meter: every Claude Code and Codex account and every
+ * OpenRouter and AnonRouter key, each with its own reading
+ * (`account-quotas.ts`). Key credits are kept a minute, as the card's are.
+ */
+const railCreditsCache = new Map<string, { at: number; value: KeyCredits }>();
+app.get("/api/account/quotas/accounts", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  return accountQuotasFor(principal.userId, {
+    profiles: (userId) => agentProfiles.list(userId),
+    subscriptionQuota: (userId, provider, profile) => providerService.quotas.get(userId, provider, profile),
+    keys: (userId) => modelKeyStore.list(userId),
+    hasLegacyOpenRouterKey: async (userId) => {
+      const [row] = await db.select({ openrouter: users.openrouterKeyEncrypted }).from(users).where(eq(users.id, userId)).limit(1);
+      return Boolean(row?.openrouter);
+    },
+    keyCredits: async (userId, keyId) => {
+      const cacheKey = `${userId}:${keyId}`;
+      const hit = railCreditsCache.get(cacheKey);
+      if (hit && Date.now() - hit.at < QUOTA_TTL_MS) return hit.value;
+      let source: { kind: "openrouter" | "anonrouter"; name: string | null; key: string | null } | null;
+      if (keyId === "default") {
+        const [row] = await db.select({ openrouter: accountOpenRouterKey }).from(users).where(eq(users.id, userId)).limit(1);
+        source = { kind: "openrouter", name: null, key: decryptOrNull(row?.openrouter ?? null) };
+      } else {
+        source = await modelKeyStore.creditsKey(userId, keyId);
+      }
+      let value: KeyCredits;
+      if (!source) value = { status: "unavailable", kind: "openrouter", keyName: null, error: "No such key." };
+      else if (!source.key) value = { status: "no_key", kind: source.kind, keyName: source.name };
+      else {
+        try {
+          value = await readKeyCredits(source.kind, source.key, source.name);
+        } catch (error) {
+          request.log.warn({ err: error, kind: source.kind }, "rail key credits lookup failed");
+          value = { status: "unavailable", kind: source.kind, keyName: source.name, error: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      railCreditsCache.set(cacheKey, { at: Date.now(), value });
+      return value;
+    },
+  });
 });
 
 /** One account's usage of each provider -- the Tasks board's auto-run checks it before starting. */

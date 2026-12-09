@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { ProviderId, ReasoningEffort, TASK_DESCRIPTION_MAX, type Task } from "@ucch/protocol";
-import { SESSION_QUEUE_MAX, type SessionQueue } from "./session-queue.js";
+import { MessageImage, ProviderId, ReasoningEffort, TASK_DESCRIPTION_MAX, type Task } from "@ucch/protocol";
+import { SESSION_QUEUE_MAX, type QueueTask, type SessionQueue } from "./session-queue.js";
 
 type AnyRequest = { cookies: Record<string, string | undefined>; headers: Record<string, string | string[] | undefined> };
 
@@ -16,11 +16,18 @@ export interface SessionQueueRouteDeps {
 }
 
 const Uuid = z.string().uuid();
-/** Room for the plan and the lines around it (`taskPrompt` in the browser). */
-const Text = z.string().trim().min(1).max(TASK_DESCRIPTION_MAX + 20_000);
+/**
+ * Room for the plan and the lines around it (`taskPrompt` in the browser),
+ * and the attachment block after it: the task's files as a manifest, read
+ * from the workspace by the agent rather than inlined (`taskMessage`).
+ */
+const Text = z.string().trim().min(1).max(TASK_DESCRIPTION_MAX + 40_000);
 
 const StartBody = z.object({
-  tasks: z.array(z.object({ taskId: Uuid, text: Text })).min(1).max(SESSION_QUEUE_MAX),
+  tasks: z
+    .array(z.object({ taskId: Uuid, text: Text, images: z.array(MessageImage).max(8).optional() }))
+    .min(1)
+    .max(SESSION_QUEUE_MAX),
   provider: ProviderId,
   model: z.string().trim().min(1).max(200).optional(),
   effort: ReasoningEffort.optional(),
@@ -62,8 +69,8 @@ export function registerSessionQueueRoutes(app: FastifyInstance, deps: SessionQu
     const parsed = StartBody.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid queue" });
 
-    const items: { taskId: string; title: string; text: string }[] = [];
-    for (const { taskId, text } of parsed.data.tasks) {
+    const items: QueueTask[] = [];
+    for (const { taskId, text, images } of parsed.data.tasks) {
       const task = await deps.task(taskId);
       if (!task || task.project?.id !== loaded.projectId) {
         return reply.code(400).send({ error: "every task must be in this session's project" });
@@ -72,7 +79,7 @@ export function registerSessionQueueRoutes(app: FastifyInstance, deps: SessionQu
       if (task.assignee?.kind === "agent") {
         return reply.code(409).send({ error: `“${task.title}” is an agent's; assign it to a person to run it here` });
       }
-      items.push({ taskId, title: task.title, text });
+      items.push({ taskId, title: task.title, text, ...(images?.length ? { images } : {}) });
     }
 
     const { provider, model, effort } = parsed.data;

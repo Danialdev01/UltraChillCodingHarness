@@ -107,6 +107,18 @@ export function parseKeyValues(text: string): Map<string, number> {
   return out;
 }
 
+/**
+ * A PSI file (`memory.pressure`, `/proc/pressure/memory`): the share of the
+ * last 10 s that some task spent stalled waiting for memory, as a percent.
+ * Null without a `some` line.
+ */
+export function parsePressure(text: string): number | null {
+  const match = /^some\b.*?\bavg10=([\d.]+)/m.exec(text);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
 /** `memory.max` is a byte count or the word `max` (no limit). */
 export function parseMemoryMax(text: string): number | null {
   const value = text.trim();
@@ -257,6 +269,8 @@ export interface CgroupSample {
   stat: Map<string, number>;
   events: Map<string, number>;
   swap: number | null;
+  /** `memory.pressure`'s `some avg10`, percent; absent without PSI. */
+  pressureSome?: number | null;
 }
 
 export interface ResourceSamplerOptions {
@@ -363,6 +377,7 @@ export class ResourceSampler {
   readonly #onSample: ResourceSamplerOptions["onSample"];
   readonly #now: () => number;
   #lastHost: { total: number; available: number } | null = null;
+  #lastPressure: number | null = null;
   #lastSampleAt: number | null = null;
   #timer: NodeJS.Timeout | null = null;
   #running = false;
@@ -507,10 +522,10 @@ export class ResourceSampler {
    * (so a turn started while it was being read counts as not yet in it).
    * Null before the first sample or with neither figure available.
    */
-  get memoryReading(): { usedBytes: number; limitBytes: number; at: number } | null {
+  get memoryReading(): { usedBytes: number; limitBytes: number; pressureSome: number | null; at: number } | null {
     if (this.#lastSampleAt === null) return null;
     const inUse = memoryInUse(this.#lastCgroup, this.#lastHost);
-    return inUse ? { ...inUse, at: this.#lastSampleAt } : null;
+    return inUse ? { ...inUse, pressureSome: this.#lastPressure, at: this.#lastSampleAt } : null;
   }
 
   /** One sample into the gauges. Never throws: a missing file is a missing figure. */
@@ -580,6 +595,9 @@ export class ResourceSampler {
       }
 
       this.#lastHost = await readFile(`${this.#procRoot}/meminfo`, "utf8").then(parseMeminfo, () => null);
+      // The container's own stall figure, else the machine's.
+      this.#lastPressure =
+        cgroup.pressureSome ?? (await readFile(`${this.#procRoot}/pressure/memory`, "utf8").then(parsePressure, () => null));
       this.#lastSampleAt = startedAt;
 
       this.#log?.({ groups: Object.fromEntries(groups), cgroup });
@@ -657,12 +675,13 @@ export class ResourceSampler {
 
   async #readCgroup(): Promise<CgroupSample> {
     const read = (name: string) => readFile(`${this.#cgroupRoot}/${name}`, "utf8").catch(() => null);
-    const [current, max, stat, events, swap] = await Promise.all([
+    const [current, max, stat, events, swap, pressure] = await Promise.all([
       read("memory.current"),
       read("memory.max"),
       read("memory.stat"),
       read("memory.events"),
       read("memory.swap.current"),
+      read("memory.pressure"),
     ]);
     const number = (text: string | null) => {
       const n = text === null ? NaN : Number(text.trim());
@@ -674,6 +693,7 @@ export class ResourceSampler {
       stat: stat === null ? new Map() : parseKeyValues(stat),
       events: events === null ? new Map() : parseKeyValues(events),
       swap: number(swap),
+      pressureSome: pressure === null ? null : parsePressure(pressure),
     };
   }
 }

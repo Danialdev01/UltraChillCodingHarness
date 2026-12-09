@@ -1505,6 +1505,7 @@ export class AgentTurnReactor {
       kind,
       startedAt: Date.now(),
       pid: () => this.#cliByThread.get(threadId)?.pid ?? null,
+      toolCallRunning: () => (this.#inFlight.get(threadId)?.size ?? 0) > 0,
       freeze: (reason) => {
         if (controller.signal.aborted || gate) return false;
         if (kind === "native") {

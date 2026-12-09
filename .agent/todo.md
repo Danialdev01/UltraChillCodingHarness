@@ -4,23 +4,15 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (2)
+## Inbox (0)
 
-### Fix when i switch urls or go to another tab, the currently running session just vanishes.
-
-<!-- task:9fb3067a-08a9-4b0d-a024-b3ba1a00bb00 -->
-- stage: inbox · status: idle · updated: 2026-12-08T02:20:30.296Z
-
-### Make sure for the /queue command, it also include the attachments for each task on each task ran.
-
-<!-- task:d451a105-39df-4958-9296-2a78d984cf0d -->
-- stage: inbox · status: idle · updated: 2026-12-08T02:19:21.005Z
+_Nothing here._
 
 ## Planned (0)
 
 _Nothing here._
 
-## In progress (4)
+## In progress (8)
 
 ### Add function to share member files only. the view is like a gdrive but with website and output preview.
 
@@ -54,11 +46,41 @@ References:
 
 .
 
+### Make sure for the /queue command, it also include the attachments for each task on each task ran.
+
+<!-- task:d451a105-39df-4958-9296-2a78d984cf0d -->
+- stage: in_progress · status: idle · updated: 2026-12-09T01:20:26.747Z
+
+.
+
+### https://github.com/cloudflare/oxlint-config
+
+<!-- task:2ed6b052-d401-4562-a263-c5779e43cb8e -->
+- stage: in_progress · status: idle · updated: 2026-12-09T01:32:33.672Z
+
+.
+
+### https://github.com/mattpocock/skills/tree/main/skills/engineering/improve-codebase-architecture
+
+<!-- task:b0760fc0-bb17-45a2-9ad8-d001e279d371 -->
+- stage: in_progress · status: idle · updated: 2026-12-09T01:37:34.804Z
+
+.
+
+### Make it so that the system will have a cronjob everyday to store stats info
+
+<!-- task:7f9550fc-5c0e-49e0-8d2d-7530521b2bc1 -->
+- stage: in_progress · status: idle · updated: 2026-12-09T01:42:30.562Z
+
+- Every day it will store the today ai usage(what model, token, project info, session info, time spent). 
+- This is for storing user stats for future an AI reference. 
+- This data is going to be stored inside the application and the application will display it at the usage section for admin and user. separate each user files for their stats and meta data.
+
 ## In review (0)
 
 _Nothing here._
 
-## Done (13)
+## Done (14)
 
 ### Fix above the chat section progress
 
@@ -91,6 +113,13 @@ the issue is that even some models that have 0 but have their line the same as t
 References:
 
 - ![ArcoLinux_2026-12-06_15-42-34.png](references/todo/e4970834-a4d2-48b4-a9b5-65e93850d2c6/ArcoLinux_2026-12-06_15-42-34.png)
+
+### Fix when i switch urls or go to another tab, the currently running session just vanishes.
+
+<!-- task:9fb3067a-08a9-4b0d-a024-b3ba1a00bb00 -->
+- stage: done · status: idle · updated: 2026-12-09T01:20:08.650Z
+
+.
 
 ### Add a preference setting to set when should the ai auto handoff the context
 

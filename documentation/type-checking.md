@@ -6,7 +6,7 @@ editors and anything that needs the `typescript` package also use it.
 
 | Command | What it runs |
 | --- | --- |
-| `pnpm typecheck` | `scripts/typecheck.sh` in every package: tsc-rs, falling back to `tsc` if tsc-rs breaks. |
+| `pnpm typecheck` | `scripts/typecheck.sh` in every package, two packages at a time: tsc-rs, falling back to `tsc` if tsc-rs breaks. |
 | `pnpm typecheck:tsc` | `tsc --noEmit` in every package: the backup on its own. CI runs it after `typecheck`. |
 | `UCCH_TYPECHECKER=tsc pnpm typecheck` | The normal command, with tsc-rs skipped. |
 | `bash scripts/compare-typecheckers.sh [package…]` | `tsc`, `tsc-rs` and `tsc-rs --fast` on each package. Prints median times; fails if their diagnostics differ. |

@@ -6,23 +6,41 @@ function setup(overrides: Partial<ServerResourceSettings> = {}) {
   let now = 0;
   let cpu: number | null = 10;
   let memory: number | null = 10;
-  const settings = { ...readServerResources({}), enabled: true, cpuLimitPercent: 80, memoryLimitPercent: 80, resumeMarginPercent: 10, sustainSeconds: 30, ...overrides };
+  let pressure: number | null = null;
+  let reclaims = 0;
+  const settings = {
+    ...readServerResources({}),
+    enabled: true,
+    cpuLimitPercent: 80,
+    memoryLimitPercent: 80,
+    memoryHardLimitPercent: 95,
+    memoryPressurePercent: 20,
+    resumeMarginPercent: 10,
+    sustainSeconds: 30,
+    ...overrides,
+  };
   const log: string[] = [];
   const governor = new ResourceGovernor({
     readings: {
       cpu: () => (cpu === null ? null : { percent: cpu, at: now }),
-      memory: () => (memory === null ? null : { usedBytes: memory, limitBytes: 100, at: now }),
+      memory: () => (memory === null ? null : { usedBytes: memory, limitBytes: 100, pressureSome: pressure, at: now }),
     },
     settings: () => settings,
     now: () => now,
+    reclaim: async () => {
+      reclaims++;
+      return 0;
+    },
   });
   const turn = (threadId: string, startedAt: number, canFreeze = true) => {
-    const t: GovernedTurn & { calls: string[] } = {
+    const t: GovernedTurn & { calls: string[]; tool: boolean } = {
       threadId,
       turnId: `${threadId}-turn`,
       kind: "cli",
       startedAt,
       calls: [],
+      tool: false,
+      toolCallRunning: () => t.tool,
       freeze(reason) {
         t.calls.push(`freeze:${reason}`);
         return canFreeze;
@@ -44,6 +62,8 @@ function setup(overrides: Partial<ServerResourceSettings> = {}) {
     at: (ms: number) => (now = ms),
     cpu: (value: number | null) => (cpu = value),
     memory: (value: number | null) => (memory = value),
+    pressure: (value: number | null) => (pressure = value),
+    reclaims: () => reclaims,
   };
 }
 
@@ -156,7 +176,7 @@ describe("ResourceGovernor", () => {
     expect(g.governor.isFrozen("c")).toBe(false);
   });
 
-  it("over memory: holds new turns, then stops the newest, one per step, until under the resume line", () => {
+  it("over memory: holds and reclaims at once, then freezes the newest (never the last), and stops nothing under the hard limit", () => {
     const g = setup();
     const a = g.turn("a", 1);
     const b = g.turn("b", 2);
@@ -166,26 +186,96 @@ describe("ResourceGovernor", () => {
     g.governor.tick();
     expect(g.governor.holding).toBe(true);
     expect(g.governor.roomToContinue()).toBe(false);
+    expect(g.reclaims()).toBe(1);
     expect(b.calls).toEqual([]);
     g.at(10_000);
     g.governor.tick();
-    expect(b.calls).toEqual(["stop:memory"]);
-    // The next waits for the step.
-    g.at(15_000);
-    g.governor.tick();
-    expect(a.calls).toEqual([]);
-    g.at(25_000);
-    g.governor.tick();
-    expect(a.calls).toEqual(["stop:memory"]);
-    // Between the limit and the resume line: still holding.
-    g.memory(75);
+    expect(b.calls).toEqual(["freeze:memory"]);
+    // Only `a` left running: it keeps running, and nothing is stopped below 95 %.
     g.at(30_000);
     g.governor.tick();
+    g.at(60_000);
+    g.governor.tick();
+    expect(a.calls).toEqual([]);
+    expect(b.calls).toEqual(["freeze:memory"]);
+    // Between the limit and the resume line: still holding, still frozen.
+    g.memory(75);
+    g.at(65_000);
+    g.governor.tick();
     expect(g.governor.holding).toBe(true);
+    expect(b.calls).toEqual(["freeze:memory"]);
     g.memory(60);
     g.governor.tick();
+    expect(b.calls).toEqual(["freeze:memory", "thaw"]);
     expect(g.governor.holding).toBe(false);
     expect(g.governor.roomToContinue()).toBe(true);
+  });
+
+  it("at the hard limit stops a turn between tool calls first, and waits (capped) when every turn has one open", () => {
+    const g = setup();
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    g.governor.register(a);
+    g.governor.register(b);
+    b.tool = true;
+    g.memory(97);
+    g.governor.tick();
+    g.at(10_000);
+    g.governor.tick();
+    // `b` (newest) is in a tool call; `a` is not.
+    expect(a.calls).toEqual(["stop:memory"]);
+    expect(b.calls).toEqual([]);
+    // Now only `b`, still in its call: wait up to 60 s, then stop anyway.
+    g.at(25_000);
+    g.governor.tick();
+    expect(b.calls).toEqual([]);
+    g.at(80_000);
+    g.governor.tick();
+    expect(b.calls).toEqual([]);
+    g.at(85_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["stop:memory"]);
+  });
+
+  it("memory pressure alone counts as over the limit, and holds until it eases", () => {
+    const g = setup();
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    g.governor.register(a);
+    g.governor.register(b);
+    g.memory(40);
+    g.pressure(35);
+    g.governor.tick();
+    expect(g.governor.holding).toBe(true);
+    g.at(10_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:memory"]);
+    // Under the threshold but not under half of it: no thaw yet.
+    g.pressure(15);
+    g.at(15_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:memory"]);
+    expect(g.governor.roomToContinue()).toBe(false);
+    g.pressure(2);
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:memory", "thaw"]);
+    expect(g.governor.holding).toBe(false);
+  });
+
+  it("CPU going quiet does not thaw a turn frozen for memory", () => {
+    const g = setup();
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    g.governor.register(a);
+    g.governor.register(b);
+    g.memory(90);
+    g.cpu(5);
+    g.governor.tick();
+    g.at(10_000);
+    g.governor.tick();
+    g.at(15_000);
+    g.governor.tick();
+    expect(b.calls).toEqual(["freeze:memory"]);
   });
 
   it("stops a turn that stays frozen too long, so it continues later", () => {

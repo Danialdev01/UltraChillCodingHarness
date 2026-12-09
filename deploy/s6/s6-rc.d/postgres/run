@@ -81,7 +81,7 @@ SQL
 exec 3>&- s6-setuidgid postgres "$bin/postgres" -D "$data" \
   -c listen_addresses=127.0.0.1 \
   -c unix_socket_directories=/run/postgresql \
-  -c shared_buffers="${PG_SHARED_BUFFERS:-1GB}" \
+  -c shared_buffers="${PG_SHARED_BUFFERS:-512MB}" \
   -c effective_cache_size="${PG_EFFECTIVE_CACHE_SIZE:-3GB}" \
   -c work_mem="${PG_WORK_MEM:-8MB}" \
   -c maintenance_work_mem="${PG_MAINTENANCE_WORK_MEM:-128MB}" \

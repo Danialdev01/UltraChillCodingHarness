@@ -597,6 +597,7 @@ People keep skills in Settings → Account → Skills (`user_skills`). Each one 
 | `pnpm dev` | run every package's `dev` / `dev:collab` in parallel |
 | `pnpm build` | build every package |
 | `pnpm typecheck` | typecheck every package |
+| `pnpm lint` | Oxlint with `@cloudflare/oxlint-config` (`oxlint.config.ts`), type-aware |
 | `pnpm test` / `pnpm test:watch` | vitest from the root |
 | `pnpm db:generate` / `pnpm db:migrate` | Drizzle migrations |
 

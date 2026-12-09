@@ -11,12 +11,15 @@ import { aliasMap, RANGE_LABELS } from "@/lib/usage-dashboard"
 import { fetchMyUsageReport } from "@/lib/workspace-api"
 
 import { UsageAreaChart } from "./usage-area-chart"
+import { UsageHistory } from "./usage-history"
 import { SegmentedTabs } from "./usage-parts"
 
 /**
  * Settings → Usage: the signed-in person's own AI usage, every harness and
  * every workspace they ran turns in. Admin → Usage is the server-wide view.
  */
+const ME = { kind: "me" } as const
+
 export function MyUsage() {
   const [range, setRange] = React.useState<UsageRange>("month")
   const timeZone = React.useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", [])
@@ -61,6 +64,8 @@ export function MyUsage() {
           className="flex-none"
         />
       )}
+
+      <UsageHistory scope={ME} names={names} />
     </div>
   )
 }

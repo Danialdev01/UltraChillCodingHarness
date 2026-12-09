@@ -1,4 +1,4 @@
-import type { Command, ProviderId, ReasoningEffort } from "@ucch/protocol";
+import type { Command, MessageImage, ProviderId, ReasoningEffort } from "@ucch/protocol";
 import type { Principal } from "./auth.js";
 import type { EventBus } from "./bus.js";
 import type { EngineResult } from "./engine.js";
@@ -38,8 +38,10 @@ export interface SessionQueueView {
 export interface QueueTask {
   taskId: string;
   title: string;
-  /** The message that starts it: the task's plan, written by the browser. */
+  /** The message that starts it: the task's plan and its attachments' manifest, written by the browser. */
   text: string;
+  /** The task's attached pictures, for the model to look at (`thread.send`'s `images`). */
+  images?: MessageImage[];
 }
 
 export interface QueueAgent {
@@ -62,6 +64,7 @@ export interface SessionQueueDeps {
 interface Queue {
   view: SessionQueueView;
   texts: Map<string, string>;
+  images: Map<string, MessageImage[]>;
   agent: QueueAgent;
   principal: Principal;
 }
@@ -112,6 +115,7 @@ export class SessionQueue {
         endedAt: null,
       },
       texts: new Map(tasks.map((t) => [t.taskId, t.text])),
+      images: new Map(tasks.flatMap((t) => (t.images?.length ? [[t.taskId, t.images] as const] : []))),
       agent,
       principal: { userId, sessionId: "session-queue", scopes: ["read", "write", "exec"] },
     };
@@ -133,7 +137,11 @@ export class SessionQueue {
     if (order.some((id) => !byId.has(id))) return "only tasks still waiting can be moved";
     const settled = queue.view.items.filter((i) => i.state !== "waiting");
     queue.view.items = [...settled, ...order.map((id) => byId.get(id)!)];
-    for (const item of waiting) if (!order.includes(item.taskId)) queue.texts.delete(item.taskId);
+    for (const item of waiting) {
+      if (order.includes(item.taskId)) continue;
+      queue.texts.delete(item.taskId);
+      queue.images.delete(item.taskId);
+    }
     if (queue.view.status === "running" && !queue.view.items.some((i) => i.state === "waiting" || i.state === "running")) {
       this.#finish(queue, "done");
     }
@@ -200,6 +208,7 @@ export class SessionQueue {
     const { threadId } = queue.view;
     const text = queue.texts.get(item.taskId);
     if (!text) throw new Error("the task's plan is missing");
+    const images = queue.images.get(item.taskId);
 
     const giveUpAt = this.#now() + BUSY_GIVE_UP_MS;
     for (;;) {
@@ -227,6 +236,7 @@ export class SessionQueue {
           provider: queue.agent.provider,
           ...(queue.agent.model ? { model: queue.agent.model } : {}),
           ...(queue.agent.effort ? { effort: queue.agent.effort } : {}),
+          ...(images?.length ? { images } : {}),
         });
         if (result.ok) {
           // Its message went: linked to the session, In progress.

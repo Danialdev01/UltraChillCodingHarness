@@ -8,8 +8,10 @@
  * only when the message actually goes (`takePendingTasks`).
  */
 
-import type { Attachment } from "./attachments";
-import { tasksPrompt, type Task } from "./tasks-api";
+import type { MessageImage } from "@ucch/protocol"
+
+import { composeMessage, modelImages, type Attachment } from "./attachments";
+import { taskPrompt, tasksPrompt, type Task } from "./tasks-api";
 import type { StagedUpload } from "./uploads-api";
 
 /**
@@ -68,6 +70,28 @@ export async function taskDraft(
   // The files are a help, not the point: a failed listing still fills the box.
   const staged = hasUploads ? await stagedUploads(projectHash).catch(() => []) : []
   return { text, attachments: taskAttachments(tasks, staged) }
+}
+
+/**
+ * The message one task is sent as when it runs without the prompt box
+ * (`/queue`): its plan, then its files as the composer would attach them --
+ * the manifest that has the server copy them into the workspace before the
+ * turn, and its pictures for the model to look at.
+ */
+export function taskMessage(task: Task, staged: readonly StagedUpload[]): { text: string; images: MessageImage[] } {
+  const attachments = taskAttachments([task], staged)
+  return { text: composeMessage(taskPrompt(task), attachments), images: modelImages(attachments) }
+}
+
+/** `taskMessage` for each task, listing the project's uploads once. */
+export async function taskMessages(
+  projectHash: string,
+  tasks: readonly Task[],
+): Promise<{ text: string; images: MessageImage[] }[]> {
+  const hasUploads = tasks.some((task) => task.references.some((ref) => ref.kind === "upload"))
+  // As in `taskDraft`: a failed listing still sends the plans, which name the files.
+  const staged = hasUploads ? await stagedUploads(projectHash).catch(() => []) : []
+  return tasks.map((task) => taskMessage(task, staged))
 }
 
 /** `addition` after whatever is already typed, a blank line between. */

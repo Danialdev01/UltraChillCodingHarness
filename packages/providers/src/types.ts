@@ -253,6 +253,16 @@ export interface ProviderModel {
   efforts?: readonly ReasoningEffort[];
 }
 
+/**
+ * The CLI refused to read its usage because it has no login (Codex's
+ * "codex account authentication required to read rate limits", Claude
+ * Code's expired or missing OAuth session). The meter says "not signed in"
+ * rather than "could not ask", and drops any reading kept from before.
+ */
+export class RateLimitsAuthError extends Error {
+  override readonly name = "RateLimitsAuthError";
+}
+
 /** A plan's usage windows, 0-100, as the CLI reported them. */
 export interface ProviderRateLimits {
   windows: { id: "session" | "weekly"; usedPercent: number; resetsAt: string | null; minutes?: number }[];

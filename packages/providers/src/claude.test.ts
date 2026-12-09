@@ -1182,6 +1182,17 @@ describe("Claude Code's usage outside a turn", () => {
     expect(claudeUsageRateLimits({ rate_limits: null })).toEqual({ windows: [], limited: false });
   });
 
+  it("prefers the precise figure to the rounded one (2.1.318)", async () => {
+    const { claudeUsageRateLimits } = await import("./claude.js");
+    expect(claudeUsageRateLimits({ rate_limits: {
+      five_hour: { utilization: 0, utilization_precise: 0, resets_at: null },
+      seven_day: { utilization: 58, utilization_precise: 57.1, resets_at: "2026-12-12T22:59:59.529245+00:00" },
+    } }).windows).toEqual([
+      { id: "session", usedPercent: 0, resetsAt: null, minutes: 300 },
+      { id: "weekly", usedPercent: 57.1, resetsAt: "2026-12-12T22:59:59.529Z", minutes: 10080 },
+    ]);
+  });
+
   it("asks the CLI with the get_usage control request, never a vendor endpoint", async () => {
     const { readClaudeRateLimits } = await import("./claude.js");
     const reply = { type: "control_response", response: { subtype: "success", request_id: "ucch-usage", response: {

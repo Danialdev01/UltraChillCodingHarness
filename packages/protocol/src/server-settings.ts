@@ -8,9 +8,12 @@ import type { ServerCodeIndexLive } from "./code-index.js";
  *
  * At the limit the resource governor (`apps/server/src/resource-governor.ts`)
  * pauses agents: over CPU it freezes the newest running turn's processes;
- * over memory it holds new turns back, then stops the newest one safely and
- * continues it on its own session once there is room. It resumes them once
- * use is `resumeMarginPercent` below the limit, so it does not flap.
+ * over memory (or memory pressure) it holds new turns back, frees idle
+ * browser sessions, then freezes the newest turn. Only at
+ * `memoryHardLimitPercent` does it stop one safely -- once its running tool
+ * call has finished -- and continue it on its own session once there is
+ * room. It resumes them once use is `resumeMarginPercent` below the limit,
+ * so it does not flap.
  */
 export const ServerResourceSettings = z.object({
   enabled: z.boolean().default(false),
@@ -18,6 +21,10 @@ export const ServerResourceSettings = z.object({
   cpuLimitPercent: z.number().int().min(10).max(100).default(85),
   /** Percent of memory: the cgroup's limit, or the host's RAM. Reclaimable cache does not count. */
   memoryLimitPercent: z.number().int().min(10).max(100).default(85),
+  /** Percent of memory at which a frozen turn is stopped (to continue later) rather than left frozen. Never below `memoryLimitPercent`. */
+  memoryHardLimitPercent: z.number().int().min(50).max(100).default(95),
+  /** Memory pressure (PSI `some avg10`, percent of time stalled on memory) that counts as over the memory limit. */
+  memoryPressurePercent: z.number().int().min(5).max(100).default(20),
   /** Paused agents resume once use is this many points below the limit. */
   resumeMarginPercent: z.number().int().min(1).max(30).default(10),
   /** CPU must stay over its limit this long before anything is frozen: a build's spike is not a reason. */
@@ -37,7 +44,9 @@ export function readServerResources(stored: unknown): ServerResourceSettings {
     const parsed = field.safeParse((stored as Record<string, unknown>)[key]);
     if (parsed.success && (stored as Record<string, unknown>)[key] !== undefined) out[key] = parsed.data;
   }
-  return out as ServerResourceSettings;
+  const settings = out as ServerResourceSettings;
+  settings.memoryHardLimitPercent = Math.max(settings.memoryHardLimitPercent, settings.memoryLimitPercent);
+  return settings;
 }
 
 /**

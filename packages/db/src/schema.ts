@@ -34,6 +34,8 @@ import type {
   TaskRunSchedule,
   TaskVerification,
   TokenUsage,
+  UsageDayBreakdown,
+  UsageDayMeta,
 } from "@ucch/protocol";
 
 /**
@@ -778,6 +780,42 @@ export const projectStats = pgTable("project_stats", {
   lastTurnFailed: boolean("last_turn_failed").notNull().default(false),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Usage history: one person's AI usage on one UTC day, written by the
+ * server's daily job (`usage-history.ts`) from the turn log. Not a
+ * projection, and not cascaded from threads or projects: the turns go with
+ * their session, these records stay, which is the point of keeping them.
+ * Removed only with the person.
+ */
+export const usageDays = pgTable(
+  "usage_days",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The UTC calendar day. */
+    day: date("day", { mode: "string" }).notNull(),
+    /** False while the day is still running; the job refreshes it until it is over. */
+    complete: boolean("complete").notNull().default(false),
+    requests: integer("requests").notNull().default(0),
+    inputTokens: doublePrecision("input_tokens").notNull().default(0),
+    outputTokens: doublePrecision("output_tokens").notNull().default(0),
+    cacheReadTokens: doublePrecision("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: doublePrecision("cache_write_tokens").notNull().default(0),
+    tokens: doublePrecision("tokens").notNull().default(0),
+    costUsd: doublePrecision("cost_usd").notNull().default(0),
+    timeSpentMs: doublePrecision("time_spent_ms").notNull().default(0),
+    sessions: integer("sessions").notNull().default(0),
+    projects: integer("projects").notNull().default(0),
+    /** Per model, project and session: `UsageDayBreakdown` in the protocol. */
+    breakdown: jsonb("breakdown").$type<UsageDayBreakdown>().notNull(),
+    /** Who it is about and how it was written: `UsageDayMeta`. */
+    meta: jsonb("meta").$type<UsageDayMeta>().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day] }), index("usage_days_day_idx").on(t.day)],
+);
 
 /**
  * A named agent configuration scoped to one project -- a reviewer, a

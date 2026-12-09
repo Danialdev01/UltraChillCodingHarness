@@ -88,3 +88,56 @@ export function formatResetsIn(resetsAt: string | null, now = Date.now()): strin
 export function formatPercent(usedPercent: number): string {
   return `${Math.round(usedPercent)}%`;
 }
+
+/**
+ * Every account's reading, for the rail (`/api/account/quotas/accounts`):
+ * each Claude Code and Codex login, each OpenRouter and AnonRouter key.
+ * Mirrors the server's `AccountQuotas`.
+ */
+export type AccountQuotaGroup = "claude" | "codex" | "openrouter" | "anonrouter"
+
+export type KeyCreditsReading =
+  | {
+      status: "ok"
+      kind: "openrouter" | "anonrouter"
+      keyName: string | null
+      label: string
+      remainingUsd: number | null
+      totalUsd: number | null
+      checkedAt: string
+    }
+  | { status: "no_key"; kind: "openrouter" | "anonrouter"; keyName: string | null }
+  | { status: "unavailable"; kind: "openrouter" | "anonrouter"; keyName: string | null; error: string }
+
+export interface SubscriptionAccountQuota {
+  id: string
+  label: string
+  isDefault: boolean
+  quota: SessionQuota
+}
+
+export interface KeyAccountQuota {
+  id: string
+  label: string
+  isDefault: boolean
+  credits: KeyCreditsReading
+}
+
+export interface AccountQuotas {
+  claude: SubscriptionAccountQuota[]
+  codex: SubscriptionAccountQuota[]
+  openrouter: KeyAccountQuota[]
+  anonrouter: KeyAccountQuota[]
+}
+
+/** The rail's groups, top to bottom. */
+export const ACCOUNT_QUOTA_GROUPS: ReadonlyArray<{ id: AccountQuotaGroup; label: string }> = [
+  { id: "claude", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+  { id: "openrouter", label: "OpenRouter" },
+  { id: "anonrouter", label: "AnonRouter" },
+]
+
+/** A prepaid balance with no whole to measure against turns amber, then red, below these. */
+export const BALANCE_WARN_USD = 5
+export const BALANCE_FULL_USD = 1

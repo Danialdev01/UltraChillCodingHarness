@@ -104,7 +104,7 @@ export function TaskQueueCard({
           projectHash={projectHash}
           busy={busy}
           blocked={turnRunning ? "Wait for the agent to finish, then start the queue" : null}
-          onStart={(tasks) => void act(() => startQueue(threadId, tasks, agent))}
+          onStart={(tasks) => void act(() => startQueue(threadId, projectHash, tasks, agent))}
         />
       )}
       {error && (
