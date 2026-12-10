@@ -129,7 +129,12 @@ export async function writeCodexBridge(
       command: server.command,
       args: server.args,
       env: { UCCH_BRIDGE_ENV_FILE: path },
-      toolTimeoutSec: subagents ? Math.max(SUBAGENT_WAIT_SEC, maxSeconds + BRIDGE_CALL_OVERHEAD_SEC) : maxSeconds + BRIDGE_CALL_OVERHEAD_SEC,
+      // A subagent runs a whole turn, and `db_query` (with the knowledge
+      // tools) may wait on a person's approval: both get the long wait.
+      toolTimeoutSec:
+        subagents || server.env.UCCH_BRIDGE_KNOWLEDGE === "1"
+          ? Math.max(SUBAGENT_WAIT_SEC, maxSeconds + BRIDGE_CALL_OVERHEAD_SEC)
+          : maxSeconds + BRIDGE_CALL_OVERHEAD_SEC,
       // `codex exec` asks no one: unapproved, every tool not marked
       // read-only is refused. Codex already acts unasked in its sandbox
       // (UCCH's permission modes do not reach it), and so do these.

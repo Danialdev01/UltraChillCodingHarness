@@ -1,5 +1,6 @@
 import { and, asc, count, eq, isNotNull } from "drizzle-orm";
-import { knowledgeBases, knowledgeDocuments, notes, projects, type Database } from "@ucch/db";
+import { databaseConnections, knowledgeBases, knowledgeDocuments, notes, projects, type Database } from "@ucch/db";
+import { connectionLine } from "./agent-database.js";
 import type { ResourceIndexer } from "./resource-index.js";
 
 /**
@@ -46,6 +47,8 @@ export interface CatalogInput {
   notes: CatalogNote[];
   resources: CatalogResource[];
   bases: CatalogBase[];
+  /** The workspace's saved database connections, one line each (`connectionLine`): never a host or a credential. */
+  databases?: string[];
 }
 
 /**
@@ -57,6 +60,7 @@ export const KNOWLEDGE_TOOLS_GUIDE = [
   "<workspace_knowledge> indexes what this workspace keeps: shared notes (wnote:), Resources files (res:) and knowledge bases (kb:), one line each with a description. This project's own notes are pnote: refs, found with knowledge_search. Use the index to decide whether anything bears on the task; only then call knowledge_search (ranked snippets) or knowledge_read (one item), and for a task it shows nothing for, call neither.",
   "Read narrowly: knowledge_read with info_only first for a large file, then just the pages (pages: \"3-5\") or slice (offset, max_chars) you need. Cite the ref you answer from.",
   "note_write changes notes in Markdown ([[Title]] links a page); resource_write writes or edits Resources files in place, or pulls one into the project for other tools. Make the smallest change (op=edit with old_string), passing if_updated_at or if_match from your read so another person's edit is not overwritten.",
+  "Databases (db:) are the workspace's saved connections. You never see their credentials: db_schema lists a connection's databases, tables and columns, and db_query runs SQL through the server. Look at the schema before writing SQL. Reads (SELECT, SHOW, EXPLAIN) run at once, read-only; any statement that may change data or structure waits for the person to approve it in the chat, so send one purposeful batch at a time and say what it will do. A denied query did not run.",
 ].join("\n");
 
 export const CATALOG_HEAD =
@@ -71,7 +75,8 @@ export const baseRef = (id: string) => `kb:${id.slice(0, SHORT_ID)}`;
 
 /** The catalog's text, or null when the workspace keeps nothing an agent could look up. */
 export function renderCatalog(input: CatalogInput, maxBytes = CATALOG_MAX_BYTES): string | null {
-  if (!input.notes.length && !input.resources.length && !input.bases.length) return null;
+  const databases = input.databases ?? [];
+  if (!input.notes.length && !input.resources.length && !input.bases.length && !databases.length) return null;
   const bases = input.bases.map(
     (b) => `${baseRef(b.id)} · ${b.name} (${b.documents} ${b.documents === 1 ? "document" : "documents"})${b.description ? ` — ${oneLine(b.description)}` : ""}`,
   );
@@ -80,14 +85,15 @@ export function renderCatalog(input: CatalogInput, maxBytes = CATALOG_MAX_BYTES)
   for (const depth of [Infinity, 3, 2, 1]) {
     const noteLines = foldNotes(input.notes, depth);
     const resourceLines = foldResources(input.resources, depth, multiStore);
-    const text = assemble(noteLines, resourceLines, bases);
+    const text = assemble(noteLines, resourceLines, bases, databases);
     if (Buffer.byteLength(text) <= maxBytes || depth === 1) return depth === 1 ? truncate(text, maxBytes) : text;
   }
   return null;
 }
 
-function assemble(noteLines: string[], resourceLines: string[], baseLines: string[]): string {
+function assemble(noteLines: string[], resourceLines: string[], baseLines: string[], databaseLines: string[]): string {
   const sections = [
+    databaseLines.length ? `## Databases (db_schema, db_query)\n${databaseLines.join("\n")}` : "",
     noteLines.length ? `## Workspace notes\n${noteLines.join("\n")}` : "",
     resourceLines.length ? `## Resources (files)\n${resourceLines.join("\n")}` : "",
     baseLines.length ? `## Knowledge bases\n${baseLines.join("\n")}` : "",
@@ -268,7 +274,7 @@ export class KnowledgeCatalog {
   }
 
   async #build(workspaceId: string): Promise<string | null> {
-    const [noteRows, resources, baseRows, storeNames] = await Promise.all([
+    const [noteRows, resources, baseRows, storeNames, databaseRows] = await Promise.all([
       this.db
         .select({ id: notes.id, parentId: notes.parentId, title: notes.title, summary: notes.summary })
         .from(notes)
@@ -287,6 +293,11 @@ export class KnowledgeCatalog {
         .groupBy(knowledgeBases.id)
         .orderBy(asc(knowledgeBases.name)),
       this.storeNames(workspaceId),
+      this.db
+        .select({ id: databaseConnections.id, name: databaseConnections.name, engine: databaseConnections.engine, database: databaseConnections.database })
+        .from(databaseConnections)
+        .where(eq(databaseConnections.workspaceId, workspaceId))
+        .orderBy(asc(databaseConnections.createdAt)),
     ]);
     return renderCatalog({
       notes: notePaths(noteRows),
@@ -300,6 +311,7 @@ export class KnowledgeCatalog {
         summary: r.summary,
       })),
       bases: baseRows,
+      databases: databaseRows.map(connectionLine),
     });
   }
 }

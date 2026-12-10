@@ -412,6 +412,7 @@ export class PostgresAdapter implements DbAdapter {
     return this.#run(
       async (sql) => {
         const results: StatementResult[] = [];
+        if (opts.readOnly) await sql.unsafe("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY");
         for (const statement of statements) {
           const started = performance.now();
           try {

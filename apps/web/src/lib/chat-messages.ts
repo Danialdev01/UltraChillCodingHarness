@@ -212,7 +212,18 @@ export interface SteerPart {
   status: "pending" | "live" | "queued" | "dropped";
 }
 
-export type MessagePart = TextPart | ThinkingPart | ToolPart | CompactionPart | SteerPart;
+/**
+ * The turn supervisor stepped in (`agent.supervised`): it saw the agent
+ * looping, gone quiet or running long, and followed it up or stopped it.
+ */
+export interface SupervisorPart {
+  kind: "supervisor";
+  problem: Extract<DomainEvent, { type: "agent.supervised" }>["problem"];
+  action: Extract<DomainEvent, { type: "agent.supervised" }>["action"];
+  detail: string;
+}
+
+export type MessagePart = TextPart | ThinkingPart | ToolPart | CompactionPart | SteerPart | SupervisorPart;
 
 /** A CLI's question, open until a person or the end of the turn answers it. */
 export interface PermissionPrompt {
@@ -642,6 +653,10 @@ export function toMessages(
         else earlySteers.push(part);
         break;
       }
+
+      case "agent.supervised":
+        turn(event.turnId).parts.push({ kind: "supervisor", problem: event.problem, action: event.action, detail: event.detail });
+        break;
 
       case "steer.delivered":
         for (const id of event.messageIds) {
@@ -1233,7 +1248,7 @@ export function summariseInput(input: unknown): string {
   const record = input as Record<string, unknown>;
   // The argument a reader wants to see first, by name, before falling back to
   // whatever the tool happens to call it.
-  for (const key of ["path", "command", "pattern", "query", "url", "host", "old_string"]) {
+  for (const key of ["path", "command", "sql", "pattern", "query", "url", "host", "old_string"]) {
     const value = record[key];
     if (typeof value === "string" && value) return truncate(value);
   }

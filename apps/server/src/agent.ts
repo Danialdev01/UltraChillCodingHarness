@@ -10,6 +10,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-o
 import { agentDeliberations, agentRuns, events, projects, threads, turns, users, workspaces, type AgentProfile, type Database } from "@ucch/db";
 import {
   KNOWLEDGE_TOOL_NAMES,
+  DB_TOOL_NAMES,
   hostToolSchemas,
   invalidateTree,
   type HeavyJobGate,
@@ -145,11 +146,13 @@ import { browserSpec, isBrowserOp, type BrowserProvider, type BrowserResult } fr
 import { ChoiceWaiters, accountBlocker, harnessAvailability, harnessLabel, limitOptions, limitReset, waitOption, type LimitAccount } from "./choices.js";
 import { AgentMessaging, COLLABORATION_GUIDE } from "./agent-messaging.js";
 import type { AgentKnowledge } from "./agent-knowledge.js";
+import type { AgentDatabase, DbWriteRequest } from "./agent-database.js";
 import { KNOWLEDGE_TOOLS_GUIDE, type KnowledgeCatalog } from "./knowledge-catalog.js";
 import { enabledSkills, loadSkill } from "./skills.js";
 import { assembleCliInstructions, planSessionPrefix } from "./cli-instructions.js";
 export { ompInstructions } from "./cli-instructions.js";
 import { SubagentRunner, type SubagentCall, type SubagentRequest } from "./subagents.js";
+import { TurnSupervisor, type Finding, type SupervisorPolicy } from "./turn-supervisor.js";
 import type { OpenedMemory, SessionMemory } from "./session-memory.js";
 
 /** The code index as the agent turns use it (`code-index/tools.ts`, `code-index/service.ts`). */
@@ -200,6 +203,11 @@ export interface AgentOptions {
   knowledgeTools?: AgentKnowledge;
   /** The one-line-per-item index of each workspace's knowledge, handed to every agent beside the tools. */
   knowledgeCatalog?: KnowledgeCatalog;
+  /**
+   * The workspace's saved database connections, for the `db_*` tools.
+   * Offered beside the knowledge tools, whose catalog lists them.
+   */
+  databaseTools?: AgentDatabase;
   /**
    * The code index (plan7): the `code_*` tools on every harness, for a
    * session whose project has a serving index. Absent, no turn is offered them.
@@ -282,6 +290,12 @@ export interface AgentOptions {
    * Absent: nothing is ever paused.
    */
   governor?: ResourceGovernor;
+  /**
+   * The supervisor over running turns (`turn-supervisor.ts`): its policy, or
+   * false to turn it off. On, with its defaults, when absent. It acts on
+   * `superviseTick`, which the server calls on a timer.
+   */
+  supervisor?: Partial<SupervisorPolicy> | false;
   /** How often a running turn saves what it has streamed so far (`threads.inflight`). 5 s when absent. */
   inflightEveryMs?: number;
   /** How long a restart's continues are spaced apart, so a recovered server is not stampeded. 5 s when absent. */
@@ -335,7 +349,7 @@ export interface OmpBridgeOptions {
   /** `OMP_BRIDGE_MAX_SECONDS`. */
   maxSeconds: number;
   /** One token per turn, revoked when it ends (`bridge-leases.ts`). */
-  leases: { register(holder: { ownerId: string; threadId: string }): { token: string; revoke(): void } };
+  leases: { register(holder: { ownerId: string; threadId: string; turnId?: string }): { token: string; revoke(): void } };
 }
 
 /** How a turn was asked for: carried on the command, not the event. */
@@ -582,7 +596,15 @@ export class AgentTurnReactor {
    * when the turn ends goes on as the next message, or back to the composer
    * when the turn was stopped (`#afterSteers`).
    */
-  readonly #steers = new Map<string, { messageId: string; text: string; principal: Principal | undefined }[]>();
+  readonly #steers = new Map<string, { messageId: string; text: string; principal: Principal | undefined; supervisor?: true }[]>();
+  /** Watches open turns for one stuck in a loop or gone quiet; null when turned off. */
+  readonly #supervisor: TurnSupervisor | null;
+  /** Each supervised turn: what the supervisor's actions reach it through. */
+  readonly #supervised = new Map<string, { turnId: string; controller: AbortController; append: (events: readonly DomainEvent[]) => Promise<unknown> }>();
+  /** Turns the supervisor is stopping, and whether a follow-up goes on after. */
+  readonly #supervisorStops = new Map<string, { followUp: boolean }>();
+  /** When the supervisor stopped each thread's recent turns: after two in an hour it leaves the next to the person. */
+  readonly #supervisorStopTimes = new Map<string, number[]>();
   /** Turns the resource governor is stopping, and why: they continue by themselves (plan6 §3). */
   readonly #pausing = new Map<string, "cpu" | "memory">();
   /** Each thread's tool calls that have started and not yet returned, oldest first. */
@@ -614,6 +636,11 @@ export class AgentTurnReactor {
    */
   readonly #nativePrompts = new Map<string, Map<string, (decision: ApprovalDecision) => void>>();
   readonly #cliPrompts = new Map<string, Set<string>>();
+  /**
+   * SQL waiting for a person (`#approveDatabaseWrite`), per thread. Apart
+   * from `#nativePrompts` on purpose: "Allow All" never answers these.
+   */
+  readonly #dbPrompts = new Map<string, Map<string, (decision: ApprovalDecision) => void>>();
 
   readonly #scheduler: TurnScheduler;
 
@@ -643,6 +670,16 @@ export class AgentTurnReactor {
     private readonly onError: (error: unknown) => void,
   ) {
     this.#snapshots = new TurnSnapshots(options.workspaceRoot);
+    this.#supervisor =
+      options.supervisor === false
+        ? null
+        : new TurnSupervisor(
+            {
+              nudge: (threadId, turnId, finding) => void this.#supervisorNudge(threadId, turnId, finding).catch(onError),
+              stop: (threadId, turnId, finding) => void this.#supervisorStop(threadId, turnId, finding).catch(onError),
+            },
+            options.supervisor ? { policy: options.supervisor } : {},
+          );
     this.#scheduler =
       options.scheduler ?? new TurnScheduler({ cliPerUser: 2, cliTotal: Infinity, nativeTotal: Infinity });
     const { bus, dispatch } = options;
@@ -994,6 +1031,16 @@ export class AgentTurnReactor {
     }
     // The knowledge tools ride the bridge's collaboration request: the same
     // token-bound holder, the same reply.
+    // The workspace's databases, beside its knowledge: a write waits for a
+    // person in the chat, so the bridge lets `db_query` wait that long.
+    if (DB_TOOL_NAMES.includes(name)) {
+      const tools = this.options.databaseTools;
+      if (!tools || !this.options.knowledgeTools) return { error: "the workspace's databases are unavailable" };
+      const outcome = await tools.call(holder.threadId, name, args, (request) =>
+        this.#approveDatabaseWrite({ threadId: holder.threadId, turnId: holder.turnId ?? null, toolUseId: null, request }),
+      );
+      return outcome.isError ? { error: outcome.content } : { text: outcome.content };
+    }
     if (KNOWLEDGE_TOOL_NAMES.includes(name)) {
       if (!this.options.knowledgeTools) return { error: "workspace knowledge is unavailable" };
       const outcome = await this.options.knowledgeTools.call(holder.threadId, name, args);
@@ -1057,6 +1104,86 @@ export class AgentTurnReactor {
   get #knowledge(): RegistryOptions["knowledge"] {
     const tools = this.options.knowledgeTools;
     return tools ? (name, args, ctx) => tools.call(ctx.threadId, name, args) : undefined;
+  }
+
+  /**
+   * The database tools' callback, bound for the registry: offered with the
+   * knowledge tools, whose catalog lists the connections. Undefined when
+   * the server has either missing.
+   */
+  get #database(): RegistryOptions["database"] {
+    const tools = this.options.databaseTools;
+    if (!tools || !this.options.knowledgeTools) return undefined;
+    return (name, args, ctx) =>
+      tools.call(ctx.threadId, name, args, (request) =>
+        this.#approveDatabaseWrite({ threadId: ctx.threadId, turnId: ctx.turnId, toolUseId: ctx.toolUseId, request, signal: ctx.signal }),
+      );
+  }
+
+  /**
+   * SQL that may write, put to a person: the same card a tool permission
+   * is (`agent.permission_requested`, tool `db_query`), answered by
+   * `thread.permission_reply` -- which only a member who may write in the
+   * project can send. Never answered by a permission mode or "Allow All":
+   * every such statement is asked. The turn stopping, or the bridge call
+   * going away, denies it.
+   */
+  async #approveDatabaseWrite(input: {
+    threadId: string;
+    turnId: string | null;
+    toolUseId: string | null;
+    request: DbWriteRequest;
+    signal?: AbortSignal | undefined;
+  }): Promise<ApprovalDecision> {
+    const { threadId, request } = input;
+    const turnSignal = this.#running.get(threadId)?.signal;
+    const signals = [input.signal, turnSignal].filter((s): s is AbortSignal => Boolean(s));
+    if (signals.some((s) => s.aborted)) return { behavior: "deny", message: "The turn was cancelled." };
+    const turnId = input.turnId;
+    if (!turnId) return { behavior: "deny", message: "No turn is running to ask the person in." };
+
+    const requestId = randomUUID();
+    let prompts = this.#dbPrompts.get(threadId);
+    if (!prompts) {
+      prompts = new Map();
+      this.#dbPrompts.set(threadId, prompts);
+    }
+    const open = prompts;
+    const decision = new Promise<ApprovalDecision>((resolve) => {
+      const onAbort = () => resolve({ behavior: "deny", message: "The turn was cancelled." });
+      for (const signal of signals) signal.addEventListener("abort", onAbort, { once: true });
+      open.set(requestId, (reply) => {
+        for (const signal of signals) signal.removeEventListener("abort", onAbort);
+        resolve(reply);
+      });
+    });
+    try {
+      await this.#appendTo(threadId, [
+        {
+          type: "agent.permission_requested",
+          threadId,
+          turnId,
+          requestId,
+          toolUseId: input.toolUseId,
+          toolName: "db_query",
+          input: {
+            connection: request.connection,
+            connectionRef: request.connectionRef,
+            engine: request.engine,
+            database: request.database,
+            sql: request.sql,
+            statements: request.statements,
+          },
+          description: `Run ${request.statements === 1 ? "this statement" : `these ${request.statements} statements`} on ${request.connection}${request.database ? ` · ${request.database}` : ""}`,
+        },
+      ]);
+      const reply = await decision;
+      await this.#appendTo(threadId, [{ type: "agent.permission_resolved", threadId, turnId, requestId, behavior: reply.behavior }]);
+      return reply;
+    } finally {
+      open.delete(requestId);
+      if (open.size === 0) this.#dbPrompts.delete(threadId);
+    }
   }
 
   /**
@@ -1300,6 +1427,11 @@ export class AgentTurnReactor {
 
   /** Delivers one answer to whichever runtime is waiting on it. */
   #answer(threadId: string, requestId: string, reply: ApprovalDecision): void {
+    const sql = this.#dbPrompts.get(threadId)?.get(requestId);
+    if (sql) {
+      sql(reply);
+      return;
+    }
     const native = this.#nativePrompts.get(threadId)?.get(requestId);
     if (native) {
       native(reply);
@@ -1424,6 +1556,8 @@ export class AgentTurnReactor {
     const report: TurnReport = {};
     // False when the turn never ran to its end here: dequeued, or thrown.
     let reached = false;
+    // Stopped by the supervisor: with a follow-up, the stop is not a person's.
+    let supervised: { followUp: boolean } | undefined;
     try {
       const ready = await this.#deliberate(threadId, text, options, controller.signal, principal?.userId).catch(async (error: unknown) => {
         await this.#dequeue(threadId, "error");
@@ -1439,6 +1573,11 @@ export class AgentTurnReactor {
       // Only if it is still ours: a turn that overran its own cancellation
       // must not clear a controller the next turn has already registered.
       if (this.#running.get(threadId) === controller) this.#running.delete(threadId);
+      supervised = this.#supervisorStops.get(threadId);
+      this.#supervisorStops.delete(threadId);
+      // The supervisor's own messages were for this turn: unread, they go
+      // nowhere -- unless it stopped the turn to send its follow-up on.
+      if (!supervised?.followUp) this.#dropSupervisorSteers(threadId);
       // Steering left over goes first (`#afterSteers`); the inbox after it.
       if (!controller.signal.aborted && !this.#steers.get(threadId)?.length) {
         setImmediate(() => void this.messaging?.deliver(threadId).catch(this.onError));
@@ -1448,7 +1587,8 @@ export class AgentTurnReactor {
     }
     // Paused for resources, the continue takes them; otherwise they are
     // sent on, or handed back on a stop or a limit.
-    if (!this.#pausing.has(threadId) && (await this.#afterSteers(threadId, options, controller.signal.aborted || limited !== undefined).catch((error: unknown) => {
+    const stoppedByPerson = controller.signal.aborted && !supervised?.followUp;
+    if (!this.#pausing.has(threadId) && (await this.#afterSteers(threadId, options, stoppedByPerson || limited !== undefined).catch((error: unknown) => {
       this.onError(error);
       return false;
     }))) {
@@ -1491,8 +1631,9 @@ export class AgentTurnReactor {
     controller: AbortController,
     append: (events: readonly DomainEvent[]) => Promise<unknown>,
   ): () => void {
+    const unsupervise = this.#supervise(threadId, turnId, controller, append);
     const governor = this.options.governor;
-    if (!governor) return () => {};
+    if (!governor) return unsupervise;
     let gate: { promise: Promise<void>; release: () => void } | null = null;
     const open = () => {
       gate?.release();
@@ -1542,6 +1683,7 @@ export class AgentTurnReactor {
     const gateOf = () => gate?.promise ?? Promise.resolve();
     this.#gates.set(threadId, gateOf);
     return () => {
+      unsupervise();
       unregister();
       controller.signal.removeEventListener("abort", open);
       if (this.#gates.get(threadId) === gateOf) this.#gates.delete(threadId);
@@ -1629,11 +1771,81 @@ export class AgentTurnReactor {
     await this.store.append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
   }
 
+  /** Looks over the running turns for one gone quiet or running long: the server calls it on a timer. */
+  superviseTick(): void {
+    this.#supervisor?.tick();
+  }
+
+  /** Puts an open turn under the supervisor. Returns what to call when it ends. */
+  #supervise(
+    threadId: string,
+    turnId: string,
+    controller: AbortController,
+    append: (events: readonly DomainEvent[]) => Promise<unknown>,
+  ): () => void {
+    const supervisor = this.#supervisor;
+    if (!supervisor) return () => {};
+    const entry = { turnId, controller, append };
+    const end = supervisor.watch(threadId, turnId);
+    this.#supervised.set(threadId, entry);
+    return () => {
+      end();
+      if (this.#supervised.get(threadId) === entry) this.#supervised.delete(threadId);
+    };
+  }
+
+  /** The supervisor's follow-up: the chat says what was seen, and the agent is told, as a steering message is. */
+  async #supervisorNudge(threadId: string, turnId: string, finding: Finding): Promise<void> {
+    const entry = this.#supervised.get(threadId);
+    if (!entry || entry.turnId !== turnId || entry.controller.signal.aborted) return;
+    await entry.append([{ type: "agent.supervised", threadId, turnId, problem: finding.problem, action: "nudged", detail: finding.detail.slice(0, 1_000) }]);
+    this.#queueSupervisorSteer(threadId, supervisorNudgeText(finding));
+    await this.#steerLive(threadId);
+  }
+
+  /**
+   * The nudge did not help: the turn is stopped, and the follow-up goes on
+   * as the next message (`#run`). The third stop in an hour leaves the
+   * session to the person instead, so a stuck task is never retried forever.
+   */
+  async #supervisorStop(threadId: string, turnId: string, finding: Finding): Promise<void> {
+    const entry = this.#supervised.get(threadId);
+    if (!entry || entry.turnId !== turnId || entry.controller.signal.aborted) return;
+    const now = Date.now();
+    const recent = (this.#supervisorStopTimes.get(threadId) ?? []).filter((at) => now - at < 60 * 60_000);
+    const giveUp = recent.length >= 2;
+    recent.push(now);
+    this.#supervisorStopTimes.set(threadId, recent);
+    // Before anything is awaited: no steering reaches the turn from here on.
+    this.#supervisorStops.set(threadId, { followUp: !giveUp });
+    await entry.append([
+      { type: "agent.supervised", threadId, turnId, problem: finding.problem, action: giveUp ? "gave_up" : "stopped", detail: finding.detail.slice(0, 1_000) },
+    ]).catch(this.onError);
+    if (!giveUp) this.#queueSupervisorSteer(threadId, supervisorFollowUpText(finding));
+    entry.controller.abort();
+  }
+
+  #queueSupervisorSteer(threadId: string, text: string): void {
+    const pending = this.#steers.get(threadId) ?? [];
+    pending.push({ messageId: randomUUID(), text, principal: undefined, supervisor: true });
+    this.#steers.set(threadId, pending);
+  }
+
+  #dropSupervisorSteers(threadId: string): void {
+    const pending = this.#steers.get(threadId);
+    if (!pending) return;
+    const left = pending.filter((steer) => !steer.supervisor);
+    if (left.length) this.#steers.set(threadId, left);
+    else this.#steers.delete(threadId);
+  }
+
   /**
    * Hands the thread's pending steering messages to its CLI run, if it has
    * one that takes input. Those it took are delivered; the rest wait.
    */
   async #steerLive(threadId: string): Promise<void> {
+    // Being stopped by the supervisor: its follow-up goes on as the next message.
+    if (this.#supervisorStops.has(threadId)) return;
     const run = this.#cliByThread.get(threadId);
     const pending = this.#steers.get(threadId);
     if (!run?.steer || !pending?.length) return;
@@ -1647,6 +1859,7 @@ export class AgentTurnReactor {
 
   /** The native loop taking the thread's pending steering messages, between its steps. */
   #drainSteers(threadId: string): string[] {
+    if (this.#supervisorStops.has(threadId)) return [];
     const pending = this.#steers.get(threadId);
     if (!pending?.length) return [];
     this.#steers.delete(threadId);
@@ -2439,6 +2652,7 @@ export class AgentTurnReactor {
         }
       }
       for (const event of batch) {
+        this.#supervisor?.observe(event);
         if (event.type === "agent.text_delta") inflight += event.text;
         else if (event.type === "agent.message") {
           inflight = "";
@@ -2576,7 +2790,7 @@ export class AgentTurnReactor {
           kind: turnKindOf(provider),
           threadId,
           signal: controller.signal,
-          onAhead: (ahead) => void write([{ type: "agent.queued", threadId, ahead }]).catch(this.onError),
+          onAhead: (ahead, reason) => void write([{ type: "agent.queued", threadId, ahead, reason }]).catch(this.onError),
         });
       } catch (error) {
         if (!controller.signal.aborted) throw error;
@@ -3007,6 +3221,7 @@ export class AgentTurnReactor {
           ...(noWeb ? { web: false } : {}),
           ...(this.messaging && !thread.readOnly ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId } : {}),
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
+          ...(this.#database ? { database: this.#database } : {}),
           ...(code.on && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
           ...(this.#images && !thread.readOnly ? { images: this.#images } : {}),
           ...(skills ? { skills: skills.load } : {}),
@@ -4248,7 +4463,7 @@ export class AgentTurnReactor {
         const providers = this.options.providers;
         const browserOn = !input.sealed && this.#browserOn(input.agentSettings);
         const hostTools = input.sealed ? [] : [
-          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}), ...(skills ? { skills: skills.load } : {}) }),
+          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(this.#database ? { database: this.#database } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}), ...(skills ? { skills: skills.load } : {}) }),
           ...(offersSubagents ? [UCCH_AGENT_HOST_TOOL] : []),
         ];
         // The session's bank and the ones it may recall, under the subject that pays.
@@ -4621,7 +4836,7 @@ export class AgentTurnReactor {
         webSearch: false,
       });
       if (overlay) disposers.push(() => overlay.dispose());
-      const lease = options.leases.register({ ownerId: input.ownerId, threadId: input.threadId });
+      const lease = options.leases.register({ ownerId: input.ownerId, threadId: input.threadId, turnId: input.turnId });
       disposers.push(() => lease.revoke());
       const server = bridgeServer({
         node: process.execPath,
@@ -4745,6 +4960,7 @@ export class AgentTurnReactor {
           ...this.options.registry,
           browser: input.browser === true,
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
+          ...(this.#database ? { database: this.#database } : {}),
           // Only what was advertised runs (checked above), so binding it here offers nothing new.
           ...(this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
           ...(this.#images ? { images: this.#images } : {}),
@@ -5320,4 +5536,36 @@ export function latestProposedPlan(events: readonly DomainEvent[]): string | nul
     if (plan) return plan;
   }
   return null;
+}
+
+/** What the supervisor tells an agent it follows up, by what it saw. */
+function supervisorNudgeText(finding: Finding): string {
+  switch (finding.problem) {
+    case "loop":
+      return (
+        `[UCCH supervisor] You look stuck in a loop. ${finding.detail} ` +
+        "Stop repeating it. Say in one line what you were trying to do and why it is not working, then take a different approach. " +
+        "If you are blocked on something only the person can resolve, stop and ask them."
+      );
+    case "quiet":
+      return (
+        `[UCCH supervisor] ${finding.detail} ` +
+        "If you are waiting on something that will not finish, stop it and carry on another way; otherwise say briefly what you are doing."
+      );
+    case "long":
+      return (
+        `[UCCH supervisor] Check-in: ${finding.detail} ` +
+        "In two or three lines, say what is done, what is left, and whether you are still making progress. " +
+        "If you are going round in circles, change approach or stop and ask the person."
+      );
+  }
+}
+
+/** The message that carries a turn the supervisor stopped on. */
+function supervisorFollowUpText(finding: Finding): string {
+  return (
+    `[UCCH supervisor] Your last turn was stopped because it looked stuck: ${finding.detail} ` +
+    "Do not repeat what you were doing. Look at where the task stands, say in a few lines what went wrong, " +
+    "then continue with a different approach -- or stop and ask the person if you are blocked."
+  );
 }

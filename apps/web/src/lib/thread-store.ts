@@ -1,5 +1,5 @@
 import { THREAD_WINDOW } from "@ucch/protocol/plain";
-import type { DomainEvent } from "@ucch/protocol";
+import type { DomainEvent, QueueReason } from "@ucch/protocol";
 import type { ClientEvent } from "./client";
 import { frameBatcher } from "./next-frame";
 
@@ -54,6 +54,8 @@ export class ThreadStore {
   /** Turns that have ended: their runs no longer change. */
   #ended = new Set<string>();
   #queued: number | null = null;
+  /** What holds the waiting turn back, as the server last said; null when none waits or it did not say. */
+  #queueReason: QueueReason | null = null;
   /** Sent messages the server has not acknowledged yet (`addPending`). */
   #pending: readonly ClientEvent[] = [];
   #contextUsage: ContextUsageEvent | null = null;
@@ -86,6 +88,11 @@ export class ThreadStore {
     return this.#queued;
   }
 
+  /** Why the thread's waiting turn has not started (`agent.queued`'s reason); null when none waits. */
+  get queueReason(): QueueReason | null {
+    return this.#queueReason;
+  }
+
   /** The provider's newest measure of the context, or null. */
   get contextUsage(): ContextUsageEvent | null {
     return this.#contextUsage;
@@ -104,8 +111,10 @@ export class ThreadStore {
       }
       this.#pushDurable(row, row.seq);
     } else if (event.type === "agent.queued") {
-      if (this.#queued === event.ahead) return;
+      const reason = event.reason ?? null;
+      if (this.#queued === event.ahead && this.#queueReason === reason) return;
       this.#queued = event.ahead;
+      this.#queueReason = reason;
       this.#changed("live");
     } else if (event.type === "context.usage") {
       this.#contextUsage = event;
@@ -202,6 +211,7 @@ export class ThreadStore {
     // The wait is over: the turn opened, or it never will.
     if ((event.type === "turn.started" || event.type === "turn.dequeued") && this.#queued !== null) {
       this.#queued = null;
+      this.#queueReason = null;
       liveChanged = true;
     }
     if ((event.type === "agent.turn_completed" || event.type === "agent.turn_failed") && !this.#ended.has(event.turnId)) {

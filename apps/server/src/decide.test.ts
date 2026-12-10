@@ -1189,6 +1189,17 @@ describe("subscription accounts", () => {
     });
   });
 
+  it("goes by the account an unbound session really runs on, which may be the project's default", () => {
+    // Unbound, on the project's default (another account): the Default account is a move.
+    const d = run({ project: project(), thread: bound, profile: profile({ isDefault: true, current: false }) }, switching({ reason: "limit" }));
+    expect(d).toMatchObject({ ok: true, events: [{ type: "thread.harness_switch_requested", toProfileId: WORK }] });
+    // And the project's default is where it already is.
+    expect(run({ project: project(), thread: bound, profile: profile({ current: true }) }, switching())).toMatchObject({
+      ok: false,
+      error: { code: "conflict" },
+    });
+  });
+
   it("still lets an automatic switch go to another provider", () => {
     const d = run({ project: project(), thread: bound }, switching({ targetProvider: "codex", targetProfileId: undefined, auto: true }));
     expect(d).toMatchObject({ ok: true, events: [{ type: "thread.harness_switch_requested", targetProvider: "codex", auto: true }] });

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon, Loader2Icon } from "lucide-react"
+import { ChevronRightIcon, Loader2Icon, ShieldAlertIcon } from "lucide-react"
 
 import { Markdown, StreamingMarkdown } from "@/components/markdown"
 import { SubagentCard } from "@/components/subagent-card"
@@ -13,6 +13,7 @@ import {
   type ChatMessage,
   type CompactionPart,
   type SteerPart,
+  type SupervisorPart,
   type ToolPart,
 } from "@/lib/chat-messages"
 import type { FileDiff } from "@ucch/protocol"
@@ -63,6 +64,10 @@ export function TranscriptTurn({
     }
     if (part.kind === "steer") {
       items.push(<SteerNote key={part.messageId} part={part} turnOpen={message.streaming} />)
+      return
+    }
+    if (part.kind === "supervisor") {
+      items.push(<SupervisorNote key={`supervisor-${i}`} part={part} />)
       return
     }
     if (part.kind === "thinking") {
@@ -129,6 +134,38 @@ function steerLabel(part: SteerPart, turnOpen: boolean): string | null {
  * A message typed while the agent worked, in the turn where it was sent:
  * set off from the agent's own prose, and saying whether the agent read it.
  */
+/** What the turn supervisor did, by what it saw. */
+function supervisorLabel(part: SupervisorPart): string {
+  const seen = part.problem === "loop" ? "Looks stuck in a loop" : part.problem === "quiet" ? "No activity" : "Long-running task"
+  switch (part.action) {
+    case "nudged":
+      return part.problem === "long" ? `${seen}: the agent was asked to check in` : `${seen}: the agent was followed up`
+    case "stopped":
+      return `${seen}: the turn was stopped, and the agent told to change approach`
+    case "gave_up":
+      return `${seen} again: the turn was stopped, and is left for you`
+  }
+}
+
+/** The turn supervisor stepping in, where it did: what it saw and what it did about it. */
+export function SupervisorNote({ part }: { part: SupervisorPart }) {
+  const stopped = part.action !== "nudged"
+  return (
+    <div
+      role="status"
+      className={cn("flex flex-col gap-0.5 border-l-2 py-0.5 pl-3", stopped ? "border-danger" : "border-warning")}
+      data-testid="supervisor-note"
+      data-action={part.action}
+    >
+      <span className="text-muted-foreground flex items-center gap-1.5 text-xs">
+        <ShieldAlertIcon className="size-3" aria-hidden />
+        Supervisor · {supervisorLabel(part)}
+      </span>
+      <p className="text-sm whitespace-pre-wrap">{part.detail}</p>
+    </div>
+  )
+}
+
 export function SteerNote({ part, turnOpen }: { part: SteerPart; turnOpen: boolean }) {
   const label = steerLabel(part, turnOpen)
   if (label === null) return null

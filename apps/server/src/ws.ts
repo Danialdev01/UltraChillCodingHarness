@@ -11,6 +11,7 @@ import {
   type Command,
   type ContextReading,
   type DomainEvent,
+  type QueueReason,
   type ServerFrame,
   type StoredEvent,
 } from "@ucch/protocol";
@@ -132,8 +133,8 @@ export interface GatewayOptions {
   terminalScrollback?: (userId: string, terminalId: string) => { projectId: string | null; data: string } | null;
   /** Where `terminal_input` and `terminal_resize` frames go. Absent, they are refused. */
   terminals?: Pick<TerminalReactor, "input" | "resize">;
-  /** How many turns are ahead of the thread's waiting one, or null; see `TurnScheduler.aheadOf`. */
-  queuedAhead?: (threadId: string) => number | null;
+  /** The thread's waiting turn -- how many are ahead and why it waits -- or null; see `TurnScheduler.waitOf`. */
+  queuedAhead?: (threadId: string) => { ahead: number; reason?: QueueReason } | null;
   /**
    * The thread's kept context reading (`threads.context_reading`, plan2
    * §1.4): sent after the replay, which holds no `context.usage` (it is
@@ -478,14 +479,14 @@ export class WebSocketGateway {
               event: usageEventOf(frame.topic.threadId, reading),
             });
           }
-          const ahead = this.options.queuedAhead?.(frame.topic.threadId) ?? null;
-          if (ahead !== null) {
+          const wait = this.options.queuedAhead?.(frame.topic.threadId) ?? null;
+          if (wait !== null) {
             send(conn.socket, {
               kind: "push",
               subscriptionId,
               seq: null,
               projectId: threadProject,
-              event: { type: "agent.queued", threadId: frame.topic.threadId, ahead },
+              event: { type: "agent.queued", threadId: frame.topic.threadId, ahead: wait.ahead, reason: wait.reason },
             });
           }
         }

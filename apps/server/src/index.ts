@@ -196,6 +196,7 @@ import { ResourceStoreService, S3Backend, keyOf, readAll, resourceName } from ".
 import { ResourceIndexer } from "./resource-index.js";
 import { KnowledgeSummaries } from "./knowledge-summaries.js";
 import { AgentKnowledge } from "./agent-knowledge.js";
+import { AgentDatabase } from "./agent-database.js";
 import { KnowledgeCatalog } from "./knowledge-catalog.js";
 import { WorkspaceMemberService } from "./workspace-members.js";
 import { BackupService } from "./backup/service.js";
@@ -781,6 +782,8 @@ const knowledge = new KnowledgeService({
  */
 let agentKnowledge: AgentKnowledge | undefined;
 let knowledgeCatalog: KnowledgeCatalog | undefined;
+/** The agents' `db_*` tools over the workspace's saved connections; built with the knowledge tools. */
+let agentDatabase: AgentDatabase | undefined;
 const agentTurns = new AgentTurnReactor(
   db,
   store,
@@ -790,6 +793,9 @@ const agentTurns = new AgentTurnReactor(
     },
     get knowledgeCatalog() {
       return knowledgeCatalog;
+    },
+    get databaseTools(): AgentDatabase | undefined {
+      return agentDatabase;
     },
     codeIndex: {
       call: (threadId, name, args, signal) => codeIndexTools.call(threadId, name, args, signal),
@@ -899,7 +905,8 @@ async function ownerCredentials(
  * have something real to read. Its events carry no thread, so they are
  * appended against the project alone.
  */
-const databaseConnections = new DatabaseConnectionService(db);
+// A connection added, changed or removed changes the agents' catalog, which lists them.
+const databaseConnections = new DatabaseConnectionService(db, (workspaceId: string): void => knowledgeCatalogChanged(workspaceId));
 /** The Terminal section's SSH hosts, and one shared connection per host for files and the agent. */
 const sshHosts = new SshHostService(db);
 const sshPool = new SshPool();
@@ -1262,7 +1269,7 @@ const gateway = new WebSocketGateway(auth, engine, store, bus, {
   mayWatchTerminal: (userId, terminalId) => terminals.mayWatch(terminalId, userId),
   terminalScrollback: (userId, terminalId) => terminals.scrollback(terminalId, userId),
   terminals,
-  queuedAhead: (threadId) => turnScheduler.aheadOf(threadId),
+  queuedAhead: (threadId) => turnScheduler.waitOf(threadId),
   contextReading: async (threadId) =>
     (await db.select({ reading: threads.contextReading }).from(threads).where(eq(threads.id, threadId)).limit(1))[0]?.reading ?? null,
   // Unset unless the image was given one: with nothing to compare, a tab
@@ -1919,8 +1926,11 @@ const resources = new ResourceSampler({
   },
 });
 resourceReadings = { cpu: () => resources.cpuReading, memory: () => resources.memoryReading };
+// The turn supervisor's look over running turns for one gone quiet or
+// running long (loops it sees as the events come): every half minute.
+setInterval(() => agentTurns.superviseTick(), 30_000).unref();
 // New turns wait while agents are paused for the limits, rather than overtake them.
-turnScheduler.setAdmissionGate(() => !governor.holding);
+turnScheduler.setAdmissionGate(() => !governor.holding, () => governor.holdReason);
 resources
   .start()
   .then((started) => {
@@ -4382,6 +4392,13 @@ knowledgeCatalog = new KnowledgeCatalog(db, resourceIndexer, async (workspaceId)
   new Map((await resourceStores.list(workspaceId)).map((store) => [store.id, store.name])),
 );
 knowledgeCatalogListeners.push((workspaceId) => knowledgeCatalog?.invalidate(workspaceId));
+agentDatabase = new AgentDatabase({
+  db,
+  secretKey: config.SECRET_KEY,
+  adapterFor,
+  workspaceAllows: (workspaceId, userId, permission) => workspaceService.allows(workspaceId, userId, permission),
+  accountAllows: (userId, area, need) => accountAccess.allows(userId, area, need),
+});
 agentKnowledge = new AgentKnowledge({
   db,
   notes: notesService,

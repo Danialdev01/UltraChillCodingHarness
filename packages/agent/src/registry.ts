@@ -2,6 +2,7 @@ import { toJsonSchema, type ToolSchema } from "./schema.js";
 import { coordinationTools } from "./tools/coordination.js";
 import { KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_WRITE_TOOLS, knowledgeTools } from "./tools/knowledge.js";
 import { CODE_INDEX_TOOL_NAMES, codeIndexTools } from "./tools/code-index.js";
+import { DB_TOOL_NAMES, databaseTools } from "./tools/database.js";
 import type { ToolContext } from "./tool.js";
 import type { AnyTool } from "./tool.js";
 import { deleteFile, editFile, listDir, readFile, writeFile } from "./tools/fs.js";
@@ -85,6 +86,9 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // The code index (plan7 §5). At the end for the reason above; offered
   // only where the server binds it (`RegistryOptions.codeIndex`).
   ...codeIndexTools,
+  // The workspace's saved databases. At the end for the reason above;
+  // offered only where the server binds them (`RegistryOptions.database`).
+  ...databaseTools,
   // Image generation. At the end for the reason above; offered only where
   // the server binds it (`RegistryOptions.images`).
   imageGenerate,
@@ -173,7 +177,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.images)}:${Boolean(options.skills)}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -241,6 +245,12 @@ export interface RegistryOptions {
    * and they are on every preset but `minimal`.
    */
   codeIndex?: ToolContext["codeIndex"];
+  /**
+   * The workspace's saved database connections, bound by the server.
+   * Absent withholds the `db_*` tools; they are on every preset but
+   * `minimal` (the server refuses writes in a read-only session).
+   */
+  database?: ToolContext["database"];
   subagents?: boolean;
   /**
    * Defaults to true, so the registry offers what the preset names unless
@@ -318,6 +328,7 @@ export function selectPreset(
         return preset === "standard" || preset === "ptc" || preset === "documentation";
       }
       if (CODE_INDEX_TOOL_NAMES.includes(tool.name)) return Boolean(options.codeIndex) && preset !== "minimal";
+      if (DB_TOOL_NAMES.includes(tool.name)) return Boolean(options.database) && preset !== "minimal";
       // A read that only the person's own instructions answer: every preset but `minimal`.
       if (tool.name === useSkill.name) return Boolean(options.skills) && preset !== "minimal";
       if (tool.name === imageGenerate.name) {
@@ -432,6 +443,8 @@ const HOST_TOOLS: readonly string[] = [
   ...KNOWLEDGE_TOOL_NAMES,
   // Nor the server's code index.
   ...CODE_INDEX_TOOL_NAMES,
+  // Nor the workspace's databases: the server holds their credentials.
+  ...DB_TOOL_NAMES,
   // OMP's own generate_image is denied (omp-overlay.ts): one image path,
   // one folder, one card in the chat.
   "image_generate",

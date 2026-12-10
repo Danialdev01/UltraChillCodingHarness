@@ -48,6 +48,13 @@ export interface ProfileSnapshot {
   provider: string;
   context: string;
   isDefault: boolean;
+  /**
+   * For a switch: whether this is the account the thread runs on now. A
+   * thread bound to no account runs on the caller's default for the project
+   * when there is one, and only otherwise on the provider's default -- so
+   * `isDefault` alone cannot say. Absent, the decision falls back to it.
+   */
+  current?: boolean;
 }
 
 export interface WorkspaceSnapshot {
@@ -751,8 +758,9 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         // compliance) -- this is the one place that holds.
         if (command.auto) return fail("forbidden", "an automatic switch never moves to another account of the same provider");
         if (!command.targetProfileId) return fail("conflict", `this thread already runs on ${from}`);
-        const current = thread.value.profileId ?? null;
-        if (current === command.targetProfileId || (!current && state.profile?.isDefault)) {
+        const bound = thread.value.profileId ?? null;
+        const onIt = state.profile?.current ?? (bound ? bound === command.targetProfileId : state.profile?.isDefault);
+        if (onIt) {
           return fail("conflict", "this thread already runs on that account");
         }
       }

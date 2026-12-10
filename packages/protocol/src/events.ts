@@ -473,11 +473,42 @@ const TurnDequeued = z.object({
  * the same kind start before it. Sent whenever that changes, and to a tab
  * that subscribes to the thread meanwhile; `turn.started` or
  * `turn.dequeued` ends it. Transient: progress, not a fact about the thread.
+ *
+ * `reason` is what holds it back, so "0 ahead" never reads as stuck:
+ * `account` -- the account already runs as many agents as it may;
+ * `server` -- the server runs as many agents as it allows in all;
+ * `memory` -- memory is at the server's limit; `cpu` -- CPU is, and agents
+ * are paused for it. Absent from an older server.
  */
+export const QueueReason = z.enum(["account", "server", "memory", "cpu"]);
+export type QueueReason = z.infer<typeof QueueReason>;
+
 const AgentQueued = z.object({
   type: z.literal("agent.queued"),
   threadId: z.string().uuid(),
   ahead: z.number().int().nonnegative(),
+  reason: QueueReason.optional(),
+});
+
+/**
+ * The turn supervisor stepped in on a running turn (`turn-supervisor.ts`).
+ * `problem`: `loop` -- the agent repeats the same tool calls with the same
+ * results; `quiet` -- nothing has come from it for a long while; `long` --
+ * a check-in on a turn that has run a long time. `action`: `nudged` -- a
+ * follow-up was sent to the agent; `stopped` -- the turn was stopped and a
+ * follow-up sent on as the next message; `gave_up` -- stopped, and left for
+ * the person, after it kept getting stuck. `detail` says what was seen.
+ */
+export const SupervisedProblem = z.enum(["loop", "quiet", "long"]);
+export type SupervisedProblem = z.infer<typeof SupervisedProblem>;
+
+const AgentSupervised = z.object({
+  type: z.literal("agent.supervised"),
+  threadId: z.string().uuid(),
+  turnId: z.string().uuid(),
+  problem: SupervisedProblem,
+  action: z.enum(["nudged", "stopped", "gave_up"]),
+  detail: z.string().max(1_000),
 });
 
 /**
@@ -1809,6 +1840,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   ThreadUpdated,
   UserMessage,
   UserSteered,
+  AgentSupervised,
   SteerDelivered,
   AsideAnswered,
   AsideFailed,

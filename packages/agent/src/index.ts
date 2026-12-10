@@ -26,4 +26,5 @@ export { isBlocked, isLoopbackAddress } from "./net/address.js";
 export { BlockedAddressError, decodedBody, publicRequest } from "./net/public-request.js";
 export { refuseUnsafe } from "./tools/web.js";
 export { KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_READ_TOOLS, KNOWLEDGE_WRITE_TOOLS } from "./tools/knowledge.js";
+export { DB_TOOL_NAMES } from "./tools/database.js";
 export { CODE_INDEX_TOOL_NAMES } from "./tools/code-index.js";

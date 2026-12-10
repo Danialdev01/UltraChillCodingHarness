@@ -27,6 +27,12 @@ export interface ToolContext {
    */
   knowledge?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
   /**
+   * The workspace's saved database connections, for `db_*`. Bound by the
+   * server, which holds the credentials and asks a person before any
+   * statement that may write.
+   */
+  database?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
+  /**
    * The code index, for the `code_*` tools (plan7 §5). Bound by the server
    * to the session's own workspace, like `knowledge`.
    */

@@ -182,7 +182,7 @@ describe("claudeArgv", () => {
       const at = normal.indexOf("--mcp-config");
       expect(normal.slice(at, at + 3)).toEqual(["--mcp-config", "/c/run/t.mcp.json", "--strict-mcp-config"]);
       const allowed = normal.indexOf("--allowedTools");
-      expect(normal.slice(allowed + 1, allowed + 24)).toEqual([
+      expect(normal.slice(allowed + 1, allowed + 27)).toEqual([
         "mcp__omp__omp_symbols",
         "mcp__omp__omp_recall",
         "mcp__omp__omp_review",
@@ -206,10 +206,13 @@ describe("claudeArgv", () => {
         "mcp__omp__code_impact",
         "mcp__omp__code_links",
         "mcp__omp__use_skill",
+        "mcp__omp__db_connections",
+        "mcp__omp__db_schema",
+        "mcp__omp__db_query",
       ]);
       // `--allowedTools` takes every word up to the next flag: whatever follows it is one.
       const resumed = claudeArgv({ bin: "claude", caps, mcpConfigPath: "/x", model: "opus", resumeToken: "s1" });
-      expect(resumed[resumed.indexOf("--allowedTools") + 24]).toMatch(/^--/);
+      expect(resumed[resumed.indexOf("--allowedTools") + 27]).toMatch(/^--/);
       expect(claudeArgv({ bin: "claude", caps, mcpConfigPath: "/x", permissionMode: "normal" })).toEqual(
         claudeArgv({ bin: "claude", caps, mcpConfigPath: "/x" }),
       );

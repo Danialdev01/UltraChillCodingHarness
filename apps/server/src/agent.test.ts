@@ -262,7 +262,7 @@ describe("a turn over the server's limits", () => {
     const { agent, appended } = reactorWith({ scheduler, cliEnabled: true }, [thread], [{ stack: null }], [owner], [person]);
     agent.react(claude, [message]);
     await settle();
-    expect(appended).toEqual([[{ type: "agent.queued", threadId: THREAD, ahead: 0 }]]);
+    expect(appended).toEqual([[{ type: "agent.queued", threadId: THREAD, ahead: 0, reason: "server" }]]);
     expect(scheduler.aheadOf(THREAD)).toBe(0);
     agent.react({ type: "thread.cancel", threadId: THREAD }, []);
     await settle();

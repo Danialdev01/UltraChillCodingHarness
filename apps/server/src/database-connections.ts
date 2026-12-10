@@ -12,7 +12,11 @@ import { encryptSecret } from "./crypto.js";
  * hands back a row that still carries it.
  */
 export class DatabaseConnectionService {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    /** A workspace's list changed: the agents' catalog, which names its connections, is rebuilt. */
+    private readonly onChange: (workspaceId: string) => void = () => {},
+  ) {}
 
   async list(workspaceId: string): Promise<DatabaseConnectionSummary[]> {
     const rows = await this.db
@@ -41,6 +45,7 @@ export class DatabaseConnectionService {
         database: input.database || null,
       })
       .returning();
+    this.onChange(workspaceId);
     return summarize(row!);
   }
 
@@ -59,6 +64,7 @@ export class DatabaseConnectionService {
       })
       .where(eq(databaseConnections.id, row.id))
       .returning();
+    this.onChange(row.workspaceId);
     return summarize(updated!);
   }
 
@@ -89,6 +95,7 @@ export class DatabaseConnectionService {
     const owned = await this.findForUser(id, userId);
     if (!owned) return false;
     await this.db.delete(databaseConnections).where(eq(databaseConnections.id, id));
+    this.onChange(owned.workspaceId);
     return true;
   }
 }

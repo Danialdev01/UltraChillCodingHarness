@@ -93,9 +93,12 @@ export function claudeShowsThinking(version: string): boolean {
  * which starts a subagent as Claude Code's own `Agent` tool does. The rest
  * -- a rename, a codemod, a debugging session, a memory write, a handoff
  * brief -- ask, as a command does; under Strict everything asks, and after
- * "Allow All" nothing does.
+ * "Allow All" nothing does. The database tools are here too: reads only
+ * read, and `db_query` asks the person itself, in the chat, before any
+ * statement that may write -- a second question from Claude Code would
+ * only repeat it.
  */
-export const OMP_BRIDGE_READ_TOOLS = ["omp_symbols", "omp_recall", "omp_review", "omp_task", "ucch_agent", "ucch_sessions", "ucch_session_read", "ucch_inbox", "ucch_message", "ucch_agent_status", "ucch_agent_cancel", "show_widget", "knowledge_list", "knowledge_search", "knowledge_read", "code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links", "use_skill"] as const;
+export const OMP_BRIDGE_READ_TOOLS = ["omp_symbols", "omp_recall", "omp_review", "omp_task", "ucch_agent", "ucch_sessions", "ucch_session_read", "ucch_inbox", "ucch_message", "ucch_agent_status", "ucch_agent_cancel", "show_widget", "knowledge_list", "knowledge_search", "knowledge_read", "code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links", "use_skill", "db_connections", "db_schema", "db_query"] as const;
 
 /**
  * How long Claude Code waits on one MCP tool call (`MCP_TOOL_TIMEOUT`, ms):

@@ -4,27 +4,114 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (0)
+## Inbox (1)
+
+### Make sure the /list command also include the files for the task selected.
+
+<!-- task:f8f164f9-e7a9-4f68-8a5b-bbecf8f3464c -->
+- stage: inbox · status: idle · updated: 2026-12-10T03:19:11.211Z
+
+## Planned (4)
+
+### Inside my account ai provider section, create a cron shedule to activate my account session timer for the session limit reset time.
+
+<!-- task:157aab30-2d6f-416a-b15d-e14c2876d902 -->
+- stage: planned · status: idle · updated: 2026-12-10T02:35:34.311Z
+
+.
+
+### Create a button select option infront of items inside the /task inbox section like linear.
+
+<!-- task:02c9fa55-5cd7-49c1-a469-c7e08f1d227a -->
+- stage: planned · status: idle · updated: 2026-12-10T02:36:57.959Z
+
+.
+
+### remove the error when i handover "Claude Code, on the account taking over, wrote this brief: OMP could not write it: 404 google/gemini-2.5-flash is no longer available on OpenRouter: no provider serv"
+
+<!-- task:10c3da58-31fd-425b-9980-2b4bc90e0fe2 -->
+- stage: planned · status: idle · updated: 2026-12-10T03:16:44.124Z
+
+.
+
+### fix for codex it didnt auto compress context window
+
+<!-- task:db209557-d821-4b60-8258-8cadae5f440b -->
+- stage: planned · status: idle · updated: 2026-12-10T03:16:47.553Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-10_11-15-24.png](references/todo/db209557-d821-4b60-8258-8cadae5f440b/ArcoLinux_2026-12-10_11-15-24.png)
+
+## In progress (3)
+
+### I dont understand what it means by queue.
+
+<!-- task:a4199ce3-e046-4054-8a43-62f564c45b14 -->
+- stage: in_progress · status: idle · updated: 2026-12-10T03:18:30.712Z
+
+if the it hit the cpu and ram resource and it is waiting then mention it, now i dont understand why its not running the task.
+
+References:
+
+- ![ArcoLinux_2026-12-10_10-39-43.png](references/todo/a4199ce3-e046-4054-8a43-62f564c45b14/ArcoLinux_2026-12-10_10-39-43.png)
+
+### fix "The switch did not happen: this thread already runs on that account", make it so that if it hits the limit it will auto handover to the other claude account.
+
+<!-- task:187e3112-8cea-48d9-98fe-2c17237c31df -->
+- stage: in_progress · status: idle · updated: 2026-12-10T03:26:45.507Z
+
+.
+
+### Add task manager for each ai agent task. make sure the task is agent is not stuck in a loop.
+
+<!-- task:8f1c5f09-007d-4928-8219-48ad898352e0 -->
+- stage: in_progress · status: idle · updated: 2026-12-10T03:33:20.379Z
+
+.
+
+## In review (0)
 
 _Nothing here._
 
-## Planned (0)
+## Done (23)
 
-_Nothing here._
+### AI Agent database control
 
-## In progress (8)
+<!-- task:567ceb94-354b-439b-87a5-faa1b084e755 -->
+- stage: done · status: idle · updated: 2026-12-10T03:17:19.236Z
 
-### Add function to share member files only. the view is like a gdrive but with website and output preview.
+Make it so that all of the ai agent session can create sql to CRUD using the database info. So the AI will create the sql command then the user will be prompt of the sql command to approve it. The ai will have context on what database is available to use on the workspace based on the database connection section. the ai doesnt have the credentials of the database but it will use the mcp to talk to the database using the credentials stored inside the application from the database connection section.
 
-<!-- task:3f6e235b-2d61-4dd3-976f-2be4c8332a85 -->
-- stage: in_progress · status: idle · updated: 2026-12-07T03:31:01.269Z
+### Make it so that the system will have a cronjob everyday to store stats info
+
+<!-- task:7f9550fc-5c0e-49e0-8d2d-7530521b2bc1 -->
+- stage: done · status: idle · updated: 2026-12-10T03:17:14.053Z
+
+- Every day it will store the today ai usage(what model, token, project info, session info, time spent). 
+- This is for storing user stats for future an AI reference. 
+- This data is going to be stored inside the application and the application will display it at the usage section for admin and user. separate each user files for their stats and meta data.
+
+### https://github.com/cloudflare/oxlint-config
+
+<!-- task:2ed6b052-d401-4562-a263-c5779e43cb8e -->
+- stage: done · status: idle · updated: 2026-12-10T03:17:11.085Z
+
+.
+
+### https://github.com/mattpocock/skills/tree/main/skills/engineering/improve-codebase-architecture
+
+<!-- task:b0760fc0-bb17-45a2-9ad8-d001e279d371 -->
+- stage: done · status: idle · updated: 2026-12-10T03:17:12.541Z
 
 .
 
 ### Refer openrouter metrics to show the ai usage.
 
 <!-- task:b513d8f9-75f5-40c9-a227-fe04166b55fe -->
-- stage: in_progress · status: idle · updated: 2026-12-08T02:16:16.707Z
+- stage: done · status: idle · updated: 2026-12-10T03:17:04.341Z
 
 .
 
@@ -32,55 +119,26 @@ References:
 
 - ![ArcoLinux_2026-12-07_19-41-55.png](references/todo/b513d8f9-75f5-40c9-a227-fe04166b55fe/ArcoLinux_2026-12-07_19-41-55.png)
 
-### Create a button to clear the ./agent/browser/shots/ images and .attachments resources folder.
+### Make sure for the /queue command, it also include the attachments for each task on each task ran.
 
-<!-- task:387b7eb8-13cb-4a46-819a-d4d56d140b4e -->
-- stage: in_progress · status: idle · updated: 2026-12-08T02:22:04.226Z
+<!-- task:d451a105-39df-4958-9296-2a78d984cf0d -->
+- stage: done · status: idle · updated: 2026-12-10T03:17:09.798Z
 
 .
 
 ### Create a API access with API key so that my other app can CRUD.
 
 <!-- task:5cd96110-c5c2-421d-b7cf-51a6f1147e0a -->
-- stage: in_progress · status: idle · updated: 2026-12-08T02:22:43.824Z
+- stage: done · status: idle · updated: 2026-12-10T03:17:07.647Z
 
 .
 
-### Make sure for the /queue command, it also include the attachments for each task on each task ran.
+### Create a button to clear the ./agent/browser/shots/ images and .attachments resources folder.
 
-<!-- task:d451a105-39df-4958-9296-2a78d984cf0d -->
-- stage: in_progress · status: idle · updated: 2026-12-09T01:20:26.747Z
-
-.
-
-### https://github.com/cloudflare/oxlint-config
-
-<!-- task:2ed6b052-d401-4562-a263-c5779e43cb8e -->
-- stage: in_progress · status: idle · updated: 2026-12-09T01:32:33.672Z
+<!-- task:387b7eb8-13cb-4a46-819a-d4d56d140b4e -->
+- stage: done · status: idle · updated: 2026-12-10T03:17:06.480Z
 
 .
-
-### https://github.com/mattpocock/skills/tree/main/skills/engineering/improve-codebase-architecture
-
-<!-- task:b0760fc0-bb17-45a2-9ad8-d001e279d371 -->
-- stage: in_progress · status: idle · updated: 2026-12-09T01:37:34.804Z
-
-.
-
-### Make it so that the system will have a cronjob everyday to store stats info
-
-<!-- task:7f9550fc-5c0e-49e0-8d2d-7530521b2bc1 -->
-- stage: in_progress · status: idle · updated: 2026-12-09T01:42:30.562Z
-
-- Every day it will store the today ai usage(what model, token, project info, session info, time spent). 
-- This is for storing user stats for future an AI reference. 
-- This data is going to be stored inside the application and the application will display it at the usage section for admin and user. separate each user files for their stats and meta data.
-
-## In review (0)
-
-_Nothing here._
-
-## Done (14)
 
 ### Fix above the chat section progress
 
@@ -88,6 +146,13 @@ _Nothing here._
 - stage: done · status: idle · updated: 2026-12-06T06:53:42.341Z
 
 move the "Progress 3/5· next: 4. Tests (providers isolation, decide auto refusal, choices blocker, agent brief account)" above the "Reticulating…(3m 56s · ↓ \~4.7k tokens)·Running`mkdir -p packages/node-link/node_modules/@ucch packages/wor…`1m 28s4 files edited·27 commands·2 files read"
+
+### Add function to share member files only. the view is like a gdrive but with website and output preview.
+
+<!-- task:3f6e235b-2d61-4dd3-976f-2be4c8332a85 -->
+- stage: done · status: idle · updated: 2026-12-10T03:16:58.104Z
+
+.
 
 ### /plan function
 

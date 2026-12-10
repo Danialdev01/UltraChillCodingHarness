@@ -155,6 +155,15 @@ export class ResourceGovernor {
     return this.#holding || this.#frozen().length > 0;
   }
 
+  /**
+   * Why new turns are held, for the queued thread's message: CPU when a turn
+   * is frozen for it and memory is not over, otherwise memory.
+   */
+  get holdReason(): "cpu" | "memory" {
+    if (this.#holding) return "memory";
+    return this.#frozen("cpu").length > 0 ? "cpu" : "memory";
+  }
+
   /** How many turns are frozen. */
   get frozenCount(): number {
     return this.#frozen().length;

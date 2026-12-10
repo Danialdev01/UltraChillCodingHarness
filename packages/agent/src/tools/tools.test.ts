@@ -959,9 +959,27 @@ describe("the tool surface", () => {
       "code_architecture",
       "code_impact",
       "code_links",
+      "db_connections",
+      "db_schema",
+      "db_query",
       "image_generate",
       "use_skill",
     ]);
+  });
+
+  // The workspace's databases: only where the server binds them, on every
+  // preset but minimal. `db_query` is a read to the generic gate: the
+  // server asks a person itself before any statement that may write.
+  it("offers the database tools only where the server binds them", () => {
+    const DB = ["db_connections", "db_schema", "db_query"];
+    expect(toolsFor("standard").map((t) => t.name)).not.toContain("db_query");
+    const database = async () => ({ content: "", isError: false });
+    for (const preset of ["standard", "readonly", "research", "ptc"] as const) {
+      const names = toolsFor(preset, { database }).map((t) => t.name);
+      for (const name of DB) expect(names).toContain(name);
+    }
+    expect(toolsFor("minimal", { database }).map((t) => t.name)).not.toContain("db_query");
+    for (const tool of ALL.filter((t) => DB.includes(t.name))) expect(tool.permission).toBe("read");
   });
 
   // The code index (plan7 §5): only where the server binds it, every tool a
@@ -1071,6 +1089,7 @@ describe("the tool surface", () => {
           !n.startsWith("browser_") &&
           !n.startsWith("knowledge_") &&
           !n.startsWith("code_") &&
+          !n.startsWith("db_") &&
           n !== "note_write" &&
           n !== "resource_write" &&
           // Bound by the server (`RegistryOptions.images`), like the code index.

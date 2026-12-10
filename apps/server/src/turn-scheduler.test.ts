@@ -42,6 +42,31 @@ describe("TurnScheduler", () => {
     expect(a.started).toBe(true);
   });
 
+  it("says why a waiting turn has not started, and says again when only that changes", async () => {
+    const scheduler = new TurnScheduler(limits);
+    const reasons: string[] = [];
+    let held = true;
+    scheduler.setAdmissionGate(() => !held, () => "cpu");
+    const [a, b] = [1, 2].map((n) => ask(scheduler, "me", "cli", `me-${n}`));
+    const third = ask(scheduler, "me", "cli", "me-3", { onAhead: (_ahead, reason) => reasons.push(reason) });
+    await settle();
+    expect(scheduler.waitOf("me-3")).toEqual({ ahead: 2, reason: "cpu" });
+    held = false;
+    scheduler.recheck();
+    await settle();
+    expect(a!.started && b!.started).toBe(true);
+    // Two of the account's own CLI turns run: its per-account limit.
+    expect(scheduler.waitOf("me-3")).toEqual({ ahead: 0, reason: "account" });
+    expect(reasons).toEqual(["cpu", "account"]);
+    const other = ask(scheduler, "you", "cli", "you-1");
+    const fourth = ask(scheduler, "they", "cli", "they-1");
+    await settle();
+    expect(other.started).toBe(true);
+    // The server's total of three is reached.
+    expect(scheduler.waitOf("they-1")?.reason).toBe("server");
+    expect(third.started || fourth.started).toBe(false);
+  });
+
   it("starts turns while they fit, and the next one as each ends", async () => {
     const scheduler = new TurnScheduler(limits);
     const turns = ["a", "b", "c", "d"].map((owner) => ask(scheduler, owner, "cli", `t-${owner}`));

@@ -400,6 +400,7 @@ export class MysqlAdapter implements DbAdapter {
     return this.#run(
       async (c) => {
         const results: StatementResult[] = [];
+        if (opts.readOnly) await c.query("SET SESSION TRANSACTION READ ONLY");
         for (const statement of statements) {
           const started = performance.now();
           try {

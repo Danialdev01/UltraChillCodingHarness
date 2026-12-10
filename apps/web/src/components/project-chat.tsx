@@ -128,7 +128,7 @@ import { subagentConversation, subagentParentRequest } from "@/lib/subagent-chat
 import { CouncilCard } from "@/components/council-card";
 import { PeerReviewCard, type ReviewModelChoice } from "@/components/peer-review-card";
 import { AgentSessionMessage, SubagentCard, SubagentComposer, SubagentDetail, SubagentGroup } from "@/components/subagent-card";
-import { SteerNote, TranscriptTurn } from "@/components/chat-transcript";
+import { SteerNote, SupervisorNote, TranscriptTurn } from "@/components/chat-transcript";
 import { ConversationRail, type RailTurn } from "@/components/conversation-rail";
 import { useActiveTurn, useTurnShortcuts } from "@/hooks/use-active-turn";
 import { turnPreview } from "@/lib/turn-spy";
@@ -186,6 +186,7 @@ import {
   type ChatMessage,
   type CompactionPart,
   type SteerPart,
+  type SupervisorPart,
   type HarnessSwitch,
   type ToolPart,
 } from "@/lib/chat-messages";
@@ -216,7 +217,7 @@ import { toMessageKnowledge, type KnowledgeChoice } from "@/lib/knowledge-api";
 import { ComposerMenu, type MenuRow } from "@/components/composer-menu";
 import { FileTypeIcon } from "@/components/file-type-icon";
 import { ConversationSkeleton } from "@/components/page-skeletons";
-import type { ComposerDraft, MessageImage, MessageMode, PlanStage, ReasoningEffort } from "@ucch/protocol";
+import type { ComposerDraft, MessageImage, MessageMode, PlanStage, QueueReason, ReasoningEffort } from "@ucch/protocol";
 import { CLAUDE_DEFAULT_EFFORT } from "@ucch/protocol/plain";
 import type { Project, ProjectSession } from "@/lib/session";
 import { ServerError } from "@/lib/client";
@@ -732,6 +733,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const queuedAhead = useSyncExternalStore(
     threadStore?.subscribe ?? subscribeToNothing,
     () => threadStore?.queued ?? null,
+    () => null,
+  );
+  // Why it waits, so "0 ahead" never reads as stuck.
+  const queueReason = useSyncExternalStore(
+    threadStore?.subscribe ?? subscribeToNothing,
+    () => threadStore?.queueReason ?? null,
     () => null,
   );
   // The provider's own measure of the context, where it sends one (OMP):
@@ -3390,7 +3397,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   threadId
                     ? running
                       ? queuedAhead !== null
-                        ? `Queued — ${queuedAhead} ahead. Type to steer it, /btw to ask aside…`
+                        ? `${queuedLabel(queuedAhead, queueReason)} Type to steer it, /btw to ask aside…`
                         : research
                           ? "Researching… Type to steer it, /btw to ask aside"
                           : documentation
@@ -4118,6 +4125,7 @@ const Message = memo(function Message({
     | { kind: "widget"; key: string; call: ToolPart }
     | { kind: "generation"; key: string; call: ToolPart }
     | { kind: "steer"; key: string; part: SteerPart }
+    | { kind: "supervisor"; key: string; part: SupervisorPart }
   )[] = [];
   // Subagents are drawn on the page, not folded into the work: they are
   // the turn's delegated work, and a reader wants to see who is on what
@@ -4145,6 +4153,10 @@ const Message = memo(function Message({
     }
     if (part.kind === "steer") {
       flow.push({ kind: "steer", key: part.messageId, part });
+      return;
+    }
+    if (part.kind === "supervisor") {
+      flow.push({ kind: "supervisor", key: `supervisor-${i}`, part });
       return;
     }
     splitThinking(part.text).forEach((segment, j) => {
@@ -4186,6 +4198,7 @@ const Message = memo(function Message({
       {!transcript && flow.map((item) => {
         if (item.kind === "compaction") return <CompactionDivider key={item.key} part={item.part} />;
         if (item.kind === "steer") return <SteerNote key={item.key} part={item.part} turnOpen={message.streaming} />;
+        if (item.kind === "supervisor") return <SupervisorNote key={item.key} part={item.part} />;
         if (item.kind === "widget") return <ToolWidget key={item.key} name={item.call.name} input={item.call.input} />;
         if (item.kind === "generation") return <GenerationCard key={item.key} call={item.call} turnOpen={message.streaming} />;
         const answer = item;
@@ -4872,4 +4885,24 @@ function composerDraft(
     ...(mode ? { mode } : {}),
     effort,
   };
+}
+
+/**
+ * The composer's line while the sent message waits for a slot: what holds it
+ * back, in words, and how many start first when any do.
+ */
+function queuedLabel(ahead: number, reason: QueueReason | null): string {
+  const first = ahead > 0 ? ` ${ahead} ${ahead === 1 ? "turn is" : "turns are"} ahead of it.` : "";
+  switch (reason) {
+    case "account":
+      return `Waiting — your account is already running its limit of agents; this starts when one finishes.${first}`;
+    case "server":
+      return `Waiting — the server is running as many agents as it allows; this starts when one finishes.${first}`;
+    case "memory":
+      return `Waiting — server memory (RAM) is at its limit; this starts once memory frees up.${first}`;
+    case "cpu":
+      return `Waiting — server CPU is at its limit; this starts once the load drops.${first}`;
+    default:
+      return `Queued — ${ahead} ahead.`;
+  }
 }

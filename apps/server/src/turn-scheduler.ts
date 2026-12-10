@@ -28,6 +28,14 @@
 
 export type TurnKind = "cli" | "native" | "omp";
 
+/**
+ * Why a waiting turn has not started: `account` -- its account runs as many
+ * CLI turns as it may; `server` -- the server's total for its kind is
+ * reached; `memory` -- the memory budget, measured memory or the governor
+ * holds it; `cpu` -- the governor holds it for CPU.
+ */
+export type WaitReason = "account" | "server" | "memory" | "cpu";
+
 export interface TurnLimits {
   cliPerUser: number;
   cliTotal: number;
@@ -88,9 +96,10 @@ export interface TurnRequest {
   signal?: AbortSignal;
   /**
    * Told how many turns are ahead of this one, whenever that changes while
-   * it waits. Never called for a turn that starts at once.
+   * it waits, with what holds it back; called again when only the reason
+   * changes. Never called for a turn that starts at once.
    */
-  onAhead?: (ahead: number) => void;
+  onAhead?: (ahead: number, reason: WaitReason) => void;
 }
 
 interface Waiting extends TurnRequest {
@@ -98,6 +107,8 @@ interface Waiting extends TurnRequest {
   reject(error: Error): void;
   /** Last told through `onAhead`; -1 before the first time. */
   ahead: number;
+  /** Last told reason; null before the first time. */
+  reason: WaitReason | null;
   onAbort?: () => void;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -115,6 +126,8 @@ export class TurnScheduler {
   #pressure: MemoryPressure | null = null;
   /** The resource governor's say (plan6 §3): false holds every new start back. */
   #gate: (() => boolean) | null = null;
+  /** Why the gate holds, when it does: the governor's CPU or memory. */
+  #gateReason: (() => "cpu" | "memory") | null = null;
   /** Under pressure: starts stay paused until use drops below `resumeRatio`. */
   #pressurePaused = false;
   /** Turns started recently, and their estimates: not yet in any reading. */
@@ -144,7 +157,7 @@ export class TurnScheduler {
       return Promise.reject(new Error("The agent waiting queue is full. Try again later."));
     }
     return new Promise((resolve, reject) => {
-      const entry: Waiting = { ...request, resolve, reject, ahead: -1 };
+      const entry: Waiting = { ...request, resolve, reject, ahead: -1, reason: null };
       const queue = this.#waiting.get(request.ownerId);
       if (queue) queue.push(entry);
       else this.#waiting.set(request.ownerId, [entry]);
@@ -200,8 +213,9 @@ export class TurnScheduler {
    * the resource governor holds new turns back while agents are paused for
    * the server's limits, so they are not overtaken. Null removes it.
    */
-  setAdmissionGate(gate: (() => boolean) | null): void {
+  setAdmissionGate(gate: (() => boolean) | null, reason?: () => "cpu" | "memory"): void {
     this.#gate = gate;
+    this.#gateReason = gate ? (reason ?? null) : null;
     this.#pump();
   }
 
@@ -222,6 +236,30 @@ export class TurnScheduler {
       if (entry) return Math.max(entry.ahead, 0);
     }
     return null;
+  }
+
+  /** The thread's waiting turn: how many are ahead of it and what holds it back; null when none waits. */
+  waitOf(threadId: string): { ahead: number; reason: WaitReason } | null {
+    for (const queue of this.#waiting.values()) {
+      const entry = queue.find((waiting) => waiting.threadId === threadId);
+      if (entry) return { ahead: Math.max(entry.ahead, 0), reason: entry.reason ?? this.#reasonOf(entry) };
+    }
+    return null;
+  }
+
+  /**
+   * What keeps this waiting turn from starting now, checked in the order
+   * `#pump` checks: the governor's gate, then the counts and the budget,
+   * then measured memory. A turn that would fit is behind others of its
+   * kind, which wait for the server's slots.
+   */
+  #reasonOf(entry: Waiting): WaitReason {
+    if (this.#gate && !this.#gate()) return this.#gateReason?.() ?? "memory";
+    const memory = this.#limits.memory;
+    if (memory && this.reservedMemoryMb() + memory.estimatesMb[entry.kind] > memory.budgetMb) return "memory";
+    if (entry.kind === "cli" && (this.#cliByOwner.get(entry.ownerId) ?? 0) >= this.#limits.cliPerUser) return "account";
+    if (this.#pressure && (this.#pressurePaused || !this.#pressureFits(entry.kind))) return "memory";
+    return "server";
   }
 
   /** Turns running and waiting, by kind: for the metrics. */
@@ -293,7 +331,18 @@ export class TurnScheduler {
       this.#pressurePaused = true;
       return false;
     }
-    // The turn itself must fit under the pause line too.
+    return this.#pressureFits(kind);
+  }
+
+  /** Whether one more turn of this kind fits under the pause line, by the latest reading. No side effects. */
+  #pressureFits(kind: TurnKind): boolean {
+    const pressure = this.#pressure;
+    if (!pressure) return true;
+    const now = (pressure.now ?? Date.now)();
+    const reading = pressure.read();
+    if (!reading || reading.limitBytes <= 0 || now - reading.at > pressure.staleMs) return false;
+    const settle = pressure.settleMs ?? 30_000;
+    const pending = this.#recentStarts.reduce((sum, start) => sum + (start.at + settle > reading.at ? start.bytes : 0), 0);
     const after = (reading.usedBytes + pending + pressure.estimatesMb[kind] * MB) / reading.limitBytes;
     return after < pressure.pauseRatio;
   }
@@ -346,9 +395,11 @@ export class TurnScheduler {
         for (const queue of queues) {
           const entry = queue[round];
           if (!entry) continue;
-          if (entry.ahead !== ahead) {
+          const reason = this.#reasonOf(entry);
+          if (entry.ahead !== ahead || entry.reason !== reason) {
             entry.ahead = ahead;
-            entry.onAhead?.(ahead);
+            entry.reason = reason;
+            entry.onAhead?.(ahead, reason);
           }
           ahead++;
         }

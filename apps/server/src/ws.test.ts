@@ -108,7 +108,7 @@ beforeEach(async () => {
     },
     onProjectWatch: (projectId, delta, tree) => watches.push(`${delta > 0 ? "+" : "-"}${projectId}${tree ? `/${tree}` : ""}`),
     buildId: "build-7",
-    queuedAhead: (threadId) => (threadId === THREAD ? queued : null),
+    queuedAhead: (threadId) => (threadId === THREAD && queued !== null ? { ahead: queued } : null),
     composer: new ComposerStore(),
     onComposerActivity: async (threadId) => { composerActivity.push(threadId); },
     presence: new PresenceStore(),

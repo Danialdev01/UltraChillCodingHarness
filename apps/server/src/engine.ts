@@ -21,6 +21,7 @@ import {
   agentProfiles,
   agentRuns,
   previews,
+  projectProfileDefaults,
   projects,
   reviews,
   projectStats,
@@ -415,6 +416,28 @@ export class OrchestrationEngine {
           context: row.context,
           isDefault: row.dirName === row.provider,
         };
+        // Which account the thread runs on now, worked out as the turn does
+        // (`AgentReactor.#profileFor`): its own binding, else the caller's
+        // default for this project, else the provider's default account.
+        const thread = state.thread;
+        if (command.type === "thread.switch_harness" && thread) {
+          let current: string | null = thread.profileId ?? null;
+          if (!current) {
+            const [chosen] = await this.db
+              .select({ profileId: projectProfileDefaults.profileId })
+              .from(projectProfileDefaults)
+              .where(
+                and(
+                  eq(projectProfileDefaults.projectId, thread.projectId),
+                  eq(projectProfileDefaults.userId, principal.userId),
+                  eq(projectProfileDefaults.provider, row.provider),
+                ),
+              )
+              .limit(1);
+            current = chosen?.profileId ?? null;
+          }
+          state.profile.current = current ? current === row.id : state.profile.isDefault;
+        }
       }
     }
     const workspaceId =

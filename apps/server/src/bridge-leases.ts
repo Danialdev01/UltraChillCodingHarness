@@ -55,6 +55,8 @@ const MAX_REQUEST_BYTES = 128 * 1024;
 export interface Holder {
   ownerId: string;
   threadId: string;
+  /** The turn the bridge was opened for: where a question it raises (SQL to approve) is shown. */
+  turnId?: string;
 }
 
 export interface SpawnFrame {

@@ -125,6 +125,12 @@ export interface SqlRunOpts {
   maxRows: number;
   continueOnError: boolean;
   timeoutMs?: number;
+  /**
+   * Run the batch in a read-only session: the server itself refuses any
+   * write, whatever the statement looks like. An agent's unapproved reads
+   * run this way, so a misread statement cannot change data.
+   */
+  readOnly?: boolean;
 }
 
 export interface CsvImportOpts {

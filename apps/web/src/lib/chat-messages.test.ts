@@ -1432,3 +1432,14 @@ describe("steering", () => {
     expect(stopped[1]!.parts.find((part) => part.kind === "steer")).toMatchObject({ status: "dropped" });
   });
 });
+
+describe("the turn supervisor", () => {
+  it("draws where it stepped in, in the turn it watched", () => {
+    const { messages } = log(
+      { type: "user.message", threadId: THREAD, text: "build it" },
+      { type: "turn.started", threadId: THREAD, turnId: TURN },
+      { type: "agent.supervised", threadId: THREAD, turnId: TURN, problem: "loop", action: "nudged", detail: "The agent made the same call 4 times." },
+    );
+    expect(messages[1]!.parts).toEqual([{ kind: "supervisor", problem: "loop", action: "nudged", detail: "The agent made the same call 4 times." }]);
+  });
+});
