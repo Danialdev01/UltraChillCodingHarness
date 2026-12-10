@@ -345,6 +345,16 @@ GRANT pg_read_all_stats TO <the harness's role>;
 
 and point the script at it with `PG_TOP_PSQL='psql <that DATABASE_URL>' bash scripts/pg-top.sh`.
 
+### Docker for agents (optional)
+
+Agents and terminals can run `docker` and `docker compose` on the host through the **Docker gateway** (see [architecture §8.5](documentation/architecture.md)). It labels every container with the project and session that started it, refuses privileged containers and mounts outside the project, and caps each one at 2 GB / 2 CPUs by default. You see and control them under **Settings → Admin → Usage → Docker containers**. `docker-compose.yml` already runs it. On Dokploy, add two more services:
+
+1. **`docker-proxy`**: image `tecnativa/docker-socket-proxy`, mount `/var/run/docker.sock:/var/run/docker.sock:ro`, and set the environment from `docker-compose.yml`.
+2. **`docker-gateway`**: this repository's Dockerfile, with the command `node --enable-source-maps /app/server/dist/docker-gateway.mjs` and the environment `DOCKER_PROXY_URL=tcp://docker-proxy:2375`. Mount the UCCH application's data volume at `/data` **read-only**: the gateway reads its secret from it, finds the volume's host path, and locks every container that mounts it.
+3. On the UCCH application, set `DOCKER_GATEWAY_URL=tcp://docker-gateway:2375`. Use the gateway service's hostname on the shared network. The secret is generated into `/data/secrets` on first start.
+
+Without these, the usage page shows Docker as not connected and nothing else changes.
+
 ### Research crawler (optional)
 
 Run [Crawl4AI](https://github.com/unclecode/crawl4ai) as its own Dokploy service (image `unclecode/crawl4ai`) and set `CRAWL4AI_URL` (and `CRAWL4AI_API_TOKEN`). `BROWSER_USE_API_KEY` adds the escalation agent.

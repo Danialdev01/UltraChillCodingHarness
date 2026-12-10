@@ -442,6 +442,16 @@ const Env = z.object({
   SECRET_KEY: z.string().length(64).optional(),
 
   /**
+   * The Docker gateway (documentation/architecture.md, "Docker gateway"): a
+   * sidecar in front of a socket proxy. Agents and terminals get
+   * `DOCKER_HOST` pointed at it, with a signed token that names their
+   * project and session; the server reads and controls containers through
+   * it with an admin token. Both unset, Docker is off. Empty counts as unset.
+   */
+  DOCKER_GATEWAY_URL: z.preprocess((v) => (v === "" ? undefined : v), z.string().regex(/^(tcp|http):\/\/[^\s]+$/).optional()),
+  DOCKER_GATEWAY_SECRET: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(32).optional()),
+
+  /**
    * Skips GitHub OAuth and authenticates every connection as a fixed local
    * user. Refused outside development -- an unauthenticated harness with a
    * Docker socket is a root shell on the host.
@@ -676,6 +686,11 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
  * loads rather than at boot, so a server without it still starts -- just
  * without `bash`.
  */
+/** Whether the Docker gateway is configured: both its URL and its secret. */
+export function dockerEnabled(config: Pick<Config, "DOCKER_GATEWAY_URL" | "DOCKER_GATEWAY_SECRET">): boolean {
+  return Boolean(config.DOCKER_GATEWAY_URL && config.DOCKER_GATEWAY_SECRET);
+}
+
 export function shellPluginEnabled(config: Config): boolean {
   return config.NODE_ENV !== "production" || config.AGENT_ALLOW_HOST_SHELL;
 }

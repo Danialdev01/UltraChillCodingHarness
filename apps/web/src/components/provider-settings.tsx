@@ -39,6 +39,7 @@ import {
   type ProvidersResponse,
 } from "@/lib/providers-api"
 import { cn } from "@/lib/utils"
+import { SessionStarterSection } from "@/components/session-timer"
 
 // xterm comes with the sign-in dialogs, which most visits to settings never open.
 const LoginTerminalDialog = dynamic(
@@ -327,6 +328,14 @@ export function ProviderSettings({
           }}
         />
       </section>
+
+      {/* D: session starter, every Claude Code and Codex account's weekly times */}
+      <SessionStarterSection
+        accounts={accounts}
+        workspaceId={workspaceId}
+        readOnly={readOnly}
+        onChanged={() => void load(false)}
+      />
 
       {login?.program === "claude-login" && (
         <ClaudeLoginDialog

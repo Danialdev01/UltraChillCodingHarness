@@ -170,7 +170,7 @@ export class ProviderService {
      */
     private readonly runtimePath?: (cwd: string) => string | null,
     /** The project's other variables for a run in `cwd`: package caches, framework settings (plan3 §2.6). */
-    private readonly runtimeEnv?: (cwd: string) => Record<string, string> | null,
+    private readonly runtimeEnv?: (cwd: string, threadId?: string) => Record<string, string> | null,
   ) {
     this.antigravity = antigravityPilot(config);
   }
@@ -417,7 +417,7 @@ export class ProviderService {
     userId: string,
     id: CliProviderId,
     options: { openrouterKey?: string; ompPreset?: string; profile?: ProfileRef | null } = {},
-  ): Promise<{ provider: AgentProvider; ctx: (cwd: string) => RunContext }> {
+  ): Promise<{ provider: AgentProvider; ctx: (cwd: string, scope?: { threadId?: string }) => RunContext }> {
     const provider = this.providers[id];
     if (!provider) throw new Error(`The ${id} provider is not available on this server.`);
     if (id === "antigravity" && !this.antigravityEligible(userId)) throw new Error("Antigravity is not available to this account.");
@@ -428,10 +428,11 @@ export class ProviderService {
     });
     return {
       provider,
-      ctx: (cwd) => {
+      ctx: (cwd, scope) => {
         const prefix = this.runtimePath?.(cwd);
         // Under the provider's own: a project cannot point a CLI's HOME or keys elsewhere.
-        const base = { ...(this.runtimeEnv?.(cwd) ?? {}), ...env };
+        // The session, when given, is what the Docker gateway labels its containers with.
+        const base = { ...(this.runtimeEnv?.(cwd, scope?.threadId) ?? {}), ...env };
         return { cwd, env: prefix ? { ...base, PATH: prependPath(prefix, env.PATH) } : base, host: this.host };
       },
     };

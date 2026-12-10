@@ -268,7 +268,7 @@ export interface AgentOptions {
    */
   runtimePath?: (cwd: string) => string | null;
   /** The project's other variables for a process in `cwd` (plan3 §2.6). */
-  runtimeEnv?: (cwd: string) => Record<string, string> | null;
+  runtimeEnv?: (cwd: string, threadId?: string) => Record<string, string> | null;
   /**
    * The CLI providers. Optional so a harness can run with the native loop
    * alone; a turn that asks for one then fails with a message saying so.
@@ -2074,21 +2074,24 @@ export class AgentTurnReactor {
     // The line is the thread owner's preference (Settings → Preferences →
     // Auto handoff), whoever sent the message that ended the turn.
     const owner = await this.#internalPrincipal(thread);
-    let ratio = handoffRatioOf(null);
-    if (owner) {
-      const [row] = await this.db
-        .select({ percent: users.contextHandoffPercent })
-        .from(users)
-        .where(eq(users.id, owner.userId))
-        .limit(1);
-      ratio = handoffRatioOf(row?.percent);
-    }
+    const ratio = await this.#handoffRatio(owner?.userId ?? null);
     if (!readingNeedsCompaction(thread.contextReading, ratio)) return false;
     const by = principal ?? owner;
     if (!by) return false;
     const result = await dispatch(by, { type: "thread.handoff", threadId, auto: true });
     if (!result.ok) this.onError(new Error(`automatic compaction of ${threadId} refused: ${result.message}`));
     return result.ok;
+  }
+
+  /** A person's Auto handoff line (Settings → Preferences), as a share of the window. */
+  async #handoffRatio(userId: string | null): Promise<number> {
+    if (!userId) return handoffRatioOf(null);
+    const [row] = await this.db
+      .select({ percent: users.contextHandoffPercent })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return handoffRatioOf(row?.percent);
   }
 
   /**
@@ -3058,6 +3061,15 @@ export class AgentTurnReactor {
           // The message would not fit: compacting is no longer optional.
           const mustFit = overWindow({ reading, messageTokens: estimateTokens(prompt.length), images: pictures.length, files });
           if (mustFit) compactFirst = true;
+          // A session that starts a turn already past the owner's line is
+          // folded first. The check after a turn (`#handOverIfFull`) does not
+          // run when steering or a queued message starts the next turn at
+          // once, and loses to it as "busy" when the inbox gets there first;
+          // and Codex itself only compacts at nine tenths of its window. Without
+          // this, a busy Codex session went on far past the line.
+          else if (topLevel && !compactFirst && readingNeedsCompaction(reading, await this.#handoffRatio(thread.credentialUserId ?? thread.createdByUserId ?? owner.id))) {
+            compactFirst = true;
+          }
           if (compactFirst && !controller.signal.aborted) {
             const made = await this.#compactSession(
               { ...thread, providerSessionId: resumeToken },
@@ -3261,7 +3273,7 @@ export class AgentTurnReactor {
           heavyJobs: this.options.heavyJobs,
           wrapArgv: this.options.wrapArgv,
           pathPrefix: () => this.options.runtimePath?.(workspace) ?? null,
-          extraEnv: () => this.options.runtimeEnv?.(workspace) ?? null,
+          extraEnv: () => this.options.runtimeEnv?.(workspace, threadId) ?? null,
           ...(turnKnowledge?.dirs.length ? { readOnlyRoots: turnKnowledge.dirs } : {}),
         }),
         ...(this.options.uploads ? { uploads: this.options.uploads } : {}),
@@ -4552,7 +4564,7 @@ export class AgentTurnReactor {
       let heard = false;
       let spoke = false;
       run = resolved.provider.run({
-        ctx: resolved.ctx(input.workspace),
+        ctx: resolved.ctx(input.workspace, { threadId: input.threadId }),
         ...(input.subagentId ? { subagentId: input.subagentId } : {}),
         ...(input.subagentHandle ? { subagentHandle: input.subagentHandle } : {}),
         prompt: text,
@@ -5009,7 +5021,7 @@ export class AgentTurnReactor {
           heavyJobs: this.options.heavyJobs,
           wrapArgv: this.options.wrapArgv,
           pathPrefix: () => this.options.runtimePath?.(input.workspace) ?? null,
-          extraEnv: () => this.options.runtimeEnv?.(input.workspace) ?? null,
+          extraEnv: () => this.options.runtimeEnv?.(input.workspace, input.threadId) ?? null,
         }),
         complete: streamCompletion,
         signal: turnSignal,
@@ -5104,7 +5116,7 @@ export class AgentTurnReactor {
           heavyJobs: this.options.heavyJobs,
           wrapArgv: this.options.wrapArgv,
           pathPrefix: () => this.options.runtimePath?.(input.workspace) ?? null,
-          extraEnv: () => this.options.runtimeEnv?.(input.workspace) ?? null,
+          extraEnv: () => this.options.runtimeEnv?.(input.workspace, input.threadId) ?? null,
         }),
       complete: streamCompletion,
       signal: input.signal,

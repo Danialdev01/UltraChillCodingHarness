@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@ucch/db";
 import { DEFAULT_MODE_RULES, DomainEvent, LONG_TASK_RULES, HANDOFF_CAP_TOKENS, UCCH_SUBAGENT_RULES, UCCH_WORKING_RULES, WIDGET_PROMPT, WIDGET_TURN_NUDGE, UCCH_AGENT_GUIDE, UCCH_AGENT_UNAVAILABLE_NOTE, type Command } from "@ucch/protocol";
 import {
@@ -1986,10 +1986,21 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     withBridge = true,
     id: "claude" | "codex" = "claude",
     threadRow: Record<string, unknown> = thread,
-    extra: { omp?: AgentProvider; messages?: unknown[][]; trusted?: boolean; subagents?: boolean; bridgeBin?: string } = {},
+    extra: {
+      omp?: AgentProvider;
+      messages?: unknown[][];
+      trusted?: boolean;
+      subagents?: boolean;
+      bridgeBin?: string;
+      /** Answers to the selects after the person's, in order. */
+      rows?: unknown[][];
+      /** Codex's between-turns compaction (`thread/compact/start`). */
+      compact?: (input: { threadId: string; resumeToken: string }) => Promise<DomainEvent[]>;
+    } = {},
   ) {
     const seen: Seen[] = [];
-    const claude: AgentProvider = {
+    const claude: AgentProvider & { compact?: (input: { threadId: string; resumeToken: string }) => Promise<DomainEvent[]> } = {
+      ...(extra.compact ? { compact: extra.compact } : {}),
       id,
       label: id,
       models: [],
@@ -2060,6 +2071,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
       [{ stack: null, agent: agentSettings, ...(extra.trusted ? { ompTrusted: true } : {}) }],
       [owner],
       [personRow],
+      ...(extra.rows ?? []),
     );
     return { ...built, seen, tokens, registered };
   }
@@ -2319,6 +2331,43 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     await turn(resumed, { ...ask, provider: "codex" });
     expect(resumed.seen[0]!.input.codexMcp).toBeDefined();
     expect(guides(resumed)).toEqual([]);
+  });
+
+  it("compacts a Codex session that starts its turn past the Auto handoff line", async () => {
+    // A turn whose end was followed at once by a queued message never ran the
+    // check after it; Codex alone folds only at nine tenths of its window.
+    // 150k of 272k: past a 50% line, well short of not fitting.
+    const reading = {
+      usedTokens: 150_000,
+      windowTokens: 272_000,
+      compactThreshold: 244_800,
+      status: "complete",
+      harness: "codex",
+      model: null,
+      at: new Date().toISOString(),
+      turnId: null,
+    };
+    const compact = vi.fn(async (input: { threadId: string }) => [
+      { type: "context.injected", threadId: input.threadId, source: "compaction", content: "", compaction: { method: "compact", tokensBefore: 150_000, tokensAfter: 20_000 } },
+      { type: "context.usage", threadId: input.threadId, usedTokens: 20_000, windowTokens: 272_000, thresholdTokens: 244_800, status: "complete", harness: "codex" },
+    ] as DomainEvent[]);
+    const run = bridgeReactor(keyed, undefined, false, "codex", { ...thread, provider: "codex", providerSessionId: "th-1", contextReading: reading }, { compact, rows: [[{ percent: 50 }]] });
+    await turn(run, { ...ask, provider: "codex" });
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(compact.mock.calls[0]![0]).toMatchObject({ resumeToken: "th-1" });
+    const events = run.appended.flat();
+    const divider = events.findIndex((e) => e.type === "context.injected" && e.source === "compaction");
+    const turnEnd = events.findIndex((e) => e.type === "agent.turn_completed");
+    expect(divider).toBeGreaterThanOrEqual(0);
+    expect(divider).toBeLessThan(turnEnd);
+  });
+
+  it("leaves a Codex session under the line alone", async () => {
+    const reading = { usedTokens: 120_000, windowTokens: 272_000, compactThreshold: 244_800, status: "complete", harness: "codex", model: null, at: new Date().toISOString(), turnId: null };
+    const compact = vi.fn(async () => [] as DomainEvent[]);
+    const run = bridgeReactor(keyed, undefined, false, "codex", { ...thread, provider: "codex", providerSessionId: "th-1", contextReading: reading }, { compact, rows: [[{ percent: 50 }]] });
+    await turn(run, { ...ask, provider: "codex" });
+    expect(compact).not.toHaveBeenCalled();
   });
 
   it("offers nothing with the setting off, with no bridge on the server, or with no key to bill", async () => {

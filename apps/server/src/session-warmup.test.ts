@@ -1,6 +1,6 @@
 import type { AgentProfile } from "@ucch/db";
 import { describe, expect, test, vi } from "vitest";
-import { CronError, cleanWarmup, cronMatches, nextRun, parseCron, SessionWarmups } from "./session-warmup.js";
+import { CronError, WARMUP_PROMPT, anyMatches, cleanWarmup, cronMatches, nextRun, parseCron, parseCronList, SessionWarmups } from "./session-warmup.js";
 
 function profile(patch: Partial<AgentProfile> = {}): AgentProfile {
   return {
@@ -82,6 +82,34 @@ describe("cleanWarmup", () => {
     expect(() => cleanWarmup({ cron: "0 6 * * *", timezone: "Mars/Olympus" })).toThrow(CronError);
     expect(() => cleanWarmup({ cron: "*/30 * * * *", timezone: "UTC" })).toThrow(/once an hour/);
     expect(cleanWarmup({ cron: "0 * * * *", timezone: "UTC" })).toEqual({ cron: "0 * * * *", timezone: "UTC" });
+  });
+});
+
+describe("a different time each day", () => {
+  const list = "0 6 * * 1-5; 30 8 * * 0,6";
+
+  test("matches each day at its own time", () => {
+    const s = parseCronList(list);
+    expect(anyMatches(s, new Date("2026-12-14T06:00:00Z"), "UTC")).toBe(true); // Monday 06:00
+    expect(anyMatches(s, new Date("2026-12-14T08:30:00Z"), "UTC")).toBe(false); // Monday 08:30
+    expect(anyMatches(s, new Date("2026-12-12T08:30:00Z"), "UTC")).toBe(true); // Saturday 08:30
+    expect(anyMatches(s, new Date("2026-12-12T06:00:00Z"), "UTC")).toBe(false); // Saturday 06:00
+  });
+
+  test("nextRun takes the earliest of the times", () => {
+    const next = nextRun(parseCronList(list), "UTC", new Date("2026-12-11T07:00:00Z")); // Friday, after 06:00
+    expect(next?.toISOString()).toBe("2026-12-12T08:30:00.000Z");
+  });
+
+  test("cleanWarmup normalises the list and names a bad entry", () => {
+    expect(cleanWarmup({ cron: " 0 6 * * 1-5 ;30  8 * * 0,6; ", timezone: "UTC" })).toEqual({ cron: list, timezone: "UTC" });
+    expect(() => cleanWarmup({ cron: "0 6 * * 1; 99 8 * * 2" })).toThrow(/Time 2/);
+    expect(() => cleanWarmup({ cron: "0 6 * * 1; */20 * * * 2" })).toThrow(/once an hour/);
+    expect(() => cleanWarmup({ cron: " ; " })).toThrow(CronError);
+  });
+
+  test("the prompt is a single dot", () => {
+    expect(WARMUP_PROMPT).toBe(".");
   });
 });
 

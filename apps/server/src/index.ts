@@ -97,7 +97,11 @@ import { serverReadings, Watchdog } from "./watchdog.js";
 import { probePriorityTools, terminalPriority, unwrapped, wrapperFor } from "./child-priority.js";
 import { AuthService, DEV_USER_ID } from "./auth.js";
 import { EventBus } from "./bus.js";
-import { antigravityPilot, cliProvidersEnabled, loadConfig, logLevel, shellPluginEnabled, webOrigin } from "./config.js";
+import { antigravityPilot, cliProvidersEnabled, dockerEnabled, loadConfig, logLevel, shellPluginEnabled, webOrigin } from "./config.js";
+import { dockerEnvFor } from "./docker/env.js";
+import { DockerMonitor } from "./docker/monitor.js";
+import { describeContainers } from "./docker/describe.js";
+import { registerDockerRoutes } from "./docker-routes.js";
 import { BASELINE_HEADERS, originAllowed } from "./http-guards.js";
 import { admitGithubUser } from "./github-admission.js";
 import { ProviderService, workspaceSubject } from "./providers.js";
@@ -415,11 +419,50 @@ const frameworks = new FrameworkService({
  * Everything a project's process gets besides PATH: the runtimes' caches
  * and homes, and the framework's own variables (`framework.json`).
  */
-const projectEnv = (cwd: string): Record<string, string> | null => {
+const projectEnv = (cwd: string, threadId?: string): Record<string, string> | null => {
   const projectId = projectIdOfPath(config.WORKSPACE_ROOT, cwd);
   if (!projectId) return null;
-  return { ...runtimes.envFor(cwd), ...frameworkProcessEnv(projectRoot(config.WORKSPACE_ROOT, projectId)) };
+  return { ...runtimes.envFor(cwd), ...frameworkProcessEnv(projectRoot(config.WORKSPACE_ROOT, projectId)), ...dockerEnv(projectId, threadId) };
 };
+
+/**
+ * Docker through the UCCH gateway (documentation/architecture.md, "Docker
+ * gateway"): every agent turn and terminal in a project gets `DOCKER_HOST`
+ * and a token naming the project -- and the session, for a turn -- which the
+ * gateway labels its containers with and caps them by.
+ */
+const dockerOn = dockerEnabled(config);
+function dockerEnv(projectId: string, threadId?: string): Record<string, string> {
+  if (!dockerOn) return {};
+  try {
+    const { dockerMemoryMb, dockerCpus } = serverSettings.resources;
+    return dockerEnvFor({
+      gatewayUrl: config.DOCKER_GATEWAY_URL!,
+      secret: config.DOCKER_GATEWAY_SECRET!,
+      root: join(config.CREDS_ROOT, "docker"),
+      caller: { role: "agent", projectId, ...(threadId ? { threadId } : {}), memoryMb: dockerMemoryMb, cpus: dockerCpus },
+    });
+  } catch (error) {
+    app.log.warn({ err: error, projectId }, "could not write the Docker client config");
+    return {};
+  }
+}
+const dockerMonitor = dockerOn
+  ? new DockerMonitor({
+      gatewayUrl: config.DOCKER_GATEWAY_URL!,
+      secret: config.DOCKER_GATEWAY_SECRET!,
+      workspaceRoot: config.WORKSPACE_ROOT,
+      log: (line) => app.log.warn(line),
+    })
+  : null;
+/** A session archived or deleted: what it started is stopped, and kept for an admin to start again. */
+function stopSessionContainers(threadId: string): void {
+  if (!dockerMonitor) return;
+  void dockerMonitor
+    .stopThread(threadId)
+    .then((n) => n > 0 && app.log.info({ threadId, stopped: n }, "stopped the session's containers"))
+    .catch((error: unknown) => app.log.warn({ err: error, threadId }, "could not stop the session's containers"));
+}
 
 // A message whose turn never opened before the restart left its thread
 // `queued`, refusing every new message. Released through the log, not a
@@ -1170,6 +1213,7 @@ const reactors: Reactors = {
     clones.react(command, events);
     for (const event of events) {
       if (event.type === "project.created") projectWorkspaces.set(event.projectId, event.workspaceId);
+      if (event.type === "thread.updated" && event.archived === true) stopSessionContainers(event.threadId);
       // A framework chosen or changed later (plan3 §3.6): applied to the
       // checkout's `.agent/` files, which every page then reads again.
       if (event.type === "project.framework_changed") {
@@ -3747,6 +3791,7 @@ const sessionLifecycle = new SessionLifecycle({
  * under `CREDS_ROOT`. Nothing of a deleted session stays on disk.
  */
 async function deleteThreadsCompletely(threadId: string, onlyIfEmpty?: boolean): Promise<boolean> {
+  if (!onlyIfEmpty) stopSessionContainers(threadId);
   const gone = await db.transaction(async (tx) => {
     const [row] = await tx
       .select({ projectId: threads.projectId })
@@ -5180,6 +5225,14 @@ await registerCliRoutes(app, {
     }
     return null;
   },
+});
+
+registerDockerRoutes(app, {
+  monitor: dockerMonitor,
+  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+  isAdmin: (userId) => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId),
+  projectFor: (hash, userId) => workspaceService.findByHash(hash, userId),
+  describe: (containers) => describeContainers(db, containers),
 });
 
 registerServerSettingsRoutes(app, {

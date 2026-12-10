@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { agentProfiles, projectProfileDefaults, type AgentProfile, type Database } from "@ucch/db";
 import type { ProfileRef } from "./profile-ref.js";
-import { isWarmupProvider, nextRun, parseCron } from "./session-warmup.js";
+import { isWarmupProvider, nextRun, parseCronList } from "./session-warmup.js";
 
 /**
  * Named Claude Code and Codex subscription accounts (`agent_profiles`):
@@ -76,7 +76,7 @@ export function sessionTimerView(row: AgentProfile, now = Date.now()): SessionTi
   let next: Date | null = null;
   if (row.warmupCron) {
     try {
-      next = nextRun(parseCron(row.warmupCron), row.warmupTimezone ?? "UTC", new Date(now));
+      next = nextRun(parseCronList(row.warmupCron), row.warmupTimezone ?? "UTC", new Date(now));
     } catch {
       next = null;
     }

@@ -353,6 +353,14 @@ const TABLE: Record<string, Describe> = {
     resource: "account_settings",
     scope: "account",
   }),
+  "POST /api/server/docker/containers/:id/:action": (p) => ({
+    action: `server.docker_${p.action ?? "action"}`,
+    targetType: "account",
+    targetId: p.id ?? null,
+    summary: `${p.action === "remove" ? "Removed" : p.action === "start" ? "Started" : p.action === "restart" ? "Restarted" : "Stopped"} Docker container ${(p.id ?? "").slice(0, 12)}`,
+    resource: "account_settings",
+    scope: "account",
+  }),
   // The value is never read: only which credential changed.
   "PUT /api/workspaces/:id/credentials/:kind": (p, b) => ({
     action: "workspace.credential_set",

@@ -11,8 +11,9 @@ import type { AgentProfile } from "@ucch/db";
  * match the harness sends one small prompt on the account, with no tools and
  * nothing saved (`askClaude`, `askCodex`), and records how it went.
  *
- * The schedule is a five-field cron expression (minute hour day-of-month
- * month day-of-week) read in the account's own timezone.
+ * The schedule is one or more five-field cron expressions (minute hour
+ * day-of-month month day-of-week) joined by `;`, read in the account's own
+ * timezone. Several let each weekday have its own time: `0 6 * * 1-5; 30 8 * * 0,6`.
  */
 
 export const WARMUP_PROVIDERS = ["claude", "codex"] as const;
@@ -22,8 +23,11 @@ export function isWarmupProvider(value: unknown): value is WarmupProvider {
   return value === "claude" || value === "codex";
 }
 
-/** The prompt the timer sends: as small as a turn gets. */
-export const WARMUP_PROMPT = "Reply with the single word: ok";
+/** The prompt the timer sends: a single dot, as small as a turn gets. */
+export const WARMUP_PROMPT = ".";
+
+/** At most this many expressions in one account's schedule (one per weekday, and some room). */
+export const MAX_SCHEDULES = 14;
 
 /** A run may take this long before it counts as failed. */
 export const WARMUP_TIMEOUT_MS = 2 * 60_000;
@@ -95,6 +99,21 @@ export function parseCron(expression: string): CronSchedule {
   };
 }
 
+/** Parses `;`-separated cron expressions; throws a `CronError` naming the one that is wrong. */
+export function parseCronList(text: string): CronSchedule[] {
+  const parts = text.split(";").map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 0) throw new CronError("The schedule is empty.");
+  if (parts.length > MAX_SCHEDULES) throw new CronError(`A schedule has at most ${MAX_SCHEDULES} times.`);
+  return parts.map((part, i) => {
+    try {
+      return parseCron(part);
+    } catch (error) {
+      if (error instanceof CronError && parts.length > 1) throw new CronError(`Time ${i + 1} ("${part}"): ${error.message}`);
+      throw error;
+    }
+  });
+}
+
 /** Whether a timezone name is one this runtime knows. */
 export function validTimezone(timezone: string): boolean {
   try {
@@ -139,14 +158,20 @@ export function cronMatches(schedule: CronSchedule, now: Date, timezone: string)
   return dayOk && weekdayOk;
 }
 
-/** The next minute after `after` the schedule matches, within eight days, or null. */
-export function nextRun(schedule: CronSchedule, timezone: string, after: Date): Date | null {
+/** Whether any of the schedules matches `now`'s minute. */
+export function anyMatches(schedules: CronSchedule[], now: Date, timezone: string): boolean {
+  return schedules.some((schedule) => cronMatches(schedule, now, timezone));
+}
+
+/** The next minute after `after` the schedule (or any of several) matches, within eight days, or null. */
+export function nextRun(schedule: CronSchedule | CronSchedule[], timezone: string, after: Date): Date | null {
+  const list = Array.isArray(schedule) ? schedule : [schedule];
   let at = Math.floor(after.getTime() / 60_000) * 60_000 + 60_000;
   // Eight days of minutes is enough for any schedule that runs weekly or more
   // often; a monthly one past that shows as "no run this week".
   for (let i = 0; i < 8 * 24 * 60; i++, at += 60_000) {
     const date = new Date(at);
-    if (cronMatches(schedule, date, timezone)) return date;
+    if (anyMatches(list, date, timezone)) return date;
   }
   return null;
 }
@@ -157,15 +182,21 @@ export function cleanWarmup(input: unknown): { cron: string; timezone: string } 
   if (typeof input !== "object") throw new CronError("A schedule is { cron, timezone }, or { cron: null } to turn it off.");
   const { cron, timezone } = input as { cron?: unknown; timezone?: unknown };
   if (cron === null) return null;
-  if (typeof cron !== "string" || cron.length > 100) throw new CronError("The schedule must be a cron expression.");
+  if (typeof cron !== "string" || cron.length > 100 * MAX_SCHEDULES) throw new CronError("The schedule must be a cron expression.");
   const tz = typeof timezone === "string" && timezone.trim() ? timezone.trim() : "UTC";
   if (!validTimezone(tz)) throw new CronError(`"${tz}" is not a timezone this server knows.`);
-  const clean = cron.trim().split(/\s+/).join(" ");
-  const schedule = parseCron(clean);
+  const parts = cron
+    .split(";")
+    .map((part) => part.trim().split(/\s+/).join(" "))
+    .filter(Boolean);
+  const clean = parts.join("; ");
+  const schedules = parseCronList(clean);
   // More than one run an hour cannot move a five-hour window any earlier and
   // only spends the plan.
-  if (schedule.minutes.size * schedule.hours.size > 24) {
-    throw new CronError("The session timer runs at most once an hour.");
+  for (const schedule of schedules) {
+    if (schedule.minutes.size * schedule.hours.size > 24) {
+      throw new CronError("The session timer runs at most once an hour.");
+    }
   }
   return { cron: clean, timezone: tz };
 }
@@ -209,13 +240,13 @@ export class SessionWarmups {
       if (this.#firedMinute.get(row.id) === minute || this.#running.has(row.id)) continue;
       // A restart inside the minute it already fired in does not fire again.
       if (row.warmupLastAt && Math.floor(row.warmupLastAt.getTime() / 60_000) === minute) continue;
-      let schedule: CronSchedule;
+      let schedules: CronSchedule[];
       try {
-        schedule = parseCron(row.warmupCron);
+        schedules = parseCronList(row.warmupCron);
       } catch {
         continue;
       }
-      if (cronMatches(schedule, now, row.warmupTimezone ?? "UTC")) due.push(row);
+      if (anyMatches(schedules, now, row.warmupTimezone ?? "UTC")) due.push(row);
     }
     for (const row of due) this.#firedMinute.set(row.id, minute);
     for (let i = 0; i < due.length; i += WARMUP_CONCURRENCY) {

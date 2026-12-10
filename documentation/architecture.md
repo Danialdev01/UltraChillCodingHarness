@@ -523,6 +523,27 @@ Workspaces can live on other machines (plan 10; operator guide in [nodes.md](nod
 - **Backups** (`apps/server/src/backup/`): the `.ucchws` format (`ucchws.ts`), exporter and importer, `BackupService` (schedules, targets, retention; `workspace_backups`), and the `/api/cli` endpoint behind `ucch-workspace-export|import`.
 - **Tests**: `tests/nodes/harness.ts` runs main's registry and real `HeadlessNode`s in one process over memory transports.
 
+### 8.5 Docker gateway (containers for agents and terminals)
+
+Agents and terminals can run `docker` and `docker compose` against the host's daemon, but never through a socket of their own. Every agent has a shell in the `ucch` container, so the daemon (root on the host) sits behind two more containers (`docker-compose.yml`):
+
+- **`docker-proxy`** (`tecnativa/docker-socket-proxy`) holds `/var/run/docker.sock` and allows only the container, image, network, volume, build and exec endpoints. It is on the `docker-internal` network (`internal: true`), which only the gateway joins.
+- **`docker-gateway`** is the same image started as `apps/server/src/docker-gateway-main.ts`. Every request needs an `X-UCCH-Token` signed with `DOCKER_GATEWAY_SECRET` (`docker/token.ts`). The server mints one per agent turn (project + session) and per terminal (project), and writes it as `HttpHeaders` into a `DOCKER_CONFIG` folder under `CREDS_ROOT/docker/` (`docker/env.ts`). `projectEnv` sets `DOCKER_HOST` and `DOCKER_CONFIG`, and `terminalEnv` drops any `DOCKER_*` the server itself inherited.
+- **Policy** (`docker/policy.ts`) for an agent token:
+  - **Refused:** privileged containers; host or `container:` pid/net/ipc/uts/userns/cgroupns modes; devices and GPUs; `volumes_from`; capabilities beyond Docker's defaults; `unconfined` and `label=disable`; volume driver `device`/`o=bind`; host-network builds; prunes.
+  - **Bind mounts:** allowed only inside the caller's project (`WORKSPACE_ROOT/<id>` and `.worktrees/<id>`), with symlinks resolved, and rewritten from `/data/...` to the data volume's path on the host.
+  - **Labels:** created containers, networks and volumes get `ucch.managed`, `ucch.project`, `ucch.thread` and `ucch.user`, replacing any `ucch.*` the caller set.
+  - **Default caps:** a container that sets no limit gets `dockerMemoryMb`/`dockerCpus` (server resource settings, default 2 GB / 2 CPUs). They travel in the token, so a change applies from the next turn or terminal.
+  - **Scope:** an agent sees and acts only on its own project's containers. Others' are 404.
+- **UCCH's own containers are locked.** Any container that mounts UCCH's data volume at `/data` (the app, the gateway), plus every container in the gateway's compose project, is refused any change, even with the admin token.
+- **The server's view** (`docker/monitor.ts`, admin token):
+  - **Reads:** lists every container with one-shot `stats`, cached 10 s, and attributes each one from its labels, or from a compose `working_dir` under a project. Each container is shown as `session`, `project`, `ucch` or `host`.
+  - **Routes** (`docker-routes.ts`): Admin → Usage → Docker containers (all; start, stop, restart, remove, logs), and the session sidebar under the harness limit (the project's own, read-only unless admin).
+  - **Session cleanup:** archiving or deleting a session stops what it started.
+- **Highlighting** (`dockerHotReason` in `packages/protocol/src/docker.ts`): over 1.5 GB, over 80 % of the container's limit, over 50 % CPU, or up longer than 12 h. Nothing is stopped automatically.
+
+With `DOCKER_GATEWAY_URL` or the secret unset, Docker is off: the panels say "not connected" and processes get no `DOCKER_HOST`.
+
 ## 9. External integrations
 
 | System                                               | Purpose                                                                                                                                                        | Auth / config                                                                                                                                                            | When it's missing or failing                                                                  |

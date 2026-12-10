@@ -41,6 +41,9 @@ already owns 3000, 3002 and 3100. The shell also inherits the host's own config
 - web :4000: next dev. collab :4002.
 - data in `.dev-data/` (gitignored).
 
+Docker (Admin → Usage → Docker containers, and the session sidebar) is off in `dev:nested`: there is no
+Docker here, so both show "not connected". The gateway is tested in `apps/server/src/docker/*.test.ts`.
+
 Sign in with `danialirfan@danialirfan.dev` / `danialdev` (DEV_AUTH_BYPASS is also on).
 Set `PUBLIC_WEB_ORIGIN` in `.env` to the preview's origin (`https://p4001-<hash>.<domain>`),
 or the API rejects POSTs (sign-in included) from it with 403.

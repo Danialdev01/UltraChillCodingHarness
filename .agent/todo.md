@@ -11,20 +11,11 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 <!-- task:f8f164f9-e7a9-4f68-8a5b-bbecf8f3464c -->
 - stage: inbox · status: idle · updated: 2026-12-10T03:19:11.211Z
 
-## Planned (1)
+## Planned (0)
 
-### Fix for the codex sub usage, it doesnt live update the context window usage.
+_Nothing here._
 
-<!-- task:d48a71c6-528e-45e8-b71d-ab46ab822013 -->
-- stage: planned · status: idle · updated: 2026-12-10T04:48:44.293Z
-
-.
-
-References:
-
-- ![ArcoLinux_2026-12-10_12-47-59.png](references/todo/d48a71c6-528e-45e8-b71d-ab46ab822013/ArcoLinux_2026-12-10_12-47-59.png)
-
-## In progress (7)
+## In progress (8)
 
 ### I dont understand what it means by queue.
 
@@ -82,6 +73,17 @@ References:
 References:
 
 - ![ArcoLinux_2026-12-10_11-15-24.png](references/todo/db209557-d821-4b60-8258-8cadae5f440b/ArcoLinux_2026-12-10_11-15-24.png)
+
+### Fix for the codex sub usage, it doesnt live update the context window usage.
+
+<!-- task:d48a71c6-528e-45e8-b71d-ab46ab822013 -->
+- stage: in_progress · status: idle · updated: 2026-12-10T22:47:09.492Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-10_12-47-59.png](references/todo/d48a71c6-528e-45e8-b71d-ab46ab822013/ArcoLinux_2026-12-10_12-47-59.png)
 
 ## In review (0)
 
