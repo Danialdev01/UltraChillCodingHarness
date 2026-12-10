@@ -353,10 +353,28 @@ export const ALLOWED_CREDENTIAL_ENV: Record<CliProviderId, readonly string[]> = 
   claude: [],
   codex: [],
   omp: ["OPENROUTER_API_KEY"],
+  antigravity: [],
 };
+
+/**
+ * What would move an Antigravity run off the profile's personal Google
+ * login: an API key, or Google Cloud's own credentials (plan11). The server
+ * drops them all (`antigravityEnv`); one still present refuses the run.
+ */
+export const ANTIGRAVITY_FORBIDDEN_ENV = [
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "AGY_ADC_AUTH",
+] as const;
 
 /** The first variable in `env` that `id`'s process must not have, or null. */
 export function forbiddenEnvFor(id: CliProviderId, env: Record<string, string>): string | null {
+  if (id === "antigravity") {
+    const upper = new Set(Object.keys(env).map((name) => name.toUpperCase()));
+    for (const name of ANTIGRAVITY_FORBIDDEN_ENV) if (upper.has(name)) return name;
+    return forbiddenEnvPresent(env);
+  }
   if (id !== "omp") return forbiddenEnvPresent(env);
   const allowed = ALLOWED_CREDENTIAL_ENV.omp;
   for (const name of Object.keys(env)) {

@@ -52,7 +52,7 @@ const defaults = {
 /** Models the harness asks about: its defaults, plus a vision one. */
 const MODELS = [
   { id: "anthropic/claude-sonnet-4.5", name: "Claude Sonnet 4.5", context_length: 200000, image: true, reasoning: true },
-  { id: "google/gemini-2.5-flash", name: "Gemini 2.5 Flash", context_length: 1048576, image: true, reasoning: true },
+  { id: "google/gemini-3.8-flash", name: "Gemini 3.8 Flash", context_length: 1048576, image: true, reasoning: true },
   { id: "openai/gpt-4o-mini", name: "GPT-4o mini", context_length: 128000, image: true, reasoning: false },
   { id: "perplexity/sonar", name: "Sonar", context_length: 127000, image: false, reasoning: false },
   { id: "mock/text", name: "Mock text", context_length: 32000, image: false, reasoning: false },

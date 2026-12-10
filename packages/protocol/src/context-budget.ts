@@ -353,6 +353,8 @@ export const FRESH_PREFIX_TOKENS: Record<ProviderId, number> = {
   claude: 20_000,
   codex: 12_000,
   omp: 10_000,
+  // Antigravity hands its own system prompt; UCCH adds its instructions to the first message.
+  antigravity: 12_000,
   native: 2_000,
 };
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { pruneSelected, selectRange, toggleSelected } from "./task-selection"
+import { pruneSelected, selectRange, setSelected, toggleSelected } from "./task-selection"
 
 const order = ["a", "b", "c", "d", "e"]
 
@@ -34,5 +34,14 @@ describe("pruneSelected", () => {
     expect([...pruneSelected(set, order)]).toEqual(["a"])
     const same = new Set(["a"])
     expect(pruneSelected(same, order)).toBe(same)
+  })
+})
+
+describe("setSelected", () => {
+  it("turns a whole group on, keeping what else was picked", () => {
+    expect([...setSelected(new Set(["x"]), ["a", "b"], true)].sort()).toEqual(["a", "b", "x"])
+  })
+  it("turns a whole group off, leaving other rows", () => {
+    expect([...setSelected(new Set(["a", "b", "x"]), ["a", "b"], false)]).toEqual(["x"])
   })
 })

@@ -23,7 +23,7 @@ import {
 import type { Task, TaskAssignee, TaskPerson, TaskPlace, TaskPriority, TaskStage } from "@ucch/protocol"
 
 import { HarnessIcon } from "@/components/harness-icon"
-import { HARNESS_CHOICES } from "@/components/new-session-dialog"
+import { HARNESS_CHOICES, type HarnessChoice } from "@/components/new-session-dialog"
 import { useProviders } from "@/components/provider-picker"
 import { getHarness } from "@/lib/harnesses"
 import { providerBlocker, type ProviderId } from "@/lib/providers-api"
@@ -297,7 +297,7 @@ export function useTaskProperties({
     if (me && userId === me.userId) return { id: me.userId, name: me.name, login: me.login, avatarUrl: me.avatarUrl }
     return values.assigneeUser?.id === userId ? values.assigneeUser : null
   }
-  function firstUsableProvider(): ProviderId {
+  function firstUsableProvider(): HarnessChoice {
     return HARNESS_CHOICES.find((id) => cards?.[id] && !providerBlocker(cards[id])) ?? "claude"
   }
   const assigneeOptions: PickerOption[] = [

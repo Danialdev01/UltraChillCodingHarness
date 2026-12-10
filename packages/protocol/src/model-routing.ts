@@ -66,6 +66,7 @@ const PROVIDER_LABEL: Record<ProviderId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   omp: "Default",
+  antigravity: "Antigravity",
 };
 
 /**

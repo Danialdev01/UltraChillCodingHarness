@@ -5,7 +5,7 @@ Add Antigravity as a native chat provider for one pilot user. UCCH will launch G
 ## Scope and reference
 
 - Use an operator-installed binary on one UCCH execution node. Enable the provider for one explicitly configured UCCH user, with one personal Google account and one pilot profile.
-- Deliver browser sign-in, model discovery, streamed replies and tools, permission prompts, Stop, and native session resume where supported.
+- Deliver browser sign-in, model discovery, streamed replies and tools, permission prompts, Stop, native session resume where supported, and an always-visible quota indicator for Antigravity.
 - Adapt T3 Code's process and session design to UCCH's existing provider, account, and chat interfaces. Use the pinned upstream revision as a reference. [T3 Code driver](https://github.com/pingdotgg/t3code/blob/bd04e5f39cf4c87e61ed63140fd7d2b4290a7607/apps/server/src/provider/Drivers/AntigravityDriver.ts#L845) · [T3 Code adapter](https://github.com/pingdotgg/t3code/blob/bd04e5f39cf4c87e61ed63140fd7d2b4290a7607/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts#L292)
 
 ## Google policy and operating boundary
@@ -21,6 +21,16 @@ Google's Additional Terms explicitly permit wrapping the unmodified Antigravity 
 5. [ ] **Add account and chat controls.** Update `apps/web/src/lib/providers-api.ts`, `apps/web/src/components/provider-settings.tsx`, and `apps/web/src/components/provider-picker.tsx`. Reuse existing account, model picker, permission, and Stop controls. Show the operator configuration or login action appropriate to each availability state. Keep sign-in input in memory for the active attempt. Check the Settings and chat flow at desktop and phone widths.
 6. [ ] **Test the pilot and record operating instructions.** Add `packages/providers/src/antigravity.test.ts` with a fake ACP executable and extend `apps/server/src/agent.test.ts` and `apps/server/src/agent-profiles.test.ts`. Record the verified binary version, node and profile setup, enable and disable procedure, test results, and known limitations in this plan before launch.
 
+7. [ ] **Add an always-visible quota indicator.** Extend `apps/server/src/quotas.ts` and the existing provider quota contracts and account routes. Add the Antigravity probe in `packages/providers/src/antigravity.ts`. Reuse the account UI in `apps/web/src/components/provider-settings.tsx` and expose the indicator for Antigravity in chat. Its visibility is always enabled for eligible pilot users and has no off toggle. When data is missing, display Loading, Sign in, or Unavailable as appropriate. Keep the indicator visible when usage access is withheld, with a status explaining what is needed.
+
+## Quota refresh design
+
+- Use Google's documented `agy usage --json` command with version 1.5.22 or later and the same isolated profile used by chat. Use the executable directly and do not start an interactive session or a model prompt. Obtain authorization to read the pilot account's usage during setup. Use only the CLI's returned quota groups, remaining values, and reset times. Keep five-hour and weekly limits distinct. [Google's quota command documentation](https://antigravity.google/docs/cli/commands/usage/)
+- Reuse the quota service's cache, last successful snapshot, and concurrent request deduplication. Scope snapshots and in-flight requests to the owner, profile, execution node, and sign-in generation. Clear them on sign-out, account change, or disable. Discard late results from a prior sign-in generation.
+- Read the cached snapshot immediately. Refresh on opening or refocusing an eligible view, and after a completed turn while the indicator is visible, only when the last successful result is at least 60 seconds old. While the indicator stays visible in a foreground tab, check every 60 seconds. Stop automatic checks in hidden tabs and when there are no viewers. These intervals are UCCH defaults.
+- Coalesce requests across tabs. Cap automatic refresh to one CLI invocation per profile per minute, including failed attempts. Allow an explicit Refresh to bypass the successful cache once the last attempt is at least 30 seconds old. Manual refresh shares the same in-flight request and honors failure backoff. On transient failures, back off from 60 seconds up to 15 minutes, and honor a longer retry delay if the CLI provides one. Pause attempts when authentication or capability is missing until that state changes. Bound the probe runtime and output size.
+- Show the last successful check time and mark retained data stale when a refresh fails or the snapshot has expired. Keep the original timestamp on failures. Show quota as unknown before the first success and after account changes. A recent check reports what the CLI returned at that time because Google can update its quota counters asynchronously.
+
 ## Verification and launch criteria
 
 Run the focused tests after adding the adapter, then run the repository type checks and lint.
@@ -34,12 +44,13 @@ pnpm lint
 - [ ] Fake ACP coverage verifies handshake, capability discovery, model selection, streaming, approval allow and deny, Stop, malformed output, early exit, login cancellation, and resume failure. Regression coverage verifies existing provider behavior.
 - [ ] A real pilot run verifies browser sign-in, streamed output, a permitted and denied action, Stop, resume after a UCCH restart, and sign-out. Check the rendered Settings and chat flows on desktop and phone.
 - [ ] A second UCCH user cannot discover or invoke the provider through direct requests, submit the pilot's login code or approval, resume a pilot session, or read the pilot's CLI state. A command in the pilot workspace also cannot read the credential directory. Confirm logs and saved chat events contain no sign-in codes or credentials.
+- [ ] Quota tests use a fake clock and CLI to verify one concurrent probe across tabs, the automatic and manual refresh bounds, failure backoff, no hidden-tab probes, and correct timestamps. Verify sign-out and re-authentication discard late snapshots. Confirm a real pilot displays the same quota groups and values as the official command for the same profile.
 - [ ] Keep the pilot disabled until the tested CLI supports the planned sign-in flow, process and credential isolation pass, and the terms review is complete. Disable the provider to roll back and terminate active pilot processes. Preserve UCCH history.
 
 ## Risks and follow-up
 
 CLI behavior can vary by version. Record the tested version and treat optional capabilities as runtime-negotiated. A private pilot still needs process and filesystem isolation because project commands can run alongside the agent. Verify the chosen execution boundary before signing in with a real account.
 
-After the core pilot, evaluate managed installation and updates, usage reporting, Edit from here, enterprise and API-key modes, and multi-user rollout. Each additional account mode or deployment model needs its own entitlement and isolation verification.
+After the core pilot, evaluate managed installation and updates, historical token and cost reporting, Edit from here, enterprise and API-key modes, and multi-user rollout. Each additional account mode or deployment model needs its own entitlement and isolation verification.
 
 This implementation plan has been checked against UCCH source and its package scripts. Live CLI compatibility, Google sign-in, and execution isolation are pilot acceptance checks.

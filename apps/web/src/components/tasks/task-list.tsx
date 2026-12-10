@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ChevronDownIcon } from "lucide-react"
+import { CheckIcon, ChevronDownIcon, MinusIcon } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { TASK_STAGES, TASK_STAGE_LABELS, TASK_TITLE_MAX, getMissingForPlanned } from "@ucch/protocol/plain"
 import type { Task, TaskStage } from "@ucch/protocol"
@@ -96,6 +96,7 @@ export function TaskList({
   showReadiness = false,
   selected,
   onSelect,
+  onSelectGroup,
 }: {
   tasks: readonly Task[]
   grouping: TaskGrouping
@@ -107,6 +108,8 @@ export function TaskList({
   selected?: ReadonlySet<string>
   /** A row picked: `toggle` flips it, `range` extends from the last one picked. */
   onSelect?: (task: Task, how: "toggle" | "range") => void
+  /** A group header's select button: every row in it on, or all off. */
+  onSelectGroup?: (tasks: readonly Task[], on: boolean) => void
 }) {
   const me = useMe()
   const groups = React.useMemo(() => groupsOf(tasks, grouping, me?.userId), [tasks, grouping, me?.userId])
@@ -119,24 +122,39 @@ export function TaskList({
         const closed = folded.has(group.key)
         return (
           <section key={group.key} aria-label={group.label}>
-            <button
-              type="button"
-              aria-expanded={!closed}
-              onClick={() =>
-                setFolded((current) => {
-                  const next = new Set(current)
-                  if (next.has(group.key)) next.delete(group.key)
-                  else next.add(group.key)
-                  return next
-                })
-              }
-              className="bg-muted/40 hover:bg-muted/70 focus-visible:ring-ring sticky top-0 z-10 flex h-8 w-full items-center gap-2 border-b px-4 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset"
-            >
-              <ChevronDownIcon className={cn("text-muted-foreground size-3.5 transition-transform", closed && "-rotate-90")} />
-              {group.icon}
-              <span>{group.label}</span>
-              <span className="text-muted-foreground">{group.tasks.length}</span>
-            </button>
+            <div className="group/head bg-muted/40 hover:bg-muted/70 sticky top-0 z-10 flex h-8 w-full items-center border-b text-xs font-medium">
+              {onSelectGroup && (
+                <SelectButton
+                  state={groupState(group.tasks, selected)}
+                  label={`Select every task in ${group.label}`}
+                  // Shown with the rows' buttons; out of the way otherwise.
+                  quiet={(selected?.size ?? 0) === 0}
+                  className="ml-4"
+                  onPress={() => onSelectGroup(group.tasks, groupState(group.tasks, selected) !== "on")}
+                />
+              )}
+              <button
+                type="button"
+                aria-expanded={!closed}
+                onClick={() =>
+                  setFolded((current) => {
+                    const next = new Set(current)
+                    if (next.has(group.key)) next.delete(group.key)
+                    else next.add(group.key)
+                    return next
+                  })
+                }
+                className={cn(
+                  "focus-visible:ring-ring flex h-full min-w-0 flex-1 items-center gap-2 pr-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset",
+                  onSelectGroup ? "pl-3" : "pl-4",
+                )}
+              >
+                <ChevronDownIcon className={cn("text-muted-foreground size-3.5 transition-transform", closed && "-rotate-90")} />
+                {group.icon}
+                <span>{group.label}</span>
+                <span className="text-muted-foreground">{group.tasks.length}</span>
+              </button>
+            </div>
             {!closed &&
               group.tasks.map((task) => (
                 <TaskRow
@@ -222,25 +240,12 @@ function TaskRow({
       )}
     >
       {onSelect && (
-        <input
-          type="checkbox"
-          checked={isSelected}
-          tabIndex={-1}
-          aria-label={`Select “${task.title}”`}
+        <SelectButton
+          state={isSelected ? "on" : "off"}
+          label={`Select “${task.title}”`}
           title="Select (X); Shift-click selects a range"
-          onClick={(e) => {
-            e.stopPropagation()
-            if (e.shiftKey) {
-              e.preventDefault()
-              onSelect("range")
-            }
-          }}
-          onChange={() => onSelect("toggle")}
-          className={cn(
-            "accent-ucch-active size-3.5 shrink-0 cursor-pointer transition-opacity",
-            // Out of the way until wanted; always there on touch screens.
-            !selecting && !isSelected && "opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
-          )}
+          quiet={false}
+          onPress={(shift) => onSelect(shift ? "range" : "toggle")}
         />
       )}
       <PriorityIcon priority={task.priority} />
@@ -280,6 +285,78 @@ function TaskRow({
         {new Date(task.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
       </span>
     </div>
+  )
+}
+
+type SelectState = "on" | "off" | "some"
+
+function groupState(tasks: readonly Task[], selected: ReadonlySet<string> | undefined): SelectState {
+  const count = tasks.filter((t) => selected?.has(t.id)).length
+  return count === 0 ? "off" : count === tasks.length ? "on" : "some"
+}
+
+/**
+ * The select button in front of a row or a group, as Linear draws it: a
+ * small square that fills with a tick when picked, a dash when a group is
+ * partly picked. Clicking it never opens the task.
+ */
+function SelectButton({
+  state,
+  label,
+  title,
+  quiet,
+  className,
+  onPress,
+}: {
+  state: SelectState
+  label: string
+  title?: string
+  /** Faint until the row or header is hovered or focused. */
+  quiet: boolean
+  className?: string
+  onPress: (shift: boolean) => void
+}) {
+  const filled = state !== "off"
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={state === "some" ? "mixed" : state === "on"}
+      aria-label={label}
+      title={title ?? label}
+      tabIndex={-1}
+      onMouseDown={(e) => {
+        // Shift picks a range; keep the browser from selecting text.
+        if (e.shiftKey) e.preventDefault()
+      }}
+      onClick={(e) => {
+        e.stopPropagation()
+        onPress(e.shiftKey)
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+      className={cn(
+        // A 28px target around a 16px box.
+        "group/select -mx-1.5 grid size-7 shrink-0 cursor-pointer place-items-center rounded-md outline-none",
+        "focus-visible:ring-ring focus-visible:ring-2",
+        className,
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "grid size-4 place-items-center rounded-[4px] border transition-[background-color,border-color,opacity] duration-100",
+          filled
+            ? "border-ucch-active bg-ucch-active text-background"
+            : "border-muted-foreground/40 group-hover/select:border-muted-foreground bg-background",
+          quiet &&
+            !filled &&
+            "opacity-0 group-hover/head:opacity-100 group-focus-within/head:opacity-100 pointer-coarse:opacity-100",
+        )}
+      >
+        {state === "on" && <CheckIcon className="size-3" strokeWidth={3} />}
+        {state === "some" && <MinusIcon className="size-3" strokeWidth={3} />}
+      </span>
+    </button>
   )
 }
 

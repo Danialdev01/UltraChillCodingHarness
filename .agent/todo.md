@@ -11,41 +11,20 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 <!-- task:f8f164f9-e7a9-4f68-8a5b-bbecf8f3464c -->
 - stage: inbox · status: idle · updated: 2026-12-10T03:19:11.211Z
 
-## Planned (4)
+## Planned (1)
 
-### Inside my account ai provider section, create a cron shedule to activate my account session timer for the session limit reset time.
+### Fix for the codex sub usage, it doesnt live update the context window usage.
 
-<!-- task:157aab30-2d6f-416a-b15d-e14c2876d902 -->
-- stage: planned · status: idle · updated: 2026-12-10T02:35:34.311Z
-
-.
-
-### Create a button select option infront of items inside the /task inbox section like linear.
-
-<!-- task:02c9fa55-5cd7-49c1-a469-c7e08f1d227a -->
-- stage: planned · status: idle · updated: 2026-12-10T02:36:57.959Z
-
-.
-
-### remove the error when i handover "Claude Code, on the account taking over, wrote this brief: OMP could not write it: 404 google/gemini-2.5-flash is no longer available on OpenRouter: no provider serv"
-
-<!-- task:10c3da58-31fd-425b-9980-2b4bc90e0fe2 -->
-- stage: planned · status: idle · updated: 2026-12-10T03:16:44.124Z
-
-.
-
-### fix for codex it didnt auto compress context window
-
-<!-- task:db209557-d821-4b60-8258-8cadae5f440b -->
-- stage: planned · status: idle · updated: 2026-12-10T03:16:47.553Z
+<!-- task:d48a71c6-528e-45e8-b71d-ab46ab822013 -->
+- stage: planned · status: idle · updated: 2026-12-10T04:48:44.293Z
 
 .
 
 References:
 
-- ![ArcoLinux_2026-12-10_11-15-24.png](references/todo/db209557-d821-4b60-8258-8cadae5f440b/ArcoLinux_2026-12-10_11-15-24.png)
+- ![ArcoLinux_2026-12-10_12-47-59.png](references/todo/d48a71c6-528e-45e8-b71d-ab46ab822013/ArcoLinux_2026-12-10_12-47-59.png)
 
-## In progress (3)
+## In progress (7)
 
 ### I dont understand what it means by queue.
 
@@ -71,6 +50,38 @@ References:
 - stage: in_progress · status: idle · updated: 2026-12-10T03:33:20.379Z
 
 .
+
+### remove the error when i handover "Claude Code, on the account taking over, wrote this brief: OMP could not write it: 404 google/gemini-2.5-flash is no longer available on OpenRouter: no provider serv"
+
+<!-- task:10c3da58-31fd-425b-9980-2b4bc90e0fe2 -->
+- stage: in_progress · status: idle · updated: 2026-12-10T09:02:20.949Z
+
+.
+
+### Inside my account ai provider section, create a cron shedule to activate my account session timer for the session limit reset time.
+
+<!-- task:157aab30-2d6f-416a-b15d-e14c2876d902 -->
+- stage: in_progress · status: idle · updated: 2026-12-10T09:04:55.256Z
+
+.
+
+### Create a button select option infront of items inside the /task inbox section like linear.
+
+<!-- task:02c9fa55-5cd7-49c1-a469-c7e08f1d227a -->
+- stage: in_progress · status: idle · updated: 2026-12-10T09:43:17.698Z
+
+.
+
+### fix for codex it didnt auto compress context window
+
+<!-- task:db209557-d821-4b60-8258-8cadae5f440b -->
+- stage: in_progress · status: idle · updated: 2026-12-10T09:50:35.240Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-10_11-15-24.png](references/todo/db209557-d821-4b60-8258-8cadae5f440b/ArcoLinux_2026-12-10_11-15-24.png)
 
 ## In review (0)
 

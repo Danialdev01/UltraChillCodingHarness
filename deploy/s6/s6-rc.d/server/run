@@ -20,6 +20,7 @@ from_secret() {
 
 from_secret SECRET_KEY
 from_secret DEFAULT_USER_PASSWORD
+from_secret DOCKER_GATEWAY_SECRET
 
 # The build this image is: the BUILD_ID build argument, or the id the web
 # build gave itself (Dockerfile, web-build). Reported by /health, and to open

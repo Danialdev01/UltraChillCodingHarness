@@ -108,6 +108,7 @@ import { previewContextFor } from "./preview-context.js";
 import { decryptSecret } from "./crypto.js";
 import { ensureProjectInfo, readProjectKnowledge } from "./dev-database.js";
 import type { ProviderService } from "./providers.js";
+import { ANTIGRAVITY_UNAVAILABLE } from "./decide.js";
 import { applyProjection, readingOf, type ReviewResult } from "./engine.js";
 import { treeFor, worktreeIdOf } from "./trees.js";
 import { TurnSnapshots } from "./turn-snapshot.js";
@@ -503,13 +504,18 @@ export function resolveProvider(
   requested: ProviderId | undefined,
   threadBound: string | null,
   accountDefault: string | null,
-  options: { ompEnabled?: boolean } = {},
+  options: { ompEnabled?: boolean; antigravityEnabled?: boolean } = {},
 ): ProviderId {
   const known = (value: string | null | undefined): ProviderId | null =>
-    value === "native" || value === "claude" || value === "codex" || value === "omp" ? value : null;
+    value === "native" || value === "claude" || value === "codex" || value === "omp" || value === "antigravity" ? value : null;
   const bound = known(threadBound);
   if (bound) return bound;
-  const chosen = known(requested) ?? known(accountDefault) ?? "native";
+  // An account default of Antigravity left behind by a pilot since turned
+  // off falls back as no default would (plan11); one asked for by name is
+  // refused by `decide()` instead.
+  const fallback = known(accountDefault);
+  const usableDefault = fallback === "antigravity" && !options.antigravityEnabled ? null : fallback;
+  const chosen = known(requested) ?? usableDefault ?? "native";
   return chosen === "native" && options.ompEnabled ? "omp" : chosen;
 }
 
@@ -586,6 +592,8 @@ export class AgentTurnReactor {
 
   /** CLI runs in flight, to kill on shutdown. */
   readonly #cliRuns = new Set<AgentRun>();
+  /** Whose login each CLI run is on, for stopping one subject's runs of one provider. */
+  readonly #cliRunOwners = new Map<AgentRun, { ownerId: string; provider: ProviderId }>();
 
   /** The CLI run per thread, for delivering a permission answer to it. */
   readonly #cliByThread = new Map<string, AgentRun>();
@@ -736,7 +744,11 @@ export class AgentTurnReactor {
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
     const owner = thread ? await this.#owner(thread.projectId, thread, userId) : null;
     if (!thread || !owner) return null;
-    const provider = resolveProvider(asked.provider, thread.provider, owner.defaultProvider, { ompEnabled: this.options.ompEnabled ?? false });
+    const provider = resolveProvider(asked.provider, thread.provider, owner.defaultProvider, {
+      ompEnabled: this.options.ompEnabled ?? false,
+      // Asked only when it matters: a default of Antigravity.
+        antigravityEnabled: owner.defaultProvider === "antigravity" && (this.options.providers?.antigravityEligible(owner.id) ?? false),
+    });
     const [last] = await this.db
       .select({ model: turns.model })
       .from(turns)
@@ -1527,6 +1539,17 @@ export class AgentTurnReactor {
   /** Whether a turn is in flight. For tests and for shutdown. */
   get activeTurns(): number {
     return this.#running.size;
+  }
+
+  /**
+   * Stops every run of `provider` on `ownerId`'s login, as the stop button
+   * does: an Antigravity sign-out ends the profile's runs (plan11). The
+   * turns end cancelled; their history stays.
+   */
+  async stopProviderRuns(ownerId: string, provider: ProviderId): Promise<number> {
+    const runs = [...this.#cliRunOwners].filter(([, owner]) => owner.ownerId === ownerId && owner.provider === provider).map(([run]) => run);
+    await Promise.all(runs.map((run) => run.interrupt().catch(this.onError)));
+    return runs.length;
   }
 
   /** Hard-stops every CLI run: the teardown path, not the stop button. */
@@ -2773,6 +2796,8 @@ export class AgentTurnReactor {
       // that does not -- another client, or a turn started by the harness.
       const provider = resolveProvider(requestedProvider, thread.provider, owner.defaultProvider, {
         ompEnabled: this.options.ompEnabled ?? false,
+        // Asked only when it matters: a default of Antigravity.
+        antigravityEnabled: owner.defaultProvider === "antigravity" && (this.options.providers?.antigravityEligible(owner.id) ?? false),
       });
       runsOn = provider;
 
@@ -2870,6 +2895,7 @@ export class AgentTurnReactor {
         const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
         profile = account ? toRef(account) : null;
         if (account) void this.options.profiles?.touch(account.id).catch(this.onError);
+        if (provider === "antigravity") await this.#antigravityGate(thread, owner.id, workspace);
 
         // A research turn on a CLI is two phases under one turn id: the
         // pipeline runs first on OpenRouter -- the CLI has its own tools and
@@ -4325,17 +4351,21 @@ export class AgentTurnReactor {
       // as the server can still give them: a setting changed mid-session
       // takes effect in its next session, so the tool list -- the front of
       // the cached prefix -- holds.
-      const offersSubagents = this.#subagents !== null && !input.subagent && !input.sealed && (stored ? stored.tools.subagents : true);
-      const ompTools = input.sealed ? false : stored ? stored.tools.omp : input.agentSettings?.ompBridge.enabled === true;
+      // Antigravity is offered no MCP bridge (plan11): its turns have its
+      // own tools alone, so nothing of UCCH's -- no host callback -- runs
+      // inside its process tree with the pilot's login beside it.
+      const bridged = provider === "claude" || provider === "codex";
+      const offersSubagents = bridged || provider === "omp" ? this.#subagents !== null && !input.subagent && !input.sealed && (stored ? stored.tools.subagents : true) : false;
+      const ompTools = !bridged || input.sealed ? false : stored ? stored.tools.omp : input.agentSettings?.ompBridge.enabled === true;
       // Interactive widgets: taught in the instructions (the fence works on
       // every harness), and `show_widget` on the bridge. Not for a
       // subagent, whose answer goes to its parent rather than the reader.
       const widgets = !input.subagent && !input.sealed && (stored ? stored.tools.widgets : widgetsOn(input.agentSettings));
-      const messaging = Boolean(this.messaging) && !input.sealed && (stored ? stored.tools.messaging : true);
+      const messaging = provider !== "antigravity" && Boolean(this.messaging) && !input.sealed && (stored ? stored.tools.messaging : true);
       // The workspace's knowledge: the tools on the bridge (OMP's host
       // tools), and the catalog beside their guide. A session keeps the
       // tool list it started with.
-      const knowledgeTools = Boolean(this.options.knowledgeTools) && !input.sealed && (stored ? stored.tools.knowledge === true : true);
+      const knowledgeTools = provider !== "antigravity" && Boolean(this.options.knowledgeTools) && !input.sealed && (stored ? stored.tools.knowledge === true : true);
       const workspaceKnowledgeReady =
         knowledgeTools && this.options.knowledgeCatalog
           ? this.options.knowledgeCatalog.forProject(input.projectId).catch((error: unknown) => {
@@ -4347,7 +4377,7 @@ export class AgentTurnReactor {
       // resumed session keeps the tool list it started with; a new one gets
       // the tools when its project's index serves.
       const codeIndex = this.options.codeIndex;
-      const codeReady: Promise<{ on: boolean; map: string | null }> = input.sealed
+      const codeReady: Promise<{ on: boolean; map: string | null }> = input.sealed || provider === "antigravity"
         ? Promise.resolve({ on: false, map: null })
         : stored
           ? stored.tools.codeIndex === true && codeIndex
@@ -4356,7 +4386,7 @@ export class AgentTurnReactor {
           : this.#codeIndexFor(input.projectId, provider);
       // The shared browser, on the bridge: a resumed session keeps the tool
       // list it started with, so one from before the browser stays without.
-      const browserTools = provider !== "omp" && !input.sealed && (stored ? stored.tools.browser === true : this.#browserOn(input.agentSettings));
+      const browserTools = bridged && !input.sealed && (stored ? stored.tools.browser === true : this.#browserOn(input.agentSettings));
       // Codex lists every MCP tool it is given on every request, so a thread
       // that has not used the browser is handed `browser_open` alone; the
       // bridge lists the rest once it succeeds. Claude Code already keeps
@@ -4369,7 +4399,7 @@ export class AgentTurnReactor {
           : "full" as const;
       // The owner's enabled skills: the catalog, and `use_skill` on the
       // bridge or among OMP's host tools. Not for a sealed turn.
-      const skillsReady = input.sealed ? null : this.#skillsFor(input.ownerId);
+      const skillsReady = input.sealed || provider === "antigravity" ? null : this.#skillsFor(input.ownerId);
       const [knowledge, workspaceKnowledge, code, browserOffer, skills] = await Promise.all([
         workspaceReady,
         workspaceKnowledgeReady,
@@ -4385,7 +4415,7 @@ export class AgentTurnReactor {
       // Pictures through the bridge for Claude Code alone: Codex draws with
       // its subscription's own image generation (codex-images.ts).
       const imageTools = provider === "claude" && Boolean(this.#images) && !input.sealed && !input.readOnly;
-      if (provider !== "omp" && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools)) {
+      if (bridged && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools)) {
         bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools });
       }
       // UCCH's rules, the guides for the tools this turn really has, and the
@@ -4443,6 +4473,10 @@ export class AgentTurnReactor {
           input.compaction && stored
             ? { ...plan.prefix, knowledge: stored.knowledge, knowledgeSha256: stored.knowledgeSha256, workspaceKnowledge: stored.workspaceKnowledge ?? null, preview: stored.preview ?? null, ...(stored.skills !== undefined ? { skills: stored.skills } : {}) }
             : plan.prefix;
+      } else if (provider === "antigravity" && input.resumeToken) {
+        // A resumed Antigravity session already holds what it was first handed.
+        instructions = null;
+        injected = [];
       } else {
         ({ instructions, injected } = assembleCliInstructions({ ...build, provider, fresh: true }));
       }
@@ -4541,6 +4575,7 @@ export class AgentTurnReactor {
         ...host,
       });
       this.#cliRuns.add(run);
+      this.#cliRunOwners.set(run, { ownerId: input.ownerId, provider });
       this.#cliByThread.set(input.threadId, run);
       // Steered while the turn was queued: the run takes them now.
       void this.#steerLive(input.threadId).catch(this.onError);
@@ -4615,7 +4650,9 @@ export class AgentTurnReactor {
             const needsPerson =
               provider === "omp"
                 ? ompPromptNeedsPerson(mode, event.toolName, event.input)
-                : claudePromptNeedsPerson(mode, event.toolName, event.input);
+                : provider === "antigravity"
+                  ? antigravityPromptNeedsPerson(mode, event.input)
+                  : claudePromptNeedsPerson(mode, event.toolName, event.input);
             if (
               !needsPerson &&
               current.answerPermission?.(event.requestId, { behavior: "allow" })
@@ -4658,6 +4695,7 @@ export class AgentTurnReactor {
     } finally {
       if (run) {
         this.#cliRuns.delete(run);
+        this.#cliRunOwners.delete(run);
         if (this.#cliByThread.get(input.threadId) === run) this.#cliByThread.delete(input.threadId);
       }
       // The events end when the process has exited, so nothing reads the
@@ -5266,6 +5304,27 @@ export class AgentTurnReactor {
    * other: the turn fails saying so, rather than quietly billing the
    * wrong subscription.
    */
+  /**
+   * Before an Antigravity turn, whether it may run here at all (plan11):
+   * the account is the pilot's, the workspace is on the node holding the
+   * executable and its login, and a session to resume was started by this
+   * same account. Throws why not; the turn fails saying so.
+   */
+  async #antigravityGate(
+    thread: { providerSessionId: string | null; credentialUserId: string | null },
+    ownerId: string,
+    workspace: string,
+  ): Promise<void> {
+    const providers = this.options.providers;
+    if (!providers?.antigravityEligible(ownerId)) throw new Error(ANTIGRAVITY_UNAVAILABLE);
+    if ((await providers.antigravityNode(workspace)) !== "local") {
+      throw new Error("This session's workspace is on another execution node. Antigravity runs only on the node its pilot is installed on.");
+    }
+    if (thread.providerSessionId && thread.credentialUserId !== ownerId) {
+      throw new Error("Only the account that started this Antigravity session can continue it.");
+    }
+  }
+
   async #profileFor(
     projectId: string,
     owner: TurnOwner,
@@ -5273,14 +5332,25 @@ export class AgentTurnReactor {
     provider: CliProviderId,
   ): Promise<AgentProfile | null> {
     const profiles = this.options.profiles;
-    if (!profiles || (provider !== "claude" && provider !== "codex")) return null;
-    const usable = (row: AgentProfile | null) => (row && row.provider === provider ? row : null);
-    let row = boundProfileId ? usable(await profiles.owned(boundProfileId, owner.id)) : null;
-    if (!row) {
-      const chosen = await profiles.projectDefault(projectId, owner.personId, provider);
-      row = chosen ? usable(await profiles.owned(chosen, owner.id)) : null;
+    if (!profiles || (provider !== "claude" && provider !== "codex" && provider !== "antigravity")) return null;
+    let row: AgentProfile | null;
+    if (provider === "antigravity") {
+      // The pilot has one profile: its user's own (plan11). A session bound
+      // to any other is not resumed under this one.
+      if (!this.options.providers?.antigravityEligible(owner.id)) throw new Error(ANTIGRAVITY_UNAVAILABLE);
+      row = await profiles.defaultFor(owner.id, "antigravity");
+      if (boundProfileId && boundProfileId !== row.id) {
+        throw new Error("This session is bound to another Antigravity profile, and is not continued under this one. Start a new session.");
+      }
+    } else {
+      const usable = (found: AgentProfile | null) => (found && found.provider === provider ? found : null);
+      row = boundProfileId ? usable(await profiles.owned(boundProfileId, owner.id)) : null;
+      if (!row) {
+        const chosen = await profiles.projectDefault(projectId, owner.personId, provider);
+        row = chosen ? usable(await profiles.owned(chosen, owner.id)) : null;
+      }
+      row ??= await profiles.defaultFor(owner.id, provider);
     }
-    row ??= await profiles.defaultFor(owner.id, provider);
     const [project] = await this.db
       .select({ requiredContext: projects.requiredContext })
       .from(projects)
@@ -5420,6 +5490,28 @@ const OMP_BRIDGE_READS: ReadonlySet<string> = new Set(OMP_BRIDGE_READ_TOOLS.map(
 /** The workspace's "Allow interactive widgets"; on when it has no say. */
 export function widgetsOn(settings: WorkspaceAgentSettings | undefined | null): boolean {
   return settings?.widgets?.enabled !== false;
+}
+
+/**
+ * Whether an Antigravity approval goes to a person under `mode` (plan11).
+ *
+ * `agy acp` runs in its asking mode and UCCH answers: by the ACP tool kind
+ * it reports, as Claude Code's are answered. Edits ask unless All is
+ * allowed; commands are judged by what they run; anything that only reads
+ * is allowed. A kind UCCH does not know is asked about.
+ */
+export function antigravityPromptNeedsPerson(mode: AgentPermissionMode, input: unknown): boolean {
+  if (mode === "allow_all") return false;
+  const request = (input ?? {}) as { kind?: unknown; input?: unknown };
+  const kind = typeof request.kind === "string" ? request.kind : "other";
+  if (kind === "read" || kind === "search" || kind === "think") return false;
+  if (kind === "edit" || kind === "delete" || kind === "move") return true;
+  if (kind === "execute") {
+    const raw = (request.input ?? {}) as Record<string, unknown>;
+    const command = [raw.CommandLine, raw.command_line, raw.commandLine, raw.command].find((value) => typeof value === "string") as string | undefined;
+    return needsApproval(mode, { kind: "exec", ...(command ? { command } : {}) });
+  }
+  return needsApproval(mode, { kind: "other" });
 }
 
 export function claudePromptNeedsPerson(mode: AgentPermissionMode, toolName: string, input: unknown): boolean {

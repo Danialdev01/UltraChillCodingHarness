@@ -1,5 +1,5 @@
 import type { ProviderId } from "@ucch/protocol";
-import { RateLimitsAuthError, type ProviderRateLimits } from "@ucch/providers";
+import { AntigravityUsageError, RateLimitsAuthError, type AntigravityUsage, type ProviderRateLimits } from "@ucch/providers";
 import type { KeyQuota } from "./openrouter.js";
 import { profileKey, type ProfileRef } from "./profile-ref.js";
 
@@ -23,8 +23,11 @@ import { profileKey, type ProfileRef } from "./profile-ref.js";
  */
 
 export interface QuotaWindow {
-  /** `session` is the short rolling window; `weekly` the long one; `spend` money. */
-  id: "session" | "weekly" | "spend";
+  /**
+   * `session` is the short rolling window; `weekly` the long one; `spend`
+   * money; `other` a limit the vendor named without a known window.
+   */
+  id: "session" | "weekly" | "spend" | "other";
   label: string;
   /** 0-100, clamped. What the bar draws. */
   usedPercent: number;
@@ -33,6 +36,8 @@ export interface QuotaWindow {
   /** A vendor-specific line the tooltip can show under the percent. */
   detail?: string;
   model?: "opus" | "sonnet";
+  /** The vendor's own quota group ("Gemini models"), for a vendor that has several. */
+  group?: string;
 }
 
 /**
@@ -42,10 +47,27 @@ export interface QuotaWindow {
  * ask" want different words in the tooltip, and collapsing them would tell
  * the person to sign in to an account they are signed in to.
  */
+/**
+ * What a reading also says about its freshness (Antigravity, plan11):
+ * `checkedAt` stays the last success's even when a later ask failed.
+ */
+export interface QuotaFreshness {
+  /** The reading is kept from before a failed ask, or is older than its lifetime. */
+  stale?: boolean;
+  /** When the CLI was last asked, successfully or not, ISO. */
+  lastAttemptAt?: string;
+  /** The earliest an automatic ask runs again, ISO, when one is held back. */
+  retryAt?: string;
+  /** No reading yet, and one is being asked for or about to be. */
+  pending?: boolean;
+  /** What is needed before usage can be read at all (an update, a sign-in). */
+  needs?: string;
+}
+
 export type SessionQuota =
-  | { provider: ProviderId; status: "ok"; windows: QuotaWindow[]; checkedAt: string }
-  | { provider: ProviderId; status: "no_auth" }
-  | { provider: ProviderId; status: "unavailable"; error?: string };
+  | ({ provider: ProviderId; status: "ok"; windows: QuotaWindow[]; checkedAt: string; error?: string } & QuotaFreshness)
+  | ({ provider: ProviderId; status: "no_auth" } & QuotaFreshness)
+  | ({ provider: ProviderId; status: "unavailable"; error?: string } & QuotaFreshness);
 
 export type SessionQuotas = Record<ProviderId, SessionQuota>;
 
@@ -219,6 +241,230 @@ export class SubscriptionQuotaService {
 
 /** Session before weekly, whatever order the CLI said them in. */
 function byWindow(a: QuotaWindow, b: QuotaWindow): number {
-  const order = { session: 0, weekly: 1, spend: 2 } as const;
+  const order = { session: 0, weekly: 1, spend: 2, other: 3 } as const;
   return order[a.id] - order[b.id];
+}
+
+// -- Antigravity (plan11) -----------------------------------------------------
+
+/** `agy usage --json` as the meters' windows: one per bucket, groups kept, five-hour and weekly apart. */
+export function antigravityWindows(usage: AntigravityUsage): QuotaWindow[] {
+  const windows = usage.buckets.map((bucket) => ({
+    id: bucket.window,
+    group: bucket.group,
+    label: `${bucket.group} · ${bucket.label}`,
+    usedPercent: clampPercent((1 - bucket.remainingFraction) * 100) ?? 0,
+    resetsAt: bucket.resetsAt,
+    detail: `${Math.round(bucket.remainingFraction * 100)}% left`,
+  }));
+  // Group by group, in the CLI's order; within a group, five-hour first.
+  const groups = [...new Set(windows.map((w) => w.group))];
+  return windows.sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || byWindow(a, b));
+}
+
+/** Whose usage, where: a probe is never shared across any of these (plan11). */
+export interface AntigravityQuotaScope {
+  subject: string;
+  profileId: string;
+  /** The execution node the CLI and its login are on. */
+  node: string;
+}
+
+export interface AntigravityQuotaSource {
+  /** `agy usage --json` for the scope's profile; throws `AntigravityUsageError`. */
+  usage(scope: AntigravityQuotaScope, signal: AbortSignal): Promise<AntigravityUsage>;
+  /**
+   * What the reading depends on -- signed in or not, the CLI's version --
+   * as one string. A pause for a missing sign-in or capability lifts when
+   * it changes.
+   */
+  state(scope: AntigravityQuotaScope): Promise<string>;
+}
+
+/** UCCH's defaults for the indicator (plan11 "Quota refresh design"). */
+export const ANTIGRAVITY_QUOTA = {
+  /** An automatic ask, at most once a minute per profile, failures included. */
+  autoMinMs: 60_000,
+  /** A successful reading is not asked again automatically before this. */
+  successTtlMs: 60_000,
+  /** A Refresh click, at most this often. */
+  manualMinMs: 30_000,
+  /** The first backoff after a failure, doubling up to the cap. */
+  backoffMinMs: 60_000,
+  backoffMaxMs: 15 * 60_000,
+  /** Past this a kept reading is marked stale even without a failure. */
+  expiresMs: 5 * 60_000,
+} as const;
+
+interface AntigravityEntry {
+  generation: number;
+  lastGood: { windows: QuotaWindow[]; checkedAt: number } | null;
+  lastAttemptAt: number | null;
+  /** A failure since the last success. */
+  failed: { error: string } | null;
+  failures: number;
+  backoffUntil: number;
+  paused: { kind: "auth" | "capability"; message: string; state: string } | null;
+  inflight: Promise<void> | null;
+  abort: AbortController | null;
+}
+
+export type AntigravityRefresh = "cached" | "auto" | "manual";
+
+/**
+ * The Antigravity indicator's readings: one entry per owner, profile,
+ * execution node and sign-in generation.
+ *
+ * - `cached` reads what is kept, at once, and asks nothing.
+ * - `auto` (a view opened or refocused, a turn ended, the minute's poll)
+ *   asks only when the last success is a minute old and the last ask, a
+ *   failed one included, was a minute ago.
+ * - `manual` (Refresh) skips the success's minute once the last ask is 30
+ *   seconds old.
+ * Both share one ask in flight, so tabs coalesce; both wait out a failure's
+ * backoff (a minute, doubling to 15, or longer when the CLI says so); and
+ * neither asks while a sign-in or capability is missing, until the
+ * profile's state changes. `forget` (sign-out, account change, disable)
+ * drops it all, and a late answer from before is discarded.
+ */
+export class AntigravityQuotaTracker {
+  readonly #entries = new Map<string, AntigravityEntry>();
+  #generation = 0;
+
+  constructor(
+    private readonly source: AntigravityQuotaSource,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  static key(scope: AntigravityQuotaScope): string {
+    return `${scope.subject}/${scope.profileId}@${scope.node}`;
+  }
+
+  #entry(scope: AntigravityQuotaScope): AntigravityEntry {
+    const key = AntigravityQuotaTracker.key(scope);
+    let entry = this.#entries.get(key);
+    if (!entry) {
+      entry = { generation: this.#generation, lastGood: null, lastAttemptAt: null, failed: null, failures: 0, backoffUntil: 0, paused: null, inflight: null, abort: null };
+      this.#entries.set(key, entry);
+    }
+    return entry;
+  }
+
+  /** The reading for `scope`, after asking the CLI when `mode` and the limits allow. */
+  async read(scope: AntigravityQuotaScope, mode: AntigravityRefresh): Promise<SessionQuota> {
+    const entry = this.#entry(scope);
+    if (mode !== "cached") {
+      if (entry.paused) {
+        // Held until what it waits on changes: a sign-in, an update.
+        const state = await this.source.state(scope).catch(() => entry.paused!.state);
+        if (state !== entry.paused.state && this.#current(scope, entry)) {
+          entry.paused = null;
+          entry.backoffUntil = 0;
+        }
+      }
+      const probe = entry.inflight ?? (this.#allowed(entry, mode) ? this.#probe(scope, entry) : null);
+      if (probe) await probe;
+    }
+    return this.#snapshot(this.#entry(scope));
+  }
+
+  #allowed(entry: AntigravityEntry, mode: "auto" | "manual"): boolean {
+    const now = this.now();
+    if (entry.paused || now < entry.backoffUntil) return false;
+    const sinceAttempt = entry.lastAttemptAt === null ? Infinity : now - entry.lastAttemptAt;
+    if (mode === "manual") return sinceAttempt >= ANTIGRAVITY_QUOTA.manualMinMs;
+    if (sinceAttempt < ANTIGRAVITY_QUOTA.autoMinMs) return false;
+    return !entry.lastGood || now - entry.lastGood.checkedAt >= ANTIGRAVITY_QUOTA.successTtlMs;
+  }
+
+  #current(scope: AntigravityQuotaScope, entry: AntigravityEntry): boolean {
+    return this.#entries.get(AntigravityQuotaTracker.key(scope)) === entry && entry.generation === this.#generation;
+  }
+
+  #probe(scope: AntigravityQuotaScope, entry: AntigravityEntry): Promise<void> {
+    entry.lastAttemptAt = this.now();
+    const abort = new AbortController();
+    entry.abort = abort;
+    const slot: { run: Promise<void> | null } = { run: null };
+    const run = (async () => {
+      // Never synchronously: `slot.run` is set before the `finally` reads it.
+      await Promise.resolve();
+      try {
+        const usage = await this.source.usage(scope, abort.signal);
+        if (!this.#current(scope, entry)) return; // from a sign-in since forgotten
+        entry.lastGood = { windows: antigravityWindows(usage), checkedAt: this.now() };
+        entry.failed = null;
+        entry.failures = 0;
+        entry.backoffUntil = 0;
+      } catch (error) {
+        if (!this.#current(scope, entry)) return;
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof AntigravityUsageError && (error.kind === "auth" || error.kind === "capability")) {
+          const state = await this.source.state(scope).catch(() => "");
+          if (!this.#current(scope, entry)) return;
+          entry.paused = { kind: error.kind, message, state };
+          // A reading belongs to the login it was read with.
+          if (error.kind === "auth") entry.lastGood = null;
+          entry.failed = { error: message };
+          return;
+        }
+        entry.failures += 1;
+        entry.failed = { error: message };
+        const backoff = Math.min(ANTIGRAVITY_QUOTA.backoffMaxMs, ANTIGRAVITY_QUOTA.backoffMinMs * 2 ** (entry.failures - 1));
+        const asked = error instanceof AntigravityUsageError && error.retryAfterMs ? error.retryAfterMs : 0;
+        entry.backoffUntil = (entry.lastAttemptAt ?? this.now()) + Math.max(backoff, asked);
+      } finally {
+        if (entry.inflight === slot.run) {
+          entry.inflight = null;
+          entry.abort = null;
+        }
+      }
+    })();
+    slot.run = run;
+    entry.inflight = run;
+    return run;
+  }
+
+  #snapshot(entry: AntigravityEntry): SessionQuota {
+    const now = this.now();
+    const iso = (ms: number | null) => (ms === null ? undefined : new Date(ms).toISOString());
+    const freshness = {
+      ...(entry.lastAttemptAt !== null ? { lastAttemptAt: iso(entry.lastAttemptAt)! } : {}),
+      ...(entry.backoffUntil > now ? { retryAt: iso(entry.backoffUntil)! } : {}),
+    };
+    if (entry.paused?.kind === "auth") return { provider: "antigravity", status: "no_auth", needs: entry.paused.message, ...freshness };
+    if (entry.lastGood) {
+      const expired = now - entry.lastGood.checkedAt > ANTIGRAVITY_QUOTA.expiresMs;
+      return {
+        provider: "antigravity",
+        status: "ok",
+        windows: entry.lastGood.windows,
+        checkedAt: new Date(entry.lastGood.checkedAt).toISOString(),
+        stale: Boolean(entry.failed) || expired,
+        ...(entry.failed ? { error: entry.failed.error } : {}),
+        ...(entry.paused ? { needs: entry.paused.message } : {}),
+        ...freshness,
+      };
+    }
+    if (entry.paused) return { provider: "antigravity", status: "unavailable", error: entry.paused.message, needs: entry.paused.message, ...freshness };
+    if (entry.failed) return { provider: "antigravity", status: "unavailable", error: entry.failed.error, ...freshness };
+    return { provider: "antigravity", status: "unavailable", pending: true, ...freshness };
+  }
+
+  /**
+   * Drops readings and asks in flight: a subject's, or one profile's
+   * (`subject/profileId`). After a sign-out, a sign-in, an account change
+   * or the pilot being disabled. A late answer is discarded.
+   */
+  forget(prefix?: string): void {
+    this.#generation++;
+    for (const [key, entry] of this.#entries) {
+      if (prefix === undefined || key === prefix || key.startsWith(`${prefix}/`) || key.startsWith(`${prefix}@`)) {
+        entry.abort?.abort();
+        this.#entries.delete(key);
+      }
+    }
+    // Entries kept belong to the new generation: only forgotten ones are stale.
+    for (const entry of this.#entries.values()) entry.generation = this.#generation;
+  }
 }

@@ -10,6 +10,7 @@ export * from "./permissions.js";
 export * from "./workspace-roles.js";
 export * from "./agent-settings.js";
 export * from "./server-settings.js";
+export * from "./docker.js";
 export * from "./connect.js";
 export * from "./code-index.js";
 export * from "./usage-report.js";

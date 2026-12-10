@@ -12,6 +12,8 @@ describe("readServerResources", () => {
       memoryPressurePercent: 20,
       resumeMarginPercent: 10,
       sustainSeconds: 30,
+      dockerMemoryMb: 2048,
+      dockerCpus: 2,
     });
   });
 

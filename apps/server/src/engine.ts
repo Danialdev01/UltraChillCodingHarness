@@ -68,6 +68,8 @@ const processSeconds = registry.histogram(
 export interface EngineOptions {
   /** Commands processed at once across all projects. Bounded below the database pool. */
   maxParallel?: number;
+  /** The Antigravity pilot's user (plan11), handed to every decision; absent, it is refused to all. */
+  antigravityUserId?: string | null;
   /** A thread's project, for queueing its commands with the project's; see `keyOf`. */
   projectOfThread?: (threadId: string) => Promise<string | null>;
   /**
@@ -264,6 +266,7 @@ export class OrchestrationEngine {
       now: new Date(),
       newId: () => randomUUID(),
       newHash: () => generateHash(),
+      antigravityUserId: this.options.antigravityUserId ?? null,
     };
 
     const decision = decide(state, command, ctx);

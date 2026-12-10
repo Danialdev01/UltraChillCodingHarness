@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { open } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { TokenUsage } from "@ucch/protocol";
 
@@ -132,4 +133,58 @@ export function turnUsage(after: CodexTokenCount, before: CodexTokenCount | null
   const input = d((c) => c.input);
   const cached = Math.min(input, d((c) => c.cached));
   return { inputTokens: input - cached, outputTokens: d((c) => c.output), cacheReadInputTokens: cached, cacheCreationInputTokens: 0 };
+}
+
+/**
+ * A rollout read as it is written, for the meter during a turn: each `poll`
+ * reads what was appended since the last one (whole lines only) and folds it
+ * into one reading. Reading only the new bytes keeps a poll cheap however
+ * long the rollout grows with tool output.
+ */
+export class RolloutTail {
+  readonly reading: CodexRolloutReading = { last: null, first: null, total: null, windowTokens: null, compactions: [] };
+  #path: string | null = null;
+  #offset: number;
+  #partial = "";
+
+  constructor(
+    /** Where the rollout is, once the CLI has named its session; null until then. */
+    private readonly locate: () => string | null,
+    /** The byte this turn starts at, for the file it starts in. */
+    private readonly start: { path: string | null; offset: number },
+  ) {
+    this.#offset = 0;
+  }
+
+  /** Reads what is new. True when the last call's reading changed. */
+  async poll(): Promise<boolean> {
+    if (!this.#path) {
+      const found = this.locate();
+      if (!found) return false;
+      this.#path = found;
+      this.#offset = found === this.start.path ? this.start.offset : 0;
+    }
+    let handle: import("node:fs/promises").FileHandle | null = null;
+    const before = this.reading.last?.total ?? null;
+    const windowBefore = this.reading.windowTokens;
+    try {
+      handle = await open(this.#path, "r");
+      const { size } = await handle.stat();
+      if (size <= this.#offset) return false;
+      // At most 4 MiB a poll: a burst of tool output is caught up over a few.
+      const length = Math.min(size - this.#offset, 4 * 1024 * 1024);
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, this.#offset);
+      this.#offset += bytesRead;
+      const text = this.#partial + buffer.subarray(0, bytesRead).toString("utf8");
+      const lines = text.split("\n");
+      this.#partial = lines.pop() ?? "";
+      for (const line of lines) foldRolloutLine(this.reading, line);
+    } catch {
+      return false;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+    return (this.reading.last?.total ?? null) !== before || this.reading.windowTokens !== windowBefore;
+  }
 }

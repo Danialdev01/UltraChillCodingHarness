@@ -59,8 +59,83 @@ services:
       CONNECT_MODE: ${UCCH_CONNECT_MODE:-}
       CONNECT_TUNNEL_TOKEN: ${UCCH_CONNECT_TUNNEL_TOKEN:-}
       CONNECT_PUBLIC_HOSTNAME: ${UCCH_CONNECT_PUBLIC_HOSTNAME:-}
+      # Docker for agents and terminals, through the gateway below. The secret
+      # is generated on first start into /data/secrets; empty turns Docker off.
+      DOCKER_GATEWAY_URL: ${UCCH_DOCKER_GATEWAY_URL-tcp://docker-gateway:2375}
+      # Generated when empty; set, it must be the gateway's too (it is, below).
+      DOCKER_GATEWAY_SECRET: ${UCCH_DOCKER_GATEWAY_SECRET:-}
     volumes:
       - ucch-data:/data
+
+  # ---------------------------------------------------------------------------
+  # Docker on this host, for agents and terminals (documentation/architecture.md,
+  # "Docker gateway"). Two containers, so nothing in `ucch` -- where every agent
+  # has a shell -- can reach the daemon directly:
+  #
+  #   docker-proxy    holds the socket and allows only container, image, network,
+  #                   volume, build and exec endpoints (no swarm, plugins, secrets,
+  #                   system). It is on an internal network nothing else joins.
+  #   docker-gateway  the only way to it: checks each request's UCCH token, refuses
+  #                   privileged containers, host namespaces and mounts outside the
+  #                   caller's project, labels what is created with its project
+  #                   and session, and caps memory and CPU. UCCH's own containers
+  #                   (this compose project) can never be stopped through it.
+  #
+  # Remove both, and set UCCH_DOCKER_GATEWAY_URL= (empty), to run without Docker.
+  docker-proxy:
+    # Pin a digest in production.
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      VOLUMES: 1
+      BUILD: 1
+      EXEC: 1
+      INFO: 1
+      VERSION: 1
+      PING: 1
+      EVENTS: 1
+      DISTRIBUTION: 1
+      SESSION: 1
+      GRPC: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+      AUTH: 0
+      SECRETS: 0
+      SWARM: 0
+      SYSTEM: 0
+      PLUGINS: 0
+      SERVICES: 0
+      TASKS: 0
+      NODES: 0
+      CONFIGS: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-internal]
+
+  docker-gateway:
+    # The same image as `ucch`, started as the gateway instead of the app.
+    build:
+      context: .
+      target: app
+      args:
+        NEXT_PUBLIC_TLDRAW_LICENSE_KEY: ${NEXT_PUBLIC_TLDRAW_LICENSE_KEY:-}
+    entrypoint: ["node", "--enable-source-maps", "/app/server/dist/docker-gateway.mjs"]
+    restart: unless-stopped
+    environment:
+      DOCKER_PROXY_URL: tcp://docker-proxy:2375
+      # Read from /data/secrets/docker_gateway_secret when empty.
+      DOCKER_GATEWAY_SECRET: ${UCCH_DOCKER_GATEWAY_SECRET:-}
+      # Found from the daemon when empty: where ucch-data is on the host.
+      UCCH_DATA_HOST_PATH: ${UCCH_DATA_HOST_PATH:-}
+    # Read-only: the secret, and the project folders a bind mount is checked against.
+    volumes:
+      - ucch-data:/data:ro
+    networks: [default, docker-internal]
 
   # ---------------------------------------------------------------------------
   # Routing it through Traefik instead (as a Dokploy Compose service would):
@@ -79,6 +154,12 @@ services:
   #     - traefik.http.routers.ucch-preview.tls.certresolver=letsencrypt-dns
   #     - traefik.http.routers.ucch-preview.service=ucch
   #   networks: [dokploy-network]
+
+networks:
+  default:
+  # Only the gateway and the socket proxy: `internal` keeps it off the outside world too.
+  docker-internal:
+    internal: true
 
 volumes:
   # Everything: the databases, project checkouts, CLI logins, generated

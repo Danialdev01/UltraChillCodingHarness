@@ -20,6 +20,7 @@ import {
 } from "@ucch/providers";
 import {
   AgentTurnReactor,
+  antigravityPromptNeedsPerson,
   claudePromptNeedsPerson,
   latestProposedPlan,
   planRoundIn,
@@ -67,6 +68,45 @@ describe("resolveModel", () => {
 
   it("trims a model id rather than sending one with spaces on it", () => {
     expect(resolveModel(" openai/gpt-5 ", null, SERVER)).toBe("openai/gpt-5");
+  });
+});
+
+describe("Antigravity provider resolution (plan11)", () => {
+  it("keeps an Antigravity thread on Antigravity", () => {
+    expect(resolveProvider(undefined, "antigravity", "claude")).toBe("antigravity");
+    expect(resolveProvider("claude", "antigravity", null, { antigravityEnabled: false })).toBe("antigravity");
+  });
+
+  it("uses an Antigravity default only while the pilot is on, and falls back as before when it is not", () => {
+    expect(resolveProvider(undefined, null, "antigravity", { antigravityEnabled: true })).toBe("antigravity");
+    expect(resolveProvider(undefined, null, "antigravity", { antigravityEnabled: false })).toBe("native");
+    expect(resolveProvider(undefined, null, "antigravity", { antigravityEnabled: false, ompEnabled: true })).toBe("omp");
+    expect(resolveProvider(undefined, null, "claude", { antigravityEnabled: false })).toBe("claude");
+  });
+});
+
+describe("antigravityPromptNeedsPerson", () => {
+  const ask = (kind: string, input?: unknown) => ({ kind, title: "t", input: input ?? null });
+
+  it("asks about every edit unless all is allowed", () => {
+    for (const kind of ["edit", "delete", "move"]) {
+      expect(antigravityPromptNeedsPerson("strict", ask(kind))).toBe(true);
+      expect(antigravityPromptNeedsPerson("normal", ask(kind))).toBe(true);
+      expect(antigravityPromptNeedsPerson("allow_all", ask(kind))).toBe(false);
+    }
+  });
+
+  it("judges a command by what it runs", () => {
+    expect(antigravityPromptNeedsPerson("normal", ask("execute", { CommandLine: "ls -la" }))).toBe(false);
+    expect(antigravityPromptNeedsPerson("normal", ask("execute", { CommandLine: "rm -rf /" }))).toBe(true);
+    expect(antigravityPromptNeedsPerson("strict", ask("execute", { command: "ls" }))).toBe(true);
+  });
+
+  it("never asks about reads, and asks under Strict about anything it does not know", () => {
+    expect(antigravityPromptNeedsPerson("strict", ask("read"))).toBe(false);
+    expect(antigravityPromptNeedsPerson("normal", ask("search"))).toBe(false);
+    expect(antigravityPromptNeedsPerson("strict", ask("fetch"))).toBe(true);
+    expect(antigravityPromptNeedsPerson("strict", null)).toBe(true);
   });
 });
 

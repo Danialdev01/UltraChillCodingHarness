@@ -395,6 +395,17 @@ RUN set -eux; \
   apt-get update; \
   apt-get install -y --no-install-recommends postgresql-16 postgresql-client-16 mariadb-server; \
   rm -rf /var/lib/apt/lists/* /var/lib/mysql/*
+# The Docker CLI, Compose and Buildx, for agents and terminals: they reach the
+# host's daemon only through the docker-gateway container (docker-compose.yml),
+# never a socket of their own. Nothing here runs a daemon.
+RUN set -eux; \
+  install -m 0755 -d /etc/apt/keyrings; \
+  curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc; \
+  echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" \
+    > /etc/apt/sources.list.d/docker.list; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin; \
+  rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY --from=web-build --chown=node:node /app/apps/web/.next/standalone ./

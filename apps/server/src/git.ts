@@ -8,6 +8,7 @@ import {
   type GitBranch,
   type GitBranchList,
   type GitChange,
+  type GitChanges,
   type GitCommit,
   type GitCommitDetail,
   type GitCommitFile,
@@ -22,6 +23,10 @@ import { withSharedAgentFilesAside } from "./agent-shared-files.js";
 import { PathError } from "./files.js";
 import type { GitAuth } from "./git-auth.js";
 import { GitError, runGit, safeRepoUrl } from "./git-exec.js";
+
+/** New files counted line by line, at most; more are counted as files only. */
+const MAX_COUNTED_NEW_FILES = 400;
+const MAX_COUNTED_FILE_BYTES = 2 * 1024 * 1024;
 import type { TreeTarget } from "./trees.js";
 
 /** The most changed files a status carries; a vendored tree can have far more. */
@@ -146,6 +151,64 @@ export class GitService {
     });
     const count = Number.parseInt(out.trim(), 10);
     return Number.isFinite(count) ? count : 0;
+  }
+
+  /**
+   * Lines added and removed since the branch left its base (`GitChanges`):
+   * the upstream, else `origin/HEAD`, `origin/main` or `origin/master`, else
+   * just the uncommitted work against `HEAD`. Measured from the merge base,
+   * so what the base gained since does not count. New files are counted
+   * whole, up to a limit: a stray `node_modules` must not stall the card.
+   */
+  async changes(projectId: GitTarget): Promise<GitChanges> {
+    const cwd = this.dir(projectId);
+    const verify = async (ref: string) =>
+      (await this.#git(cwd, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref], { okExitCodes: [0, 1, 128], read: true })).trim();
+    let base = "HEAD";
+    let label = "HEAD";
+    for (const candidate of ["@{upstream}", "origin/HEAD", "origin/main", "origin/master"]) {
+      const full = await verify(candidate).catch(() => "");
+      if (!full) continue;
+      const short = full.replace(/^refs\/remotes\//, "").replace(/^refs\/heads\//, "");
+      const mergeBase = (await this.#git(cwd, ["merge-base", "HEAD", full], { okExitCodes: [0, 1, 128], read: true }).catch(() => "")).trim();
+      if (!mergeBase) continue;
+      base = mergeBase;
+      // `origin/HEAD` says which branch it stands for: "vs origin/main" reads better.
+      const target =
+        short === "origin/HEAD"
+          ? (await this.#git(cwd, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { okExitCodes: [0, 1, 128], read: true }).catch(() => "")).trim()
+          : "";
+      label = target ? target.replace(/^refs\/remotes\//, "") : short;
+      break;
+    }
+    const [numstat, untracked] = await Promise.all([
+      this.#git(cwd, ["diff", "--numstat", "-z", "--no-renames", base, "--"], { okExitCodes: [0, 128], read: true }).catch(() => ""),
+      this.#git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], { read: true }).catch(() => ""),
+    ]);
+    let added = 0;
+    let removed = 0;
+    let files = 0;
+    for (const entry of numstat.split("\0")) {
+      const match = /^(\d+|-)\t(\d+|-)\t/.exec(entry);
+      if (!match) continue;
+      files++;
+      if (match[1] !== "-") added += Number(match[1]);
+      if (match[2] !== "-") removed += Number(match[2]);
+    }
+    const fresh = untracked.split("\0").filter(Boolean);
+    files += fresh.length;
+    for (const path of fresh.slice(0, MAX_COUNTED_NEW_FILES)) {
+      try {
+        const info = await stat(join(cwd, path));
+        if (!info.isFile() || info.size > MAX_COUNTED_FILE_BYTES) continue;
+        const text = await readFile(join(cwd, path), "utf8");
+        if (text.includes("\0")) continue;
+        added += text.length === 0 ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+      } catch {
+        // gone, or unreadable: not counted
+      }
+    }
+    return { base: label, added, removed, files };
   }
 
   async diff(projectId: GitTarget, path: string, scope: GitDiffScope): Promise<GitDiff> {

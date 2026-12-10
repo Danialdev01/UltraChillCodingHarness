@@ -84,6 +84,8 @@ export function ContextMeter({
         ? "text-warning"
         : "text-ucch-active"
   const percent = usage.ratio === null ? null : contextPercent(usage.ratio)
+  // The bar is quiet until it matters: grey, then amber, then red.
+  const fill = usage.tone === "full" ? "bg-destructive" : usage.tone === "warn" ? "bg-warning" : "bg-muted-foreground"
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -96,25 +98,15 @@ export function ContextMeter({
                 (usage.ratio === null ? `Context: ${label}` : `Context ${percent}% full (${label} tokens)`) +
                 (warm ? ` · ${warm}` : "")
               }
-              className={`hover:bg-muted focus-visible:ring-ring flex w-full min-w-0 flex-col gap-1.5 rounded-md px-1.5 py-1.5 text-left outline-none focus-visible:ring-2 ${className ?? ""}`}
+              className={`hover:bg-muted focus-visible:ring-ring flex h-8 w-full min-w-0 items-center gap-3 rounded-md px-1.5 text-left outline-none focus-visible:ring-2 ${className ?? ""}`}
             />
           }
         >
-          <span className="flex w-full items-center gap-2">
-            <span className="text-muted-foreground text-2xs">Context window</span>
-            {handingOver && <Loader2Icon className="text-muted-foreground size-3 animate-spin" />}
+          {/* One line, as the session card's other meters: label, bar, used / max. */}
+          <span className="text-muted-foreground w-16 shrink-0 text-xs">Context</span>
+          <span className="bg-muted relative block h-1 min-w-6 flex-1 overflow-hidden rounded-full">
             <span
-              className={`ml-auto font-mono text-2xs tabular-nums ${
-                usage.tone === "full" ? "text-destructive" : "text-muted-foreground"
-              }`}
-            >
-              {unknown ? "?" : usage.tokens === null ? "0" : formatContextTokens(usage.tokens)}/
-              {usage.limit === null ? "?" : formatContextTokens(usage.limit)}
-            </span>
-          </span>
-          <span className="bg-muted relative block h-1.5 w-full overflow-hidden rounded-full">
-            <span
-              className={`absolute inset-y-0 left-0 rounded-full bg-current transition-[width] duration-500 ${stroke}`}
+              className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-500 ${fill}`}
               style={{ width: `${Math.min(100, percent ?? 0)}%` }}
             />
             {usage.limit !== null && compactAt !== null && (
@@ -124,6 +116,13 @@ export function ContextMeter({
                 style={{ left: `${(compactAt / usage.limit) * 100}%` }}
               />
             )}
+          </span>
+          {handingOver && <Loader2Icon className="text-muted-foreground size-3 shrink-0 animate-spin" />}
+          <span
+            className={`shrink-0 text-right font-mono text-xs tabular-nums ${usage.tone === "full" ? "text-destructive" : "text-foreground"}`}
+          >
+            {unknown ? "?" : usage.tokens === null ? "0" : formatContextTokens(usage.tokens)} /{" "}
+            {usage.limit === null ? "?" : formatContextTokens(usage.limit)}
           </span>
         </PopoverTrigger>
       ) : (

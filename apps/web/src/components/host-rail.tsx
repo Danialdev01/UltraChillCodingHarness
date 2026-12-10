@@ -11,9 +11,10 @@ import { quotaTone } from "@/lib/quotas"
 import { cn } from "@/lib/utils"
 
 /** The server samples every few seconds; a gauge glanced at needs no more than this. */
-const POLL_MS = 15_000
+export const HOST_POLL_MS = 15_000
+const POLL_MS = HOST_POLL_MS
 
-async function fetchHostLoad(workspaceId: string, signal: AbortSignal): Promise<WorkspaceHostLoad> {
+export async function fetchHostLoad(workspaceId: string, signal: AbortSignal): Promise<WorkspaceHostLoad> {
   const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/host`, { credentials: "include", signal })
   if (!response.ok) throw new Error(`host load: ${response.status}`)
   return (await response.json()) as WorkspaceHostLoad

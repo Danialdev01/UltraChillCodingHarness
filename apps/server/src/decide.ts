@@ -136,6 +136,11 @@ export interface DecisionContext {
   now: Date;
   newId: () => string;
   newHash: () => string;
+  /**
+   * The one user the Antigravity pilot is enabled for (plan11), lower-case;
+   * absent or null, Antigravity is refused to everyone.
+   */
+  antigravityUserId?: string | null;
 }
 
 export type DecisionError = {
@@ -150,6 +155,19 @@ export type Decision =
   | { ok: false; error: DecisionError };
 
 const ok = (events: DomainEvent[]): Decision => ({ ok: true, events });
+
+/** The words every refusal of Antigravity uses: the same whether or not the pilot exists. */
+export const ANTIGRAVITY_UNAVAILABLE = "Antigravity is not available to this account.";
+
+/**
+ * Whether `ctx.userId` may run Antigravity at all: the configured pilot
+ * user, and no one else (plan11). Null when they may.
+ */
+function antigravityRefusal(ctx: DecisionContext): Decision | null {
+  const pilot = ctx.antigravityUserId?.toLowerCase();
+  if (!pilot || ctx.userId.toLowerCase() !== pilot) return fail("forbidden", ANTIGRAVITY_UNAVAILABLE);
+  return null;
+}
 const passthrough = (): Decision => ({ ok: true, events: [], passthrough: true });
 const fail = (code: DecisionError["code"], message: string): Decision => ({
   ok: false,
@@ -436,6 +454,19 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         );
       }
 
+      // Antigravity runs for its pilot user alone, and a session it started
+      // is resumed only under the login that started it (plan11).
+      if (command.provider === "antigravity" || thread.value.provider === "antigravity") {
+        const refused = antigravityRefusal(ctx);
+        if (refused) return refused;
+        if (thread.value.credentialUserId && thread.value.providerSessionId && thread.value.credentialUserId !== ctx.userId) {
+          return fail("forbidden", "Only the account that started this Antigravity session can continue it.");
+        }
+        // UCCH cannot hold `agy` to read-only, so a plan draft does not run on it.
+        if (command.plan === "draft") return fail("invalid", "Antigravity cannot run a read-only plan draft; pick another harness to plan.");
+        if (command.subagentId) return fail("invalid", "Antigravity has no subagents to follow up with.");
+      }
+
       // What a person typed; a message the server sends quotes no one.
       const asked = ctx.internal ? null : parseDirectives(command.text);
       if (asked?.ranges.length) {
@@ -580,6 +611,16 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       if (thread.value.status !== "running") {
         return fail("conflict", "no turn is waiting on this thread");
       }
+      // An Antigravity approval is the pilot's own: only the account whose
+      // turn is running answers it (plan11). The reactor checks the request
+      // id belongs to that turn.
+      if (thread.value.provider === "antigravity") {
+        const refused = antigravityRefusal(ctx);
+        if (refused) return refused;
+        if (thread.value.credentialUserId !== ctx.userId) {
+          return fail("forbidden", "Only the account running this Antigravity turn can answer its approvals.");
+        }
+      }
       // Nothing to record here: the CLI's stream carries the resolution as
       // `agent.permission_resolved` once the answer has actually reached
       // it, in order with the tool result that follows. The reactor is
@@ -719,6 +760,11 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       const writable = requireThread(state, ctx, "project.write");
       if ("error" in writable) return writable.decision;
       if (!thread.value.provider) return fail("conflict", "this thread has no conversation to hand off yet");
+      if (command.targetProvider === "antigravity") {
+        if (ctx.internal) return fail("forbidden", "an automatic handoff never moves to Antigravity");
+        const refused = antigravityRefusal(ctx);
+        if (refused) return refused;
+      }
       // The brief is of the work so far: a turn still adding to it, or a
       // compaction folding it, would leave it out of date before it is sent.
       if (thread.value.status !== "idle" && thread.value.status !== "error") {
@@ -748,6 +794,12 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       }
       const from = thread.value.provider;
       if (!from) return fail("conflict", "this thread has not run yet; pick its harness in the composer instead");
+      if (command.targetProvider === "antigravity") {
+        // Never the server's own choice: a pilot provider is picked by its person.
+        if (command.auto || ctx.internal) return fail("forbidden", "an automatic switch never moves to Antigravity");
+        const refused = antigravityRefusal(ctx);
+        if (refused) return refused;
+      }
       // Custom is one choice whichever runtime serves it (see `thread.send`).
       const custom = (p: ProviderId) => (p === "native" ? "omp" : p);
       const sameProvider = custom(command.targetProvider) === custom(from);

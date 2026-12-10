@@ -445,7 +445,7 @@ Stop with `docker compose down` (add `-v` to wipe all data).
    cat > ~/.config/ucch/omp-bridge.yml <<'YAML'
    modelRoles:
      default: openrouter/anthropic/claude-sonnet-4.5
-     smol: openrouter/google/gemini-2.5-flash
+     smol: openrouter/google/gemini-3.8-flash
    YAML
    ```
 

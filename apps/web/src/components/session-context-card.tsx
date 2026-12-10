@@ -6,10 +6,12 @@ import * as React from "react"
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  BotIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ChevronsRightIcon,
   CrosshairIcon,
+  FileDiffIcon,
   FolderIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
@@ -21,15 +23,19 @@ import {
   SquareKanbanIcon,
   SquareTerminalIcon,
 } from "lucide-react"
-import type { GitStatus } from "@ucch/protocol"
+import type { GitChanges, GitStatus } from "@ucch/protocol"
 
 import { ContextMeter } from "@/components/context-meter"
 import { useFilesPanel } from "@/components/files-panel"
 import { HarnessIcon } from "@/components/harness-icon"
 import { HarnessLimit } from "@/components/harness-limit"
+import { SessionContainers } from "@/components/session-containers"
 import { formatDuration } from "@/lib/chat-messages"
 import { requestHandover, useContextReading, useProjectThread } from "@/lib/context-meter-store"
-import { fetchGitStatus } from "@/lib/git-api"
+import { fetchGitChanges, fetchGitStatus } from "@/lib/git-api"
+import { fetchHostLoad, HOST_POLL_MS } from "@/components/host-rail"
+import { qk } from "@/lib/query-keys"
+import { formatBytes } from "@/lib/stats-format"
 import { formatUsd } from "@/lib/stats-format"
 import {
   lineageKey,
@@ -231,6 +237,7 @@ function CardBody({
       {/* Git: a session without a repository has nothing to say here. */}
       {!noRepo && (
         <div className="flex flex-col border-t px-1.5 py-1.5">
+          <ChangesRow project={project} onOpen={() => setMode("git")} />
           <Row icon={GitBranchIcon} onClick={() => setMode("git")} title="Open Git">
             <span className="truncate font-medium">{branch ?? "…"}</span>
             {status && (status.ahead > 0 || status.behind > 0) && (
@@ -257,7 +264,7 @@ function CardBody({
 
       {/* Context: how full the window is, the composer's ring as a bar. */}
       {context && (
-        <div className="flex flex-col border-t px-1.5 py-1.5">
+        <div className="flex flex-col border-t px-1.5 py-1.5" data-testid="session-context">
           <ContextMeter
             variant="bar"
             tokens={context.tokens}
@@ -282,11 +289,17 @@ function CardBody({
         </div>
       )}
 
-      {/* Subagents: who is out now, and who came back a moment ago. */}
-      {active.length > 0 && (
+      {/* The server this workspace runs on: CPU, memory and disk, as the icon rail's gauge reads them. */}
+      <HostMeters />
+
+      {/* Docker containers this project's sessions and terminals started: below the limit, as it is spend of its own. */}
+      <SessionContainers projectHash={project.hash} threadId={threadId ?? null} />
+
+      {/* Lineage: the subagents out now, those back a moment ago, and everyone before them, folded. */}
+      {(active.length > 0 || done.length > 0) && (
         <div className="flex flex-col border-t px-1.5 py-1.5" data-testid="session-lineage">
-          <p className="text-muted-foreground flex h-7 items-center px-1.5 text-2xs">
-            Subagents
+          <p className="text-muted-foreground flex h-7 items-center px-1.5 text-xs">
+            Lineage
             {running > 0 && <span className="text-ucch-active">&nbsp;· {running} running</span>}
           </p>
           <div className="flex flex-col">
@@ -300,12 +313,10 @@ function CardBody({
               />
             ))}
           </div>
+          {done.length > 0 && (
+            <DoneLineage entries={done} hrefOf={hrefOf} onReveal={(entry) => reveal(subagentAnchor(entry.callId))} />
+          )}
         </div>
-      )}
-
-      {/* Done: everyone back for a while, folded, and searchable. */}
-      {done.length > 0 && (
-        <DoneLineage entries={done} hrefOf={hrefOf} onReveal={(entry) => reveal(subagentAnchor(entry.callId))} />
       )}
 
       {/* Terminal: the shell commands the agent is running right now. */}
@@ -420,6 +431,7 @@ function DoneLineage({
       localStorage.setItem(DONE_OPEN_KEY, next ? "1" : "0")
     } catch {}
   }
+  const failed = entries.filter(({ run }) => run.status === "failed").length
   const needle = query.trim().toLowerCase()
   const shown = needle
     ? entries.filter(({ run }) =>
@@ -436,16 +448,19 @@ function DoneLineage({
   const visible = shown.slice(current * DONE_PAGE_SIZE, (current + 1) * DONE_PAGE_SIZE)
 
   return (
-    <div className="flex flex-col border-t px-1.5 py-1.5" data-testid="session-lineage-done">
+    <div className="flex flex-col" data-testid="session-lineage-done">
       <button
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className="text-muted-foreground hover:text-foreground flex h-7 items-center gap-1 rounded-md px-1.5 text-left text-2xs"
+        title={open ? "Hide previous agents" : "Show previous agents"}
+        className="hover:bg-muted focus-visible:ring-ring flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left outline-none focus-visible:ring-2"
       >
-        <ChevronRightIcon className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
-        Done
-        <span className="tabular-nums">&nbsp;· {entries.length}</span>
+        <BotIcon className="text-muted-foreground size-4 shrink-0" />
+        <span className="truncate">Previous agents</span>
+        {failed > 0 && <span className="text-destructive ml-auto shrink-0 text-2xs tabular-nums">{failed} failed</span>}
+        <span className={cn("text-muted-foreground shrink-0 text-2xs tabular-nums", failed === 0 && "ml-auto")}>{entries.length}</span>
+        <ChevronRightIcon className={cn("text-muted-foreground size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
       </button>
       {open && (
         <>
@@ -744,4 +759,113 @@ function repoLabel(url: string): string {
   } catch {
     return url.replace(/^[^@]*@/, "").replace(":", "/").replace(/\.git$/, "")
   }
+}
+
+/**
+ * "Changes vs origin/main +7,525 −77": lines added and removed since the
+ * branch left its base, committed and not. Read with the status -- on the
+ * same events and the same 20 s beat -- and opens Git.
+ */
+function ChangesRow({ project, onOpen }: { project: Project & { sessionHash?: string | null }; onOpen: () => void }) {
+  const changes = useGitChanges(project)
+  return (
+    <Row
+      icon={FileDiffIcon}
+      onClick={onOpen}
+      title={changes ? `${changes.files} ${changes.files === 1 ? "file" : "files"} changed since ${changes.base}` : "Changes since the base branch"}
+    >
+      <span className="shrink-0 font-medium">Changes</span>
+      {changes && <span className="text-muted-foreground min-w-0 truncate text-xs">vs {changes.base}</span>}
+      <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums" aria-live="polite">
+        {!changes ? (
+          <span className="text-muted-foreground">…</span>
+        ) : (
+          <>
+            <span className="text-success">+{changes.added.toLocaleString()}</span>
+            <span className="text-danger">−{changes.removed.toLocaleString()}</span>
+          </>
+        )}
+      </span>
+    </Row>
+  )
+}
+
+function useGitChanges(project: { id: string; hash: string; sessionHash?: string | null }): GitChanges | null {
+  const [changes, setChanges] = React.useState<GitChanges | null>(null)
+  const [revision, refresh] = React.useReducer((value: number) => value + 1, 0)
+  useProjectEvents(project.id, (event) => {
+    if (event.type === "resource.changed" && event.resource === "git") refresh()
+  })
+  const target = targetOf(project)
+  const key = typeof target === "string" ? target : `${target.hash}:${target.session ?? ""}`
+
+  React.useEffect(() => {
+    let cancelled = false
+    const load = () => {
+      if (document.visibilityState !== "visible") return
+      fetchGitChanges(target)
+        .then((next) => !cancelled && setChanges(next))
+        .catch(() => {})
+    }
+    load()
+    const timer = window.setInterval(load, 20_000)
+    window.addEventListener("focus", load)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener("focus", load)
+    }
+    // `target` is rebuilt every render; `key` is what it says.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, revision])
+
+  return changes
+}
+
+/**
+ * CPU, memory and disk of the server this workspace runs on: the icon
+ * rail's reading (one query for both), as label, bar and figure rows.
+ */
+function HostMeters() {
+  const workspaceId = useActiveWorkspace()?.id ?? ""
+  const { data } = useQuery({
+    queryKey: qk.hostLoad.workspace(workspaceId),
+    queryFn: ({ signal }) => fetchHostLoad(workspaceId, signal),
+    enabled: Boolean(workspaceId),
+    refetchInterval: HOST_POLL_MS,
+    staleTime: HOST_POLL_MS,
+    retry: false,
+  })
+  if (!data || !data.server.online) return null
+  const share = (a: { usedBytes: number; totalBytes: number } | null) => (a && a.totalBytes > 0 ? (a.usedBytes / a.totalBytes) * 100 : null)
+  const amount = (a: { usedBytes: number; totalBytes: number } | null) => (a ? `${formatBytes(a.usedBytes)} / ${formatBytes(a.totalBytes)}` : "—")
+  return (
+    <div className="flex flex-col border-t px-1.5 py-1.5" data-testid="session-host" title={`Server: ${data.server.name}`}>
+      <MeterRow label="CPU" percent={data.cpuPercent} value={data.cpuPercent === null ? "—" : `${Math.round(data.cpuPercent)}%`} />
+      <MeterRow label="Memory" percent={share(data.memory)} value={amount(data.memory)} />
+      <MeterRow label="Disk" percent={share(data.disk)} value={amount(data.disk)} />
+    </div>
+  )
+}
+
+/** Label, a thin bar, the figure: grey until 75 %, amber to 90 %, red past it. */
+function MeterRow({ label, percent, value }: { label: string; percent: number | null; value: string }) {
+  const clamped = percent === null ? 0 : Math.min(100, Math.max(0, percent))
+  const fill = clamped >= 90 ? "bg-destructive" : clamped >= 75 ? "bg-warning" : "bg-muted-foreground"
+  return (
+    <div className="flex h-7 min-w-0 items-center gap-3 px-1.5">
+      <span className="text-muted-foreground w-16 shrink-0 text-xs">{label}</span>
+      <span
+        className="bg-muted relative block h-1 min-w-6 flex-1 overflow-hidden rounded-full"
+        role="meter"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(clamped)}
+      >
+        <span className={cn("absolute inset-y-0 left-0 rounded-full transition-[width] duration-500", fill)} style={{ width: `${clamped}%` }} />
+      </span>
+      <span className="shrink-0 text-right font-mono text-xs tabular-nums">{value}</span>
+    </div>
+  )
 }

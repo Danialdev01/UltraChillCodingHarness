@@ -1,10 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { routeOf } from "@ucch/workspace-fs";
 import { readdir, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { modelKeys, users, workspaces, type Database } from "@ucch/db";
 import type { CliProviderId, ProviderId, ReasoningEffort } from "@ucch/protocol";
 import {
+  antigravityEnv,
+  antigravitySignedIn,
+  startAntigravityLogin,
+  type AntigravityLogin,
   isOmpCredentialEnv,
   ompGuardHookSource,
   PROVIDER_LABELS,
@@ -15,9 +20,9 @@ import {
   type RunContext,
 } from "@ucch/providers";
 import type { Config } from "./config.js";
-import { cliProvidersEnabled } from "./config.js";
+import { antigravityPilot, cliProvidersEnabled, type AntigravityPilot } from "./config.js";
 import { isDefaultProfile, profileKey, type ProfileRef } from "./profile-ref.js";
-import { SubscriptionQuotaService } from "./quotas.js";
+import { AntigravityQuotaTracker, SubscriptionQuotaService, type AntigravityRefresh, type SessionQuota } from "./quotas.js";
 
 export { isDefaultProfile, profileKey, type ProfileRef };
 import { terminalEnv } from "./terminals.js";
@@ -66,8 +71,21 @@ function writeIfChanged(path: string, content: string): void {
 
 export type LoginProgram = "claude-login" | "codex-login";
 
+/**
+ * Where the Antigravity pilot stands for one person (plan11): each state
+ * wants different words and a different action on the settings page.
+ */
+export type AntigravityAvailability =
+  | "ready"
+  | "signed_out"
+  | "missing_binary"
+  | "incompatible"
+  | "unavailable_node";
+
 export interface ProviderCard extends ProviderHealth {
   modelsAuthoritative?: boolean;
+  /** Antigravity only: why it can or cannot run. */
+  availability?: AntigravityAvailability;
   id: ProviderId;
   label: string;
   /** False when the server refuses this provider outright, whatever its health. */
@@ -119,6 +137,27 @@ export class ProviderService {
     },
   });
 
+  /** The Antigravity pilot's settings, read once: changing them takes a restart. */
+  readonly antigravity: AntigravityPilot;
+
+  /** The Antigravity indicator's readings (plan11), each the pilot profile's own. */
+  readonly antigravityQuotas = new AntigravityQuotaTracker({
+    usage: async (scope, signal) => {
+      const provider = this.providers.antigravity;
+      if (!provider) throw new Error("Antigravity is not available on this server.");
+      const { ctx } = await this.resolve(scope.subject, "antigravity");
+      return provider.usage(ctx(join(this.ensureCredsDir(scope.subject, "antigravity"), "discovery")), signal);
+    },
+    state: async (scope) => {
+      const provider = this.providers.antigravity;
+      if (!provider || !this.antigravityEligible(scope.subject)) return "off";
+      const { ctx } = await this.resolve(scope.subject, "antigravity");
+      const dir = this.ensureCredsDir(scope.subject, "antigravity");
+      const install = await provider.install(ctx(join(dir, "discovery")));
+      return `${antigravitySignedIn(dir) ? "in" : "out"}:${install.state === "ready" ? install.version : install.state}`;
+    },
+  });
+
   constructor(
     private readonly db: Database,
     private readonly config: Config,
@@ -132,7 +171,62 @@ export class ProviderService {
     private readonly runtimePath?: (cwd: string) => string | null,
     /** The project's other variables for a run in `cwd`: package caches, framework settings (plan3 §2.6). */
     private readonly runtimeEnv?: (cwd: string) => Record<string, string> | null,
-  ) {}
+  ) {
+    this.antigravity = antigravityPilot(config);
+  }
+
+  /**
+   * Whether `subject` may use Antigravity at all: the pilot is configured,
+   * its provider exists, the CLI providers are on, and `subject` is the one
+   * configured user -- never a workspace's subscription, never anyone else.
+   * Checked on discovery, login, every turn and every resume.
+   */
+  antigravityEligible(subject: string): boolean {
+    return (
+      this.antigravity.enabled &&
+      Boolean(this.providers.antigravity) &&
+      cliProvidersEnabled(this.config) &&
+      !subject.startsWith("ws-") &&
+      subject.toLowerCase() === this.antigravity.userId
+    );
+  }
+
+  /**
+   * The pilot profile's quota reading (plan11): `cached` at once, or after
+   * the ask `mode` allows. Only ever the pilot user's; anyone else is told
+   * nothing.
+   */
+  async antigravityQuota(subject: string, profile: ProfileRef, mode: AntigravityRefresh): Promise<SessionQuota> {
+    if (!this.antigravityEligible(subject)) throw new Error("Antigravity is not available to this account.");
+    return this.antigravityQuotas.read({ subject, profileId: profile.id, node: "local" }, mode);
+  }
+
+  /**
+   * The pilot's sign-in changed (a login finished): every cached probe,
+   * model list and quota reading of the subject is from before it.
+   */
+  antigravityChanged(subject: string): void {
+    if (this.antigravityEligible(subject)) this.providers.antigravity?.forget(this.credsDir(subject, "antigravity"));
+    this.invalidate(subject, "antigravity");
+  }
+
+  /** `agy acp --login` in the pilot profile's state directory (`antigravity-auth.ts`). */
+  async antigravityLogin(subject: string, timeoutMs: number): Promise<AntigravityLogin> {
+    const provider = this.providers.antigravity;
+    if (!provider || !this.antigravityEligible(subject)) throw new Error("Antigravity is not available to this account.");
+    const { ctx } = await this.resolve(subject, "antigravity");
+    return startAntigravityLogin(provider.bin, ctx(join(this.ensureCredsDir(subject, "antigravity"), "discovery")), { timeoutMs });
+  }
+
+  /**
+   * Whether `cwd` is on this server, where the pilot's executable and its
+   * login are. A workspace on another execution node cannot run it: its
+   * login is never synchronised there (`credential-vault.ts`).
+   */
+  async antigravityNode(cwd: string): Promise<"local" | "unavailable"> {
+    const target = await routeOf(cwd).catch(() => "error" as const);
+    return target === null ? "local" : "unavailable";
+  }
 
   /**
    * The provider object, or null for the native loop, for anything unknown,
@@ -166,6 +260,14 @@ export class ProviderService {
   ensureCredsDir(userId: string, id: CliProviderId, profile?: ProfileRef | null): string {
     const dir = this.credsDir(userId, id, profile);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (id === "antigravity") {
+      // The CLI's own state: its login, settings and sessions. Under
+      // CREDS_ROOT like every login, outside every workspace, and never in
+      // credential synchronisation (`credential-vault.ts` refuses it).
+      if (!this.antigravityEligible(userId)) throw new Error("Antigravity is not available to this account.");
+      for (const sub of ["antigravity-acp", "discovery"]) mkdirSync(join(dir, sub), { recursive: true, mode: 0o700 });
+      return dir;
+    }
     // Chrome's Modern Web Guidance as a user-scope skill, which each CLI
     // loads although it ignores the repository's own (`web-guidance.ts`).
     // Claude Code's and Codex's `skills/` sit in their config folder, OMP's
@@ -281,6 +383,8 @@ export class ProviderService {
       env.CLAUDE_CONFIG_DIR = dir;
     } else if (id === "codex") {
       env.CODEX_HOME = dir;
+    } else if (id === "antigravity") {
+      return antigravityEnv(env, dir);
     } else {
       for (const name of Object.keys(env)) if (isOmpCredentialEnv(name)) delete env[name];
       env.PI_CODING_AGENT_DIR = join(dir, "agent");
@@ -316,6 +420,7 @@ export class ProviderService {
   ): Promise<{ provider: AgentProvider; ctx: (cwd: string) => RunContext }> {
     const provider = this.providers[id];
     if (!provider) throw new Error(`The ${id} provider is not available on this server.`);
+    if (id === "antigravity" && !this.antigravityEligible(userId)) throw new Error("Antigravity is not available to this account.");
     const env = this.providerEnv(userId, id, {
       ...(id !== "omp" && options.profile ? { profile: options.profile } : {}),
       ...(id === "omp" && options.openrouterKey ? { openrouterKey: options.openrouterKey } : {}),
@@ -403,7 +508,7 @@ export class ProviderService {
       }
     };
 
-    const [claude, codex] = await Promise.all([probe("claude"), probe("codex")]);
+    const [claude, codex, antigravity] = await Promise.all([probe("claude"), probe("codex"), this.#antigravityCard(userId)]);
 
     const cards: Record<ProviderId, ProviderCard> = {
       native: {
@@ -442,8 +547,55 @@ export class ProviderService {
         enabled: false,
         models: [],
       },
+      antigravity,
     };
     return cards;
+  }
+
+  /**
+   * The Antigravity card. For anyone but the pilot user it says nothing at
+   * all -- not installed, not enabled, no error -- and the routes drop it
+   * (`visibleCards`), so a second account cannot tell it exists.
+   */
+  async #antigravityCard(subject: string): Promise<ProviderCard> {
+    const off: ProviderCard = { id: "antigravity", label: PROVIDER_LABELS.antigravity, installed: false, authenticated: false, authMode: "none", enabled: false, models: [] };
+    const provider = this.providers.antigravity;
+    if (!provider || !this.antigravityEligible(subject)) return off;
+    try {
+      const { ctx } = await this.resolve(subject, "antigravity");
+      const dir = this.ensureCredsDir(subject, "antigravity");
+      const context = ctx(join(dir, "discovery"));
+      const install = await provider.install(context, true);
+      if (install.state !== "ready") {
+        return {
+          ...off,
+          enabled: true,
+          error: install.error,
+          ...(install.state === "incompatible" && install.version ? { version: install.version } : {}),
+          availability: install.state === "missing" ? "missing_binary" : "incompatible",
+        };
+      }
+      const health = await provider.probe(context);
+      const card: ProviderCard = { ...off, ...health, id: "antigravity", label: PROVIDER_LABELS.antigravity, enabled: true, availability: health.authenticated ? "ready" : "signed_out" };
+      if (!health.authenticated) return card;
+      try {
+        return { ...card, models: await provider.listModels(context), modelsAuthoritative: true };
+      } catch (error) {
+        return { ...card, warnings: [...(card.warnings ?? []), `Could not read the account's models: ${error instanceof Error ? error.message : String(error)}`] };
+      }
+    } catch (error) {
+      return { ...off, enabled: true, availability: "missing_binary", error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * The cards a subject may see: Antigravity's only for the pilot user.
+   * Every route that returns cards passes them through this.
+   */
+  visibleCards(subject: string, cards: Record<ProviderId, ProviderCard>): Partial<Record<ProviderId, ProviderCard>> {
+    if (this.antigravityEligible(subject)) return cards;
+    const { antigravity: _hidden, ...rest } = cards;
+    return rest;
   }
 
   /**
@@ -452,7 +604,7 @@ export class ProviderService {
    */
   async profileHealth(
     subject: string,
-    id: "claude" | "codex",
+    id: "claude" | "codex" | "antigravity",
     profile: ProfileRef,
     options: { fresh?: boolean } = {},
   ): Promise<ProviderCard> {
@@ -472,7 +624,7 @@ export class ProviderService {
       label: PROVIDER_LABELS[id],
       ...health,
       enabled: cliProvidersEnabled(this.config),
-      models: this.providers[id].models,
+      models: this.providers[id]?.models ?? [],
     };
     this.#profileCache.set(key, { at: Date.now(), card });
     return card;
@@ -505,6 +657,7 @@ export class ProviderService {
       const key = profileKey(userId, id, profile);
       this.#profileCache.delete(key);
       this.quotas.forget(key);
+      if (id === "antigravity") this.antigravityQuotas.forget(userId);
       return;
     }
     this.#generation++;
@@ -512,6 +665,8 @@ export class ProviderService {
     this.#cache.delete(userId);
     for (const key of this.#profileCache.keys()) if (key.startsWith(`${userId}/`)) this.#profileCache.delete(key);
     this.quotas.forget(userId);
+    // A sign-in or sign-out starts a new generation: an ask from before is discarded.
+    if (!id || id === "antigravity") this.antigravityQuotas.forget(userId);
   }
 
   /**
@@ -521,6 +676,7 @@ export class ProviderService {
    */
   async signOut(userId: string, id: CliProviderId, profile?: ProfileRef | null): Promise<void> {
     const dir = this.credsDir(userId, id, profile);
+    if (id === "antigravity") this.providers.antigravity?.forget(dir);
     // Async, unlike `ensureCredsDir`: a CLI's credential folder can hold a
     // cache of thousands of files, and a recursive delete of that on the
     // event loop stalls every other request while it runs.
@@ -530,7 +686,7 @@ export class ProviderService {
   }
 
   /** Deletes a named account's folder outright, login and all. */
-  async removeProfileDir(userId: string, id: "claude" | "codex", profile: ProfileRef): Promise<void> {
+  async removeProfileDir(userId: string, id: "claude" | "codex" | "antigravity", profile: ProfileRef): Promise<void> {
     if (isDefaultProfile(id, profile)) throw new Error("The Default account's folder is not removed; sign it out instead.");
     await rm(this.credsDir(userId, id, profile), { recursive: true, force: true });
     this.invalidate(userId, id, profile);

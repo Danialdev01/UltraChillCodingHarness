@@ -2,6 +2,7 @@ import type { CliProviderId, ProviderId } from "@ucch/protocol";
 import { ClaudeProvider } from "./claude.js";
 import { CodexProvider, type CodexSandboxPolicy } from "./codex.js";
 import { OmpProvider } from "./omp.js";
+import { AntigravityProvider } from "./antigravity.js";
 import type { AgentProvider } from "./types.js";
 
 export const PROVIDER_LABELS: Record<ProviderId, string> = {
@@ -9,10 +10,11 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   omp: "Default",
+  antigravity: "Antigravity",
 };
 
 export function isCliProviderId(value: unknown): value is CliProviderId {
-  return value === "claude" || value === "codex" || value === "omp";
+  return value === "claude" || value === "codex" || value === "omp" || value === "antigravity";
 }
 
 /**
@@ -24,6 +26,8 @@ export interface CliProviders {
   claude: AgentProvider;
   codex: AgentProvider;
   omp?: AgentProvider;
+  /** Present only when the operator configured the Antigravity pilot (plan11). */
+  antigravity?: AntigravityProvider;
 }
 
 export function createProviders(options: {
@@ -36,10 +40,15 @@ export function createProviders(options: {
   codexSandbox?: CodexSandboxPolicy;
   /** Permission rules for tools that only read, which Claude Code runs unasked under Normal. */
   claudeReadRules?: readonly string[];
+  /** The Antigravity pilot's executable; absent, there is no Antigravity provider. */
+  antigravity?: { bin: string; sandbox?: boolean };
 }): CliProviders {
   return {
     claude: new ClaudeProvider(options.claudeBin, options.claudeReadRules),
     codex: new CodexProvider(options.codexBin, options.isRepo, options.codexSandbox),
     ...(options.ompBin ? { omp: new OmpProvider(options.ompBin) } : {}),
+    ...(options.antigravity
+      ? { antigravity: new AntigravityProvider({ bin: options.antigravity.bin, ...(options.antigravity.sandbox !== undefined ? { sandbox: options.antigravity.sandbox } : {}) }) }
+      : {}),
   };
 }

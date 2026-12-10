@@ -7,7 +7,10 @@
 
 import type { ReasoningEffort } from "@ucch/protocol"
 
-export type ProviderId = "native" | "claude" | "codex" | "omp";
+export type ProviderId = "native" | "claude" | "codex" | "omp" | "antigravity";
+
+/** Where the Antigravity pilot stands (plan11): each state has its own words and action. */
+export type AntigravityAvailability = "ready" | "signed_out" | "missing_binary" | "incompatible" | "unavailable_node";
 
 export interface ProviderCard {
   id: ProviderId;
@@ -24,9 +27,15 @@ export interface ProviderCard {
   enabled: boolean;
   /** `efforts`: the levels the model takes. Absent, it offers no effort control. */
   models: { id: string; name: string; efforts?: ReasoningEffort[] }[];
+  /** Antigravity only. */
+  availability?: AntigravityAvailability;
 }
 
 export interface ProvidersResponse {
+  /**
+   * Antigravity's card comes only for its pilot user; for anyone else it is
+   * filled in here as off (`enabled: false`), and nothing shows it.
+   */
   providers: Record<ProviderId, ProviderCard>;
   defaultProvider: ProviderId;
   cliEnabled: boolean;
@@ -55,11 +64,29 @@ function scoped(path: string, query: Record<string, string | undefined>): string
   return qs ? `${path}?${qs}` : path;
 }
 
+/** The card of a provider the server did not send: off, and shown nowhere. */
+function offCard(id: ProviderId, label: string): ProviderCard {
+  return { id, label, installed: false, authenticated: false, authMode: "none", enabled: false, models: [] };
+}
+
+/** Fills in Antigravity's card, off, for everyone but its pilot user. */
+function withAllCards(data: ProvidersResponse): ProvidersResponse {
+  const providers = data.providers as Partial<Record<ProviderId, ProviderCard>>;
+  return providers.antigravity ? data : { ...data, providers: { ...data.providers, antigravity: offCard("antigravity", "Antigravity") } };
+}
+
+/** Whether this account has the Antigravity pilot at all. */
+export function hasAntigravity(cards: Record<ProviderId, ProviderCard> | null | undefined): boolean {
+  return Boolean(cards?.antigravity?.enabled);
+}
+
 export async function fetchProviders(fresh = false, workspaceId?: string): Promise<ProvidersResponse> {
-  return check(
-    await fetch(scoped("/api/providers", { fresh: fresh ? "1" : undefined, workspace: workspaceId }), {
-      credentials: "include",
-    }),
+  return withAllCards(
+    await check<ProvidersResponse>(
+      await fetch(scoped("/api/providers", { fresh: fresh ? "1" : undefined, workspace: workspaceId }), {
+        credentials: "include",
+      }),
+    ),
   );
 }
 
@@ -72,11 +99,13 @@ export const PROVIDERS_CHANGED = "ucch:providers-changed";
  * started is found without restarting it.
  */
 export async function refreshProviders(workspaceId?: string): Promise<ProvidersResponse> {
-  const data = await check<ProvidersResponse>(
-    await fetch(scoped("/api/providers/refresh", { workspace: workspaceId }), {
-      method: "POST",
-      credentials: "include",
-    }),
+  const data = withAllCards(
+    await check<ProvidersResponse>(
+      await fetch(scoped("/api/providers/refresh", { workspace: workspaceId }), {
+        method: "POST",
+        credentials: "include",
+      }),
+    ),
   );
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PROVIDERS_CHANGED));
   return data;
@@ -105,10 +134,30 @@ export async function saveDefaultProvider(provider: ProviderId | null): Promise<
 /** Whether a provider can take a turn right now, and if not, why. */
 export function providerBlocker(card: ProviderCard): string | null {
   if (card.id === "native") return card.authenticated ? null : "Add an OpenRouter key in Settings";
+  if (card.id === "antigravity") return antigravityBlocker(card);
   if (!card.enabled) return "Disabled on this server";
   if (!card.installed) return `${card.label} is not installed on the server`;
   if (!card.authenticated) return `Sign in to ${card.label} in Settings`;
   return null;
+}
+
+/** What keeps the Antigravity pilot from running, in the words its state needs. */
+export function antigravityBlocker(card: ProviderCard): string | null {
+  if (!card.enabled) return "Disabled on this server";
+  switch (card.availability) {
+    case "ready":
+      return null;
+    case "missing_binary":
+      return "The Antigravity executable is missing on the server. The operator sets ANTIGRAVITY_BIN.";
+    case "incompatible":
+      return `This Antigravity version${card.version ? ` (${card.version})` : ""} is not supported. The operator updates it.`;
+    case "unavailable_node":
+      return "Antigravity runs only on its pilot node";
+    case "signed_out":
+      return "Sign in to Antigravity in Settings";
+    default:
+      return card.authenticated ? null : "Sign in to Antigravity in Settings";
+  }
 }
 
 /** "Claude subscription", "ChatGPT subscription", "API credits". */
@@ -118,6 +167,8 @@ export function billingLabel(provider: string | undefined): string {
       return "Claude subscription";
     case "codex":
       return "ChatGPT subscription";
+    case "antigravity":
+      return "Google Antigravity plan";
     default:
       return "API credits";
   }
@@ -125,7 +176,7 @@ export function billingLabel(provider: string | undefined): string {
 
 // -- Subscription accounts (profiles) ----------------------------------------
 
-export type AccountProvider = "claude" | "codex"
+export type AccountProvider = "claude" | "codex" | "antigravity"
 export type AccountContext = "personal" | "work"
 
 /** One Claude Code or Codex login, as Settings → Harness lists it. */
@@ -148,6 +199,91 @@ export interface AgentAccount {
   error?: string
   warnings?: string[]
   quota: { status: string; windows?: { id: string; label: string; usedPercent: number; resetsAt: string | null }[]; checkedAt?: string } | null
+  /** The session timer; null on a provider that has none (Antigravity). */
+  sessionTimer: SessionTimer | null
+}
+
+/**
+ * A cron schedule on an account: at each match the harness sends one small
+ * prompt on it, so the plan's five-hour session window starts then.
+ */
+export interface SessionTimer {
+  cron: string | null
+  timezone: string | null
+  nextRunAt: string | null
+  lastRunAt: string | null
+  lastOk: boolean | null
+  lastError: string | null
+}
+
+// -- Antigravity pilot (plan11) ------------------------------------------------
+
+/** A sign-in under way: Google's link from the CLI, for its owner only. Kept in memory, never stored. */
+export interface AntigravityLoginAttempt {
+  attemptId: string
+  url: string
+  expiresAt: string
+}
+
+const profilePath = (id: string, rest = "") => `/api/agent-profiles/${encodeURIComponent(id)}${rest}`
+
+export async function startAntigravityLogin(profileId: string): Promise<AntigravityLoginAttempt> {
+  const body = await check<{ login: AntigravityLoginAttempt }>(
+    await fetch(profilePath(profileId, "/antigravity-login"), { method: "POST", credentials: "include", cache: "no-store" }),
+  )
+  return body.login
+}
+
+export async function submitAntigravityCode(profileId: string, attemptId: string, code: string): Promise<void> {
+  await check(
+    await fetch(profilePath(profileId, `/antigravity-login/${encodeURIComponent(attemptId)}/code`), {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code }),
+    }),
+  )
+}
+
+export async function cancelAntigravityLogin(profileId: string, attemptId: string): Promise<void> {
+  await check(
+    await fetch(profilePath(profileId, `/antigravity-login/${encodeURIComponent(attemptId)}`), { method: "DELETE", credentials: "include" }),
+  )
+}
+
+/** Mirrors the server's `SessionQuota` for Antigravity, with its freshness. */
+export interface AntigravityQuota {
+  provider: "antigravity"
+  status: "ok" | "no_auth" | "unavailable"
+  windows?: { id: "session" | "weekly" | "spend" | "other"; label: string; group?: string; usedPercent: number; resetsAt: string | null; detail?: string }[]
+  checkedAt?: string
+  error?: string
+  stale?: boolean
+  lastAttemptAt?: string
+  retryAt?: string
+  pending?: boolean
+  needs?: string
+}
+
+/** The kept reading, at once: no CLI is asked. Null when the pilot is not this account's. */
+export async function fetchAntigravityQuota(): Promise<AntigravityQuota | null> {
+  const response = await fetch("/api/account/quotas/antigravity", { credentials: "include", cache: "no-store" })
+  if (response.status === 404) return null
+  return (await check<{ quota: AntigravityQuota }>(response)).quota
+}
+
+/** Asks the CLI if the server's limits allow (`auto`: views and turns; `manual`: Refresh). */
+export async function refreshAntigravityQuota(mode: "auto" | "manual"): Promise<AntigravityQuota | null> {
+  const response = await fetch("/api/account/quotas/antigravity/refresh", {
+    method: "POST",
+    credentials: "include",
+    cache: "no-store",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode }),
+  })
+  if (response.status === 404) return null
+  return (await check<{ quota: AntigravityQuota }>(response)).quota
 }
 
 export async function fetchAccounts(workspaceId?: string, fresh = false): Promise<AgentAccount[]> {
@@ -186,6 +322,32 @@ export async function updateAccount(
       credentials: "include",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
+    }),
+  )
+}
+
+/** Sets, or with null turns off, an account's session timer. */
+export async function setSessionTimer(
+  id: string,
+  value: { cron: string; timezone: string } | null,
+  workspaceId?: string,
+): Promise<void> {
+  await check(
+    await fetch(scoped(`/api/agent-profiles/${encodeURIComponent(id)}/session-timer`, { workspace: workspaceId }), {
+      method: "PUT",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(value ?? { cron: null }),
+    }),
+  )
+}
+
+/** Fires an account's session timer now; resolves with how it went. */
+export async function runSessionTimer(id: string, workspaceId?: string): Promise<{ ok: boolean; error: string | null }> {
+  return check<{ ok: boolean; error: string | null }>(
+    await fetch(scoped(`/api/agent-profiles/${encodeURIComponent(id)}/session-timer/run`, { workspace: workspaceId }), {
+      method: "POST",
+      credentials: "include",
     }),
   )
 }

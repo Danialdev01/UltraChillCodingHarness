@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { agentProfiles, projectProfileDefaults, type AgentProfile, type Database } from "@ucch/db";
 import type { ProfileRef } from "./profile-ref.js";
+import { isWarmupProvider, nextRun, parseCron } from "./session-warmup.js";
 
 /**
  * Named Claude Code and Codex subscription accounts (`agent_profiles`):
@@ -14,10 +15,15 @@ import type { ProfileRef } from "./profile-ref.js";
  * one by itself.
  */
 
-export type ProfileProvider = "claude" | "codex";
+export type ProfileProvider = "claude" | "codex" | "antigravity";
 export type ProfileContext = "personal" | "work";
 export type ProfileAuthStatus = "unknown" | "signed_in" | "signed_out";
 
+/**
+ * The providers every subject has a Default account of. Antigravity is not
+ * among them: its one profile exists only for the pilot user (plan11),
+ * through `extraProviders`.
+ */
 export const PROFILE_PROVIDERS: readonly ProfileProvider[] = ["claude", "codex"];
 export const PROFILE_CONTEXTS: readonly ProfileContext[] = ["personal", "work"];
 export const DEFAULT_PROFILE_LABEL = "Default";
@@ -29,7 +35,7 @@ export const PROFILES_PER_PROVIDER_MAX = 8;
 export const ESTIMATED_LIMIT_MS = 5 * 60 * 60_000;
 
 export function isProfileProvider(value: unknown): value is ProfileProvider {
-  return value === "claude" || value === "codex";
+  return value === "claude" || value === "codex" || value === "antigravity";
 }
 
 export function isProfileContext(value: unknown): value is ProfileContext {
@@ -50,6 +56,39 @@ export interface ProfileView {
   limitEstimated: boolean;
   lastUsedAt: string | null;
   createdAt: string;
+  /** The session timer (`session-warmup.ts`); null on a provider that has none. */
+  sessionTimer: SessionTimerView | null;
+}
+
+export interface SessionTimerView {
+  /** Null when no schedule is set. */
+  cron: string | null;
+  timezone: string | null;
+  /** ISO, the next time it fires within a week; null when none. */
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastOk: boolean | null;
+  lastError: string | null;
+}
+
+export function sessionTimerView(row: AgentProfile, now = Date.now()): SessionTimerView | null {
+  if (!isWarmupProvider(row.provider)) return null;
+  let next: Date | null = null;
+  if (row.warmupCron) {
+    try {
+      next = nextRun(parseCron(row.warmupCron), row.warmupTimezone ?? "UTC", new Date(now));
+    } catch {
+      next = null;
+    }
+  }
+  return {
+    cron: row.warmupCron,
+    timezone: row.warmupCron ? (row.warmupTimezone ?? "UTC") : null,
+    nextRunAt: next?.toISOString() ?? null,
+    lastRunAt: row.warmupLastAt?.toISOString() ?? null,
+    lastOk: row.warmupLastOk,
+    lastError: row.warmupLastError,
+  };
 }
 
 export function isDefaultRow(row: Pick<AgentProfile, "dirName" | "provider">): boolean {
@@ -79,6 +118,7 @@ export function toView(row: AgentProfile, now = Date.now()): ProfileView {
     limitEstimated: until ? row.limitEstimated : false,
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
+    sessionTimer: sessionTimerView(row, now),
   };
 }
 
@@ -113,7 +153,17 @@ export class AgentProfiles {
     private readonly makeDir: (subject: string, provider: ProfileProvider, profile: ProfileRef) => void,
     /** Removes a deleted account's folder, login and all. */
     private readonly removeDir: (subject: string, provider: ProfileProvider, profile: ProfileRef) => Promise<void>,
+    /**
+     * Providers a subject has beyond `PROFILE_PROVIDERS`: Antigravity, for
+     * its pilot user alone. Anyone else never gets a row of it.
+     */
+    private readonly extraProviders: (subject: string) => readonly ProfileProvider[] = () => [],
   ) {}
+
+  /** The providers `subject` keeps accounts of. */
+  providersOf(subject: string): ProfileProvider[] {
+    return [...PROFILE_PROVIDERS, ...this.extraProviders(subject).filter((p) => !PROFILE_PROVIDERS.includes(p))];
+  }
 
   /**
    * A subject's accounts, Default first, then by age. The Default row of
@@ -121,13 +171,19 @@ export class AgentProfiles {
    * subject's login already used: nothing on disk moves.
    */
   async list(subject: string, provider?: ProfileProvider): Promise<AgentProfile[]> {
-    await Promise.all((provider ? [provider] : PROFILE_PROVIDERS).map((p) => this.#ensureDefault(subject, p)));
+    const allowed = this.providersOf(subject);
+    if (provider && !allowed.includes(provider)) return [];
+    await Promise.all((provider ? [provider] : allowed).map((p) => this.#ensureDefault(subject, p)));
     const rows = await this.db
       .select()
       .from(agentProfiles)
       .where(provider ? and(eq(agentProfiles.subject, subject), eq(agentProfiles.provider, provider)) : eq(agentProfiles.subject, subject))
       .orderBy(asc(agentProfiles.createdAt));
-    return rows.sort((a, b) => Number(isDefaultRow(b)) - Number(isDefaultRow(a)));
+    // A pilot that has been turned off leaves its row (and the history that
+    // names it), but nobody sees it until it is on again.
+    return rows
+      .filter((row) => allowed.includes(row.provider as ProfileProvider))
+      .sort((a, b) => Number(isDefaultRow(b)) - Number(isDefaultRow(a)));
   }
 
   async get(id: string): Promise<AgentProfile | null> {
@@ -142,10 +198,13 @@ export class AgentProfiles {
   }
 
   async defaultFor(subject: string, provider: ProfileProvider): Promise<AgentProfile> {
+    if (!this.providersOf(subject).includes(provider)) throw new ProfileError("forbidden", "That provider is not available to this account.");
     return this.#ensureDefault(subject, provider);
   }
 
   async create(subject: string, provider: ProfileProvider, input: { label: unknown; context?: unknown }): Promise<AgentProfile> {
+    // One personal Google account, one pilot profile (plan11).
+    if (provider === "antigravity") throw new ProfileError("forbidden", "The Antigravity pilot has one profile; there is no other to add.");
     const label = cleanLabel(input.label);
     if (!label) throw new ProfileError("invalid", `Name the account in 1 to ${PROFILE_LABEL_MAX} characters.`);
     const context = input.context === undefined ? "personal" : input.context;
@@ -217,6 +276,29 @@ export class AgentProfiles {
     return at;
   }
 
+  /** Sets, or with null turns off, an account's session timer; `value` is already checked (`cleanWarmup`). */
+  async setSessionTimer(row: AgentProfile, value: { cron: string; timezone: string } | null): Promise<AgentProfile> {
+    if (!isWarmupProvider(row.provider)) throw new ProfileError("forbidden", "This account has no session timer.");
+    const [updated] = await this.db
+      .update(agentProfiles)
+      .set({ warmupCron: value?.cron ?? null, warmupTimezone: value?.timezone ?? null })
+      .where(eq(agentProfiles.id, row.id))
+      .returning();
+    return updated ?? row;
+  }
+
+  async recordSessionTimer(id: string, result: { at: Date; ok: boolean; error: string | null }): Promise<void> {
+    await this.db
+      .update(agentProfiles)
+      .set({ warmupLastAt: result.at, warmupLastOk: result.ok, warmupLastError: result.error })
+      .where(eq(agentProfiles.id, id));
+  }
+
+  /** Every account, of anyone, with a session timer set. */
+  async withSessionTimer(): Promise<AgentProfile[]> {
+    return this.db.select().from(agentProfiles).where(isNotNull(agentProfiles.warmupCron));
+  }
+
   async touch(id: string, now = new Date()): Promise<void> {
     await this.db.update(agentProfiles).set({ lastUsedAt: now }).where(eq(agentProfiles.id, id));
   }
@@ -268,12 +350,14 @@ export class AgentProfiles {
   }
 
   async #ensureDefault(subject: string, provider: ProfileProvider): Promise<AgentProfile> {
+    // Its sign-in is a Google personal account: tagged personal from the start.
+    const context = provider === "antigravity" ? "personal" : undefined;
     const where = and(eq(agentProfiles.subject, subject), eq(agentProfiles.dirName, provider));
     const [found] = await this.db.select().from(agentProfiles).where(where).limit(1);
     if (found) return found;
     await this.db
       .insert(agentProfiles)
-      .values({ subject, provider, label: DEFAULT_PROFILE_LABEL, dirName: provider })
+      .values({ subject, provider, label: DEFAULT_PROFILE_LABEL, dirName: provider, ...(context ? { context } : {}) })
       .onConflictDoNothing();
     const [row] = await this.db.select().from(agentProfiles).where(where).limit(1);
     if (!row) throw new Error(`Could not make the Default ${provider} account for ${subject}`);

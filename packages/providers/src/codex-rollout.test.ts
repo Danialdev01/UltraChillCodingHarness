@@ -1,9 +1,9 @@
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DomainEvent } from "@ucch/protocol";
-import { lastCallUsage, readCodexRollout, turnUsage } from "./codex-rollout.js";
+import { lastCallUsage, readCodexRollout, RolloutTail, turnUsage } from "./codex-rollout.js";
 import { CodexProvider, compactCodexThread, mapCodexUsage, withCodexContext } from "./codex.js";
 import { FakeProcessHost, stdout } from "./testing.js";
 import type { AgentRun, ProviderRunInput } from "./types.js";
@@ -91,6 +91,47 @@ describe("withCodexContext", () => {
       kill: async () => {},
     } as unknown as AgentRun;
   }
+
+  it("sends readings while the turn runs, not only at its end", async () => {
+    const first = await upTo(19);
+    const both = await upTo(29);
+    const { base, path } = await home(first.text);
+    const input: ProviderRunInput = { ...ids, ctx: { cwd: base, env: { CODEX_HOME: base }, host: new FakeProcessHost([]) }, prompt: "again", resumeToken: SESSION, model: "gpt-6.1-sol" };
+    const completed: DomainEvent = {
+      type: "agent.turn_completed",
+      ...ids,
+      stopReason: "end_turn",
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      costUsd: 0,
+    };
+    let release!: () => void;
+    const quiet = new Promise<void>((resolve) => (release = resolve));
+    // The CLI writes its calls, then goes quiet (a subagent at work) before it ends.
+    const run = withCodexContext(
+      input,
+      () =>
+        fakeRun([completed], async () => {
+          await writeFile(path, both.text);
+          await quiet;
+        }),
+      () => SESSION,
+      Date.now,
+      20,
+    );
+    const events: DomainEvent[] = [];
+    const reading = (async () => {
+      for await (const event of run.events) {
+        events.push(event);
+        if (event.type === "context.usage" && events.length === 1) release();
+      }
+    })();
+    await reading;
+    const usage = events.filter((e) => e.type === "context.usage");
+    // One while it ran (before anything released the turn), one at its end.
+    expect(events[0]).toMatchObject({ type: "context.usage", usedTokens: 15_572, windowTokens: 475_000, status: "complete", harness: "codex" });
+    expect(usage).toHaveLength(2);
+    expect(events.at(-1)?.type).toBe("agent.turn_completed");
+  });
 
   it("sends the turn's last-call reading and its own usage ahead of its end", async () => {
     const first = await upTo(19);
@@ -206,4 +247,29 @@ describe("compacting a Codex session in place", () => {
   function ids() {
     return { threadId: "22222222-2222-4222-8222-222222222222" };
   }
+});
+
+describe("RolloutTail", () => {
+  it("reads only what was appended, across a line cut in two", async () => {
+    const base = await mkdtemp(join(tmpdir(), "ucch-rollout-tail-"));
+    cleanups.push(base);
+    const path = join(base, "rollout.jsonl");
+    const call = (total: number) =>
+      JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: total - 10, output_tokens: 10, total_tokens: total }, model_context_window: 272_000 } } });
+    await writeFile(path, `${call(100)}\n`);
+    let located: string | null = null;
+    // Before the turn: 100 tokens already in the file belong to the last turn.
+    const tail = new RolloutTail(() => located, { path, offset: Buffer.byteLength(`${call(100)}\n`) });
+    expect(await tail.poll()).toBe(false); // the session is not named yet
+    located = path;
+    expect(await tail.poll()).toBe(false); // nothing new
+    const next = `${call(5_000)}\n`;
+    await appendFile(path, next.slice(0, 20));
+    expect(await tail.poll()).toBe(false); // half a line
+    await appendFile(path, next.slice(20));
+    expect(await tail.poll()).toBe(true);
+    expect(tail.reading.last?.total).toBe(5_000);
+    expect(tail.reading.windowTokens).toBe(272_000);
+    expect(await tail.poll()).toBe(false);
+  });
 });

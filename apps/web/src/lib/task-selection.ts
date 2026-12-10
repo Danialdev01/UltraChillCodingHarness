@@ -11,6 +11,16 @@ export function toggleSelected(selected: ReadonlySet<string>, id: string, on = !
   return next
 }
 
+/** The selection with every one of `ids` turned on, or all of them off: a group's select button. */
+export function setSelected(selected: ReadonlySet<string>, ids: readonly string[], on: boolean): Set<string> {
+  const next = new Set(selected)
+  for (const id of ids) {
+    if (on) next.add(id)
+    else next.delete(id)
+  }
+  return next
+}
+
 /**
  * The selection plus every row from `anchor` to `target` in `order`, both
  * ends included. Without an anchor still in the list, it is just `target`.

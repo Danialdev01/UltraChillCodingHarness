@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { statfs } from "node:fs/promises";
 import { mkdir } from "@ucch/workspace-fs/fs";
@@ -97,7 +97,7 @@ import { serverReadings, Watchdog } from "./watchdog.js";
 import { probePriorityTools, terminalPriority, unwrapped, wrapperFor } from "./child-priority.js";
 import { AuthService, DEV_USER_ID } from "./auth.js";
 import { EventBus } from "./bus.js";
-import { cliProvidersEnabled, loadConfig, logLevel, shellPluginEnabled, webOrigin } from "./config.js";
+import { antigravityPilot, cliProvidersEnabled, loadConfig, logLevel, shellPluginEnabled, webOrigin } from "./config.js";
 import { BASELINE_HEADERS, originAllowed } from "./http-guards.js";
 import { admitGithubUser } from "./github-admission.js";
 import { ProviderService, workspaceSubject } from "./providers.js";
@@ -163,7 +163,9 @@ import {
 import { anonRouterCredits, openRouterCredits, type KeyCredits } from "./key-credits.js";
 import { accountQuotasFor } from "./account-quotas.js";
 import { AgentProfiles, toRef } from "./agent-profiles.js";
+import { SessionWarmups, WARMUP_PROMPT, isWarmupProvider } from "./session-warmup.js";
 import { registerAgentProfileRoutes } from "./agent-profiles-routes.js";
+import { AntigravityAuth } from "./antigravity-auth.js";
 import { backfillSessionTitles } from "./session-titles.js";
 import { registerSessionRoutes } from "./session-routes.js";
 import { exportFileName, loadSessionExport, renderSessionExport } from "./chat-export.js";
@@ -575,6 +577,15 @@ const uploads = new UploadStore(
 );
 
 /**
+ * The Antigravity pilot (plan11): on for one configured user, or off with
+ * the reason logged. Unsetting either variable and restarting is the
+ * rollback: the provider is gone, its turns refused, its history kept.
+ */
+const antigravityAtBoot = antigravityPilot(config);
+if (antigravityAtBoot.enabled) console.log(JSON.stringify({ msg: "Antigravity pilot enabled for one user", sandbox: antigravityAtBoot.sandbox }));
+else if (config.ANTIGRAVITY_BIN || config.ANTIGRAVITY_PILOT_USER_ID) console.warn(JSON.stringify({ msg: `Antigravity pilot disabled: ${antigravityAtBoot.reason}` }));
+
+/**
  * The vendor CLIs as providers. They run on the host until the container
  * runtime lands -- `HostProcessHost` is the seam a `docker exec` host later
  * replaces -- and are gated exactly like the host shell they amount to.
@@ -596,6 +607,7 @@ const providerService = new ProviderService(
     codexBin: config.CODEX_BIN,
     codexSandbox: config.CODEX_SANDBOX,
     ompBin: config.OMP_BIN,
+    ...(antigravityAtBoot.enabled ? { antigravity: { bin: antigravityAtBoot.bin, sandbox: antigravityAtBoot.sandbox } } : {}),
     isRepo: (cwd) => existsSync(join(cwd, ".git")),
     claudeReadRules: claudeWebGuidanceRules(webGuidanceFor(config)),
   }),
@@ -685,7 +697,32 @@ const agentProfiles = new AgentProfiles(
   db,
   (subject, provider, profile) => void providerService.ensureCredsDir(subject, provider, profile),
   (subject, provider, profile) => providerService.removeProfileDir(subject, provider, profile),
+  // The Antigravity pilot's one profile, for its user alone (plan11).
+  (subject) => (providerService.antigravityEligible(subject) ? ["antigravity"] : []),
 );
+
+/**
+ * Each account's session timer: at the minutes its schedule names, one small
+ * prompt on that account, so the plan's session window starts then.
+ */
+const sessionWarmups = new SessionWarmups({
+  scheduled: () => agentProfiles.withSessionTimer(),
+  fire: async (row, signal) => {
+    if (!isWarmupProvider(row.provider)) throw new Error("This account has no session timer.");
+    if (!cliProvidersEnabled(config)) throw new Error("Claude Code and Codex are disabled on this server.");
+    const resolved = await providerService.resolve(row.subject, row.provider, { profile: toRef(row) });
+    const asker = resolved.provider as { ask?: (input: import("@ucch/providers").ProviderAskInput) => Promise<string> };
+    if (!asker.ask) throw new Error("This server's provider cannot send a one-off prompt.");
+    // An empty folder of its own: the prompt has no tools, and no project to read.
+    const cwd = join(providerService.credsRoot, row.subject, ".session-timer");
+    mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    await asker.ask({ ctx: resolved.ctx(cwd), prompt: WARMUP_PROMPT, signal });
+    await agentProfiles.touch(row.id);
+  },
+  record: (id, result) => agentProfiles.recordSessionTimer(id, result),
+  onError: (error) => app.log.error({ err: error }, "session timer failed"),
+});
+sessionWarmups.start();
 
 const memoryAdmission = Boolean(config.AGENT_MEMORY_BUDGET_MB || config.AGENT_MEMORY_PAUSE_PERCENT);
 /** Where agent turns wait when the server runs as many as it allows. */
@@ -784,7 +821,7 @@ let agentKnowledge: AgentKnowledge | undefined;
 let knowledgeCatalog: KnowledgeCatalog | undefined;
 /** The agents' `db_*` tools over the workspace's saved connections; built with the knowledge tools. */
 let agentDatabase: AgentDatabase | undefined;
-const agentTurns = new AgentTurnReactor(
+const agentTurns: AgentTurnReactor = new AgentTurnReactor(
   db,
   store,
   {
@@ -1163,6 +1200,8 @@ const engine = new OrchestrationEngine(
     // Under the pool, with room left for the routes and reactors (loadConfig
     // holds it there): every command in flight can hold a connection.
     maxParallel: config.ENGINE_MAX_PARALLEL,
+    // Antigravity's one pilot user, when the pilot is on (plan11).
+    antigravityUserId: antigravityAtBoot.enabled && cliProvidersEnabled(config) ? antigravityAtBoot.userId : null,
     projectOfThread: (threadId) => access.projectOfThread(threadId),
     // A message into an archived or settled session makes it active again.
     checkModels: (principal, command) => agentTurns.checkModels(principal, command),
@@ -5378,13 +5417,30 @@ async function providerSubject(
   return (await workspaceService.allows(workspaceId, userId, permission)) ? workspaceSubject(workspaceId) : null;
 }
 
+/** The Antigravity pilot's sign-ins (plan11): the CLI's own remote flow, driven from Settings. */
+const antigravityAuth = new AntigravityAuth({
+  eligible: (subject) => providerService.antigravityEligible(subject),
+  start: (subject, timeoutMs) => providerService.antigravityLogin(subject, timeoutMs),
+  signedIn: async (subject) => providerService.antigravityChanged(subject),
+});
+
 registerAgentProfileRoutes(app, {
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   subjectFor: providerSubject,
   profiles: agentProfiles,
   health: (subject, provider, profile, fresh) => providerService.profileHealth(subject, provider, profile, { fresh }),
-  quota: (subject, provider, profile) => providerService.quotas.get(subject, provider, profile),
+  quota: (subject, provider, profile) =>
+    provider === "antigravity" ? providerService.antigravityQuota(subject, profile, "cached") : providerService.quotas.get(subject, provider, profile),
   signOut: (subject, provider, profile) => providerService.signOut(subject, provider, profile),
+  runSessionTimer: (row) => sessionWarmups.run(row),
+  antigravity: {
+    eligible: (subject) => providerService.antigravityEligible(subject),
+    auth: antigravityAuth,
+    quota: (subject, profile, mode) => providerService.antigravityQuota(subject, profile, mode),
+    stopRuns: async (subject) => {
+      await agentTurns.stopProviderRuns(subject, "antigravity");
+    },
+  },
   project: async (hash, userId) => {
     const found = await workspaceService.findByHash(hash, userId);
     if (!found) return null;
@@ -6779,7 +6835,8 @@ app.get("/api/account/quotas/accounts", async (request, reply) => {
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
   return accountQuotasFor(principal.userId, {
     profiles: (userId) => agentProfiles.list(userId),
-    subscriptionQuota: (userId, provider, profile) => providerService.quotas.get(userId, provider, profile),
+    subscriptionQuota: (userId, provider, profile) =>
+      provider === "antigravity" ? providerService.antigravityQuota(userId, profile, "cached") : providerService.quotas.get(userId, provider, profile),
     keys: (userId) => modelKeyStore.list(userId),
     hasLegacyOpenRouterKey: async (userId) => {
       const [row] = await db.select({ openrouter: users.openrouterKeyEncrypted }).from(users).where(eq(users.id, userId)).limit(1);
@@ -6854,6 +6911,8 @@ async function sessionQuotasFor(userId: string): Promise<SessionQuotas> {
     codex: await codex,
     native: openRouter,
     omp: { ...openRouter, provider: "omp" },
+    // Read on its own route (`/api/account/quotas/antigravity`), with its own refresh rules.
+    antigravity: { provider: "antigravity", status: "unavailable" },
   };
   return quotas;
 }
@@ -7055,7 +7114,8 @@ app.get<{ Querystring: { fresh?: string; workspace?: string } }>("/api/providers
     fresh: request.query.fresh === "1",
   });
   return {
-    providers,
+    // Antigravity's card only for its pilot user (plan11).
+    providers: providerService.visibleCards(subject, providers),
     defaultProvider: row?.defaultProvider ?? "native",
     cliEnabled: cliProvidersEnabled(config),
     encryptionAvailable: Boolean(config.SECRET_KEY),
@@ -7081,7 +7141,7 @@ app.post<{ Querystring: { workspace?: string } }>("/api/providers/refresh", asyn
 
   const providers = await providerService.refresh(subject);
   return {
-    providers,
+    providers: providerService.visibleCards(subject, providers),
     defaultProvider: row?.defaultProvider ?? "native",
     cliEnabled: cliProvidersEnabled(config),
     encryptionAvailable: Boolean(config.SECRET_KEY),
@@ -7116,6 +7176,9 @@ app.put("/api/settings/default-provider", async (request, reply) => {
 
   const parsed = DefaultProviderBody.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "a provider id or null is required" });
+  if (parsed.data.provider === "antigravity" && !providerService.antigravityEligible(principal.userId)) {
+    return reply.code(400).send({ error: "a provider id or null is required" });
+  }
 
   await db
     .update(users)

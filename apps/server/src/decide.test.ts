@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Command, REQUIRED_SCOPE, type Membership } from "@ucch/protocol";
 import {
+  ANTIGRAVITY_UNAVAILABLE,
   decide,
   type DecisionContext,
   type DecisionState,
@@ -1320,5 +1321,66 @@ describe("framework profiles (plan3 §1.3, §3.6)", () => {
     expect(
       run({ project: project(), workspace: workspace({ membership: member({ role: "viewer" }) }) }, { type: "project.framework_set", projectId: PROJECT, framework: null }),
     ).toMatchObject({ ok: false });
+  });
+});
+
+
+describe("Antigravity pilot gate (plan11)", () => {
+  const PILOT = USER.toLowerCase();
+  const OTHER = "99999999-9999-4999-8999-999999999999";
+  const send = (over: Partial<ThreadSnapshot> = {}, command: Partial<Command> = {}, ctxOver: Partial<DecisionContext> = {}) =>
+    run({ project: project(), thread: thread(over) }, { type: "thread.send", threadId: THREAD, text: "hi", ...command } as Command, ctxOver);
+
+  it("lets the pilot user start and continue an Antigravity session", () => {
+    expect(send({}, { provider: "antigravity" } as Partial<Command>, { antigravityUserId: PILOT })).toMatchObject({ ok: true });
+    expect(send({ provider: "antigravity", providerSessionId: "sess-1" }, {}, { antigravityUserId: PILOT })).toMatchObject({ ok: true });
+  });
+
+  it("refuses everyone else, and everyone while the pilot is off, in the same words", () => {
+    for (const ctxOver of [{ antigravityUserId: null }, { antigravityUserId: OTHER }, {}]) {
+      const asked = send({}, { provider: "antigravity" } as Partial<Command>, ctxOver);
+      expect(asked).toMatchObject({ ok: false, error: { code: "forbidden", message: ANTIGRAVITY_UNAVAILABLE } });
+      const bound = send({ provider: "antigravity", providerSessionId: "sess-1" }, {}, ctxOver);
+      expect(bound).toMatchObject({ ok: false, error: { code: "forbidden", message: ANTIGRAVITY_UNAVAILABLE } });
+    }
+  });
+
+  it("refuses to resume a session another account started", () => {
+    const d = send({ provider: "antigravity", providerSessionId: "sess-1", credentialUserId: OTHER }, {}, { antigravityUserId: PILOT });
+    expect(d).toMatchObject({ ok: false, error: { code: "forbidden" } });
+  });
+
+  it("refuses a read-only plan draft it cannot enforce", () => {
+    const d = send({ provider: "antigravity" }, { plan: "draft" } as Partial<Command>, { antigravityUserId: PILOT });
+    expect(d).toMatchObject({ ok: false, error: { code: "invalid" } });
+  });
+
+  it("lets only the account running the turn answer its approvals", () => {
+    const reply = (ctxOver: Partial<DecisionContext>, over: Partial<ThreadSnapshot> = {}) =>
+      run(
+        { project: project(), thread: thread({ provider: "antigravity", status: "running", ...over }) },
+        { type: "thread.permission_reply", threadId: THREAD, requestId: "acp-1", behavior: "allow" } as Command,
+        ctxOver,
+      );
+    expect(reply({ antigravityUserId: PILOT })).toMatchObject({ ok: true });
+    expect(reply({ antigravityUserId: PILOT, userId: OTHER })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    expect(reply({ antigravityUserId: PILOT }, { credentialUserId: OTHER })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    expect(reply({ antigravityUserId: null })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+  });
+
+  it("never switches or hands off to Antigravity by itself, nor for anyone but the pilot", () => {
+    const idle = { project: project(), thread: thread({ provider: "claude", providerSessionId: "s" }) };
+    const sw = (ctxOver: Partial<DecisionContext>, command: object = {}) =>
+      run(idle, { type: "thread.switch_harness", threadId: THREAD, targetProvider: "antigravity", ...command } as Command, ctxOver);
+    expect(sw({ antigravityUserId: PILOT })).toMatchObject({ ok: true });
+    expect(sw({ antigravityUserId: OTHER })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    expect(sw({ antigravityUserId: PILOT }, { auto: true, reason: "limit" })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    expect(sw({ antigravityUserId: PILOT, internal: true })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    const handoff = run(idle, { type: "thread.handoff_to", threadId: THREAD, targetProvider: "antigravity" } as Command, { antigravityUserId: OTHER });
+    expect(handoff).toMatchObject({ ok: false, error: { code: "forbidden" } });
+  });
+
+  it("leaves other providers as they were", () => {
+    expect(send({}, { provider: "claude" } as Partial<Command>)).toMatchObject({ ok: true });
   });
 });

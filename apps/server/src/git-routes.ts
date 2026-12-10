@@ -249,6 +249,16 @@ export function registerGitRoutes(app: FastifyInstance, deps: GitRouteDeps): voi
     return cached(request, reply, project.id, tree, "status", () => git.status(tree));
   });
 
+  // Lines added and removed since the branch left its base: the session card's "Changes" row.
+  app.get<{ Params: Hash }>("/api/projects/:hash/git/changes", async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send(notFound);
+    const tree = await treeFor(request, project);
+    if (!tree) return reply.code(404).send({ error: "session not found" });
+    if (!(await isRepo(project.id, tree))) return reply.code(409).send({ error: "not a git repository", notRepo: true });
+    return cached(request, reply, project.id, tree, "changes", () => git.changes(tree));
+  });
+
   app.get<{ Params: Hash; Querystring: unknown }>("/api/projects/:hash/git/diff", async (request, reply) => {
     const project = await projectFor(request);
     if (!project) return reply.code(404).send(notFound);

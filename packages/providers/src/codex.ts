@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { cacheHitRatio, cliContextWindow, codexCompactThreshold, occupancy, type DomainEvent, type FileDiff, type ReasoningEffort, type TokenUsage } from "@ucch/protocol";
 import { CODEX_IMAGE_INSTRUCTIONS, codexRollout, rolloutImagePaths, withCodexImages } from "./codex-images.js";
 import { codexFileDiffs, fileDiffEvent } from "./file-diff.js";
-import { lastCallUsage, readCodexRollout, turnUsage } from "./codex-rollout.js";
+import { lastCallUsage, readCodexRollout, RolloutTail, turnUsage } from "./codex-rollout.js";
 import { workspaceRelative } from "./claude.js";
 import type { ExitStatus } from "./process.js";
 import { exitedBySignal, runCli, type Normaliser } from "./run.js";
@@ -787,6 +787,9 @@ export function mapCodexUsage(usage: Record<string, unknown> | undefined): Token
   };
 }
 
+/** How often the meter reads a running Codex turn's rollout. */
+export const CODEX_LIVE_POLL_MS = 3_000;
+
 /**
  * A Codex turn's context reading and usage, from its rollout (plan2 §1.3):
  * after the run's events end -- the terminal one held back -- the rollout
@@ -798,8 +801,19 @@ export function mapCodexUsage(usage: Record<string, unknown> | undefined): Token
  *
  * No rollout, or no reading in it: the reading is `unavailable`, which shows
  * as unknown and triggers nothing.
+ *
+ * While the turn runs, the rollout is also read as it grows (`RolloutTail`,
+ * every `livePollMs`), and each new call's size goes out as a
+ * `context.usage` of its own, so the meter moves with the turn as it does
+ * for Claude Code rather than only at its end.
  */
-export function withCodexContext(input: ProviderRunInput, start: () => AgentRun, sessionId: () => string | null, now: () => number = Date.now): AgentRun {
+export function withCodexContext(
+  input: ProviderRunInput,
+  start: () => AgentRun,
+  sessionId: () => string | null,
+  now: () => number = Date.now,
+  livePollMs: number = CODEX_LIVE_POLL_MS,
+): AgentRun {
   const previous = codexRollout(input.ctx.env.CODEX_HOME, input.resumeToken);
   let offset = 0;
   try {
@@ -807,14 +821,66 @@ export function withCodexContext(input: ProviderRunInput, start: () => AgentRun,
   } catch {}
   const run = start();
   const ids = { threadId: input.threadId, turnId: input.turnId };
+  // The meter during the turn: Codex writes each call's `token_count` to
+  // its rollout as it goes, and `exec --json` prints none of them.
+  const tail = new RolloutTail(() => codexRollout(input.ctx.env.CODEX_HOME, sessionId() ?? input.resumeToken), { path: previous, offset });
+  const live = async (): Promise<DomainEvent | null> => {
+    if (!(await tail.poll())) return null;
+    const last = tail.reading.last;
+    if (!last) return null;
+    const call = lastCallUsage(last);
+    const usedTokens = last.total || occupancy(call);
+    if (usedTokens <= 0) return null;
+    const windowTokens = tail.reading.windowTokens ?? cliContextWindow("codex", input.model ?? null);
+    return {
+      type: "context.usage",
+      ...ids,
+      usedTokens,
+      windowTokens,
+      thresholdTokens: windowTokens ? codexCompactThreshold(windowTokens) : null,
+      status: tail.reading.windowTokens ? "complete" : "partial",
+      cachedTokens: call.cacheReadInputTokens,
+      harness: "codex",
+      model: input.model ?? null,
+      at: new Date(now()).toISOString(),
+    };
+  };
   return {
     ...run,
     events: {
       async *[Symbol.asyncIterator]() {
         const terminal: DomainEvent[] = [];
-        for await (const event of run.events) {
-          if (event.type === "agent.turn_completed" || event.type === "agent.turn_failed") terminal.push(event);
-          else yield event;
+        const iterator = run.events[Symbol.asyncIterator]();
+        let pending = iterator.next();
+        let lastPoll = now();
+        let finished = false;
+        try {
+          for (;;) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const tick = new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), Math.max(0, livePollMs - (now() - lastPoll)));
+            });
+            const next = await Promise.race([pending, tick]);
+            clearTimeout(timer);
+            if (next === null || now() - lastPoll >= livePollMs) {
+              // Quiet (a long call, a subagent at work) or busy: either way
+              // the meter is brought up to date every `livePollMs`.
+              lastPoll = now();
+              const reading = await live().catch(() => null);
+              if (reading) yield reading;
+              if (next === null) continue;
+            }
+            if (next.done) {
+              finished = true;
+              break;
+            }
+            pending = iterator.next();
+            const event = next.value;
+            if (event.type === "agent.turn_completed" || event.type === "agent.turn_failed") terminal.push(event);
+            else yield event;
+          }
+        } finally {
+          if (!finished) await iterator.return?.().catch(() => {});
         }
         const rollout = codexRollout(input.ctx.env.CODEX_HOME, sessionId() ?? input.resumeToken);
         const read = rollout ? await readCodexRollout(rollout, rollout === previous ? offset : 0) : null;

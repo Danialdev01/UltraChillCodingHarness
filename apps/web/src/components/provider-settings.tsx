@@ -24,10 +24,13 @@ import {
 import { NativeSelect } from "@/components/ui/native-select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AccountsList } from "@/components/agent-accounts"
+import { AntigravityRows } from "@/components/antigravity-settings"
+import { AntigravityMark } from "@/components/icons/harness/antigravity"
 import { ModelKeySettings } from "@/components/model-key-settings"
 import {
   fetchAccounts,
   fetchProviders,
+  hasAntigravity,
   refreshProviders,
   saveDefaultProvider,
   type AgentAccount,
@@ -70,12 +73,31 @@ const PROVIDER_META: Record<ListedId, { name: string; subtitle: string; tile: Re
     subtitle: "The harness's own agent loop, billed to your OpenRouter or AnonRouter keys.",
     tile: <BracesIcon className="size-3.5" aria-hidden />,
   },
+  antigravity: {
+    name: "Antigravity",
+    subtitle: "A pilot: Google's agy CLI on your personal Google account.",
+    tile: <AntigravityMark size={14} />,
+  },
 }
 
 type Tone = "ok" | "warn" | "muted"
 
 /** A provider's state in a word, and the longer line under it. */
 function providerStatus(card: ProviderCard): { badge: string; detail: string; tone: Tone } {
+  if (card.id === "antigravity" && card.enabled) {
+    switch (card.availability) {
+      case "ready":
+        return { badge: "Ready", detail: "Signed in · Personal", tone: "ok" }
+      case "signed_out":
+        return { badge: "Not signed in", detail: "Sign in with Google below.", tone: "warn" }
+      case "incompatible":
+        return { badge: "Unsupported", detail: "This agy version is not supported.", tone: "warn" }
+      case "unavailable_node":
+        return { badge: "Unavailable", detail: "Runs only on its pilot node.", tone: "muted" }
+      default:
+        return { badge: "Not installed", detail: "The agy executable was not found.", tone: "muted" }
+    }
+  }
   if (!card.enabled) return { badge: "Disabled", detail: "Turned off on this server.", tone: "muted" }
   if (!card.installed) {
     return card.id === "native"
@@ -205,6 +227,8 @@ export function ProviderSettings({
   const cards = data?.providers ?? null
   // The workspace's Custom card is listed when the page can show its key (`workspaceCustom`).
   const order: ListedId[] = workspaceId && !workspaceCustom ? ["claude", "codex"] : ["claude", "codex", "native"]
+  // The pilot is personal: listed for its one user, never on a workspace's page.
+  if (!workspaceId && hasAntigravity(cards)) order.push("antigravity")
   const defaultProvider = workspaceId ? null : (data?.defaultProvider ?? null)
   const listedDefault = order.find((id) => id === defaultProvider) ?? null
   const current: ListedId = selected ?? listedDefault ?? order[0]!
@@ -273,6 +297,15 @@ export function ProviderSettings({
           lines={{ claude: accountLine("claude", accounts), codex: accountLine("codex", accounts) }}
           renderDetail={(id, compact) => {
             const card = cards?.[id] ?? null
+            if (id === "antigravity") {
+              return (
+                <AntigravityRows
+                  card={card}
+                  account={accounts?.find((a) => a.provider === "antigravity") ?? null}
+                  onChanged={() => void load(true)}
+                />
+              )
+            }
             if (id === "native") {
               return workspaceCustom ? workspaceCustom(() => void load(true)) : <NativeRows onChanged={() => void load(true)} />
             }

@@ -1527,7 +1527,7 @@ export const agentProfiles = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     subject: text("subject").notNull(),
-    /** `claude` or `codex`. */
+    /** `claude`, `codex`, or `antigravity` (the plan11 pilot user's one profile). */
     provider: text("provider").notNull(),
     label: text("label").notNull(),
     /** `personal` or `work`. */
@@ -1540,6 +1540,17 @@ export const agentProfiles = pgTable(
     /** True when the CLI gave no reset time and `limit_resets_at` is a guess. */
     limitEstimated: boolean("limit_estimated").notNull().default(false),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    /**
+     * The session timer: a five-field cron expression, read in
+     * `warmup_timezone`. At each match the harness sends one small prompt on
+     * this account so the plan's session window starts then. Null when off.
+     */
+    warmupCron: text("warmup_cron"),
+    warmupTimezone: text("warmup_timezone"),
+    /** The last time the session timer fired, and how it went. */
+    warmupLastAt: timestamp("warmup_last_at", { withTimezone: true }),
+    warmupLastOk: boolean("warmup_last_ok"),
+    warmupLastError: text("warmup_last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

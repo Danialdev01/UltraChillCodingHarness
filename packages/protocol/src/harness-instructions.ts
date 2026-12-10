@@ -261,6 +261,7 @@ export const HARNESS_LABELS: Record<CliProviderId | "native", string> = {
   claude: "Claude Code",
   codex: "Codex",
   omp: "OMP",
+  antigravity: "Antigravity",
 };
 
 /** The most of any one value the runtime info repeats. */

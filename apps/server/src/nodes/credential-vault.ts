@@ -44,6 +44,13 @@ export const WRITEBACK: Record<string, readonly string[]> = {
   omp: ["agent/agent.db"],
 };
 
+/**
+ * Logins that never leave main (plan11): the Antigravity pilot's state
+ * directory stays on the one node its executable is installed on, and is
+ * never bundled, shipped or written back.
+ */
+export const NEVER_SYNCED: ReadonlySet<string> = new Set(["antigravity"]);
+
 const BUNDLE_MAX = 32 * 1024 * 1024;
 export const LEASE_WINDOW_MS = 10 * 60 * 1000;
 export const LEASE_WAIT_MS = 30 * 1000;
@@ -170,6 +177,7 @@ function allowed(list: readonly string[], rel: string): boolean {
 
 /** The login folder's allowlisted files, sorted by path. */
 export async function readBundle(dir: string, provider: string): Promise<CredentialFile[]> {
+  if (NEVER_SYNCED.has(provider)) return [];
   const list = BUNDLE[provider] ?? [];
   const out: CredentialFile[] = [];
   let total = 0;
@@ -342,6 +350,7 @@ export class CredentialVault {
    * `RoutedProcessHost`.
    */
   async ensure(nodeId: string, ref: Omit<CredentialRef, "version">, channel: LinkChannel): Promise<CredentialRef> {
+    if (NEVER_SYNCED.has(ref.provider)) throw new NodeCallError("EUNSUPPORTED", `the ${ref.provider} login is never synchronised to another node`);
     const key: Key = { subject: ref.subject, provider: ref.provider, dirName: ref.dirName };
     await this.waitForLease(nodeId, key);
     const full = await this.locked(key, async () => {
@@ -362,6 +371,7 @@ export class CredentialVault {
 
   /** `creds.writeback` from a node: the files its runs changed, sealed for main. */
   async writeback(nodeId: string, p: CredentialRef & { sealed: string }): Promise<{ accepted: boolean; version: number }> {
+    if (NEVER_SYNCED.has(p.provider)) return { accepted: false, version: 0 };
     const key: Key = { subject: p.subject, provider: p.provider, dirName: p.dirName };
     const incoming = (JSON.parse(open(p.sealed, this.box, credentialAad(p)).toString("utf8")) as CredentialFile[]).filter((f) => allowed(WRITEBACK[p.provider] ?? [], f.path));
     const result = await this.locked(key, async () => {

@@ -8,7 +8,7 @@ import type {
   GitLogPage,
   GitRemoteInfo,
   GitResolveStrategy,
-  GitStatus,
+  GitChanges, GitStatus,
   GitSyncResult,
 } from "@ucch/protocol"
 
@@ -78,6 +78,9 @@ type Paths = string[] | "all"
 const pathsBody = (paths: Paths) => (paths === "all" ? { all: true } : { paths })
 
 export const fetchGitStatus = (hash: ProjectTarget) => get<GitStatus>(hash, "status", "Could not read the repository.")
+
+/** Lines added and removed since the branch left its base: the session card's "Changes" row. */
+export const fetchGitChanges = (hash: ProjectTarget) => get<GitChanges>(hash, "changes", "Could not count the changes.")
 
 export const fetchGitDiff = (hash: ProjectTarget, path: string, scope: GitDiffScope) =>
   get<GitDiff>(hash, `diff?path=${encodeURIComponent(path)}&scope=${scope}`, "Could not read the diff.")

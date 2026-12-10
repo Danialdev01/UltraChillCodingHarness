@@ -1073,6 +1073,9 @@ export function isSecretName(name: string): boolean {
  * `/usr/bin`, and every version manager -- which is how most people have
  * their toolchain -- lives somewhere else entirely.
  */
+/** Docker client settings `terminalEnv` drops; the project's own (`docker/env.ts`) are added back. */
+export const DOCKER_ENV = ["DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"] as const;
+
 export function terminalEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(source)) {
@@ -1086,6 +1089,9 @@ export function terminalEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.Pro
   // would keep dotfiles out of it and cost the user every setting they have.
   env.HOME = source.HOME || homedir();
   env.TERM = "xterm-256color";
+  // Docker is reached through the UCCH gateway or not at all: whatever the
+  // server itself was started with never leaks into a terminal or an agent.
+  for (const name of DOCKER_ENV) delete env[name];
   env.COLORTERM = "truecolor";
   env.LANG = source.LANG || "C.UTF-8";
   // Says which harness a script is running under, and is how a prompt or an

@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils"
 import { useTransitionRouter } from "@/lib/view-transitions"
 import { useMe, useShell } from "@/lib/workspace-context"
 import { isTypingTarget, plainLetter } from "@/lib/task-edit"
-import { pruneSelected, selectRange, toggleSelected } from "@/lib/task-selection"
+import { pruneSelected, selectRange, setSelected, toggleSelected } from "@/lib/task-selection"
 import { InboxSelectionBar } from "./inbox-selection-bar"
 import { NewTaskDialog, type NewTaskPreset } from "./new-task-dialog"
 import { TaskList, listOrder } from "./task-list"
@@ -283,6 +283,11 @@ function useListSelection(tasks: readonly Task[] | null, order: readonly string[
     },
     [order],
   )
+  /** A group header's button: all of its rows on, or all off. */
+  const pickMany = React.useCallback((group: readonly Task[], on: boolean) => {
+    setIds((current) => setSelected(current, group.map((t) => t.id), on))
+    anchor.current = on ? (group.at(-1)?.id ?? anchor.current) : anchor.current
+  }, [])
 
   // Esc lets go, unless something above the list (the panel, a dialog, a menu) takes it.
   const any = ids.size > 0
@@ -306,7 +311,7 @@ function useListSelection(tasks: readonly Task[] | null, order: readonly string[
   }
 
   const selected = React.useMemo(() => (tasks ?? []).filter((t) => ids.has(t.id)), [tasks, ids])
-  return { ids, tasks: selected, pick, all, clear, onKeyDown }
+  return { ids, tasks: selected, pick, pickMany, all, clear, onKeyDown }
 }
 
 /** Inbox, or the Planned board: the person's own tasks, in every workspace. */
@@ -362,6 +367,7 @@ export function MyTasksPage({ view }: { view: TaskView }) {
             showReadiness
             selected={select.ids}
             onSelect={select.pick}
+            onSelectGroup={select.pickMany}
           />
         </div>
       ) : (

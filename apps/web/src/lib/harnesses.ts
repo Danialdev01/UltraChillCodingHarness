@@ -1,5 +1,6 @@
 import type { ComponentType } from "react"
 
+import { AntigravityMark } from "@/components/icons/harness/antigravity"
 import { ClaudeMark } from "@/components/icons/harness/claude"
 import { CodexMark } from "@/components/icons/harness/codex"
 import type { HarnessIconProps } from "@/components/icons/harness/types"
@@ -17,7 +18,7 @@ import { bareModelId } from "@/lib/model-keys"
  * OMP's mark, since OMP serves it -- so they share a harness. A new one (Gemini CLI, OpenCode) is a row here and a mark
  * in `components/icons/harness/`.
  */
-export type HarnessId = "claude" | "codex" | "ucch"
+export type HarnessId = "claude" | "codex" | "ucch" | "antigravity"
 
 export interface HarnessDef {
   /** `unknown` for the fallback. */
@@ -34,6 +35,7 @@ const PROVIDERS: Record<string, HarnessId> = {
   codex: "codex",
   native: "ucch",
   omp: "ucch",
+  antigravity: "antigravity",
 }
 
 const lastSegment = (model: string) => model.split("/").pop() ?? model
@@ -64,7 +66,18 @@ export function codexModelLabel(model: string): string {
   return `GPT-${match[1]}${rest ? ` ${rest}` : ""}`
 }
 
+/** `gemini-3-pro` -> "Gemini 3 Pro"; an id that is not dashed words reads as itself. */
+export function antigravityModelLabel(model: string): string {
+  const id = lastSegment(model)
+  if (!/^[a-z0-9]+(?:-[a-z0-9.]+)+$/i.test(id)) return id
+  return id
+    .split("-")
+    .map((word) => (/^(gpt|glm)$/i.test(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1)))
+    .join(" ")
+}
+
 export const HARNESSES: Record<HarnessId, HarnessDef> = {
+  antigravity: { id: "antigravity", name: "Antigravity", icon: AntigravityMark, modelLabel: antigravityModelLabel },
   claude: { id: "claude", name: "Claude Code", icon: ClaudeMark, modelLabel: claudeModelLabel },
   codex: { id: "codex", name: "Codex", icon: CodexMark, modelLabel: codexModelLabel },
   ucch: {

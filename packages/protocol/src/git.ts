@@ -49,6 +49,20 @@ export const GitStatus = z.object({
 });
 export type GitStatus = z.infer<typeof GitStatus>;
 
+/**
+ * Lines added and removed since the branch left its base: committed and
+ * uncommitted work together, new files counted whole. The session card's
+ * "Changes vs origin/main" row.
+ */
+export const GitChanges = z.object({
+  /** What it is measured against: `origin/main`, the upstream, or `HEAD` with no remote. */
+  base: z.string(),
+  added: z.number().int().min(0),
+  removed: z.number().int().min(0),
+  files: z.number().int().min(0),
+});
+export type GitChanges = z.infer<typeof GitChanges>;
+
 export const GitDiffScope = z.enum(["worktree", "index", "untracked"]);
 export type GitDiffScope = z.infer<typeof GitDiffScope>;
 

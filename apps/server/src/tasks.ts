@@ -465,7 +465,7 @@ function assigneeColumns(assignee: TaskAssignee | null, actorId: string): Partia
 function assigneeOf(row: ProjectTaskRow): TaskAssignee | null {
   if (row.assigneeKind === "user" && row.assigneeUserId) return { kind: "user", userId: row.assigneeUserId };
   if (row.assigneeKind === "agent") {
-    const provider = ProviderId.safeParse(row.agentProvider);
+    const provider = ProviderId.exclude(["antigravity"]).safeParse(row.agentProvider);
     return {
       kind: "agent",
       provider: provider.success ? provider.data : "native",

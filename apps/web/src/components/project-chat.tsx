@@ -151,6 +151,7 @@ import {
   rememberLastProvider,
 } from "@/lib/model-preference";
 import { ProviderSelect, useAccounts, useProviders } from "@/components/provider-picker";
+import { AntigravityQuotaIndicator } from "@/components/antigravity-settings";
 import { ChoicePromptCard } from "@/components/choice-prompt";
 import { PausedCard, ResumeCard } from "@/components/resume-card";
 import { SessionProgressChip } from "@/components/session-progress-chip";
@@ -158,6 +159,7 @@ import { useProjectSessions } from "@/lib/project-sessions";
 import {
   billingLabel,
   fetchProjectAccounts,
+  hasAntigravity,
   providerBlocker,
   saveProjectDefaultAccount,
   type AgentAccount,
@@ -3563,6 +3565,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 />
               </span>
               <div className="ml-auto flex shrink-0 items-center gap-0.5 @lg:min-w-0 @lg:shrink">
+                {/* The pilot's quota, always in view for its one user (plan11). */}
+                {hasAntigravity(providers.cards) && <AntigravityQuotaIndicator running={running} />}
                 <ProviderSelect
                   providers={providers}
                   value={provider}

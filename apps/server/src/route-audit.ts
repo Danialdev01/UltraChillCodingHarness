@@ -118,6 +118,8 @@ const IGNORED = new Set([
   "POST /api/projects/:hash/git/commit-message",
   // A diagram generation announces its own start and end (see index.ts).
   "POST /api/projects/:hash/diagrams/:kind/generate",
+  // Asking the Antigravity CLI for its quota reads; it changes nothing (plan11).
+  "POST /api/account/quotas/antigravity/refresh",
 ]);
 
 const TABLE: Record<string, Describe> = {
@@ -476,7 +478,13 @@ const TABLE: Record<string, Describe> = {
   "POST /api/agent-profiles": (_p, b) => account("settings.profiles", `Added ${str(b?.provider) ?? "a"} account ${quoted(b?.label, "")}`.trim()),
   "PATCH /api/agent-profiles/:id": () => account("settings.profiles", "Changed a subscription account"),
   "DELETE /api/agent-profiles/:id": () => account("settings.profiles", "Deleted a subscription account"),
+  "PUT /api/agent-profiles/:id/session-timer": (_p, b) => account("settings.profiles", b?.cron ? "Set a session timer schedule" : "Turned a session timer off"),
+  "POST /api/agent-profiles/:id/session-timer/run": () => account("settings.profiles", "Started a session timer by hand"),
   "DELETE /api/agent-profiles/:id/credentials": () => account("settings.credentials", "Signed a subscription account out"),
+  // Antigravity's sign-in (plan11). Never the code, nor the link: only that it happened.
+  "POST /api/agent-profiles/:id/antigravity-login": () => account("settings.credentials", "Started signing in to Antigravity"),
+  "POST /api/agent-profiles/:id/antigravity-login/:attemptId/code": () => account("settings.credentials", "Signed in to Antigravity"),
+  "DELETE /api/agent-profiles/:id/antigravity-login/:attemptId": () => account("settings.credentials", "Cancelled signing in to Antigravity"),
 
   // -- SSH hosts (the Terminal section) -----------------------------------------
   // Paths only, never contents: a file's bytes or an agent's message stay out of the history.

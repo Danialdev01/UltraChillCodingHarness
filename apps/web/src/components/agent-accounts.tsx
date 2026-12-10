@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import {
+  AlarmClockIcon,
   BriefcaseIcon,
   CheckIcon,
   Loader2Icon,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
+import { SessionTimerEditor, SessionTimerLine, startSessionNow } from "@/components/session-timer"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -157,7 +159,8 @@ function AccountRow({
   onSignIn: () => void
   onChanged: () => void
 }) {
-  const [busy, setBusy] = React.useState<"signout" | "delete" | "context" | "rename" | null>(null)
+  const [busy, setBusy] = React.useState<"signout" | "delete" | "context" | "rename" | "timer" | null>(null)
+  const [editingTimer, setEditingTimer] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [renaming, setRenaming] = React.useState(false)
   const [label, setLabel] = React.useState(account.label)
@@ -308,6 +311,12 @@ function AccountRow({
                   Sign out
                 </DropdownMenuItem>
               )}
+              {account.sessionTimer && (
+                <DropdownMenuItem onClick={() => setEditingTimer(true)}>
+                  <AlarmClockIcon />
+                  {account.sessionTimer.cron ? "Edit session timer…" : "Session timer…"}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={() => setRenaming(true)}>
                 <PencilIcon />
                 Rename
@@ -332,6 +341,32 @@ function AccountRow({
         )}
       </div>
 
+      {account.sessionTimer && !editingTimer && (
+        <SessionTimerLine
+          timer={account.sessionTimer}
+          readOnly={readOnly}
+          running={busy === "timer"}
+          onEdit={() => setEditingTimer(true)}
+          onRun={() =>
+            void act("timer", async () => {
+              const failure = await startSessionNow(account.id, workspaceId)
+              if (failure) throw new Error(failure)
+            })
+          }
+        />
+      )}
+      {account.sessionTimer && editingTimer && (
+        <SessionTimerEditor
+          accountId={account.id}
+          timer={account.sessionTimer}
+          workspaceId={workspaceId}
+          onDone={(changed) => {
+            setEditingTimer(false)
+            if (changed) onChanged()
+          }}
+        />
+      )}
+
       {error && <p className="text-destructive mt-2 pl-10 text-sm">{error}</p>}
 
       <ConfirmDialog
@@ -353,6 +388,7 @@ function AccountRow({
 const PROVIDER_TERMS: Record<AccountProvider, { vendor: string; url: string }> = {
   claude: { vendor: "Anthropic", url: "https://www.anthropic.com/legal/consumer-terms" },
   codex: { vendor: "OpenAI", url: "https://openai.com/policies/terms-of-use/" },
+  antigravity: { vendor: "Google", url: "https://antigravity.google/terms/" },
 }
 
 function NewAccountForm({

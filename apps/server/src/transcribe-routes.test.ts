@@ -20,7 +20,7 @@ function build(overrides: Partial<TranscribeRouteDeps> = {}) {
     projectFor: async () => ({ id: "project" }) as ProjectSummary,
     openrouterKeyFor: async () => "sk-or-test",
     baseUrl: "https://openrouter.example/api/v1",
-    model: "google/gemini-2.5-flash",
+    model: "google/gemini-3.8-flash",
     ...overrides,
   });
   return server;
@@ -69,7 +69,7 @@ it("sends the clip to OpenRouter as input_audio and returns the transcript", asy
   expect(url).toBe("https://openrouter.example/api/v1/chat/completions");
   expect((init.headers as Record<string, string>).authorization).toBe("Bearer sk-or-test");
   const body = JSON.parse(init.body as string);
-  expect(body.model).toBe("google/gemini-2.5-flash");
+  expect(body.model).toBe("google/gemini-3.8-flash");
   const audio = body.messages[0].content.find((part: { type: string }) => part.type === "input_audio");
   expect(audio.input_audio).toEqual({ data: Buffer.from("RIFFwave").toString("base64"), format: "wav" });
 });

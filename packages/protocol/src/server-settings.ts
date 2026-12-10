@@ -29,6 +29,10 @@ export const ServerResourceSettings = z.object({
   resumeMarginPercent: z.number().int().min(1).max(30).default(10),
   /** CPU must stay over its limit this long before anything is frozen: a build's spike is not a reason. */
   sustainSeconds: z.number().int().min(15).max(300).default(30),
+  /** Memory a container an agent or terminal creates gets when it sets none (the Docker gateway). */
+  dockerMemoryMb: z.number().int().min(256).max(65536).default(2048),
+  /** CPUs such a container gets when it sets none. */
+  dockerCpus: z.number().min(0.25).max(64).default(2),
 });
 export type ServerResourceSettings = z.infer<typeof ServerResourceSettings>;
 

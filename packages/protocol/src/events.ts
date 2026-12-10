@@ -570,11 +570,14 @@ const ContextInjected = z.object({
  * `native` is the harness's own loop against OpenRouter. `claude` and `codex`
  * are the vendors' CLIs, run as processes and billed to the person's own
  * subscription. `omp` is the oh-my-pi agent, also a process, billed to the
- * workspace's OpenRouter key like `native`, which it replaces. Every provider
+ * workspace's OpenRouter key like `native`, which it replaces. `antigravity`
+ * is Google's Antigravity CLI (`agy acp`), spoken to over the Agent Client
+ * Protocol and billed to the pilot user's own Google entitlement (plan11);
+ * it is enabled for one configured user only. Every provider
  * normalises into the same events below: the browser never needs to know
  * which one produced a line, and must not.
  */
-export const ProviderId = z.enum(["native", "claude", "codex", "omp"]);
+export const ProviderId = z.enum(["native", "claude", "codex", "omp", "antigravity"]);
 export type ProviderId = z.infer<typeof ProviderId>;
 
 /**
@@ -677,7 +680,7 @@ const ThreadHarnessSwitchFailed = z.object({
 });
 
 /** The providers that keep a session of their own to resume. */
-export const CliProviderId = z.enum(["claude", "codex", "omp"]);
+export const CliProviderId = z.enum(["claude", "codex", "omp", "antigravity"]);
 export type CliProviderId = z.infer<typeof CliProviderId>;
 
 /**
@@ -798,7 +801,7 @@ const ContextUsage = z.object({
   /** The turn's first call: the share of its input read from the cache, 0-1. */
   cacheHitRatio: z.number().min(0).max(1).nullable().optional(),
   /** The harness and model that took it: a reading belongs to them. */
-  harness: z.enum(["native", "claude", "codex", "omp"]).optional(),
+  harness: z.enum(["native", "claude", "codex", "omp", "antigravity"]).optional(),
   model: z.string().max(200).nullable().optional(),
   /** When it was taken, ISO. */
   at: z.string().datetime().optional(),

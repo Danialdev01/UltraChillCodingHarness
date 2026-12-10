@@ -86,7 +86,7 @@ describe("provider configuration", () => {
   });
 
   it("transcribes dictation with an audio-capable OpenRouter model", () => {
-    expect(load({ TRANSCRIBE_MODEL: "" }).TRANSCRIBE_MODEL).toBe("google/gemini-2.5-flash");
+    expect(load({ TRANSCRIBE_MODEL: "" }).TRANSCRIBE_MODEL).toBe("google/gemini-3.8-flash");
     expect(load({ TRANSCRIBE_MODEL: "openai/gpt-4o-audio-preview" }).TRANSCRIBE_MODEL).toBe(
       "openai/gpt-4o-audio-preview",
     );

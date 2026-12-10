@@ -108,7 +108,7 @@ const Env = z.object({
    * model is asked to do here, and billing them at the coding model's rate
    * made a single search cost about as much as a turn of real work.
    */
-  SEARCH_MODEL: z.string().default("google/gemini-2.5-flash"),
+  SEARCH_MODEL: z.string().default("google/gemini-3.8-flash"),
 
   /**
    * The model behind the composer's dictation fallback, for browsers with no
@@ -116,7 +116,7 @@ const Env = z.object({
    * transcription endpoint, so the clip goes to an audio-capable chat model,
    * billed to the user's own OpenRouter key.
    */
-  TRANSCRIBE_MODEL: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("google/gemini-2.5-flash")),
+  TRANSCRIBE_MODEL: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("google/gemini-3.8-flash")),
 
   /**
    * The model behind every harness's `image_generate`: an OpenRouter model
@@ -163,7 +163,7 @@ const Env = z.object({
    */
   WEB_GUIDANCE_DIR: z.string().optional(),
   DOC_PYTHON: z.string().default("python3"),
-  DOC_VISION_MODEL: z.string().default("google/gemini-2.5-flash"),
+  DOC_VISION_MODEL: z.string().default("google/gemini-3.8-flash"),
   /**
    * Document renders run at once, across all turns: an office suite or a
    * headless browser each, so on a small server the rest wait their turn.
@@ -329,6 +329,20 @@ const Env = z.object({
    * PATH; the image pins `/opt/omp/bin/omp`.
    */
   OMP_BIN: z.string().default("omp"),
+
+  /**
+   * The Antigravity pilot (plan11): Google's unmodified `agy`, spoken to
+   * over ACP, for exactly one UCCH user. Both must be set -- an absolute
+   * path the operator installed, and that user's id -- or the provider does
+   * not exist: no card, no login, no turn. Unsetting either is the rollback.
+   */
+  ANTIGRAVITY_BIN: z.string().optional(),
+  ANTIGRAVITY_PILOT_USER_ID: z.string().optional(),
+  /** `agy acp --sandbox`: its terminal commands under the CLI's own sandbox. On unless "false" or "0". */
+  ANTIGRAVITY_SANDBOX: z
+    .string()
+    .optional()
+    .transform((v) => !(v === "false" || v === "0")),
 
   /**
    * New "Custom" threads run on OMP instead of the native loop. Off until the
@@ -673,6 +687,24 @@ export function shellPluginEnabled(config: Config): boolean {
  * exactly what the `shell` plugin is -- so they are held to the same gate
  * rather than opening a second door to the same room.
  */
+/** The Antigravity pilot's settings, or why it is off (plan11). */
+export type AntigravityPilot =
+  | { enabled: true; bin: string; userId: string; sandbox: boolean }
+  | { enabled: false; reason: string };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function antigravityPilot(config: Pick<Config, "ANTIGRAVITY_BIN" | "ANTIGRAVITY_PILOT_USER_ID" | "ANTIGRAVITY_SANDBOX"> & Partial<Config>): AntigravityPilot {
+  const bin = config.ANTIGRAVITY_BIN?.trim() ?? "";
+  const userId = config.ANTIGRAVITY_PILOT_USER_ID?.trim() ?? "";
+  if (!bin && !userId) return { enabled: false, reason: "ANTIGRAVITY_BIN and ANTIGRAVITY_PILOT_USER_ID are not set" };
+  if (!bin) return { enabled: false, reason: "ANTIGRAVITY_BIN is not set" };
+  if (!bin.startsWith("/")) return { enabled: false, reason: "ANTIGRAVITY_BIN must be an absolute path" };
+  if (!userId) return { enabled: false, reason: "ANTIGRAVITY_PILOT_USER_ID is not set" };
+  if (!UUID.test(userId)) return { enabled: false, reason: "ANTIGRAVITY_PILOT_USER_ID is not a user id" };
+  return { enabled: true, bin, userId: userId.toLowerCase(), sandbox: config.ANTIGRAVITY_SANDBOX !== false };
+}
+
 export function cliProvidersEnabled(config: Config): boolean {
   return shellPluginEnabled(config);
 }

@@ -25,7 +25,12 @@ rmSync(out, { recursive: true, force: true });
 
 await build({
   // The API, and the collab service: its own process (deploy/s6/s6-rc.d/collab).
-  entryPoints: { server: join(here, "src/index.ts"), collab: join(here, "src/collab.ts") },
+  entryPoints: {
+    server: join(here, "src/index.ts"),
+    collab: join(here, "src/collab.ts"),
+    // The Docker gateway sidecar (docker-compose.yml, `docker-gateway`).
+    "docker-gateway": join(here, "src/docker-gateway-main.ts"),
+  },
   outdir: out,
   outExtension: { ".js": ".mjs" },
   bundle: true,

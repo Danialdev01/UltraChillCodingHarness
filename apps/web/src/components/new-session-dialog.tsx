@@ -33,7 +33,9 @@ const RUN_MODES: { value: RunMode; label: string }[] = [
 ]
 
 /** The harnesses a new session can start on, in the order the picker shows them. */
-export const HARNESS_CHOICES: ProviderId[] = ["claude", "codex", "native"]
+/** The harnesses a new session or a task picks from; the Antigravity pilot is picked in the chat. */
+export type HarnessChoice = Exclude<ProviderId, "antigravity" | "omp">
+export const HARNESS_CHOICES: HarnessChoice[] = ["claude", "codex", "native"]
 
 /** Where the chat keeps the model a project last used with a harness (`project-chat.tsx`). */
 const modelKey = (projectId: string, provider: ProviderId) => (provider === "native" ? projectId : `${projectId}:${provider}`)
@@ -147,7 +149,7 @@ export function NewSessionDialog({
     if (!open || !cards) return
     const last = readLastProvider(project.id) as ProviderId | null
     const usable = (id: ProviderId | null): id is ProviderId =>
-      id !== null && HARNESS_CHOICES.includes(id) && Boolean(cards[id]) && !providerBlocker(cards[id])
+      id !== null && (HARNESS_CHOICES as readonly ProviderId[]).includes(id) && Boolean(cards[id]) && !providerBlocker(cards[id])
     const preferred = workspaceDefaults.provider
     const pick = usable(preferred) ? preferred : usable(last) ? last : (HARNESS_CHOICES.find(usable) ?? null)
     setProvider(pick)
@@ -366,7 +368,7 @@ export function HarnessCards({
 }: {
   cards: Record<ProviderId, ProviderCard> | null
   value: ProviderId | null
-  onChange: (id: ProviderId) => void
+  onChange: (id: HarnessChoice) => void
   disabled?: boolean
   labelledBy?: string
 }) {
@@ -378,7 +380,7 @@ export function HarnessCards({
   })
   const usable = rows.filter((row) => row.ready).map((row) => row.id)
   // With nothing checked yet, the first usable card is the one Tab reaches.
-  const tabStop = value && usable.includes(value) ? value : usable[0]
+  const tabStop = value && (usable as ProviderId[]).includes(value) ? (value as HarnessChoice) : usable[0]
 
   function onKeyDown(event: React.KeyboardEvent) {
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]

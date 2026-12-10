@@ -705,3 +705,25 @@ describe("merge", () => {
     await expect(git.merge(PROJECT, "--abort", AUTHOR)).rejects.toThrow(GitRefError);
   });
 });
+
+describe("GitService.changes", () => {
+  it("counts committed, uncommitted and new lines since the branch left origin/main", async () => {
+    await write("a.txt", "one\ntwo\nthree\n");
+    await commitAll("base");
+    // The base as a remote-tracking ref: what a clone's `origin/main` would be.
+    await sh(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    await sh(["switch", "-q", "-c", "work"]);
+    await write("a.txt", "one\n2\nthree\nfour\n");
+    await commitAll("committed edit");
+    await write("a.txt", "one\n2\nthree\nfour\nfive\n");
+    await write("new/b.txt", "x\ny\n");
+    expect(await git.changes(PROJECT)).toEqual({ base: "origin/main", added: 5, removed: 1, files: 2 });
+  });
+
+  it("falls back to uncommitted work against HEAD with no remote", async () => {
+    await write("a.txt", "one\n");
+    await commitAll("base");
+    await write("a.txt", "uno\n");
+    expect(await git.changes(PROJECT)).toEqual({ base: "HEAD", added: 1, removed: 1, files: 1 });
+  });
+});

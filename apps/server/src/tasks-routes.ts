@@ -72,7 +72,8 @@ const Assignee = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user"), userId: Uuid }),
   z.object({
     kind: z.literal("agent"),
-    provider: ProviderId,
+    // The Antigravity pilot runs chat turns only (plan11): tasks never name it.
+    provider: ProviderId.exclude(["antigravity"]),
     model: z.string().trim().min(1).max(200).nullable(),
     effort: ReasoningEffort.nullable().optional(),
   }),

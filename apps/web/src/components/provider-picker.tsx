@@ -12,6 +12,7 @@ import {
   accountStatus,
   fetchAccounts,
   fetchProviders,
+  hasAntigravity,
   PROVIDERS_CHANGED,
   providerBlocker,
   refreshProviders,
@@ -93,6 +94,11 @@ function accountBlocker(account: AgentAccount): string | null {
 
 const ORDER: ProviderId[] = ["native", "claude", "codex"]
 
+/** The picker's rows: Antigravity's only for its pilot user (plan11). */
+function orderFor(cards: Record<ProviderId, ProviderCard> | null): ProviderId[] {
+  return hasAntigravity(cards) ? [...ORDER, "antigravity"] : ORDER
+}
+
 /** A named key's tile at the size of a harness icon. */
 const KEY_TILE = "size-4 rounded-[4px] [&_svg]:size-2.5 [&>span]:text-[7px]"
 
@@ -156,7 +162,7 @@ export function ProviderSelect({
   const [refreshing, setRefreshing] = React.useState(false)
   const cards = providers.cards
   // Offered only when it could help: some harness is missing on the server.
-  const missing = cards !== null && ORDER.some((id) => id !== "native" && cards[id] && !cards[id].installed)
+  const missing = cards !== null && orderFor(cards).some((id) => id !== "native" && cards[id] && !cards[id].installed)
   const current = cards?.[value]
   const blocker = current ? providerBlocker(current) : null
   const keys = onModelKey ? (modelKeys ?? []) : []
@@ -217,7 +223,7 @@ export function ProviderSelect({
         <Command>
           <CommandList>
             <CommandGroup heading={locked && onSwitch ? "Switch this session to" : "Harness"}>
-              {ORDER.map((id) => {
+              {orderFor(cards).map((id) => {
                 const card = cards?.[id]
                 const why = card ? providerBlocker(card) : id === "native" ? null : "Checking…"
                 // Custom with named keys: one row per key, by its name, in

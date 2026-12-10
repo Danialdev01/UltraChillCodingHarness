@@ -575,6 +575,20 @@
       "when": 1796780669957,
       "tag": "0081_usage_days",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1796880000000,
+      "tag": "0082_antigravity_profiles",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1796893552476,
+      "tag": "0083_account_session_timer",
+      "breakpoints": true
     }
   ]
 }

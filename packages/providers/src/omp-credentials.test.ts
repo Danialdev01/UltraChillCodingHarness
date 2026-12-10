@@ -38,7 +38,7 @@ describe("OMP credential variables", () => {
 
 describe("forbiddenEnvFor", () => {
   it("allows exactly the OpenRouter key for omp, and nothing for the CLIs", () => {
-    expect(ALLOWED_CREDENTIAL_ENV).toEqual({ claude: [], codex: [], omp: ["OPENROUTER_API_KEY"] });
+    expect(ALLOWED_CREDENTIAL_ENV).toEqual({ claude: [], codex: [], omp: ["OPENROUTER_API_KEY"], antigravity: [] });
     expect(forbiddenEnvFor("omp", { PATH: "/usr/bin", OPENROUTER_API_KEY: "sk-or-x" })).toBeNull();
   });
 
