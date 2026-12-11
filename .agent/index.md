@@ -14,6 +14,8 @@ A cloud coding harness. Clone a GitHub repository into a container, run it, poin
 - Source: cloned from https://github.com/Danialdev01/UltraChillCodingHarness.git (branch `main`)
 - Stack: node
 
+The sidebar icon column shows the usage quota gauge. Server resource readings are available in the session context card.
+
 ## Office files
 
 The file editor previews and edits workspace `.docx` and `.xlsx` files. Word saves rebuild the document with basic formatting. Excel saves retain formulas and request recalculation when opened in Excel. Office files save explicitly and reject writes if the workspace file changed since it was opened.
