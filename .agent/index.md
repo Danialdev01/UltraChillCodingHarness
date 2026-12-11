@@ -29,6 +29,15 @@ set as `DATABASE_URL` in the root `.env` (gitignored). Migrations apply on serve
 The rules that failed on adoption are temporarily off in `failingOnAdoption`; take them on one rule at a time.
 Type-aware rules need workspace packages linked: run `pnpm install` first, or imports read as `any`.
 
+## Live metrics
+
+The person may give you a live-metrics URL, `https://<host>/<43-char secret>/metric`
+(made in Settings → Admin → Usage). It returns JSON: HTTP route latencies,
+slowest SQL statements, real-user Web Vitals and runtime gauges for 5m/1h/24h/boot
+(`?window=`, `?since=&until=`, `?format=prom`). Use it to find what to speed up;
+see [documentation/metrics.md](../documentation/metrics.md). Never commit or repeat
+the URL: the secret is the credential.
+
 ## Running in development (inside this container)
 
 `pnpm dev:nested` ([scripts/dev-nested.sh](../scripts/dev-nested.sh)), also the "Run dev" button.

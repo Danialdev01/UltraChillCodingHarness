@@ -187,8 +187,34 @@ export const serverSettings = pgTable("server_settings", {
   integrations: jsonb("integrations").notNull().default({}),
   /** UCCH Connect: the tunnel and the device-approval gate (plan9, `ConnectSettings`). */
   connect: jsonb("connect").notNull().default({}),
+  /**
+   * The secret live-metrics URL, `/{secret}/metric` (metrics-url-routes.ts):
+   * `{ secretEncrypted, secretHash, createdAt, rotatedAt }`, or `{}` when off.
+   */
+  metrics: jsonb("metrics").notNull().default({}),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * The server's metrics over time (metrics-history.ts): what each counter and
+ * histogram gained in one minute -- or one hour, once rolled up -- and the
+ * gauges as they stood at its end. Minute rows are kept two days, hour rows
+ * two weeks.
+ */
+export const metricSnapshots = pgTable(
+  "metric_snapshots",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    /** The start of the period. */
+    takenAt: timestamp("taken_at", { withTimezone: true }).notNull(),
+    /** `minute` or `hour`. */
+    resolution: text("resolution").notNull(),
+    /** The process that took it; a new one starts its counters again from zero. */
+    bootId: text("boot_id").notNull(),
+    data: jsonb("data").notNull(),
+  },
+  (t) => [index("metric_snapshots_resolution_taken_idx").on(t.resolution, t.takenAt)],
+);
 
 export const workspaces = pgTable(
   "workspaces",

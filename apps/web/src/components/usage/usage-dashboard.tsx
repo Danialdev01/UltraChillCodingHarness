@@ -29,6 +29,7 @@ import { UsageHistory } from "./usage-history"
 import { UsageTopLists } from "./usage-top-lists"
 import { SegmentedTabs } from "./usage-parts"
 import { DockerContainersCard } from "./usage-docker-card"
+import { MetricsUrlCard } from "./metrics-url-card"
 import { LimitsCard, ServerUsage, StorageCards, useServerResources } from "./usage-server-cards"
 import { CodeIndexCard, CodeIndexCohorts } from "./usage-code-index"
 
@@ -144,6 +145,9 @@ export function UsageDashboard({ storage }: { storage: WorkspaceStorage | null }
 
       {/* The host's Docker containers: what agents, terminals and shells started, and UCCH's own (locked). */}
       {resources.view?.canEdit && <DockerContainersCard resources={resources} />}
+
+      {/* The secret live-metrics URL, for an agent or a dashboard to read the server's timings. */}
+      {resources.view?.canEdit && <MetricsUrlCard />}
 
       <div className="flex flex-wrap gap-4">
         <UsageAreaChart

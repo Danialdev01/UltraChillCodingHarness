@@ -47,6 +47,8 @@ const SECRET_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] = [
   ],
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/g, (_match, bearer) => `${bearer}<redacted>`],
   [/\b(?:sk-(?:or-|ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|sess-)[A-Za-z0-9_-]{8,}/g, () => "<redacted>"],
+  // The live-metrics URL's secret (metrics-url-routes.ts): the path is the credential.
+  [/\/[A-Za-z0-9_-]{43}\/metric\b/g, () => "/<redacted>/metric"],
   // A JWT (Codex's ChatGPT login is one): three base64url parts, the first a JSON header.
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, () => "<redacted>"],
 ];

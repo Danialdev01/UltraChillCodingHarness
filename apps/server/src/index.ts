@@ -13,7 +13,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { and, desc, eq, inArray, isNull, like, lt, ne, notLike, or, sql } from "drizzle-orm";
-import { accountKeys, createDatabase, events as dbEvents, notes, projects, runMigrations, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
+import { accountKeys, createDatabase, events as dbEvents, notes, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
   GITHUB_LOGIN_ACCOUNT,
@@ -241,7 +241,9 @@ import {
   type SessionRecord,
 } from "./session-lifecycle.js";
 import { cachedCatalogue, catalogue, keyQuota, setOpenRouterBase, streamCompletion, type KeyQuota } from "./openrouter.js";
-import { isLoopback, LATENCY_BUCKETS, metricsAccess, recordVitals, registry, startRuntimeMetrics } from "./metrics.js";
+import { isLoopback, LATENCY_BUCKETS, metricsAccess, recordVitals, registry, startRuntimeMetrics, StatementLabels } from "./metrics.js";
+import { DbSnapshotStore, MetricsHistory } from "./metrics-history.js";
+import { MetricsUrlStore, registerMetricsUrlRoutes } from "./metrics-url-routes.js";
 import { recomputeProjectStats } from "./project-stats.js";
 import { removeCliSessionFiles, removeOrphanCliFiles } from "./cli-session-files.js";
 import { reviveSession } from "./session-revive.js";
@@ -363,6 +365,10 @@ const recovered = await recoverInterruptedTurns(db, store, (error) => console.er
 // and nothing is paused.
 const serverSettings = new ServerSettingsStore(db);
 await serverSettings.load();
+// The live-metrics URL (metrics-url-routes.ts): loaded before the HTTP
+// server exists, since its request handler asks it which paths are its own.
+const metricsUrl = new MetricsUrlStore(db, config.SECRET_KEY);
+await metricsUrl.load();
 let resourceReadings: {
   cpu(): { percent: number; rawPercent: number; cores: number; at: number } | null;
   memory(): { usedBytes: number; limitBytes: number; at: number } | null;
@@ -1622,6 +1628,8 @@ const app = Fastify({
   serverFactory: (handler) =>
     createServer({ requestTimeout: 0 }, (req, res) => {
       if (preview.handleRequest(req, res)) return;
+      // Ahead of the web app, which would take `/{hash}/metric` for a workspace page.
+      if (web && metricsUrl.matches((req.url ?? "/").split("?")[0]!)) return handler(req, res);
       if (web?.handleRequest(req, res)) return;
       handler(req, res);
     }),
@@ -1924,6 +1932,23 @@ async function within(ms: number, check: () => Promise<unknown>): Promise<"ok" |
  * bus publication by type, and Postgres's connections as it sees them.
  */
 startRuntimeMetrics();
+// Every Drizzle query, by its SQL text (never its parameters), for the
+// live-metrics URL's slowest statements.
+const dbQuerySeconds = registry.histogram("db_query_seconds", "Drizzle queries by statement and outcome", LATENCY_BUCKETS, ["statement", "ok"]);
+const statementLabels = new StatementLabels();
+setQueryObserver((text, seconds, ok) => {
+  dbQuerySeconds.observe({ statement: statementLabels.label(text), ok: ok ? "true" : "false" }, seconds);
+});
+const metricsBootId = randomBytes(6).toString("hex");
+const metricsStartedAt = Math.round(performance.timeOrigin);
+const metricsHistory = new MetricsHistory({
+  store: new DbSnapshotStore(db),
+  registry,
+  bootId: metricsBootId,
+  startedAt: metricsStartedAt,
+  log: { warn: (obj, msg) => app.log.warn(obj, msg) },
+});
+metricsHistory.start();
 registry.gauge("ws_connections", "Open WebSocket connections", [], (gauge) => {
   gauge.set(undefined, gateway.connectionCount);
 });
@@ -5235,6 +5260,20 @@ registerDockerRoutes(app, {
   describe: (containers) => describeContainers(db, containers),
 });
 
+registerMetricsUrlRoutes(app, {
+  store: metricsUrl,
+  history: metricsHistory,
+  registry,
+  bootId: metricsBootId,
+  startedAt: metricsStartedAt,
+  build: process.env.BUILD_ID || null,
+  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+  isAdmin: (userId) => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId),
+  audit: async (userId, action, summary) => {
+    await audit.record({ projectId: null, userId, clientId: null, action, targetType: "server", summary });
+  },
+});
+
 registerServerSettingsRoutes(app, {
   db,
   store: serverSettings,
@@ -7790,6 +7829,8 @@ const shutdown = async (signal: string) => {
   await codeIndex.stop();
   await cbm.dispose().catch((error: unknown) => app.log.error({ err: error }, "could not stop the code index"));
   await bridgeLeases.close();
+  // Saves the minute in progress, so a deploy loses none of it.
+  await metricsHistory.stop();
   browserLive?.close();
   // Before the server closes: the tunnel's child goes with the process.
   await connect.stop().catch((error: unknown) => app.log.error({ err: error }, "could not stop the UCCH Connect tunnel"));

@@ -68,6 +68,11 @@ export class Counter extends Family {
     this.#values.set(key, (this.#values.get(key) ?? 0) + by);
   }
 
+  /** Every series' value, by label key (values in declared order, joined by U+0001). */
+  values(): Record<string, number> {
+    return Object.fromEntries(this.#values);
+  }
+
   lines(): string[] {
     return [...this.#values].map(([key, value]) => `${this.name}${this.labelText(key)} ${formatNumber(value)}`);
   }
@@ -96,9 +101,32 @@ export class Gauge extends Family {
     this.#values.clear();
   }
 
+  /** Every series' value, by label key. */
+  values(): Record<string, number> {
+    return Object.fromEntries(this.#values);
+  }
+
   lines(): string[] {
     return [...this.#values].map(([key, value]) => `${this.name}${this.labelText(key)} ${formatNumber(value)}`);
   }
+}
+
+/** One histogram series: observations per bucket (not cumulative), with the overflow being `count` less their total. */
+export interface HistogramSeries {
+  counts: number[];
+  sum: number;
+  count: number;
+}
+
+/**
+ * The registry's every value at one moment, as plain data: what
+ * metrics-history.ts subtracts one minute from the next and stores.
+ * Series are keyed by their label values joined by U+0001.
+ */
+export interface RegistrySnapshot {
+  counters: Record<string, { labels: string[]; values: Record<string, number> }>;
+  gauges: Record<string, { labels: string[]; values: Record<string, number> }>;
+  histograms: Record<string, { labels: string[]; buckets: number[]; series: Record<string, HistogramSeries> }>;
 }
 
 export class Histogram extends Family {
@@ -143,6 +171,13 @@ export class Histogram extends Family {
       totals[this.buckets.length]! += series.count - inBuckets;
     }
     return totals;
+  }
+
+  /** Every series by label key: observations per bucket (not cumulative), their sum and count. */
+  series(): Record<string, HistogramSeries> {
+    const out: Record<string, HistogramSeries> = {};
+    for (const [key, series] of this.#series) out[key] = { counts: [...series.counts], sum: series.sum, count: series.count };
+    return out;
   }
 
   lines(): string[] {
@@ -191,6 +226,31 @@ export class Registry {
    * throws leaves its gauge as it was rather than failing the scrape.
    */
   async render(): Promise<string> {
+    const families = await this.#collect();
+    const out: string[] = [];
+    for (const family of families) {
+      out.push(`# HELP ${family.name} ${escapeHelp(family.help)}`);
+      out.push(`# TYPE ${family.name} ${family.type}`);
+      out.push(...family.lines());
+    }
+    return `${out.join("\n")}\n`;
+  }
+
+  /** Every family's values as data, collectors run first as for `render`. */
+  async snapshot(): Promise<RegistrySnapshot> {
+    const out: RegistrySnapshot = { counters: {}, gauges: {}, histograms: {} };
+    for (const family of await this.#collect()) {
+      const labels = [...family.labelNames];
+      if (family instanceof Counter) out.counters[family.name] = { labels, values: family.values() };
+      else if (family instanceof Gauge) out.gauges[family.name] = { labels, values: family.values() };
+      else if (family instanceof Histogram) {
+        out.histograms[family.name] = { labels, buckets: [...family.buckets], series: family.series() };
+      }
+    }
+    return out;
+  }
+
+  async #collect(): Promise<Family[]> {
     const families = [...this.#families.values()];
     await Promise.all(
       families.map(async (family) => {
@@ -203,13 +263,7 @@ export class Registry {
         }
       }),
     );
-    const out: string[] = [];
-    for (const family of families) {
-      out.push(`# HELP ${family.name} ${escapeHelp(family.help)}`);
-      out.push(`# TYPE ${family.name} ${family.type}`);
-      out.push(...family.lines());
-    }
-    return `${out.join("\n")}\n`;
+    return families;
   }
 
   #register<T extends Family>(name: string, type: Family["type"], create: () => T): T {
@@ -476,4 +530,35 @@ export function recordVitals(body: unknown, target: Registry = registry): number
     kept++;
   }
   return kept;
+}
+
+// -- Database queries ------------------------------------------------------------
+
+/** Distinct statements `db_query_seconds` keeps apart; the rest are `other`. */
+export const MAX_STATEMENT_LABELS = 300;
+const STATEMENT_PREFIX = 200;
+
+/**
+ * Labels for SQL text, bounded: whitespace collapsed and long statements cut
+ * to their start plus a short digest of the whole, so two queries sharing a
+ * long prefix stay apart. Drizzle sends parameters separately, so the text
+ * carries `$1` placeholders and never a value.
+ */
+export class StatementLabels {
+  readonly #labels = new Map<string, string>();
+
+  constructor(private readonly max = MAX_STATEMENT_LABELS) {}
+
+  label(sql: string): string {
+    const known = this.#labels.get(sql);
+    if (known !== undefined) return known;
+    if (this.#labels.size >= this.max) return "other";
+    const flat = sql.replace(/\s+/g, " ").trim();
+    const label =
+      flat.length <= STATEMENT_PREFIX
+        ? flat
+        : `${flat.slice(0, STATEMENT_PREFIX)}… #${createHash("sha256").update(flat).digest("hex").slice(0, 8)}`;
+    this.#labels.set(sql, label);
+    return label;
+  }
 }

@@ -45,11 +45,37 @@ interface Cached {
 }
 const prepared = PgPreparedQuery.prototype as unknown as Cached;
 const queryWithCache = prepared.queryWithCache;
+
+/** Told about every query Drizzle runs: its SQL (no parameters), how long it took, and whether it succeeded. */
+export type QueryObserver = (sql: string, seconds: number, ok: boolean) => void;
+let observer: QueryObserver | null = null;
+
+/**
+ * Times every Drizzle query from here on (the server's `db_query_seconds`),
+ * or stops with null. Queries sent through postgres.js directly are not seen.
+ */
+export function setQueryObserver(next: QueryObserver | null): void {
+  observer = next;
+}
+
 prepared.queryWithCache = async function (this: Cached, ...args) {
+  const watching = observer;
+  const started = watching ? performance.now() : 0;
+  let ok = false;
   try {
-    return await queryWithCache.apply(this, args);
+    const result = await queryWithCache.apply(this, args);
+    ok = true;
+    return result;
   } catch (error) {
     throw error instanceof DrizzleQueryError && error.cause ? error.cause : error;
+  } finally {
+    if (watching) {
+      try {
+        watching(args[0], (performance.now() - started) / 1000, ok);
+      } catch {
+        // A metric must never fail the query it measured.
+      }
+    }
   }
 };
 
