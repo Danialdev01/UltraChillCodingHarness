@@ -289,6 +289,24 @@ export function AntigravityRows({
         {card.version ? ` · Version ${card.version}` : ""}
       </p>
 
+      {availability === "not_configured" && (
+        <div className="border-warning/40 bg-warning-soft text-warning rounded-[10px] border px-4 py-3 text-sm">
+          <p className="font-medium">Antigravity is not set up on this server</p>
+          {card.error && <p className="mt-1 opacity-90">{card.error}</p>}
+          <ol className="mt-2 list-decimal space-y-1 pl-5 opacity-90">
+            <li>
+              Install Google&apos;s <code className="font-mono">agy</code> CLI (1.5.22 or later) on the server.
+            </li>
+            <li>
+              Set <code className="font-mono">ANTIGRAVITY_BIN</code> to its absolute path and{" "}
+              <code className="font-mono">ANTIGRAVITY_PILOT_USER_ID</code> to your user id.
+            </li>
+            <li>Restart UCCH, then sign in with Google here.</li>
+          </ol>
+          <p className="mt-2 text-xs opacity-80">Only server admins see this until it is set up.</p>
+        </div>
+      )}
+
       {(availability === "missing_binary" || availability === "incompatible" || availability === "unavailable_node") && (
         <div className="border-warning/40 bg-warning-soft text-warning rounded-[10px] border px-4 py-3 text-sm">
           <p className="font-medium">{blocker}</p>

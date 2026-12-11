@@ -10,7 +10,7 @@ import type { ReasoningEffort } from "@ucch/protocol"
 export type ProviderId = "native" | "claude" | "codex" | "omp" | "antigravity";
 
 /** Where the Antigravity pilot stands (plan11): each state has its own words and action. */
-export type AntigravityAvailability = "ready" | "signed_out" | "missing_binary" | "incompatible" | "unavailable_node";
+export type AntigravityAvailability = "ready" | "signed_out" | "missing_binary" | "incompatible" | "unavailable_node" | "not_configured";
 
 export interface ProviderCard {
   id: ProviderId;
@@ -80,6 +80,14 @@ export function hasAntigravity(cards: Record<ProviderId, ProviderCard> | null | 
   return Boolean(cards?.antigravity?.enabled);
 }
 
+/**
+ * Whether to list Antigravity at all: for its pilot user, and for a server
+ * admin while the pilot is not set up (the card says why, and how).
+ */
+export function showsAntigravity(cards: Record<ProviderId, ProviderCard> | null | undefined): boolean {
+  return hasAntigravity(cards) || cards?.antigravity?.availability === "not_configured";
+}
+
 export async function fetchProviders(fresh = false, workspaceId?: string): Promise<ProvidersResponse> {
   return withAllCards(
     await check<ProvidersResponse>(
@@ -143,6 +151,7 @@ export function providerBlocker(card: ProviderCard): string | null {
 
 /** What keeps the Antigravity pilot from running, in the words its state needs. */
 export function antigravityBlocker(card: ProviderCard): string | null {
+  if (card.availability === "not_configured") return "Not set up on this server";
   if (!card.enabled) return "Disabled on this server";
   switch (card.availability) {
     case "ready":

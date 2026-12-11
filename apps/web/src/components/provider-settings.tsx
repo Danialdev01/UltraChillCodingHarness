@@ -31,6 +31,7 @@ import {
   fetchAccounts,
   fetchProviders,
   hasAntigravity,
+  showsAntigravity,
   refreshProviders,
   saveDefaultProvider,
   type AgentAccount,
@@ -85,6 +86,9 @@ type Tone = "ok" | "warn" | "muted"
 
 /** A provider's state in a word, and the longer line under it. */
 function providerStatus(card: ProviderCard): { badge: string; detail: string; tone: Tone } {
+  if (card.id === "antigravity" && card.availability === "not_configured") {
+    return { badge: "Not set up", detail: "Set up on the server first.", tone: "muted" }
+  }
   if (card.id === "antigravity" && card.enabled) {
     switch (card.availability) {
       case "ready":
@@ -228,8 +232,11 @@ export function ProviderSettings({
   const cards = data?.providers ?? null
   // The workspace's Custom card is listed when the page can show its key (`workspaceCustom`).
   const order: ListedId[] = workspaceId && !workspaceCustom ? ["claude", "codex"] : ["claude", "codex", "native"]
-  // The pilot is personal: listed for its one user, never on a workspace's page.
-  if (!workspaceId && hasAntigravity(cards)) order.push("antigravity")
+  // The pilot is personal: listed for its one user (and for an admin while
+  // it is not set up), never on a workspace's page.
+  if (!workspaceId && showsAntigravity(cards)) order.push("antigravity")
+  // Only a provider that can run is offered as the default.
+  const defaultOrder = order.filter((id) => id !== "antigravity" || hasAntigravity(cards))
   const defaultProvider = workspaceId ? null : (data?.defaultProvider ?? null)
   const listedDefault = order.find((id) => id === defaultProvider) ?? null
   const current: ListedId = selected ?? listedDefault ?? order[0]!
@@ -281,7 +288,7 @@ export function ProviderSettings({
           <DefaultProviderCard
             value={data?.defaultProvider ?? "native"}
             cards={cards}
-            order={order}
+            order={defaultOrder}
             onChoose={makeDefault}
           />
         )}

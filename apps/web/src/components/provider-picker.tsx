@@ -12,7 +12,7 @@ import {
   accountStatus,
   fetchAccounts,
   fetchProviders,
-  hasAntigravity,
+  showsAntigravity,
   PROVIDERS_CHANGED,
   providerBlocker,
   refreshProviders,
@@ -94,9 +94,9 @@ function accountBlocker(account: AgentAccount): string | null {
 
 const ORDER: ProviderId[] = ["native", "claude", "codex"]
 
-/** The picker's rows: Antigravity's only for its pilot user (plan11). */
+/** The picker's rows: Antigravity's for its pilot user, and (greyed out) for an admin until it is set up. */
 function orderFor(cards: Record<ProviderId, ProviderCard> | null): ProviderId[] {
-  return hasAntigravity(cards) ? [...ORDER, "antigravity"] : ORDER
+  return showsAntigravity(cards) ? [...ORDER, "antigravity"] : ORDER
 }
 
 /** A named key's tile at the size of a harness icon. */

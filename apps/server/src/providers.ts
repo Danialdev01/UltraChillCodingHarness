@@ -80,7 +80,9 @@ export type AntigravityAvailability =
   | "signed_out"
   | "missing_binary"
   | "incompatible"
-  | "unavailable_node";
+  | "unavailable_node"
+  /** The pilot is off for this person; only a server admin is told so, with why. */
+  | "not_configured";
 
 export interface ProviderCard extends ProviderHealth {
   modelsAuthoritative?: boolean;
@@ -593,10 +595,40 @@ export class ProviderService {
    * The cards a subject may see: Antigravity's only for the pilot user.
    * Every route that returns cards passes them through this.
    */
-  visibleCards(subject: string, cards: Record<ProviderId, ProviderCard>): Partial<Record<ProviderId, ProviderCard>> {
+  visibleCards(
+    subject: string,
+    cards: Record<ProviderId, ProviderCard>,
+    options: { admin?: boolean } = {},
+  ): Partial<Record<ProviderId, ProviderCard>> {
     if (this.antigravityEligible(subject)) return cards;
     const { antigravity: _hidden, ...rest } = cards;
+    // A server admin sees the pilot is there and why it is off, so it can
+    // be set up from the settings page; nobody else learns it exists.
+    if (options.admin && !subject.startsWith("ws-")) {
+      return {
+        ...rest,
+        antigravity: {
+          id: "antigravity",
+          label: PROVIDER_LABELS.antigravity,
+          installed: false,
+          authenticated: false,
+          authMode: "none",
+          enabled: false,
+          models: [],
+          availability: "not_configured",
+          error: `${this.antigravityOffReason(subject)} Your user id is ${subject}.`,
+        },
+      };
+    }
     return rest;
+  }
+
+  /** Why `subject` cannot use the pilot, in the operator's terms. */
+  antigravityOffReason(subject: string): string {
+    if (!this.antigravity.enabled) return `${this.antigravity.reason}.`;
+    if (!this.providers.antigravity) return "The Antigravity provider is not registered on this server.";
+    if (!cliProvidersEnabled(this.config)) return "CLI providers are disabled on this server (AGENT_ALLOW_HOST_SHELL).";
+    return "ANTIGRAVITY_PILOT_USER_ID names another user; set it to your own user id.";
   }
 
   /**

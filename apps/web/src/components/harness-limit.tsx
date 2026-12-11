@@ -126,7 +126,8 @@ function SubscriptionLimit({
   const shown: QuotaWindow | null = session ?? weekly
   const percent = shown?.usedPercent ?? null
   const tone = quotaTone(percent)
-  const fill = tone === "full" ? "text-destructive" : tone === "warn" ? "text-warning" : "text-ucch-active"
+  // Quiet until it matters, as the card's other meters: grey, then amber, then red.
+  const fill = tone === "full" ? "bg-destructive" : tone === "warn" ? "bg-warning" : "bg-muted-foreground"
   const resets = shown ? formatResetsIn(shown.resetsAt) : ""
   const title = [
     `${name}${account ? ` (${account})` : ""} ${shown?.label ?? "session"}${percent === null ? "" : `: ${formatPercent(percent)} used`}`,
@@ -137,45 +138,48 @@ function SubscriptionLimit({
     .join(" · ")
 
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1.5 px-1.5 py-1.5" title={title} data-testid="harness-limit">
-      <span className="flex w-full items-center gap-2">
-        <span className="text-muted-foreground min-w-0 truncate text-2xs">
-          {shown?.id === "weekly" ? "Weekly limit" : "Session limit"}
-          {account && <span data-testid="harness-limit-account"> · {account}</span>}
+    <div className="flex w-full min-w-0 flex-col" title={title} data-testid="harness-limit">
+      {/* One line, as the card's Context, CPU, Memory and Disk rows: label, bar, figure. */}
+      <div className="flex h-8 min-w-0 items-center gap-3 px-1.5">
+        <span className="text-muted-foreground w-16 shrink-0 truncate text-xs">
+          {shown?.id === "weekly" ? "Weekly" : "Session"}
+        </span>
+        <span
+          role="meter"
+          aria-label={`${name}${account ? ` (${account})` : ""} ${shown?.id === "weekly" ? "weekly" : "session"} limit`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuetext={percent === null ? "not measured" : `${formatPercent(percent)} used${resets ? `, ${resets}` : ""}`}
+          {...(percent === null ? {} : { "aria-valuenow": Math.round(percent) })}
+          className={cn(
+            "bg-muted relative block h-1 min-w-6 flex-1 overflow-hidden rounded-full",
+            isPending && "motion-safe:animate-pulse",
+          )}
+        >
+          <span
+            className={cn("absolute inset-y-0 left-0 rounded-full transition-[width] duration-500", fill)}
+            style={{ width: `${Math.min(100, percent ?? 0)}%` }}
+          />
         </span>
         <span
           className={cn(
-            "ml-auto font-mono text-2xs tabular-nums",
-            tone === "full" ? "text-destructive" : "text-muted-foreground",
+            "shrink-0 text-right font-mono text-xs tabular-nums",
+            tone === "full" ? "text-destructive" : "text-foreground",
           )}
         >
           {isPending ? (
             <Skeleton className="h-3 w-12" />
           ) : percent !== null ? (
-            `${formatPercent(percent)}${resets ? ` · ${resets.replace(/^resets /, "")}` : ""}`
+            `${formatPercent(percent)}${resets ? ` · ${resets.replace(/^resets (in )?/, "")}` : ""}`
           ) : quota?.status === "no_auth" ? (
             "not signed in"
           ) : (
             "?"
           )}
         </span>
-      </span>
-      <span
-        role="meter"
-        aria-label={`${name} session limit`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuetext={percent === null ? "not measured" : `${formatPercent(percent)} used${resets ? `, ${resets}` : ""}`}
-        {...(percent === null ? {} : { "aria-valuenow": Math.round(percent) })}
-        className={cn("bg-muted relative block h-1.5 w-full overflow-hidden rounded-full", isPending && "motion-safe:animate-pulse")}
-      >
-        <span
-          className={cn("absolute inset-y-0 left-0 rounded-full bg-current transition-[width] duration-500", fill)}
-          style={{ width: `${Math.min(100, percent ?? 0)}%` }}
-        />
-      </span>
+      </div>
       {quota?.status === "unavailable" && quota.error && (
-        <span className="text-text-subtle text-2xs leading-snug">{quota.error}</span>
+        <span className="text-text-subtle px-1.5 pb-1.5 text-2xs leading-snug">{quota.error}</span>
       )}
     </div>
   )

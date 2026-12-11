@@ -7207,7 +7207,7 @@ app.get<{ Querystring: { fresh?: string; workspace?: string } }>("/api/providers
   });
   return {
     // Antigravity's card only for its pilot user (plan11).
-    providers: providerService.visibleCards(subject, providers),
+    providers: providerService.visibleCards(subject, providers, { admin: await serverAdminCheck(principal.userId) }),
     defaultProvider: row?.defaultProvider ?? "native",
     cliEnabled: cliProvidersEnabled(config),
     encryptionAvailable: Boolean(config.SECRET_KEY),
@@ -7233,7 +7233,7 @@ app.post<{ Querystring: { workspace?: string } }>("/api/providers/refresh", asyn
 
   const providers = await providerService.refresh(subject);
   return {
-    providers: providerService.visibleCards(subject, providers),
+    providers: providerService.visibleCards(subject, providers, { admin: await serverAdminCheck(principal.userId) }),
     defaultProvider: row?.defaultProvider ?? "native",
     cliEnabled: cliProvidersEnabled(config),
     encryptionAvailable: Boolean(config.SECRET_KEY),

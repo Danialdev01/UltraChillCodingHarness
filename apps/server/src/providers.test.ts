@@ -436,3 +436,24 @@ describe("subscription accounts (profiles)", () => {
     expect((await svc.quotas.get(USER, "claude", WORK)).status).not.toBe("ok");
   });
 });
+
+describe("the Antigravity card while the pilot is off", () => {
+  const cards = () => ({
+    antigravity: { id: "antigravity", label: "Antigravity", installed: false, authenticated: false, authMode: "none", enabled: false, models: [] },
+  }) as never;
+
+  it("is hidden from everyone but a server admin", () => {
+    const svc = service(new FakeProcessHost([]));
+    expect(svc.visibleCards(USER, cards())).not.toHaveProperty("antigravity");
+    expect(svc.visibleCards("ws-abc", cards(), { admin: true })).not.toHaveProperty("antigravity");
+  });
+
+  it("tells an admin why, and their own user id", () => {
+    const svc = service(new FakeProcessHost([]));
+    const card = svc.visibleCards(USER, cards(), { admin: true }).antigravity!;
+    expect(card.enabled).toBe(false);
+    expect(card.availability).toBe("not_configured");
+    expect(card.error).toContain("ANTIGRAVITY_BIN and ANTIGRAVITY_PILOT_USER_ID are not set");
+    expect(card.error).toContain(USER);
+  });
+});
