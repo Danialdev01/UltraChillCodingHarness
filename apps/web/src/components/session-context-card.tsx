@@ -123,7 +123,10 @@ export function SessionContextCard({
         <aside
           aria-label="Session details"
           className={cn(
-            "bg-popover/90 absolute top-3 right-3 z-10 w-64 flex-col rounded-xl border text-sm shadow-sm backdrop-blur",
+            // Never taller than the chat it floats over: a long lineage
+            // scrolls inside the card, and the wheel stops at its ends
+            // rather than moving the thread behind it.
+            "bg-popover/90 absolute top-3 right-3 z-10 max-h-[calc(100%-1.5rem)] w-64 flex-col overflow-y-auto overscroll-contain rounded-xl border text-sm shadow-sm backdrop-blur [scrollbar-width:thin]",
             openedOnNarrow ? "flex" : "hidden @[84rem]/session:flex",
           )}
         >
@@ -174,7 +177,7 @@ function CardBody({
   }
 
   return (
-    <div className="flex flex-col text-sm">
+    <div className="flex shrink-0 flex-col text-sm">
       {/* Where: the tree this session works in, and its doors. */}
       <div className="flex flex-col px-1.5 py-1.5">
         <div className="flex h-8 items-center gap-2 px-1.5">

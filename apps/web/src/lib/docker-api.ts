@@ -4,7 +4,7 @@ import type { DockerContainerAction, DockerContainersView } from "@ucch/protocol
 
 /**
  * Docker containers on the host (the server's `docker-routes.ts`): all of
- * them on Admin → Usage, one project's in the session sidebar. Polled: a
+ * them on Admin → Servers, one project's in the session sidebar. Polled: a
  * container's memory and uptime are what the page is for.
  */
 

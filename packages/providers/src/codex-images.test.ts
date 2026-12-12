@@ -80,7 +80,7 @@ describe("Codex image artifacts", () => {
       stdout(JSON.stringify({ type: "turn.completed", usage: {} })),
     ] }]);
     const events: DomainEvent[] = [];
-    for await (const event of new CodexProvider("codex").run(input).events) events.push(event);
+    for await (const event of new CodexProvider("codex", undefined, undefined, "exec").run(input).events) events.push(event);
     // No rollout: the context reading is unavailable, ahead of the turn's end.
     // The item itself is the chat's loading card; the picture follows the reply.
     expect(events.map((e) => e.type)).toEqual(["agent.tool_use", "agent.tool_result", "context.usage", "agent.text_delta", "agent.message", "agent.turn_completed"]);
@@ -97,7 +97,7 @@ describe("Codex image artifacts", () => {
       stdout(JSON.stringify({ type: "turn.completed", usage: {} })),
     ] }]);
     const events: DomainEvent[] = [];
-    for await (const event of new CodexProvider("codex").run(input).events) events.push(event);
+    for await (const event of new CodexProvider("codex", undefined, undefined, "exec").run(input).events) events.push(event);
     expect(events.filter((event) => event.type === "agent.message")).toHaveLength(1);
     expect(events.at(-1)?.type).toBe("agent.turn_completed");
   });

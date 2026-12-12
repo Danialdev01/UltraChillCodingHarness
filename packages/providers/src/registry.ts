@@ -1,6 +1,6 @@
 import type { CliProviderId, ProviderId } from "@ucch/protocol";
 import { ClaudeProvider } from "./claude.js";
-import { CodexProvider, type CodexSandboxPolicy } from "./codex.js";
+import { CodexProvider, type CodexSandboxPolicy, type CodexTransport } from "./codex.js";
 import { OmpProvider } from "./omp.js";
 import { AntigravityProvider } from "./antigravity.js";
 import type { AgentProvider } from "./types.js";
@@ -38,6 +38,8 @@ export function createProviders(options: {
   isRepo?: (cwd: string) => boolean;
   /** `CODEX_SANDBOX`; defaults to auto. */
   codexSandbox?: CodexSandboxPolicy;
+  /** `CODEX_TRANSPORT`; defaults to the app server where it can stand in for exec. */
+  codexTransport?: CodexTransport;
   /** Permission rules for tools that only read, which Claude Code runs unasked under Normal. */
   claudeReadRules?: readonly string[];
   /** The Antigravity pilot's executable; absent, there is no Antigravity provider. */
@@ -45,7 +47,7 @@ export function createProviders(options: {
 }): CliProviders {
   return {
     claude: new ClaudeProvider(options.claudeBin, options.claudeReadRules),
-    codex: new CodexProvider(options.codexBin, options.isRepo, options.codexSandbox),
+    codex: new CodexProvider(options.codexBin, options.isRepo, options.codexSandbox, options.codexTransport),
     ...(options.ompBin ? { omp: new OmpProvider(options.ompBin) } : {}),
     ...(options.antigravity
       ? { antigravity: new AntigravityProvider({ bin: options.antigravity.bin, ...(options.antigravity.sandbox !== undefined ? { sandbox: options.antigravity.sandbox } : {}) }) }

@@ -27,7 +27,7 @@ import { LimitTile, type ServerResources } from "./usage-server-cards"
 import { NUM, Pill, ScrollTable, SegmentedTabs, TD, TH, UsageCard } from "./usage-parts"
 
 /**
- * Admin → Usage: every Docker container on the host, through the UCCH
+ * Admin → Servers: every Docker container on the host, through the UCCH
  * gateway -- who started it (a session, a project, a shell on the host, or
  * UCCH itself), how long it has run and what it uses, with start, stop,
  * restart, remove and its last log lines. UCCH's own containers are shown

@@ -1,5 +1,7 @@
 import { CodexSubagents, withCodexSubagents } from "./codex-subagents.js";
 import { statSync } from "node:fs";
+import { join } from "node:path";
+import { CODEX_APP_SERVER_INITIALIZE, CodexAppServerNormaliser, codexAppServerArgv, codexRulesPresent } from "./codex-app-server.js";
 import { cacheHitRatio, cliContextWindow, codexCompactThreshold, occupancy, type DomainEvent, type FileDiff, type ReasoningEffort, type TokenUsage } from "@ucch/protocol";
 import { CODEX_IMAGE_INSTRUCTIONS, codexRollout, rolloutImagePaths, withCodexImages } from "./codex-images.js";
 import { codexFileDiffs, fileDiffEvent } from "./file-diff.js";
@@ -22,7 +24,9 @@ import type {
 import { forbiddenEnvPresent, RateLimitsAuthError } from "./types.js";
 
 /**
- * Codex as a provider: `codex exec --json`, JSONL on stdout.
+ * Codex as a provider: `codex exec --json`, JSONL on stdout -- or, where it
+ * can stand in, `codex app-server`, which streams the same items live
+ * (`codex-app-server.ts`, `CodexTransport`).
  *
  * Its items are message-granular, not token-granular: a whole assistant
  * message arrives at once. The chat already tolerates that -- a delta is a
@@ -215,6 +219,9 @@ export type CodexSandboxMode = "workspace-write" | "danger-full-access" | "read-
  * Codex makes fails with "bwrap: No permissions to create a new namespace".
  */
 export type CodexSandboxPolicy = "auto" | CodexSandboxMode;
+
+/** How chat turns reach Codex: `app-server` streams them live where it can; `exec` is the old way, always. */
+export type CodexTransport = "app-server" | "exec";
 
 export function codexSandboxMode(policy: CodexSandboxPolicy, caps: CodexCapabilities): CodexSandboxMode {
   if (policy !== "auto") return policy;
@@ -438,6 +445,12 @@ export class CodexNormaliser implements Normaliser {
   #sessionId: string | null = null;
   #closed = false;
   readonly imagePaths = new Set<string>();
+  /**
+   * Messages and reasoning whose text already went out as deltas (the app
+   * server streams them, `codex-app-server.ts`): their completed item adds
+   * only the durable message, not the whole text again.
+   */
+  readonly streamed = new Set<string>();
   /** Tool items announced by `item.started`, with when. */
   #started = new Map<string, number>();
   #completed = new Set<string>();
@@ -621,7 +634,7 @@ export class CodexNormaliser implements Normaliser {
       case "agent_message":
         if (!completed || !item.text) return [];
         return [
-          { type: "agent.text_delta", ...ids, text: item.text },
+          ...(this.streamed.has(id) ? [] : [{ type: "agent.text_delta" as const, ...ids, text: item.text }]),
           { type: "agent.message", ...ids, content: [{ type: "text", text: item.text }] },
         ];
 
@@ -629,7 +642,7 @@ export class CodexNormaliser implements Normaliser {
         if (!completed || !item.text) return [];
         // Durable as well as live: a delta is never stored.
         return [
-          { type: "agent.thinking_delta", ...ids, text: item.text },
+          ...(this.streamed.has(id) ? [] : [{ type: "agent.thinking_delta" as const, ...ids, text: item.text }]),
           { type: "agent.message", ...ids, content: [{ type: "thinking", thinking: item.text }] },
         ];
 
@@ -957,6 +970,8 @@ export class CodexProvider implements AgentProvider {
     /** Whether `cwd` is a git repository; the server knows, the package does not look. */
     private readonly isRepo: (cwd: string) => boolean = () => true,
     private readonly sandboxPolicy: CodexSandboxPolicy = "auto",
+    /** `CODEX_TRANSPORT`: the app server where it can stand in for exec (`codex-app-server.ts`), or exec always. */
+    private readonly transport: CodexTransport = "app-server",
   ) {}
 
   async probe(ctx: RunContext): Promise<ProviderHealth> {
@@ -990,10 +1005,35 @@ export class CodexProvider implements AgentProvider {
       turnId: input.turnId,
       workspace: input.ctx.cwd,
     });
+    const prompt = codexPrompt(input.subagentId ? codexSubagentPrompt(input.prompt, input.subagentId, input.resumeToken) : input.prompt, input.instructions);
+    const home = input.ctx.env.CODEX_HOME ?? (input.ctx.env.HOME ? join(input.ctx.env.HOME, ".codex") : undefined);
+    const appServer = this.transport === "app-server" && !codexRulesPresent(input.ctx.cwd, home);
+    const spec = appServer
+      ? {
+          argv: codexAppServerArgv({
+            bin: this.bin,
+            ...(input.noWeb ? { noWeb: true } : {}),
+            ...(input.codexMcp ? { mcp: input.codexMcp } : {}),
+          }),
+          stdin: CODEX_APP_SERVER_INITIALIZE,
+          holdStdin: true,
+        }
+      : null;
+    const reader: Normaliser = appServer
+      ? new CodexAppServerNormaliser(normaliser, {
+          cwd: input.ctx.cwd,
+          sandbox,
+          prompt,
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.effort ? { effort: input.effort } : {}),
+          ...(input.resumeToken ? { resumeToken: input.resumeToken } : {}),
+          ...(input.images?.length ? { images: input.images.map((image) => image.path) } : {}),
+        }, { threadId: input.threadId, turnId: input.turnId })
+      : normaliser;
     return withCodexImages(input, () => withCodexContext(input, () => withCodexSubagents(input, runCli({
       provider: "codex",
       ctx: input.ctx,
-      spec: {
+      spec: spec ?? {
         argv: codexArgv({
           bin: this.bin,
           ...(input.model ? { model: input.model } : {}),
@@ -1006,9 +1046,9 @@ export class CodexProvider implements AgentProvider {
           ...(input.codexMcp ? { mcp: input.codexMcp } : {}),
           ...(input.images?.length ? { images: input.images.map((image) => image.path) } : {}),
         }),
-        stdin: codexPrompt(input.subagentId ? codexSubagentPrompt(input.prompt, input.subagentId, input.resumeToken) : input.prompt, input.instructions),
+        stdin: prompt,
       },
-      normaliser,
+      normaliser: reader,
     }), normaliser.subagents, () => normaliser.sessionId), () => normaliser.sessionId), () => normaliser.sessionId, () => [...normaliser.imagePaths]);
   }
 

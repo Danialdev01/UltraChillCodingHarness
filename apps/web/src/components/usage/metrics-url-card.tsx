@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { UsageCard } from "./usage-parts"
 
 /**
- * Admin → Usage: the live-metrics URL (apps/server/src/metrics-url-routes.ts).
+ * Admin → Servers: the live-metrics URL (apps/server/src/metrics-url-routes.ts).
  * A secret address that serves the server's request, query and real-user
  * timings as JSON, for handing to an agent or a dashboard. Made, rotated and
  * turned off here; rotating retires the old address at once.

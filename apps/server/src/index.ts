@@ -673,6 +673,7 @@ const providerService = new ProviderService(
     claudeBin: config.CLAUDE_BIN,
     codexBin: config.CODEX_BIN,
     codexSandbox: config.CODEX_SANDBOX,
+    codexTransport: config.CODEX_TRANSPORT,
     ompBin: config.OMP_BIN,
     ...(antigravityAtBoot.enabled ? { antigravity: { bin: antigravityAtBoot.bin, sandbox: antigravityAtBoot.sandbox } } : {}),
     isRepo: (cwd) => existsSync(join(cwd, ".git")),

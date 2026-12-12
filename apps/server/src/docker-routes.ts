@@ -7,7 +7,7 @@ import { DockerActionError, type DockerMonitor } from "./docker/monitor.js";
  * gateway"):
  *
  * - `GET /api/server/docker/containers`: every one, for a server admin
- *   (Admin → Usage).
+ *   (Admin → Servers).
  * - `POST /api/server/docker/containers/:id/:action`: start, stop, restart
  *   or remove one; admins only, never UCCH's own.
  * - `GET /api/server/docker/containers/:id/logs`: its last lines; admins only.

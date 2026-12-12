@@ -31,9 +31,10 @@ export default async function Page({ params }: { params: Promise<{ page: string 
   }
 
   return (
-    // Users is a table of every account: as wide as Members & roles. The
-    // rest are forms, bounded so a label and its field stay close.
-    <PageContainer width={page === "users" ? "wide" : "prose"}>
+    // Users is a table of every account, Servers the fleet and the Docker
+    // host's containers: as wide as Members & roles. The rest are forms,
+    // bounded so a label and its field stay close.
+    <PageContainer width={page === "users" || page === "servers" ? "wide" : "prose"}>
       <AdminPage page={page} storage={null} />
     </PageContainer>
   );

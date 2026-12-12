@@ -91,6 +91,7 @@ date by the harness.
 - `progress/86825816.md`
 - `progress/8697e389.md`
 - `progress/90de9b28.md`
+- `progress/b07b3d37.md`
 - `progress/b0aadcb2.md`
 - `progress/bbfb876d.md`
 - `progress/ce455c45.md`

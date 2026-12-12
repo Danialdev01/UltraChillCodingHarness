@@ -332,6 +332,15 @@ const Env = z.object({
   CODEX_SANDBOX: z.enum(["auto", "workspace-write", "danger-full-access"]).default("auto"),
 
   /**
+   * How chat turns reach Codex. `app-server` streams the reply, reasoning and
+   * per-call token counts as they come, wherever no execpolicy `.rules` file
+   * applies (the app server cannot ignore them); elsewhere a turn uses
+   * `exec`. `exec` always uses `codex exec --json`, which shows a message
+   * only once it is whole.
+   */
+  CODEX_TRANSPORT: z.enum(["app-server", "exec"]).default("app-server"),
+
+  /**
    * The oh-my-pi agent (`documentation/architecture.md` §7), which takes over
    * the "Custom" provider from the native loop. A bare name resolves through
    * PATH; the image pins `/opt/omp/bin/omp`.

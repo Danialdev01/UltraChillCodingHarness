@@ -19,7 +19,7 @@ import {
  * The live-metrics URL, `/{secret}/metric`: the server's numbers -- request
  * and query latencies, real-user Web Vitals, the runtime -- as a JSON digest
  * an agent can read, or `?format=prom` for the Prometheus text. A server
- * admin generates it on Settings → Admin → Usage and hands it to whoever
+ * admin generates it on Settings → Admin → Servers and hands it to whoever
  * should see the numbers; rotating it there retires the old one at once.
  *
  * The secret is 32 random bytes, so the URL is the credential. It is checked

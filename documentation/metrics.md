@@ -5,7 +5,7 @@ query timings, real-user Web Vitals, the runtime) as a JSON digest written for
 an agent to read. It's meant to be pasted into a chat: "here are the live
 metrics, find what is slow".
 
-- **Made in** Settings → Admin → Usage → *Live metrics URL*, by a server
+- **Made in** Settings → Admin → Servers → *Live metrics URL*, by a server
   admin: Create, Copy, Rotate, Turn off. Rotating retires the old URL at once.
   Each action goes to the activity log (`metrics_url.rotate`, `metrics_url.disable`).
 - **The secret** is 32 random bytes (43 base64url characters). The server keeps its SHA-256 to
