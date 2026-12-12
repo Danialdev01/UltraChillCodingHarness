@@ -43,16 +43,17 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
   {
     label: "Account",
     entries: [
-      { scope: "account", id: "account", keywords: "profile name email avatar password github sign in devices sessions sign out logout skills skill instructions SKILL.md prompts" },
+      { scope: "account", id: "account", keywords: "profile name email avatar password github sign in devices sessions sign out logout" },
+      { scope: "account", id: "skills", keywords: "skills skill instructions SKILL.md prompts enable disable usage used scout research find discover import" },
       {
         scope: "account",
         id: "preferences",
-        keywords: "general default model permission mode access auto handoff handover compact compaction context window threshold percent keybindings shortcuts vim font size editor tree chat view transcript debug diff commands widget follow-up sendprompt summary agent commit message brain ai generate credits balance hide hidden eye openrouter anonrouter",
+        keywords: "general default model permission mode access auto handoff handover compact compaction context window threshold percent keybindings shortcuts vim chat view transcript debug diff commands widget follow-up sendprompt summary agent commit message brain ai generate credits balance hide hidden eye openrouter anonrouter",
       },
       {
         scope: "account",
-        id: "theme",
-        keywords: "theme colour color accent hue dark light system contrast syntax presets palette",
+        id: "appearance",
+        keywords: "appearance theme colour color accent hue dark light system contrast syntax presets palette font size editor line height tree file sidebar glass blur opacity translucent composer chat input",
       },
       { scope: "account", id: "activity", keywords: "activity log audit history" },
       { scope: "account", id: "usage", keywords: "my usage ai tokens cost requests models codex claude openrouter anonrouter" },

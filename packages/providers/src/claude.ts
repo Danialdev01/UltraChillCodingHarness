@@ -1603,14 +1603,17 @@ const CLAUDE_ASK_TIMEOUT_MS = 5 * 60_000;
  * as text, no built-in tools, no MCP servers, the user's settings only, and
  * no session saved. The prompt goes on stdin.
  */
-export function claudeAskArgv(bin: string, model?: string): string[] {
+export function claudeAskArgv(bin: string, model?: string, web = false): string[] {
   return [
     bin,
     "-p",
     "--output-format",
     "text",
+    // No tools at all, or only the web ones -- pre-approved, since nobody
+    // is there to answer a permission prompt.
     "--tools",
-    "",
+    web ? "WebSearch,WebFetch" : "",
+    ...(web ? ["--allowedTools", "WebSearch,WebFetch"] : []),
     "--strict-mcp-config",
     "--setting-sources",
     "user",
@@ -1624,7 +1627,7 @@ export async function askClaude(input: ProviderAskInput, bin: string): Promise<s
   const forbidden = forbiddenEnvPresent(input.ctx.env);
   if (forbidden) throw new Error(`${forbidden} is set in the provider environment; refusing to bill an API key`);
   const result = await input.ctx.host.run(
-    { argv: claudeAskArgv(bin, input.model), cwd: input.ctx.cwd, env: input.ctx.env, stdin: input.prompt },
+    { argv: claudeAskArgv(bin, input.model, input.web === true), cwd: input.ctx.cwd, env: input.ctx.env, stdin: input.prompt },
     { timeoutMs: input.timeoutMs ?? CLAUDE_ASK_TIMEOUT_MS, ...(input.signal ? { signal: input.signal } : {}) },
   );
   if (input.signal?.aborted) throw new Error("Stopped.");

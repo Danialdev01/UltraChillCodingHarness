@@ -1,5 +1,5 @@
 /**
- * Skills: instruction packs a person keeps in Settings → Account and turns
+ * Skills: instruction packs a person keeps in Settings → Skills and turns
  * on or off. Progressive disclosure keeps them cheap:
  *
  *  - every turn carries the catalog (`skillCatalog`): one line per enabled

@@ -9,8 +9,12 @@
  * the window is.
  */
 
-/** The composer never collapses below this, however little room there is. */
-export const MIN_COMPOSER_LINES = 1;
+/**
+ * The composer's resting height, and the least it collapses to: two lines,
+ * so it reads as a place to write rather than a one-line search box. It
+ * grows from the third line on.
+ */
+export const MIN_COMPOSER_LINES = 2;
 
 /** And never grows past it, however much there is. */
 export const MAX_COMPOSER_LINES = 10;

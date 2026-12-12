@@ -574,7 +574,7 @@ Native loop tools (`packages/agent/src/tools`), by preset (`registry.ts`):
 
 ### Skills
 
-People keep skills in Settings → Account → Skills (`user_skills`). Each one has a name, a one-line description of when to use it, and Markdown instructions. Loading is progressive, so a skill costs one line until it is used:
+People keep skills in Settings → Skills (`user_skills`; each load is counted in `skill_uses`). Each one has a name, a one-line description of when to use it, and Markdown instructions. Loading is progressive, so a skill costs one line until it is used:
 
 - **Catalog.** Every turn whose owner has a skill enabled carries `<skills>`, one `- name: description` line per enabled skill, sorted by name (`skillCatalog` in `@ucch/protocol`, read by `#skillsFor` in `agent.ts`). With nothing enabled, the turn gets neither the catalog nor the tool.
 - **`use_skill`.** The model calls it with a name when a task matches. It returns that skill's instructions, and only while the skill is still enabled (`loadSkill` in `skills.ts`). Each harness reaches it differently:

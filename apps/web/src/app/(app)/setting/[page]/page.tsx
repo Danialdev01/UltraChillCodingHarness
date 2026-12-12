@@ -15,6 +15,8 @@ export default async function Page({
   const { page } = await params;
   // The defaults are on Preferences; old bookmarks follow them.
   if (page === "default") redirect(settingsPageHref("preferences"));
+  // Theme was renamed Appearance (it holds fonts and the glass too now).
+  if (page === "theme") redirect(settingsPageHref("appearance"));
   // AI and Git Provider were tabs of one Providers page; old links follow them.
   if (page === "providers") {
     redirect(settingsPageHref((await searchParams).type === "git" ? "git-provider" : "ai-provider"));
@@ -33,7 +35,7 @@ export default async function Page({
     );
   }
 
-  if (page === "ai-provider" || page === "git-provider") {
+  if (page === "ai-provider" || page === "git-provider" || page === "skills") {
     // Their own frame: the providers card lays a list beside a detail panel,
     // which needs more room than a form column gives it.
     return (

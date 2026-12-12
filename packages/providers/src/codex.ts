@@ -1140,13 +1140,13 @@ const CODEX_ASK_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * One answer from Codex, with nothing left behind: `exec --ephemeral` in a
- * read-only sandbox with web search off, the prompt on stdin, the last
+ * read-only sandbox with web search off (unless `web` asks for it), the prompt on stdin, the last
  * message of the JSONL the answer (plan2 §3.5).
  */
 export async function askCodex(input: ProviderAskInput, bin: string): Promise<string> {
   const forbidden = forbiddenEnvPresent(input.ctx.env);
   if (forbidden) throw new Error(`${forbidden} is set in the provider environment; refusing to bill an API key`);
-  const argv = [bin, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'web_search="disabled"'];
+  const argv = [bin, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-c", input.web ? 'web_search="live"' : 'web_search="disabled"'];
   if (input.model) argv.push("--model", input.model);
   const result = await input.ctx.host.run(
     { argv, cwd: input.ctx.cwd, env: input.ctx.env, stdin: input.prompt },

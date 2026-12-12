@@ -390,6 +390,21 @@
   }
 }
 
+/*
+ * The chat composer's frosted glass. `--ucch-composer-glass` is how opaque
+ * its fill is (Appearance -> Composer glass, `composer-glass.ts`); at 100%
+ * it is the solid box it always was, with no blur to pay for. A person who
+ * asked the system for less transparency gets the solid one regardless.
+ */
+@utility composer-glass {
+  background-color: color-mix(in oklab, var(--background) var(--ucch-composer-glass, 80%), transparent);
+  backdrop-filter: blur(14px) saturate(1.4);
+  @media (prefers-reduced-transparency: reduce) {
+    background-color: var(--background);
+    backdrop-filter: none;
+  }
+}
+
 :root {
   /*
    * The app sidebar's total width (icon rail + panel).

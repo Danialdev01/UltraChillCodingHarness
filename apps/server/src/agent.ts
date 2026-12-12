@@ -1019,7 +1019,7 @@ export class AgentTurnReactor {
       if (!skill) return { error: "name is empty: use a name from <skills>" };
       const ownerId = holder.ownerId ?? (await this.#threadOwnerId(holder.threadId));
       if (!ownerId) return { error: "the session is gone" };
-      const body = await loadSkill(this.db, ownerId, skill);
+      const body = await loadSkill(this.db, ownerId, skill, { threadId: holder.threadId, onError: this.onError });
       return body === null ? { error: `there is no enabled skill called ${JSON.stringify(skill)}; use a name from <skills>` } : { text: body };
     }
     // A Claude Code turn's picture, from its bridge: the same generator a
@@ -1074,10 +1074,10 @@ export class AgentTurnReactor {
    * carries, and the loader `use_skill` answers from. Null when nothing is
    * enabled, so the turn carries neither -- and never fails a turn.
    */
-  async #skillsFor(userId: string): Promise<{ catalog: string; load: (name: string) => Promise<string | null> } | null> {
+  async #skillsFor(userId: string, threadId?: string): Promise<{ catalog: string; load: (name: string) => Promise<string | null> } | null> {
     try {
       const catalog = skillCatalog(await enabledSkills(this.db, userId));
-      return catalog ? { catalog, load: (name) => loadSkill(this.db, userId, name) } : null;
+      return catalog ? { catalog, load: (name) => loadSkill(this.db, userId, name, { threadId: threadId ?? null, onError: this.onError }) } : null;
     } catch (error) {
       this.onError(error);
       return null;
@@ -1980,30 +1980,43 @@ export class AgentTurnReactor {
    * (Settings → Preferences) writing a commit message. Claude Code or Codex
    * on the person's subscription, or the native loop on OpenRouter -- the
    * account's default model when none is named. Billed to `userId`.
+   *
+   * Without a project (the Skills page's scout) it runs on the person's
+   * Default account, in the `cwd` given -- which must then be given -- and
+   * `web` lets Claude Code or Codex search the web; the native loop has no
+   * web tools and answers from what the model knows.
    */
   async askOnce(input: {
     userId: string;
-    projectId: string;
+    projectId: string | null;
     provider: "native" | "claude" | "codex" | null;
     model: string | null;
     prompt: string;
     signal: AbortSignal;
     cwd?: string;
+    web?: boolean;
+    timeoutMs?: number;
   }): Promise<string> {
     const owner = await this.#person(input.userId);
     if (!owner) throw new Error("account not found");
     const provider = input.provider ?? "native";
     if (provider === "claude" || provider === "codex") {
       if (!this.options.providers || !this.options.cliEnabled) throw new Error(`${harnessLabel(provider)} is disabled on this server`);
-      const account = await this.#profileFor(input.projectId, owner, null, provider);
+      const cwd = input.cwd ?? (input.projectId ? treeFor(this.options.workspaceRoot, input.projectId) : null);
+      if (!cwd) throw new Error("a one-off prompt outside a project needs a working directory");
+      const account = input.projectId
+        ? await this.#profileFor(input.projectId, owner, null, provider)
+        : ((await this.options.profiles?.defaultFor(owner.id, provider)) ?? null);
       const resolved = await this.options.providers.resolve(owner.id, provider, account ? { profile: toRef(account) } : {});
       const asker = resolved.provider as { ask?: (input: import("@ucch/providers").ProviderAskInput) => Promise<string> };
       if (!asker.ask) throw new Error(`this server's ${harnessLabel(provider)} provider cannot answer a one-off prompt`);
       return asker.ask({
-        ctx: resolved.ctx(input.cwd ?? treeFor(this.options.workspaceRoot, input.projectId)),
+        ctx: resolved.ctx(cwd),
         prompt: input.prompt,
         ...(input.model ? { model: input.model } : {}),
         signal: input.signal,
+        ...(input.web ? { web: true } : {}),
+        ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
       });
     }
     const route = await this.#nativeRoute(owner, resolveModel(input.model ?? undefined, owner.defaultModel, this.options.defaultModel));
@@ -3211,7 +3224,7 @@ export class AgentTurnReactor {
       // The owner's enabled skills: the catalog every turn, the bodies only
       // through `use_skill`. Not for a sealed session, which answers its
       // brief and nothing else.
-      const skills = thread.readOnly ? null : await this.#skillsFor(owner.id);
+      const skills = thread.readOnly ? null : await this.#skillsFor(owner.id, threadId);
 
       await runTurn({
         projectId: thread.projectId,
@@ -4411,7 +4424,7 @@ export class AgentTurnReactor {
           : "full" as const;
       // The owner's enabled skills: the catalog, and `use_skill` on the
       // bridge or among OMP's host tools. Not for a sealed turn.
-      const skillsReady = input.sealed || provider === "antigravity" ? null : this.#skillsFor(input.ownerId);
+      const skillsReady = input.sealed || provider === "antigravity" ? null : this.#skillsFor(input.ownerId, input.threadId);
       const [knowledge, workspaceKnowledge, code, browserOffer, skills] = await Promise.all([
         workspaceReady,
         workspaceKnowledgeReady,

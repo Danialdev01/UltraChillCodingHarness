@@ -187,7 +187,9 @@ describe("settingsPageFromPath", () => {
   it("names the page of Settings", () => {
     expect(settingsPageFromPath("/setting/git-provider")).toBe("git-provider");
     expect(settingsPageFromPath("/setting/preferences")).toBe("preferences");
-    expect(settingsPageFromPath("/setting/theme/")).toBe("theme");
+    expect(settingsPageFromPath("/setting/appearance/")).toBe("appearance");
+    // Renamed: the old address redirects in the page, it is not a page.
+    expect(settingsPageFromPath("/setting/theme")).toBeNull();
     expect(settingsPageFromPath(settingsPageHref("activity"))).toBe("activity");
   });
 

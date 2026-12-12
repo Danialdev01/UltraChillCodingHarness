@@ -164,6 +164,7 @@ import {
   type AgentAccount,
   type ProviderId,
 } from "@/lib/providers-api";
+import { composerGlassStyle, useComposerGlass } from "@/lib/composer-glass";
 import { composerMaxLines, MIN_COMPOSER_LINES } from "@/lib/composer-size";
 import { historyDirection, idleCursor, step, type HistoryCursor } from "@/lib/prompt-history";
 import {
@@ -271,6 +272,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const sessionId = session?.id ?? null;
   const sessionProvider = session?.provider ?? null;
   const transitionRouter = useTransitionRouter();
+  // How see-through the composer's frosted fill is (Appearance).
+  const composerGlass = useComposerGlass();
   // The tab's one socket (`realtime.tsx`), shared with every other view:
   // the chat holds its thread's subscription on it rather than opening a
   // socket of its own. A ref as well, because the composer needs it without
@@ -3182,10 +3185,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           ) : (
           <form
             className={cn(
-              "border-border relative bg-background focus-within:ring-ring/50 flex flex-col rounded-2xl border shadow-sm focus-within:ring-2",
+              "border-border relative composer-glass focus-within:ring-ring/50 flex flex-col rounded-2xl border shadow-sm focus-within:ring-2",
               "light:border-border-strong light:shadow-raised light:rounded-[14px] light:focus-within:border-ring light:focus-within:ring-ring light:focus-within:ring-1",
               empty && "@2xl:shadow-md light:@2xl:shadow-raised",
             )}
+            style={composerGlassStyle(composerGlass)}
             onSubmit={(e) => {
               e.preventDefault();
               submit();
@@ -3337,7 +3341,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
 
             {/* One line to start, growing as it fills; send stays at the
                 right end of the last line. */}
-            <div className="flex items-end gap-2 px-4 pt-3 pb-1">
+            <div className="flex items-end gap-2 px-4 pt-3.5 pb-1.5">
               <textarea
                 ref={draftRef}
                 value={draft}
@@ -3355,9 +3359,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   // clipboard -- the same thing the file picker hands over, so
                   // it takes the same path: staged on the server, chipped in the
                   // composer, and named in the message as a picture to look at.
-                  // A pasted link is read at once rather than after the
-                  // typing pause (the link effect above).
-                  if (findLinks(e.clipboardData.getData("text/plain") ?? "").length) linkDelay.current = 0;
+                  // A pasted link on its own is read at once rather than after
+                  // the typing pause (the link effect above). Links inside
+                  // pasted text -- a log, an error, a page of notes -- stay
+                  // text: the person pasted the words, not a reference.
+                  const pastedText = e.clipboardData.getData("text/plain") ?? "";
+                  // Every link in it, not only the first few the chips look at.
+                  const pastedLinks = findLinks(pastedText, 1000);
+                  const bareLink = pastedLinks.length === 1 && !/\s/.test(pastedText.trim());
+                  if (bareLink) linkDelay.current = 0;
+                  else for (const url of pastedLinks) dismissedLinks.current.add(url);
                   const files = clipboardFiles(e.clipboardData);
                   if (files.length === 0) return;
                   // Only a paste with nothing to type is swallowed, so pasting

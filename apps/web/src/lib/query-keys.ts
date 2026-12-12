@@ -63,7 +63,7 @@ export const qk = {
   devices: { all: ["devices"] as const },
   /** The account's personal API keys (Settings → API access). */
   personalApiKeys: { all: ["personal-api-keys"] as const },
-  /** The account's skills (Settings → Account → Skills); one with its body for the editor. */
+  /** The account's skills (Settings → Skills); one with its body for the editor. */
   skills: { all: ["skills"] as const, one: (id: string) => ["skills", id] as const },
   /** UCCH Connect's tunnel and settings (Settings → Admin → Remote access). */
   connect: { all: ["connect"] as const },

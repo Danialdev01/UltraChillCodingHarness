@@ -10,10 +10,11 @@ import {
   parseSkillMd,
   skillSlug,
 } from "@ucch/protocol/plain";
+import { ResearchRequest, type ResearchMessage } from "./skill-research.js";
 import { listSkills, skillCount } from "./skills.js";
 
 /**
- * Settings → Account → Skills.
+ * Settings → Skills.
  *
  *   GET    /api/account/skills              the list, without bodies
  *   GET    /api/account/skills/:id          one, with its body, for the editor
@@ -21,6 +22,7 @@ import { listSkills, skillCount } from "./skills.js";
  *   PUT    /api/account/skills/:id          name, description, body
  *   PATCH  /api/account/skills/:id/enabled  on or off
  *   DELETE /api/account/skills/:id
+ *   POST   /api/account/skills/research     the scout: one answer to a conversation
  *
  * The person is always the session's; a skill id that is someone else's
  * reads as not found. A turn reads the enabled ones itself (`skills.ts`), so
@@ -30,6 +32,16 @@ import { listSkills, skillCount } from "./skills.js";
 export interface SkillRouteDeps {
   db: Database;
   principal(request: FastifyRequest): Promise<{ userId: string } | null>;
+  /**
+   * The scout's answer to a conversation (`skill-research.ts`), on the
+   * person's summary agent; which harness answered, and whether it could
+   * search the web. Absent: the scout is not offered.
+   */
+  research?(
+    userId: string,
+    messages: ResearchMessage[],
+    signal: AbortSignal,
+  ): Promise<{ text: string; harness: "claude" | "codex" | "native"; web: boolean }>;
 }
 
 const Name = z
@@ -169,6 +181,29 @@ export function registerSkillRoutes(app: FastifyInstance, deps: SkillRouteDeps):
     if (rows.length === 0) return reply.code(404).send({ error: "That skill does not exist." });
     return { ok: true, enabled: parsed.data.enabled };
   });
+
+  app.post(
+    "/api/account/skills/research",
+    { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const principal = await deps.principal(request);
+      if (!principal) return reply.code(401).send({ error: "unauthorized" });
+      if (!deps.research) return reply.code(503).send({ error: "The skill scout is not available on this server." });
+      const parsed = ResearchRequest.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send({ error: firstIssue(parsed.error) });
+      // A closed tab stops the CLI rather than leaving it to finish for nobody.
+      const controller = new AbortController();
+      // (The response's close, not the request's: that fires once the body is read.)
+      reply.raw.on("close", () => {
+        if (!reply.raw.writableEnded) controller.abort();
+      });
+      try {
+        return await deps.research(principal.userId, parsed.data.messages, controller.signal);
+      } catch (error) {
+        return reply.code(502).send({ error: error instanceof Error ? error.message : "The scout could not answer." });
+      }
+    },
+  );
 
   app.delete("/api/account/skills/:id", async (request, reply) => {
     const principal = await deps.principal(request);

@@ -17,6 +17,7 @@ import {
   Settings2Icon,
   SettingsIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   SquareTerminalIcon,
   StickyNoteIcon,
   UserRoundIcon,
@@ -202,7 +203,7 @@ export function knowledgeBaseIdFromPath(pathname: string): string | null {
  * rail: they follow the person across every workspace.
  */
 export const SETTINGS = {
-  ...section("setting", "Settings", UserRoundIcon, "Your account, preferences, providers, activity and appearance."),
+  ...section("setting", "Settings", UserRoundIcon, "Your account, skills, preferences, providers, activity and appearance."),
   scope: "global",
   // `/setting` redirects to its first page; links go there directly.
   entry: "/setting/account",
@@ -272,13 +273,14 @@ function settingsPage<Id extends string>(id: Id, title: string, icon: LucideIcon
 /** The pages of Settings, in the order the sidebar lists them. */
 export const SETTINGS_PAGES = [
   settingsPage("account", "Account", UserRoundIcon),
+  settingsPage("skills", "Skills", SparklesIcon),
   settingsPage("preferences", "Preferences", SlidersHorizontalIcon),
   settingsPage("ai-provider", "AI Provider", BotIcon),
   settingsPage("git-provider", "Git Provider", GitBranchIcon),
   settingsPage("api-access", "API access", KeyRoundIcon),
   settingsPage("activity", "Activity", ActivityIcon),
   settingsPage("usage", "Usage", ChartColumnIcon),
-  settingsPage("theme", "Appearance", PaletteIcon),
+  settingsPage("appearance", "Appearance", PaletteIcon),
 ] as const satisfies readonly SettingsPage[];
 
 /** The pages of Admin, at `/admin/{id}`, in the order its sidebar lists them. */

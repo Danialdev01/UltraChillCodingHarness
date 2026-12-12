@@ -2,6 +2,7 @@ import { AccountSettings } from "@/components/account-settings"
 import { ApiAccessSettings } from "@/components/api-access-settings"
 import { ActivityFeed } from "@/components/activity/activity-feed"
 import { AgentPermissionSettings } from "@/components/agent-permission-settings"
+import { ComposerGlassSettings } from "@/components/composer-glass-settings"
 import { ContextHandoffSettings } from "@/components/context-handoff-settings"
 import { ChatViewSettings, CreditsVisibilitySettings, WidgetPromptSettings } from "@/components/chat-view-settings"
 import { DefaultSettings } from "@/components/default-settings"
@@ -10,10 +11,12 @@ import { KeybindingSettings } from "@/components/keybinding-settings"
 import { MyUsage } from "@/components/usage/my-usage"
 import { GitProviderSettings } from "@/components/git-provider-settings"
 import { ProviderSettings } from "@/components/provider-settings"
+import { SkillsPage } from "@/components/skills/skills-page"
 import { SummaryAgentSettings } from "@/components/summary-agent-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
 import { ThemeSettings } from "@/components/theme-settings"
+import { TypographySettings } from "@/components/typography-settings"
 import type { SettingsPageId } from "@/lib/sections"
 
 /**
@@ -30,6 +33,8 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
   switch (page) {
     case "account":
       return <AccountSettings />
+    case "skills":
+      return <SkillsPage />
     case "preferences":
       return (
         <div className="flex flex-col gap-8">
@@ -41,9 +46,6 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
           <WidgetPromptSettings />
           <CreditsVisibilitySettings />
           <KeybindingSettings />
-          <FontSizeSettings />
-          <LineHeightSettings />
-          <TreeFontSizeSettings />
         </div>
       )
     case "ai-provider":
@@ -62,12 +64,17 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
       )
     case "usage":
       return <MyUsage />
-    case "theme":
+    case "appearance":
       return (
         <div className="flex flex-col gap-8">
           <ThemeSettings />
           <SyntaxSettings />
           <ThemePresets />
+          <TypographySettings />
+          <FontSizeSettings />
+          <LineHeightSettings />
+          <TreeFontSizeSettings />
+          <ComposerGlassSettings />
         </div>
       )
   }

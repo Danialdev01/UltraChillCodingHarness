@@ -322,6 +322,12 @@ export interface ProviderAskInput {
   model?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /**
+   * Let the CLI search and read the web (its own tools, nothing else): for
+   * a research question rather than a summary of given material. Off by
+   * default.
+   */
+  web?: boolean;
 }
 
 /**

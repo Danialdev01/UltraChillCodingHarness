@@ -150,6 +150,8 @@ import { registerAccountKeyRoutes } from "./account-keys-routes.js";
 import { ApiKeyStore, apiKeyRefusal, bearerApiKey } from "./api-keys.js";
 import { registerApiKeyRoutes } from "./api-keys-routes.js";
 import { registerSkillRoutes } from "./skills-routes.js";
+import { RESEARCH_TIMEOUT_MS, inScratchDir, researchPrompt } from "./skill-research.js";
+import { listSkills } from "./skills.js";
 import { gitAuthFor, type GitAuthFor, type GitAuthSource } from "./git-auth.js";
 import { DbGitAccounts, GITHUB_URL, checkTokenLive } from "./git-accounts.js";
 import { registerGitAccountRoutes } from "./git-accounts-routes.js";
@@ -4862,6 +4864,33 @@ const stepUpStore = new DbStepUpStore(db);
 registerSkillRoutes(app, {
   db,
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  // The scout runs on the person's summary agent (Settings → Preferences).
+  research: async (userId, messages, signal) => {
+    const [row] = await db
+      .select({ provider: users.summaryAgentProvider, model: users.summaryAgentModel })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const stored = row?.provider;
+    const harness = stored === "claude" || stored === "codex" ? stored : "native";
+    const web = harness !== "native";
+    const existing = (await listSkills(db, userId)).map((s) => ({ name: s.name, description: s.description }));
+    const prompt = researchPrompt(messages, existing, web);
+    const text = await inScratchDir((cwd) =>
+      agentTurns.askOnce({
+        userId,
+        projectId: null,
+        provider: harness,
+        model: row?.model ?? null,
+        prompt,
+        cwd,
+        web,
+        timeoutMs: RESEARCH_TIMEOUT_MS,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(RESEARCH_TIMEOUT_MS + 10_000)]),
+      }),
+    );
+    return { text, harness, web };
+  },
 });
 
 registerApiKeyRoutes(app, {

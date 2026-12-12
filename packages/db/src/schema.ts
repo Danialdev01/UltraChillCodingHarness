@@ -1504,6 +1504,28 @@ export const userSkills = pgTable(
 export type UserSkill = typeof userSkills.$inferSelect;
 
 /**
+ * Each time a session loaded a skill's instructions (`use_skill`, or the
+ * native loop's loader): one row per load, for the Skills page's counts and
+ * its thirty-day trend. Goes with the skill when it is deleted.
+ */
+export const skillUses = pgTable(
+  "skill_uses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    skillId: uuid("skill_id")
+      .notNull()
+      .references(() => userSkills.id, { onDelete: "cascade" }),
+    /** The session that loaded it, when known. Not a foreign key: a deleted session keeps its count. */
+    threadId: uuid("thread_id"),
+    usedAt: timestamp("used_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("skill_uses_user_idx").on(t.userId, t.usedAt), index("skill_uses_skill_idx").on(t.skillId, t.usedAt)],
+);
+
+/**
  * Git accounts a person connects: GitHub, GitLab or Gitea, several of each,
  * every one named by its owner. Lists and creates repositories for the new
  * project dialog, and authenticates clones, pulls and pushes.

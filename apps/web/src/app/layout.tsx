@@ -7,6 +7,7 @@ import { ServiceWorker } from "@/components/service-worker";
 import { VitalsReporter } from "@/components/vitals-reporter";
 import { ViewTransitionsProvider } from "@/lib/view-transitions";
 import { DEFAULT_SETTINGS, THEME_SCRIPT } from "@/lib/theme";
+import { TYPOGRAPHY_SCRIPT } from "@/lib/typography";
 import "./globals.css";
 
 /**
@@ -144,7 +145,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <ThemeProvider>
           {/* Before any content, so the parser has painted the theme by the
               time there is anything to show in it. */}
-          <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+          <script dangerouslySetInnerHTML={{ __html: `${THEME_SCRIPT};${TYPOGRAPHY_SCRIPT}` }} />
           <TooltipProvider>
             {/* Every in-app navigation runs as a view transition; see
                 lib/view-transitions.tsx. Above the (app) group so the login
