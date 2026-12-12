@@ -16,25 +16,17 @@ import {
   writeFilesTreeWidth,
 } from "@/lib/files-tree-width"
 
-/** How long the column takes to come in or go out, and the class that says so. */
-const SLIDE = "duration-200 ease-out motion-reduce:transition-none"
-
 /**
  * The column to the right of the page: the file tree, or the search results.
  *
  * Below the header rather than beside it, because the header spans the app and a
  * column starting above it would cut the breadcrumb short.
  *
- * It slides rather than appearing, and the two halves of that are why it is
- * built as two elements. The outer one animates its *width*, which is what makes
- * the page beside it widen and narrow smoothly instead of snapping -- the column
- * is a flex sibling of the content, not an overlay, so its width is the
- * content's width too. The inner one is a fixed 18rem and slides by its own
- * width, so the panel travels in from the edge rather than being squashed flat
- * and stretched back out.
+ * Reserve the final width immediately. Animating the flex sibling's width
+ * rewraps the entire conversation or resizes the terminal on every frame.
+ * Only the inner panel slides in. Closing releases the space immediately.
  *
- * Mounted whether it is open or not, because an element that is not there cannot
- * animate away. Nothing is paid for that: the tree is fetched by the provider
+ * Kept mounted for the next open. The tree is fetched by the provider
  * against the project rather than by the panel, and the search runs only when
  * there is something typed in it. `inert` keeps a shut panel's buttons and
  * scroll container out of reach of the keyboard.
@@ -50,11 +42,8 @@ export function RightSidebar() {
   // at eighteen rem is a column of wrapped fragments.
   // The file tree's own width, which the person can drag wider. The chat and
   // the search keep their fixed columns.
-  // A shut column still holds the tree (see below), so it keeps the tree's
-  // width on the way out rather than snapping to the default mid-slide.
   const resizable = sidebar === "files" || sidebar === null
   const [treeWidth, setTreeWidth] = React.useState(DEFAULT_FILES_TREE_WIDTH)
-  const [resizing, setResizing] = React.useState(false)
   // Read after mount, so the server and the first paint agree.
   React.useEffect(() => setTreeWidth(readFilesTreeWidth()), [])
   const updateTreeWidth = (next: number) => {
@@ -75,25 +64,17 @@ export function RightSidebar() {
       // min-h-0 so the panel's own scroll container bounds itself against this
       // column rather than growing it.
       className={cn(
-        "relative hidden min-h-0 shrink-0 overflow-hidden transition-[width] md:block",
-        SLIDE,
-        // A drag follows the pointer; easing each step would trail behind it.
-        resizing && "transition-none",
+        "relative hidden min-h-0 shrink-0 overflow-hidden md:block",
         shown ? width : "w-0",
       )}
       style={shown ? widthStyle : undefined}
     >
       {resizable && shown && (
-        <ResizeHandle
-          width={treeWidth}
-          onResize={updateTreeWidth}
-          onResizingChange={setResizing}
-        />
+        <ResizeHandle width={treeWidth} onResize={updateTreeWidth} />
       )}
       <div
         className={cn(
-          "bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col overflow-hidden border-l transition-transform",
-          SLIDE,
+          "bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col overflow-hidden border-l transition-transform duration-75 ease-out motion-reduce:transition-none",
           width,
           shown ? "translate-x-0" : "translate-x-full",
         )}
@@ -140,11 +121,9 @@ export function RightSidebar() {
 function ResizeHandle({
   width,
   onResize,
-  onResizingChange,
 }: {
   width: number
   onResize: (width: number) => void
-  onResizingChange: (resizing: boolean) => void
 }) {
   const drag = React.useRef<{ x: number; width: number } | null>(null)
 
@@ -152,7 +131,6 @@ function ResizeHandle({
     if (!drag.current) return
     drag.current = null
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
-    onResizingChange(false)
     document.body.style.removeProperty("cursor")
     document.body.style.removeProperty("user-select")
   }
@@ -178,7 +156,6 @@ function ResizeHandle({
         e.preventDefault()
         e.currentTarget.setPointerCapture(e.pointerId)
         drag.current = { x: e.clientX, width }
-        onResizingChange(true)
         // Kept while the pointer strays off the handle, and no text selected on the way.
         document.body.style.cursor = "col-resize"
         document.body.style.userSelect = "none"

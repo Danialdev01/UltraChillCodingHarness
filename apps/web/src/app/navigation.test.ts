@@ -4,8 +4,7 @@
  *
  * 1. Every route has a `loading.tsx` at or above it. The router prefetches a
  *    dynamic route only down to its first loading boundary, so without one a
- *    click waits on the server with the old page frozen under the view
- *    transition. With one, the skeleton is already in the browser.
+ *    click waits on the server before the new page can render. With one, the skeleton is already in the browser.
  * 2. Navigation goes through `TransitionLink` / `useTransitionRouter`
  *    (`src/lib/view-transitions.tsx`), never `next/link` or a bare
  *    `useRouter().push`.
@@ -99,7 +98,7 @@ const sources = walk(join(SRC, "components"), (name) => /\.tsx?$/.test(name) && 
   .concat(walk(join(SRC, "lib"), (name) => /\.tsx?$/.test(name) && !name.includes(".test.")))
   .map((path) => ({ path: relative(SRC, path).split(sep).join("/"), text: readFileSync(path, "utf8") }))
 
-describe("navigation goes through view transitions", () => {
+describe("navigation goes through the shared router", () => {
   it("never imports next/link", () => {
     const hits = sources
       .filter(({ path }) => path !== "lib/view-transitions.tsx")

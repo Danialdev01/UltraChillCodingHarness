@@ -28,6 +28,7 @@ import {
 import { harnessTag } from "@/lib/harnesses"
 import { branchChip, branchLine, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
 import { cn } from "@/lib/utils"
+import { saveData } from "@/components/prefetch"
 import { TransitionLink } from "@/lib/view-transitions"
 
 export type SessionAction = {
@@ -82,13 +83,21 @@ export function SessionCard({
   /** The workspace (or host) it runs in, for the details. */
   hostName: string | null
   actions: readonly (SessionAction | "separator")[]
-  onNavigate?: () => void
+  onNavigate?: React.MouseEventHandler<HTMLAnchorElement>
   /** 0 for the one card in the list that takes the Tab stop, -1 for the rest. */
   rovingTabIndex?: number
   onFocusCard?: () => void
 }) {
   const tooltipId = React.useId()
   const [menuOpen, setMenuOpen] = React.useState(false)
+  // A quick sweep across the list should only fetch the usual route shells.
+  const [intent, setIntent] = React.useState(false)
+  const [warmHref, setWarmHref] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    if (!intent || isActive || warmHref === href || saveData()) return
+    const timer = setTimeout(() => setWarmHref(href), 100)
+    return () => clearTimeout(timer)
+  }, [intent, isActive, href, warmHref])
   const branch = branchLine(session).text
   const chip = branchChip(session)
   const BranchIcon = chip.tone === "merged" ? GitMergeIcon : chip.tone === "failed" ? TriangleAlertIcon : GitBranchIcon
@@ -113,7 +122,14 @@ export function SessionCard({
               <TransitionLink
                 href={href}
                 onClick={onNavigate}
-                onFocus={onFocusCard}
+                prefetch={intent && warmHref === href && !isActive ? true : undefined}
+                onMouseEnter={() => setIntent(true)}
+                onMouseLeave={() => setIntent(false)}
+                onFocus={() => {
+                  setIntent(true)
+                  onFocusCard?.()
+                }}
+                onBlur={() => setIntent(false)}
                 tabIndex={rovingTabIndex}
                 aria-current={isActive ? "page" : undefined}
                 aria-describedby={tooltipId}

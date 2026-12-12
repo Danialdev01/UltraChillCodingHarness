@@ -14,6 +14,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
+import { CodeLinesSkeleton, TableRowsSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -171,7 +172,7 @@ export function DockerContainersCard({ resources }: { resources: ServerResources
               {!view ? (
                 <tr>
                   <td className={cn(TD, "text-muted-foreground")} colSpan={7}>
-                    Loading…
+                    <TableRowsSkeleton rows={3} />
                   </td>
                 </tr>
               ) : shown.length === 0 ? (
@@ -352,9 +353,13 @@ function LogsDialog({ container, onClose }: { container: DockerContainer | null;
           <DialogTitle>Logs · {container?.name}</DialogTitle>
           <DialogDescription>The last 200 lines, stdout and stderr together.</DialogDescription>
         </DialogHeader>
-        <pre className="bg-muted/40 max-h-[60svh] overflow-auto rounded-lg border p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
-          {logs.isLoading ? "Loading…" : logs.isError ? `Could not read the logs: ${logs.error instanceof Error ? logs.error.message : ""}` : logs.data?.logs || "No output."}
-        </pre>
+        {logs.isLoading ? (
+          <CodeLinesSkeleton rows={6} />
+        ) : (
+          <pre className="bg-muted/40 max-h-[60svh] overflow-auto rounded-lg border p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
+            {logs.isError ? `Could not read the logs: ${logs.error instanceof Error ? logs.error.message : ""}` : logs.data?.logs || "No output."}
+          </pre>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={() => void logs.refetch()} disabled={logs.isFetching}>
             <RefreshCwIcon className={cn(logs.isFetching && "animate-spin")} />

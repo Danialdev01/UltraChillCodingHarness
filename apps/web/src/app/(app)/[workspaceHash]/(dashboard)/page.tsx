@@ -21,6 +21,11 @@ export default async function DashboardPage({ params }: { params: Promise<{ work
   const { workspaceHash } = await params;
   // Also where an old `/{projectHash}` bookmark lands, and is sent on from.
   const active = await requireWorkspace(workspaceHash);
+  // Start both reads after access is checked. React.cache shares these promises
+  // with the streaming components below, where any rejection still surfaces.
+  // Observe early failures even if the table fails or the quota card is omitted.
+  void getWorkspaceStats(active.id).catch(() => {});
+  void getOpenRouterQuota().catch(() => {});
   const projects = await listProjects(active.id);
 
   return (

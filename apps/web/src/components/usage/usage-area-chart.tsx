@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import Link from "next/link"
+import { TransitionLink } from "@/lib/view-transitions"
 import { ChevronRightIcon } from "lucide-react"
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { USAGE_RANGES } from "@ucch/protocol/plain"
@@ -227,13 +227,13 @@ export function UsageAreaChart({
             <SegmentedTabs label="Chart range" options={USAGE_RANGES} labels={RANGE_LABELS} value={range} onChange={onRangeChange} />
           </div>
           {exploreHref && (
-            <Link
+            <TransitionLink
               href={exploreHref}
               className="text-foreground hover:text-foreground/80 flex h-7 items-center gap-0.5 text-sm underline underline-offset-4"
             >
               Explore
               <ChevronRightIcon aria-hidden className="size-3.5" />
-            </Link>
+            </TransitionLink>
           )}
         </CardAction>
       </CardHeader>

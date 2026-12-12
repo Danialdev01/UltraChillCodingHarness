@@ -15,6 +15,8 @@ A cloud coding harness. Clone a GitHub repository into a container, run it, poin
 - Stack: node
 
 The sidebar icon column shows the usage quota gauge. Server resource readings are available in the session context card.
+The right sidebar reserves its width immediately and slides only the inner panel to avoid repeated chat and terminal layouts.
+Page switches use TransitionLink and useTransitionRouter without browser snapshots. Session and workspace rows warm routes after 100 ms of intent. Project session history starts on click and transfers to the matching chat on the same connection.
 
 ## Office files
 
@@ -34,7 +36,7 @@ Type-aware rules need workspace packages linked: run `pnpm install` first, or im
 ## Live metrics
 
 The person may give you a live-metrics URL, `https://<host>/<43-char secret>/metric`
-(made in Settings → Admin → Usage). It returns JSON: HTTP route latencies,
+(made in Settings → Admin → Servers). It returns JSON: HTTP route latencies,
 slowest SQL statements, real-user Web Vitals and runtime gauges for 5m/1h/24h/boot
 (`?window=`, `?since=&until=`, `?format=prom`). Use it to find what to speed up;
 see [documentation/metrics.md](../documentation/metrics.md). Never commit or repeat
@@ -52,7 +54,7 @@ already owns 3000, 3002 and 3100. The shell also inherits the host's own config
 - web :4000: next dev. collab :4002.
 - data in `.dev-data/` (gitignored).
 
-Docker (Admin → Usage → Docker containers, and the session sidebar) is off in `dev:nested`: there is no
+Docker (Admin → Servers → Docker containers, and the session sidebar) is off in `dev:nested`: there is no
 Docker here, so both show "not connected". The gateway is tested in `apps/server/src/docker/*.test.ts`.
 
 Sign in with `danialirfan@danialirfan.dev` / `danialdev` (DEV_AUTH_BYPASS is also on).
@@ -91,6 +93,7 @@ date by the harness.
 - `progress/86825816.md`
 - `progress/8697e389.md`
 - `progress/90de9b28.md`
+- `progress/98a29f68.md`
 - `progress/b07b3d37.md`
 - `progress/b0aadcb2.md`
 - `progress/bbfb876d.md`

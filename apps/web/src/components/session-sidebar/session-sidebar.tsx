@@ -13,6 +13,8 @@ import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { useRealtime } from "@/lib/realtime"
+import { startSessionReplay } from "@/lib/session-replay"
 import { sessionModelLabel } from "@/lib/harnesses"
 import {
   useCollapsedProjects,
@@ -95,6 +97,7 @@ export function SessionSidebar({
   }, [workspace.id])
 
   const { data, dataUpdatedAt, isPending } = useWorkspaceSessions(workspace.id, true)
+  const { client } = useRealtime()
   const live = useLiveTurns()
 
   const permissions = workspace.permissions
@@ -220,7 +223,14 @@ export function SessionSidebar({
           modelLabel={sessionModelLabel(session.provider, session.model)}
           hostName={data?.workspaceName ?? workspace.name}
           actions={actionsFor(session, status)}
-          onNavigate={onNavigate}
+          onNavigate={(event) => {
+            onNavigate?.()
+            if (
+              client && !sessionWorkspace && !isActive(session) &&
+              event.button === 0 && !event.defaultPrevented &&
+              !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+            ) startSessionReplay(client, session.id)
+          }}
           rovingTabIndex={session.id === tabStop ? 0 : -1}
           onFocusCard={() => setFocusedId(session.id)}
         />

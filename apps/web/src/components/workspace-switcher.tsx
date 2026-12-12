@@ -11,6 +11,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 
+import { FULL, saveData } from "@/components/prefetch";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ManageWorkspaceDialog, NewWorkspaceDialog, WorkspaceList } from "@/components/on-demand";
 import {
@@ -65,6 +66,7 @@ export function WorkspaceSwitcher({
   const queryClient = useQueryClient();
   const invalidate = useInvalidate();
   const toast = useToast();
+  const [highlighted, setHighlighted] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   // An account invited in by a link works only in what was shared with it.
   const canCreate = useMe()?.canCreateWorkspaces !== false;
@@ -93,6 +95,7 @@ export function WorkspaceSwitcher({
    * by pointer or arrow keys, so picking it finds the lists already here.
    */
   function preview(workspace: Workspace) {
+    setHighlighted(workspace.id === active?.id ? null : workspace.hash);
     if (workspace.id === active?.id) return;
     transitionRouter.prefetch(`/${workspace.hash}`);
     void queryClient.prefetchQuery(bootstrapQuery(workspace.hash));
@@ -101,6 +104,18 @@ export function WorkspaceSwitcher({
       queryFn: () => fetchWorkspaceSessions(workspace.id, true),
     });
   }
+
+  // Only warm the full dashboard for a deliberate highlight. Keep the shell
+  // prefetch above for quick clicks, and cancel when the picker closes.
+  useEffect(() => {
+    if (!open) {
+      setHighlighted(null);
+      return;
+    }
+    if (!highlighted || saveData()) return;
+    const timer = setTimeout(() => transitionRouter.prefetch(`/${highlighted}`, { kind: FULL }), 100);
+    return () => clearTimeout(timer);
+  }, [open, highlighted, transitionRouter]);
 
   /**
    * Leaving the workspace you are in moves you to the next one still in use,

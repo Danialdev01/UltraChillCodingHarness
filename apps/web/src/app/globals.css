@@ -444,66 +444,6 @@
   --app-font-code: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/*
- * Page changes as view transitions -- see lib/view-transitions.tsx for what
- * starts one.
- *
- * Only the page box moves. It carries `view-transition-name: page` (set in
- * app-shell.tsx), so the browser snapshots it on its own and the rest of the
- * document under `root`. The root's default crossfade is switched off: the
- * sidebar and header are the same before and after, and fading identical
- * pixels into each other only softens every edge on screen for a frame. The
- * page's old snapshot fades out while lifting a touch, and the new one fades
- * in from a touch below -- short, so a fast reader clicking through the rail
- * never waits on it.
- */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-
-::view-transition-old(page) {
-  animation: 110ms cubic-bezier(0.4, 0, 1, 1) both ucch-page-out;
-}
-
-::view-transition-new(page) {
-  animation: 180ms cubic-bezier(0, 0, 0.2, 1) both ucch-page-in;
-}
-
-/* The two snapshots overlap; without this the old one shows through the new
-   one's skeleton while both are mid-fade. */
-::view-transition-image-pair(page) {
-  isolation: isolate;
-}
-
-@keyframes ucch-page-out {
-  to {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-}
-
-@keyframes ucch-page-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-}
-
-/* A skeleton that gives way to the real page should not pop: the content
-   fades in over the bars it replaces. Only on the page box's direct children
-   so a component further down that mounts later is not animated twice. */
-.ucch-page > * {
-  animation: 160ms ease-out both ucch-content-in;
-}
-
-@keyframes ucch-content-in {
-  from {
-    opacity: 0;
-  }
-}
-
 /* The agent icon on a project row: it shakes while a turn is running, then
    holds green for a few seconds once the work is done. The colour change is
    what carries the meaning, so it survives reduced motion; the shake does not. */
@@ -708,16 +648,6 @@
 
   .ucch-agent-icon[data-status="working"],
   .ucch-status-dot[data-status="working"] {
-    animation: none;
-  }
-
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
-  }
-
-  :is(.ucch-page, .ucch-page-content) > * {
     animation: none;
   }
 }

@@ -143,7 +143,8 @@ import {
   toolAnchor,
 } from "@/lib/subagent-lineage";
 import { UcchClient, type ClientEvent } from "@/lib/client";
-import { ThreadStore, type LiveTurn } from "@/lib/thread-store";
+import { openSessionReplay } from "@/lib/session-replay";
+import type { ThreadStore, LiveTurn } from "@/lib/thread-store";
 import {
   readLastModel,
   readLastProvider,
@@ -689,29 +690,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const [threadStore, setThreadStore] = useState<ThreadStore | null>(null);
   const openThread = useCallback((client: UcchClient, id: string): Promise<void> => {
     threadStoreRef.current?.off();
-    const store = new ThreadStore(id);
-    const held = client.hold({ name: "thread", threadId: id }, (row) => {
-      store.push(row);
-      if (row.event.type === "file.changed") noteChangedRef.current(row.event.path, row.event.change);
-    });
-    const offEvent = client.onEvent((row) => {
-      if (row.seq !== null) store.push(row);
-    });
-    // Back from a drop: what streamed meanwhile is gone, and the logged
-    // message, replayed, replaces it.
-    const offReconnect = client.onReconnect(() => store.reset());
-    threadStoreRef.current = {
-      store,
-      off: () => {
-        held.release();
-        offEvent();
-        offReconnect();
-        store.dispose();
-      },
-    };
-    setThreadStore(store);
+    const replay = openSessionReplay(client, id, (path, change) => noteChangedRef.current(path, change));
+    threadStoreRef.current = replay;
+    setThreadStore(replay.store);
     setThreadId(id);
-    return held.ready;
+    return replay.ready;
   }, []);
 
   /**
