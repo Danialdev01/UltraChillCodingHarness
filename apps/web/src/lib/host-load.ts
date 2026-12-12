@@ -47,3 +47,17 @@ export function hostReadings(load: WorkspaceHostLoad | null, failed = false): Ho
     }
   })
 }
+
+/** Where a bar warns when no admin limit applies: the disk, or the governor off. */
+export const METER_WARN_PERCENT = 90
+
+/**
+ * A resource bar's colour: `limit` (orange) from the limit an admin set in
+ * Settings, else from `METER_WARN_PERCENT`; `full` (red) once all of it is in use.
+ */
+export function meterTone(percent: number | null, limit?: number | null): "ok" | "limit" | "full" {
+  if (percent === null) return "ok"
+  if (percent >= 100) return "full"
+  if (percent >= (limit ?? METER_WARN_PERCENT)) return "limit"
+  return "ok"
+}

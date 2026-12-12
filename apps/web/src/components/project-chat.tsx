@@ -154,7 +154,6 @@ import { ProviderSelect, useAccounts, useProviders } from "@/components/provider
 import { AntigravityQuotaIndicator } from "@/components/antigravity-settings";
 import { ChoicePromptCard } from "@/components/choice-prompt";
 import { PausedCard, ResumeCard } from "@/components/resume-card";
-import { SessionProgressChip } from "@/components/session-progress-chip";
 import { useProjectSessions } from "@/lib/project-sessions";
 import {
   billingLabel,
@@ -1132,11 +1131,21 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       setPlanning(true);
     } else if (lastPlanStage === "run") setPlanning(false);
   }, [lastPlanStage]);
-  /** The newest answer proposed a plan that has not been run or answered yet. */
+  // A plan that has been run and finished is done with: plan mode's tag
+  // leaves the composer, even if something turned it back on mid-run.
+  useEffect(() => {
+    if (lastPlanStage === "run" && !turnRunning) setPlanning(false);
+  }, [lastPlanStage, turnRunning]);
+  /**
+   * The newest answer proposed a plan that has not been run or answered yet.
+   * Not a run's own answer: one that repeats the plan it carried out is not
+   * a new plan to run.
+   */
   const planReady = useMemo(() => {
     const last = messages.at(-1);
+    if (lastPlanStage === "run") return false;
     return Boolean(last?.role === "assistant" && last.proposedPlan && !last.streaming && !last.error);
-  }, [messages]);
+  }, [lastPlanStage, messages]);
   /**
    * The newest answer asked questions (`<plan_questions>`) nobody has
    * answered yet: the form above the composer, unless closed to answer in
@@ -2211,6 +2220,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       unknown: measuredContext?.status === "unavailable",
       cacheExpiresAt: measuredContext?.cacheExpiresAt ?? null,
       handingOver: compacting !== null || switching !== null,
+      running,
       disabledReason: !hasRun
         ? "Nothing to hand over until the agent has replied."
         : running || sending
@@ -2718,6 +2728,30 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   /** A conversation with nothing in it yet: the opening screen. */
   const empty = historyLoaded && messages.length === 0 && !active && prompts.length === 0;
 
+  /**
+   * The composer floats over the thread; its height, as `--composer-h` on the
+   * panel, is the thread's bottom padding and the scroll button's offset. A
+   * thread read to the end stays at the end as the box grows.
+   */
+  const composerWrapRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const wrap = composerWrapRef.current;
+    const panel = panelRef.current;
+    if (!wrap || !panel) return;
+    const measure = () => {
+      const list = listRef.current;
+      const atEnd = list ? list.scrollHeight - list.scrollTop - list.clientHeight < 4 : false;
+      // In the flow (an empty thread's centred box) it takes its own room.
+      const floating = getComputedStyle(wrap).position === "absolute";
+      panel.style.setProperty("--composer-h", `${floating ? wrap.offsetHeight : 0}px`);
+      if (list && atEnd) list.scrollTop = list.scrollHeight;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [empty, detail]);
+
   return (
     // `@container`, not viewport breakpoints: the chat is a panel, not the
     // window. The file tree opens beside it and the sidebar collapses, so it
@@ -2803,7 +2837,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         <div
           ref={listRef}
           onScroll={noteScroll}
-          className={cn("h-full overflow-y-auto p-3 @md:p-4", empty && "@2xl:h-auto")}
+          className={cn(
+            "h-full overflow-y-auto p-3 @md:p-4",
+            // Room under the last line for the floating composer.
+            !empty && "pb-[calc(var(--composer-h,0px)+0.75rem)] @md:pb-[calc(var(--composer-h,0px)+1rem)]",
+            empty && "@2xl:h-auto",
+          )}
         >
           <div className="mx-auto flex max-w-3xl flex-col gap-3 @md:gap-4">
             {continuedFrom && (
@@ -2918,7 +2957,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             variant="secondary"
             onClick={() => scrollToEnd()}
             title="Scroll to the latest"
-            className="absolute bottom-3 left-1/2 size-10 -translate-x-1/2 rounded-full border shadow-md @md:size-8"
+            className="absolute bottom-[calc(var(--composer-h,0px)+0.75rem)] left-1/2 z-20 size-10 -translate-x-1/2 rounded-full border shadow-md @md:size-8"
           >
             <ArrowDownIcon />
             <span className="sr-only">Scroll to the latest</span>
@@ -2964,20 +3003,21 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           scrollToEnd();
         }} />}
       <div
+        ref={composerWrapRef}
         hidden={Boolean(detail)}
         className={cn(
-          "shrink-0 border-t p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] @md:p-4 @md:pb-[max(1rem,env(safe-area-inset-bottom))]",
+          "shrink-0 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] @md:p-4 @md:pb-[max(1rem,env(safe-area-inset-bottom))]",
+          // Floating over the thread, which scrolls on underneath it: no band
+          // of its own. Clicks in the margins go through to the thread.
+          !empty && "pointer-events-none absolute inset-x-0 bottom-0 z-10",
           // Lifted a little above true centre, where a centred block reads as
           // centred rather than as sinking.
-          empty && "@2xl:mb-auto @2xl:border-t-0 @2xl:pb-[12vh]",
+          empty && "@2xl:mb-auto @2xl:pb-[12vh]",
         )}
       >
         {/* As wide as the thread above it: one reading column, prose and
             composer on the same edges, so the eye never re-finds the margin. */}
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
-          {/* The plan's progress sits at the top, above the live turn strip:
-              it is the longer-lived context the strip's activity belongs to. */}
-          {threadId && <SessionProgressChip projectHash={project.hash} threadId={threadId} running={running} />}
+        <div className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2">
           {/* Above the box rather than inside it: it is about the turn, not
               about what is being typed, and it must not move the composer
               when it appears and goes. */}
@@ -4000,13 +4040,13 @@ const Message = memo(function Message({
         {message.text &&
           (message.subagentTask ? (
             <div
-              className="bg-ucch-active-bg light:bg-bubble-user light:border-border light:border text-foreground max-w-[92%] rounded-lg px-3 py-2 text-sm @md:max-w-[85%]"
+              className="bg-ucch-active-bg light:bg-bubble-user light:border-border light:border text-foreground max-w-[92%] rounded-lg px-3 py-2 text-sm wrap-anywhere @md:max-w-[85%]"
               data-testid="subagent-task"
             >
               <Markdown>{message.text}</Markdown>
             </div>
           ) : (
-            <p className="bg-ucch-active-bg text-foreground max-w-[92%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap @md:max-w-[85%]">
+            <p className="bg-ucch-active-bg text-foreground max-w-[92%] rounded-lg px-3 py-2 text-sm wrap-anywhere whitespace-pre-wrap @md:max-w-[85%]">
               <PullRefText text={message.text} />
             </p>
           ))}
@@ -4531,6 +4571,23 @@ function PlannedTasksCard({
                       <span className="text-muted-foreground line-clamp-1 text-xs">{task.description.trim()}</span>
                     )}
                   </span>
+                  {(() => {
+                    // The files picking it attaches, so it is plain they come along.
+                    const files = task.references.filter((ref) => ref.kind === "upload");
+                    return (
+                      files.length > 0 && (
+                        <span
+                          className="text-muted-foreground flex shrink-0 items-center gap-0.5 text-xs tabular-nums"
+                          title={files.map((ref) => ref.name).join("\n")}
+                          data-testid="planned-task-files"
+                        >
+                          <PaperclipIcon className="size-3" />
+                          {files.length}
+                          <span className="sr-only">{files.length === 1 ? " file" : " files"}</span>
+                        </span>
+                      )
+                    );
+                  })()}
                   {task.priority !== 0 && (
                     <span className="text-muted-foreground shrink-0 text-xs">{TASK_PRIORITY_LABELS[task.priority]}</span>
                   )}

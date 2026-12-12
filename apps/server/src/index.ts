@@ -187,6 +187,7 @@ import { registerSessionQueueRoutes } from "./session-queue-routes.js";
 import { registerCommandRoutes } from "./commands-routes.js";
 import { registerTranscribeRoutes } from "./transcribe-routes.js";
 import { registerRuntimeRoutes } from "./runtimes-routes.js";
+import { HarnessUpdater, prependPath } from "./harness-updates.js";
 import { RuntimeManager } from "./runtimes/manager.js";
 import { createRuntimeProviders } from "./runtimes/registry.js";
 import { TaskPipeline } from "./task-pipeline.js";
@@ -290,6 +291,20 @@ await ensureWorkspaceRoot(config.WORKSPACE_ROOT);
 // Where each account's CLI logins live. Private to the server user: nothing
 // the web service or a project process can read.
 await mkdir(config.CREDS_ROOT, { recursive: true, mode: 0o700 });
+
+/**
+ * The vendor CLIs' updates (harness-updates.ts): `{HARNESS_ROOT}/bin` first
+ * on PATH, so an update made from Settings wins over the image's copy, and
+ * every child -- provider turns, terminals -- inherits it. Reconciled in the
+ * background: it only drops updates a rebuilt image has caught up with and
+ * links `bin/agy`, and until it finishes the previous links still serve.
+ */
+const harnessUpdater = new HarnessUpdater({
+  root: config.HARNESS_ROOT ?? join(dirname(config.CREDS_ROOT), "harness"),
+  antigravityBin: config.ANTIGRAVITY_BIN,
+});
+process.env.PATH = prependPath(harnessUpdater.binDir, process.env.PATH);
+void harnessUpdater.reconcile().catch((error: unknown) => console.warn(JSON.stringify({ msg: "harness reconcile failed", error: String(error) })));
 
 const bus = new EventBus();
 
@@ -630,7 +645,8 @@ const uploads = new UploadStore(
  * the reason logged. Unsetting either variable and restarting is the
  * rollback: the provider is gone, its turns refused, its history kept.
  */
-const antigravityAtBoot = antigravityPilot(config);
+// With ANTIGRAVITY_BIN unset, the `agy` the image installed, through the link updates replace.
+const antigravityAtBoot = antigravityPilot({ ...config, ANTIGRAVITY_BIN: config.ANTIGRAVITY_BIN || harnessUpdater.managedAgy });
 if (antigravityAtBoot.enabled) console.log(JSON.stringify({ msg: "Antigravity pilot enabled for one user", sandbox: antigravityAtBoot.sandbox }));
 else if (config.ANTIGRAVITY_BIN || config.ANTIGRAVITY_PILOT_USER_ID) console.warn(JSON.stringify({ msg: `Antigravity pilot disabled: ${antigravityAtBoot.reason}` }));
 
@@ -2640,6 +2656,10 @@ app.get<{ Params: { id: string } }>("/api/workspaces/:id/host", async (request, 
       memory: memory && memory.limitBytes > 0 ? { usedBytes: memory.usedBytes, totalBytes: memory.limitBytes } : null,
       disk: fs && diskTotal > 0 ? { usedBytes: diskTotal - fs.bavail * fs.bsize, totalBytes: diskTotal } : null,
       sampledAt: cpu || memory ? new Date(Math.max(cpu?.at ?? 0, memory?.at ?? 0)).toISOString() : null,
+      // The governor runs on this server only: a joined node's reading has no limits.
+      limits: serverSettings.resources.enabled
+        ? { cpuPercent: serverSettings.resources.cpuLimitPercent, memoryPercent: serverSettings.resources.memoryLimitPercent }
+        : null,
     };
     return load;
   }
@@ -4679,6 +4699,14 @@ registerTaskRoutes(app, {
   pipeline: taskPipeline,
   scheduler: taskScheduler,
   uploads,
+  uploadSources: async (userId) => {
+    const rows = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, projects.workspaceId))
+      .where(eq(workspaceMembers.userId, userId));
+    return rows.map((row) => row.id);
+  },
   announce: announceTaskEvent,
   membership: (workspaceId, userId) => workspaceService.membership(workspaceId, userId),
   workspaceIdOfHash: async (hash) => {
@@ -7238,6 +7266,41 @@ app.post<{ Querystring: { workspace?: string } }>("/api/providers/refresh", asyn
     cliEnabled: cliProvidersEnabled(config),
     encryptionAvailable: Boolean(config.SECRET_KEY),
   };
+});
+
+/**
+ * Settings -> AI providers -> Update harnesses: each vendor CLI's version
+ * against its latest release. Server-wide, so a server admin's only.
+ */
+app.get("/api/admin/harness-versions", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  if (!(await serverAdminCheck(principal.userId))) {
+    return reply.code(403).send({ error: "only an admin of the server can update harnesses" });
+  }
+  return { harnesses: await harnessUpdater.check(), busy: harnessUpdater.busy };
+});
+
+/**
+ * Installs the latest Claude Code, Codex and Antigravity where newer than
+ * what runs (harness-updates.ts), then drops every cached probe so the cards
+ * show the new versions. Takes as long as the downloads; a second click
+ * while one runs waits on the same update.
+ */
+app.post("/api/admin/harness-update", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  if (!(await serverAdminCheck(principal.userId))) {
+    return reply.code(403).send({ error: "only an admin of the server can update harnesses" });
+  }
+  const results = await harnessUpdater.updateAll();
+  for (const result of results) {
+    if (result.outcome === "updated" || result.outcome === "failed") {
+      console.log(JSON.stringify({ msg: "harness update", id: result.id, outcome: result.outcome, from: result.previous ?? null, to: result.installed, error: result.message }));
+    }
+  }
+  if (results.some((r) => r.outcome === "updated")) await providerService.refresh(principal.userId);
+  return { results };
 });
 
 /** Signs a CLI provider out: its credential directory emptied. */

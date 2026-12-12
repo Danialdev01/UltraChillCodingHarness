@@ -36,7 +36,9 @@ export interface TaskRouteDeps {
   tasks: TasksService;
   pipeline: Pick<TaskPipeline, "enqueue" | "cancel" | "holds">;
   scheduler: Pick<TaskScheduler, "poke">;
-  uploads: Pick<UploadStore, "retain">;
+  uploads: Pick<UploadStore, "retain" | "carryOver">;
+  /** The projects of every workspace the person belongs to: where a task's file may have been staged. */
+  uploadSources(userId: string): Promise<string[]>;
   /** Tells the task's creator, its assignee and its workspace; never throws. */
   announce(event: TaskChangedEvent, task: Task | null): Promise<void>;
   originOf(request: AnyRequest): Promise<ChangeOrigin | undefined>;
@@ -202,11 +204,31 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
       task,
     );
 
-  /** Attached files outlive the upload sweep for as long as the task names them. */
-  const retain = async (projectId: string | null | undefined, references: Task["references"] | undefined) => {
+  /**
+   * Attached files outlive the upload sweep for as long as the task names
+   * them, and are in the staging of the task's project: one staged under
+   * another project (attached before the task moved, or before its project
+   * was changed in the new-task dialog) is copied over, from `from` first and
+   * then from any project in the person's workspaces. Without that, the
+   * project's `/list` and its `.agent/references/todo/` would leave it out.
+   */
+  const retain = async (
+    projectId: string | null | undefined,
+    references: Task["references"] | undefined,
+    userId: string,
+    from: readonly (string | null | undefined)[] = [],
+  ) => {
     if (!projectId) return;
+    let sources: string[] | null = null;
     for (const ref of references ?? []) {
-      if (ref.kind === "upload") await uploads.retain(projectId, ref.uploadId).catch(() => {});
+      if (ref.kind !== "upload") continue;
+      const near = from.filter((id): id is string => !!id && id !== projectId);
+      let present = await uploads.carryOver(projectId, ref.uploadId, near).catch(() => false);
+      if (!present) {
+        sources ??= await deps.uploadSources(userId).catch(() => []);
+        present = await uploads.carryOver(projectId, ref.uploadId, sources).catch(() => false);
+      }
+      if (present) await uploads.retain(projectId, ref.uploadId).catch(() => {});
     }
   };
 
@@ -275,7 +297,7 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
       }
     }
 
-    await retain(parsed.data.projectId, parsed.data.references);
+    await retain(parsed.data.projectId, parsed.data.references, origin.userId);
     const task = await tasks.create(origin.userId, parsed.data);
     await changed(task, "created", origin);
     void audit({ ...by(task, origin), action: "task.create", targetId: task.id, summary: `Added task “${task.title}”` });
@@ -314,7 +336,8 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskRouteDeps): v
     }
 
     const projectAfter = patch.projectId !== undefined ? patch.projectId : (current.project?.id ?? null);
-    await retain(projectAfter, patch.references);
+    // A move brings the files the task already names; an edit, the ones it adds.
+    await retain(projectAfter, patch.references ?? current.references, origin.userId, [current.project?.id]);
     const outcome = await tasks.update(current.id, patch as TaskPatch, origin.userId, {
       ifUpdatedAt,
       base: base as Partial<TaskPatch> | undefined,

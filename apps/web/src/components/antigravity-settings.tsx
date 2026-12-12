@@ -295,11 +295,9 @@ export function AntigravityRows({
           {card.error && <p className="mt-1 opacity-90">{card.error}</p>}
           <ol className="mt-2 list-decimal space-y-1 pl-5 opacity-90">
             <li>
-              Install Google&apos;s <code className="font-mono">agy</code> CLI (1.5.22 or later) on the server.
-            </li>
-            <li>
-              Set <code className="font-mono">ANTIGRAVITY_BIN</code> to its absolute path and{" "}
-              <code className="font-mono">ANTIGRAVITY_PILOT_USER_ID</code> to your user id.
+              Set <code className="font-mono">ANTIGRAVITY_PILOT_USER_ID</code> to your user id. The image already installs
+              Google&apos;s <code className="font-mono">agy</code> CLI; set{" "}
+              <code className="font-mono">ANTIGRAVITY_BIN</code> only to use another copy.
             </li>
             <li>Restart UCCH, then sign in with Google here.</li>
           </ol>
@@ -312,8 +310,8 @@ export function AntigravityRows({
           <p className="font-medium">{blocker}</p>
           {card.error && <p className="mt-1 opacity-90">{card.error}</p>}
           <p className="mt-2 opacity-90">
-            The server operator installs <code className="font-mono">agy</code> and sets{" "}
-            <code className="font-mono">ANTIGRAVITY_BIN</code> to its absolute path, then restarts UCCH.
+            A server admin can install the latest <code className="font-mono">agy</code> with Update harnesses at the top
+            of this page, or point <code className="font-mono">ANTIGRAVITY_BIN</code> at another copy and restart UCCH.
           </p>
         </div>
       )}

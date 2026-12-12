@@ -482,6 +482,7 @@ const TABLE: Record<string, Describe> = {
   "PUT /api/settings/summary-agent": () => account("settings.summary_agent", "Changed the summary agent"),
   "PUT /api/settings/default-model": () => account("settings.model", "Changed the default model"),
   "PUT /api/settings/default-provider": () => account("settings.provider", "Changed the default provider"),
+  "POST /api/admin/harness-update": () => account("settings.harness_update", "Updated the agent harness CLIs"),
   "DELETE /api/providers/:id/credentials": (p) => account("settings.credentials", `Signed out of ${p.id ?? "a provider"}`),
   "POST /api/agent-profiles": (_p, b) => account("settings.profiles", `Added ${str(b?.provider) ?? "a"} account ${quoted(b?.label, "")}`.trim()),
   "PATCH /api/agent-profiles/:id": () => account("settings.profiles", "Changed a subscription account"),

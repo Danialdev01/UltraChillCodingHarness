@@ -201,6 +201,26 @@ describe("discarding", () => {
   });
 });
 
+describe("carrying a task's file to its new project", () => {
+  it("copies the file, its text and its record under the same id, kept past the sweep", async () => {
+    const upload = await stage("plan.txt", "text/plain", "the plan");
+    expect(await store.carryOver(OTHER, upload.id, [PROJECT])).toBe(true);
+    const [copied] = await store.list(OTHER);
+    expect(copied).toMatchObject({ id: upload.id, name: "plan.txt", size: upload.size, retained: true });
+    expect(await store.readText(OTHER, upload.id)).toBe(await store.readText(PROJECT, upload.id));
+    // A copy: the old project's chats may still show it.
+    expect((await store.list(PROJECT)).map((u) => u.id)).toEqual([upload.id]);
+  });
+
+  it("is a no-op when the project already has it, and false when nobody does", async () => {
+    const upload = await stage("plan.txt");
+    expect(await store.carryOver(PROJECT, upload.id, [])).toBe(true);
+    expect(await store.carryOver(OTHER, upload.id, [])).toBe(false);
+    expect(await store.carryOver(OTHER, "../escape", [PROJECT])).toBe(false);
+    expect(await store.list(OTHER)).toEqual([]);
+  });
+});
+
 describe("sweeping", () => {
   it("drops staging past its time to live and keeps what is inside it", async () => {
     const old = await stage("old.txt");

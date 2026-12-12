@@ -466,4 +466,10 @@ export interface WorkspaceHostLoad {
   /** The volume the workspace's projects live on. */
   disk: { usedBytes: number; totalBytes: number } | null;
   sampledAt: string | null;
+  /**
+   * The CPU and memory limits an admin set (Settings → Admin → Resources),
+   * in percent, where the resource governor enforces them on this server;
+   * absent when it is off. A bar at its limit shows the warning colour.
+   */
+  limits?: { cpuPercent: number; memoryPercent: number } | null;
 }

@@ -269,6 +269,31 @@ RUN npm install -g \
   && npm cache clean --force \
   && claude --version | grep -F "${CLAUDE_CODE_VERSION}" \
   && codex --version | grep -F "${CODEX_VERSION}"
+# Antigravity's `agy`, the pilot provider (plan11). Google publishes no npm
+# package and no pinned download, only the manifest its own installer
+# (antigravity.google/cli/install.sh) reads: the latest version, its URL and
+# its SHA-512. So the build takes the latest release, checked against that
+# checksum. With ANTIGRAVITY_BIN unset the server runs it through
+# /data/harness/bin/agy, which Settings -> AI providers -> Update harnesses
+# repoints at newer releases, as it does Claude Code and Codex
+# (apps/server/src/harness-updates.ts).
+ARG ANTIGRAVITY_MANIFEST_URL=https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json
+RUN set -eux; \
+  manifest="$(curl -fsSL "${ANTIGRAVITY_MANIFEST_URL}")"; \
+  version="$(printf '%s' "$manifest" | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).version)')"; \
+  url="$(printf '%s' "$manifest" | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).url)')"; \
+  sha512="$(printf '%s' "$manifest" | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).sha512)')"; \
+  case "$url" in https://*) ;; *) echo "unexpected agy url: $url" >&2; exit 1 ;; esac; \
+  mkdir -p /opt/antigravity/bin /tmp/agy; \
+  curl -fsSL -o /tmp/agy/payload "$url"; \
+  echo "${sha512}  /tmp/agy/payload" | sha512sum -c -; \
+  case "$url" in \
+    *.tar.gz*) tar -xzf /tmp/agy/payload -C /tmp/agy antigravity; mv /tmp/agy/antigravity /opt/antigravity/bin/agy ;; \
+    *) mv /tmp/agy/payload /opt/antigravity/bin/agy ;; \
+  esac; \
+  chmod 0755 /opt/antigravity/bin/agy; \
+  rm -rf /tmp/agy; \
+  /opt/antigravity/bin/agy --version | grep -F "${version}"
 ENV SHELL=/bin/bash
 
 # --- toolchain ---------------------------------------------------------------
@@ -425,7 +450,11 @@ RUN chmod +x /etc/s6-overlay/scripts/* /etc/s6-overlay/s6-rc.d/*/run /usr/local/
 
 # The same id the web build was given (see web-build).
 ARG BUILD_ID=""
-ENV DATA_DIR=/data \
+# /data/harness/bin: the CLI updates from Settings (HARNESS_ROOT's default
+# here), ahead of the image's own copies. The server prepends it too; this is
+# for every other process in the container.
+ENV PATH=/data/harness/bin:$PATH \
+    DATA_DIR=/data \
     HEADLESS_DIST_DIR=/app/node-dist \
     BUILD_ID=$BUILD_ID \
     S6_KILL_GRACETIME=60000 \

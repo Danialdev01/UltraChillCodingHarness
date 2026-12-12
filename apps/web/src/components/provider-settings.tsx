@@ -5,6 +5,7 @@ import { InlineError } from "@/components/layout/inline-error"
 import dynamic from "next/dynamic"
 import {
   AlertTriangleIcon,
+  ArrowUpCircleIcon,
   BracesIcon,
   KeyRoundIcon,
   MoreHorizontalIcon,
@@ -34,12 +35,15 @@ import {
   showsAntigravity,
   refreshProviders,
   saveDefaultProvider,
+  updateHarnesses,
   type AgentAccount,
+  type HarnessUpdateResult,
   type ProviderCard,
   type ProviderId,
   type ProvidersResponse,
 } from "@/lib/providers-api"
 import { cn } from "@/lib/utils"
+import { useMe } from "@/lib/workspace-context"
 import { SessionStarterSection } from "@/components/session-timer"
 
 // xterm comes with the sign-in dialogs, which most visits to settings never open.
@@ -198,6 +202,10 @@ export function ProviderSettings({
   const [login, setLogin] = React.useState<{ program: LoginProgram; profileId?: string } | null>(null)
   const [accounts, setAccounts] = React.useState<AgentAccount[] | null>(null)
   const [selected, setSelected] = React.useState<ListedId | null>(null)
+  const isServerAdmin = useMe()?.isServerAdmin ?? false
+  const [updating, setUpdating] = React.useState(false)
+  const [updateResults, setUpdateResults] = React.useState<HarnessUpdateResult[] | null>(null)
+  const [updateError, setUpdateError] = React.useState<string | null>(null)
 
   /**
    * `fresh` is a full refresh: the server re-reads PATH and probes every CLI
@@ -242,6 +250,21 @@ export function ProviderSettings({
   const current: ListedId = selected ?? listedDefault ?? order[0]!
   const Heading = workspaceId ? "h2" : "h1"
 
+  async function runUpdate() {
+    setUpdating(true)
+    setUpdateError(null)
+    setUpdateResults(null)
+    try {
+      const list = await updateHarnesses()
+      setUpdateResults(list)
+      if (list.some((r) => r.outcome === "updated")) void load(true)
+    } catch (e) {
+      setUpdateError(e instanceof Error ? e.message : "Could not update the harnesses.")
+    } finally {
+      setUpdating(false)
+    }
+  }
+
   async function makeDefault(provider: ProviderId) {
     await saveDefaultProvider(provider === "native" ? null : provider)
     setData((was) => (was ? { ...was, defaultProvider: provider } : was))
@@ -255,21 +278,35 @@ export function ProviderSettings({
           <Heading id="providers-heading" className={cn("font-semibold", workspaceId ? "text-sm" : "text-lg")}>
             AI providers
           </Heading>
-          <Button
-            variant="ghost"
-            className="text-muted-foreground h-[30px] gap-1.5 px-2.5 text-xs"
-            onClick={() => void load(true)}
-            disabled={refreshing}
-            title="Refresh providers: look for a newly installed Claude Code or Codex"
-          >
-            <RefreshCwIcon className={cn("size-[13px]", refreshing && "animate-spin")} />
-            {refreshing
-              ? "Refreshing…"
-              : checkedAt
-                ? `Checked ${checkedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
-                : "Refresh providers"}
-          </Button>
+          <div className="flex items-center gap-1">
+            {isServerAdmin && !workspaceId && <UpdateHarnessesButton busy={updating} onRun={() => void runUpdate()} />}
+            <Button
+              variant="ghost"
+              className="text-muted-foreground h-[30px] gap-1.5 px-2.5 text-xs"
+              onClick={() => void load(true)}
+              disabled={refreshing}
+              title="Refresh providers: look for a newly installed Claude Code or Codex"
+            >
+              <RefreshCwIcon className={cn("size-[13px]", refreshing && "animate-spin")} />
+              {refreshing
+                ? "Refreshing…"
+                : checkedAt
+                  ? `Checked ${checkedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+                  : "Refresh providers"}
+            </Button>
+          </div>
         </div>
+
+        {(updateResults || updateError) && (
+          <HarnessUpdateResults
+            results={updateResults}
+            error={updateError}
+            onDismiss={() => {
+              setUpdateResults(null)
+              setUpdateError(null)
+            }}
+          />
+        )}
 
         {data && !data.cliEnabled && (
           <p className="border-warning/40 bg-warning-soft text-warning flex gap-2 rounded-[10px] border px-4 py-3 text-sm">
@@ -372,6 +409,84 @@ export function ProviderSettings({
           onExited={() => void load(true)}
         />
       )}
+    </div>
+  )
+}
+
+/** The words for one CLI's update result. */
+function harnessLine(r: HarnessUpdateResult): { text: string; tone: Tone } {
+  switch (r.outcome) {
+    case "updated":
+      return { text: r.previous ? `${r.previous} → ${r.installed}` : `Installed ${r.installed}`, tone: "ok" }
+    case "current":
+      return { text: `Up to date · ${r.installed ?? r.latest}`, tone: "muted" }
+    case "skipped":
+      return { text: r.message ?? "Skipped", tone: "warn" }
+    case "failed":
+      return { text: r.message ?? "Update failed", tone: "warn" }
+  }
+}
+
+/**
+ * Server admins: one click checks Claude Code, Codex and Antigravity against
+ * their latest releases and installs the newer ones on this server. The
+ * update lands beside the image's copy and takes over from the next turn; a
+ * turn already running keeps the version it started with.
+ */
+function UpdateHarnessesButton({
+  busy,
+  onRun,
+}: {
+  busy: boolean
+  onRun: () => void
+}) {
+  return (
+    <Button
+      variant="ghost"
+      className="text-muted-foreground h-[30px] gap-1.5 px-2.5 text-xs"
+      onClick={onRun}
+      disabled={busy}
+      title="Check Claude Code, Codex and Antigravity for newer releases and install them on this server"
+    >
+      <ArrowUpCircleIcon className={cn("size-[13px]", busy && "animate-pulse")} />
+      {busy ? "Updating harnesses…" : "Update harnesses"}
+    </Button>
+  )
+}
+
+/** What the last Update harnesses did, one line per CLI. */
+function HarnessUpdateResults({
+  results,
+  error,
+  onDismiss,
+}: {
+  results: HarnessUpdateResult[] | null
+  error: string | null
+  onDismiss: () => void
+}) {
+  return (
+    <div className="bg-card flex items-start gap-3 rounded-[10px] border px-4 py-3" role="status">
+      {error ? (
+        <p className="text-warning flex-1 text-sm">{error}</p>
+      ) : (
+        <ul className="grid flex-1 gap-x-6 gap-y-2 sm:grid-cols-3" aria-label="Harness update results">
+          {results?.map((r) => {
+            const line = harnessLine(r)
+            return (
+              <li key={r.id} className="flex min-w-0 items-start gap-2 text-xs">
+                <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", DOT[line.tone])} aria-hidden />
+                <span className="flex min-w-0 flex-col">
+                  <span className="font-medium">{r.label}</span>
+                  <span className="text-muted-foreground break-words">{line.text}</span>
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <Button variant="ghost" className="text-muted-foreground h-6 px-2 text-xs" onClick={onDismiss}>
+        Dismiss
+      </Button>
     </div>
   )
 }

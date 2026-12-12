@@ -4,18 +4,15 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (1)
+## Inbox (0)
 
-### Make sure the /list command also include the files for the task selected.
-
-<!-- task:f8f164f9-e7a9-4f68-8a5b-bbecf8f3464c -->
-- stage: inbox · status: idle · updated: 2026-12-10T03:19:11.211Z
+_Nothing here._
 
 ## Planned (0)
 
 _Nothing here._
 
-## In progress (8)
+## In progress (10)
 
 ### I dont understand what it means by queue.
 
@@ -84,6 +81,24 @@ References:
 References:
 
 - ![ArcoLinux_2026-12-10_12-47-59.png](references/todo/d48a71c6-528e-45e8-b71d-ab46ab822013/ArcoLinux_2026-12-10_12-47-59.png)
+
+### Make sure the /list command also include the files for the task selected.
+
+<!-- task:f8f164f9-e7a9-4f68-8a5b-bbecf8f3464c -->
+- stage: in_progress · status: idle · updated: 2026-12-11T23:45:37.370Z
+
+.
+
+### Make it so that the bars turn orange if it hit the limit based on the admin set, red if it uses 100% of the available resource.
+
+<!-- task:b5bd3b19-f134-469d-bcca-5c5417d47fa5 -->
+- stage: in_progress · status: idle · updated: 2026-12-12T00:22:39.832Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-12_08-05-22.png](references/todo/b5bd3b19-f134-469d-bcca-5c5417d47fa5/ArcoLinux_2026-12-12_08-05-22.png)
 
 ## In review (0)
 

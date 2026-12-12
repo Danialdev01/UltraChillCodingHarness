@@ -27,7 +27,7 @@ export function SessionProgressChip({ projectHash, threadId, running }: { projec
   const finished = progress.done === progress.total
   return (
     <p
-      className="text-muted-foreground flex min-w-0 items-center gap-1.5 px-1 text-xs"
+      className="text-muted-foreground flex h-7 min-w-0 items-center gap-1.5 px-1.5 text-xs"
       data-testid="session-progress"
       title={`${progress.path}${progress.next ? `\nNext: ${progress.next}` : ""}`}
     >

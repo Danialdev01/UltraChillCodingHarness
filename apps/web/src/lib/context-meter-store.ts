@@ -22,6 +22,8 @@ export interface ContextReading {
   /** When the session's prompt cache runs out, ISO, or null when nobody knows. */
   cacheExpiresAt: string | null
   handingOver: boolean
+  /** A turn is running: the card's progress line reads the file again when it ends. */
+  running?: boolean
   disabled: boolean
   disabledReason: string | null
   /** The harness the next turn runs on, for the card's limit row under the context bar. */

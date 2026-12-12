@@ -390,6 +390,42 @@ export class UploadStore implements UploadStaging {
   }
 
   /**
+   * Brings a staged file into `projectId`'s staging, under the same id, from
+   * the first of `from` that holds it. Kept past the sweep, like `retain`.
+   *
+   * A task's files are staged in the project it had when they were attached;
+   * moved to another project, it still names them, and that project's chat
+   * (`/list`, a session opened on it) and its `.agent/references/todo/` copy
+   * look only in its own staging. A copy rather than a move: the old
+   * project's chats may still show the file. A scanned PDF's page pictures,
+   * staged as uploads of their own, come along. True when the file is in
+   * `projectId` afterwards.
+   */
+  async carryOver(projectId: string, uploadId: string, from: readonly string[]): Promise<boolean> {
+    if (!isId(uploadId)) return false;
+    const target = this.#directory(projectId);
+    if (await this.#read(target, uploadId)) return true;
+    for (const source of from) {
+      if (source === projectId) continue;
+      const directory = this.#directory(source);
+      const upload = await this.#read(directory, uploadId);
+      if (!upload) continue;
+      await mkdir(target, { recursive: true });
+      await copyFile(resolve(directory, uploadId), resolve(target, uploadId));
+      for (const suffix of [".txt", ".description.txt", ".thumb.png"]) {
+        await copyFile(resolve(directory, `${uploadId}${suffix}`), resolve(target, `${uploadId}${suffix}`)).catch(() => {});
+      }
+      for (const page of upload.extract?.pageImages ?? []) {
+        await this.carryOver(projectId, page.id, [source]).catch(() => false);
+      }
+      // The record last, as in `attach`: a half-copied upload has no record and is not offered.
+      await writeFile(resolve(target, `${uploadId}.json`), JSON.stringify({ ...upload, retained: true }), "utf8");
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Keeps a staged file past its time to live.
    *
    * An image the model was shown is no longer working memory: it is part of

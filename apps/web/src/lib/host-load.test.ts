@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { hostReadings } from "./host-load"
+import { hostReadings, meterTone } from "./host-load"
 
 const GB = 1024 ** 3
 const server = { id: "local", name: "Main server", local: true, online: true }
@@ -31,5 +31,21 @@ describe("hostReadings", () => {
       [null, "Unknown"],
       [null, "Unknown"],
     ])
+  })
+})
+
+describe("meterTone", () => {
+  it("turns orange at the admin's limit and red at 100 %", () => {
+    expect(meterTone(69, 70)).toBe("ok")
+    expect(meterTone(70, 70)).toBe("limit")
+    expect(meterTone(99, 70)).toBe("limit")
+    expect(meterTone(100, 70)).toBe("full")
+  })
+
+  it("warns from 90 % without a limit, and stays grey without a reading", () => {
+    expect(meterTone(89)).toBe("ok")
+    expect(meterTone(90, null)).toBe("limit")
+    expect(meterTone(100)).toBe("full")
+    expect(meterTone(null, 50)).toBe("ok")
   })
 })

@@ -30,11 +30,13 @@ import { useFilesPanel } from "@/components/files-panel"
 import { HarnessIcon } from "@/components/harness-icon"
 import { HarnessLimit } from "@/components/harness-limit"
 import { SessionContainers } from "@/components/session-containers"
+import { SessionProgressChip } from "@/components/session-progress-chip"
 import { formatDuration } from "@/lib/chat-messages"
 import { requestHandover, useContextReading, useProjectThread } from "@/lib/context-meter-store"
 import { fetchGitChanges, fetchGitStatus } from "@/lib/git-api"
 import { fetchHostLoad, HOST_POLL_MS } from "@/components/host-rail"
 import { qk } from "@/lib/query-keys"
+import { meterTone } from "@/lib/host-load"
 import { formatBytes } from "@/lib/stats-format"
 import { formatUsd } from "@/lib/stats-format"
 import {
@@ -291,6 +293,13 @@ function CardBody({
 
       {/* The server this workspace runs on: CPU, memory and disk, as the icon rail's gauge reads them. */}
       <HostMeters />
+
+      {/* The session's progress file, ticked steps of total: under the server's resources. */}
+      {threadId && (
+        <div className="flex flex-col border-t px-1.5 py-1.5 empty:hidden">
+          <SessionProgressChip projectHash={project.hash} threadId={threadId} running={context?.running ?? false} />
+        </div>
+      )}
 
       {/* Docker containers this project's sessions and terminals started: below the limit, as it is spend of its own. */}
       <SessionContainers projectHash={project.hash} threadId={threadId ?? null} />
@@ -841,17 +850,21 @@ function HostMeters() {
   const amount = (a: { usedBytes: number; totalBytes: number } | null) => (a ? `${formatBytes(a.usedBytes)} / ${formatBytes(a.totalBytes)}` : "—")
   return (
     <div className="flex flex-col border-t px-1.5 py-1.5" data-testid="session-host" title={`Server: ${data.server.name}`}>
-      <MeterRow label="CPU" percent={data.cpuPercent} value={data.cpuPercent === null ? "—" : `${Math.round(data.cpuPercent)}%`} />
-      <MeterRow label="Memory" percent={share(data.memory)} value={amount(data.memory)} />
+      <MeterRow label="CPU" percent={data.cpuPercent} limit={data.limits?.cpuPercent} value={data.cpuPercent === null ? "—" : `${Math.round(data.cpuPercent)}%`} />
+      <MeterRow label="Memory" percent={share(data.memory)} limit={data.limits?.memoryPercent} value={amount(data.memory)} />
       <MeterRow label="Disk" percent={share(data.disk)} value={amount(data.disk)} />
     </div>
   )
 }
 
-/** Label, a thin bar, the figure: grey until 75 %, amber to 90 %, red past it. */
-function MeterRow({ label, percent, value }: { label: string; percent: number | null; value: string }) {
+/**
+ * Label, a thin bar, the figure: orange from the limit an admin set, red
+ * once all of it is in use (`meterTone`).
+ */
+function MeterRow({ label, percent, limit, value }: { label: string; percent: number | null; limit?: number | null; value: string }) {
   const clamped = percent === null ? 0 : Math.min(100, Math.max(0, percent))
-  const fill = clamped >= 90 ? "bg-destructive" : clamped >= 75 ? "bg-warning" : "bg-muted-foreground"
+  const tone = meterTone(percent === null ? null : Math.round(percent), limit)
+  const fill = tone === "full" ? "bg-destructive" : tone === "limit" ? "bg-warning" : "bg-muted-foreground"
   return (
     <div className="flex h-7 min-w-0 items-center gap-3 px-1.5">
       <span className="text-muted-foreground w-16 shrink-0 text-xs">{label}</span>

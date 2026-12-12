@@ -439,3 +439,28 @@ export async function fetchRunCheck(threadId: string): Promise<string | null> {
   );
   return body.refusal;
 }
+
+/** One vendor CLI against its latest release (Settings → AI providers → Update harnesses). */
+export interface HarnessStatus {
+  id: "claude" | "codex" | "antigravity";
+  label: string;
+  installed: string | null;
+  latest: string | null;
+  updateAvailable: boolean;
+  managed: boolean;
+  error?: string;
+}
+
+export interface HarnessUpdateResult extends HarnessStatus {
+  outcome: "updated" | "current" | "skipped" | "failed";
+  previous?: string | null;
+  message?: string;
+}
+
+/** Server admins only: checks every CLI's latest version and installs the newer ones. */
+export async function updateHarnesses(): Promise<HarnessUpdateResult[]> {
+  const body = await check<{ results: HarnessUpdateResult[] }>(
+    await fetch("/api/admin/harness-update", { method: "POST", credentials: "include" }),
+  );
+  return body.results;
+}

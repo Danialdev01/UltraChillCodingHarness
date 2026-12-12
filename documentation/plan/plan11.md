@@ -59,8 +59,8 @@ pnpm lint
 
 ### Enable and disable
 
-1. Install the official `agy` (1.5.22 or later for quota) on the server node, and note `agy --version`.
-2. Set `ANTIGRAVITY_BIN=/abs/path/to/agy` and `ANTIGRAVITY_PILOT_USER_ID=<uuid>`, then restart. The boot log says "Antigravity pilot enabled for one user".
+1. The image installs the latest official `agy` at build time (`/opt/antigravity/bin/agy`, checked against the SHA-512 in Google's release manifest). With `ANTIGRAVITY_BIN` unset the server runs `/data/harness/bin/agy`, which points at it. Settings → AI providers → **Update harnesses** (server admins) installs newer releases of `agy`, Claude Code and Codex under `/data/harness` ([harness-updates.ts](../../apps/server/src/harness-updates.ts)). Set `ANTIGRAVITY_BIN` only to pin another absolute path; Update harnesses then leaves Antigravity alone.
+2. Set `ANTIGRAVITY_PILOT_USER_ID=<uuid>`, then restart. The boot log says "Antigravity pilot enabled for one user".
 3. The pilot user opens Settings → AI providers → Antigravity → Sign in with Google, opens the link, and pastes the code.
 4. To disable, unset either variable and restart. The card, routes and harness disappear, and threads keep their history. Delete `<CREDS_ROOT>/<user>/antigravity/` to remove the CLI's sign-in.
 

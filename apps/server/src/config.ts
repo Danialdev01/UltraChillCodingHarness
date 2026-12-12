@@ -238,6 +238,14 @@ const Env = z.object({
   RUNTIMES_ROOT: z.string().optional(),
 
   /**
+   * Where Settings -> AI providers -> Update harnesses installs newer Claude
+   * Code, Codex and Antigravity CLIs than the image's (harness-updates.ts):
+   * `{HARNESS_ROOT}/bin` is first on the server's PATH. Unset, `harness`
+   * beside CREDS_ROOT -- /data/harness in the image.
+   */
+  HARNESS_ROOT: z.string().optional(),
+
+  /**
    * Download the newest stable PHP at boot when none is installed (the
    * other runtimes only once a project names them), and whatever version a project's `.agent/runtimes.json` asks
    * for when it is missing. Off, only an explicit install from the project's
@@ -332,9 +340,11 @@ const Env = z.object({
 
   /**
    * The Antigravity pilot (plan11): Google's unmodified `agy`, spoken to
-   * over ACP, for exactly one UCCH user. Both must be set -- an absolute
-   * path the operator installed, and that user's id -- or the provider does
-   * not exist: no card, no login, no turn. Unsetting either is the rollback.
+   * over ACP, for exactly one UCCH user. The image installs `agy`, and with
+   * ANTIGRAVITY_BIN unset the server runs `{HARNESS_ROOT}/bin/agy`, which
+   * points at it (or at a newer update); set it only to pin another absolute
+   * path. Without a binary or ANTIGRAVITY_PILOT_USER_ID the provider does
+   * not exist: no card, no login, no turn. Unsetting the user is the rollback.
    */
   ANTIGRAVITY_BIN: z.string().optional(),
   ANTIGRAVITY_PILOT_USER_ID: z.string().optional(),
