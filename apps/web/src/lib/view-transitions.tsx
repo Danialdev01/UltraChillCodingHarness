@@ -4,6 +4,7 @@ import * as React from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 
+import { MAIN_CONTENT_ID } from "@/components/skip-link"
 import { workspaceHashFromPath } from "@/lib/sections"
 import { markNavigationCommit, markNavigationStart } from "@/lib/vitals"
 
@@ -46,8 +47,20 @@ export function ViewTransitionsProvider({ children }: { children: React.ReactNod
   const current = React.useRef(pathname)
   current.current = pathname
 
+  const lastPage = React.useRef(pathname)
   React.useLayoutEffect(() => {
     markNavigationCommit(pathname)
+    if (lastPage.current === pathname) return
+    lastPage.current = pathname
+    if (!window.matchMedia("(prefers-reduced-motion: no-preference)").matches) return
+
+    // Fade only the incoming page after commit. Never wait for an exit or
+    // move the scroll container, which can reposition fixed descendants.
+    const fade = document.getElementById(MAIN_CONTENT_ID)?.animate?.(
+      [{ opacity: 0.82 }, { opacity: 1 }],
+      { duration: 90, easing: "ease-out" },
+    )
+    return () => fade?.cancel()
   }, [pathname])
 
   const value = React.useMemo<Navigator>(

@@ -74,9 +74,9 @@ export function RightSidebar() {
       )}
       <div
         className={cn(
-          "bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col overflow-hidden border-l transition-transform duration-75 ease-out motion-reduce:transition-none",
+          "bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col overflow-hidden border-l transition-[translate,opacity] duration-75 ease-out motion-reduce:transition-none",
           width,
-          shown ? "translate-x-0" : "translate-x-full",
+          shown ? "translate-x-0 opacity-100" : "translate-x-3 opacity-75",
         )}
         style={widthStyle}
       >

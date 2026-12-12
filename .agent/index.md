@@ -16,7 +16,7 @@ A cloud coding harness. Clone a GitHub repository into a container, run it, poin
 
 The sidebar icon column shows the usage quota gauge. Server resource readings are available in the session context card.
 The right sidebar reserves its width immediately and slides only the inner panel to avoid repeated chat and terminal layouts.
-Page switches use TransitionLink and useTransitionRouter without browser snapshots. Session and workspace rows warm routes after 100 ms of intent. Project session history starts on click and transfers to the matching chat on the same connection.
+Page switches use TransitionLink and useTransitionRouter without browser snapshots. The incoming page fades from 82% opacity over 90 ms unless reduced motion is enabled. Session and workspace rows warm routes after 100 ms of intent. Project session history starts on click and transfers to the matching chat on the same connection.
 
 ## Office files
 
