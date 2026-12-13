@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2Icon, WorkflowIcon } from "lucide-react"
+import { FileTextIcon, Loader2Icon, WorkflowIcon, type LucideIcon } from "lucide-react"
 
 import { SettingsSection } from "@/components/layout/settings-section"
 import { Button } from "@/components/ui/button"
@@ -10,12 +10,71 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { qk } from "@/lib/query-keys"
 import { fetchServerIntegrations, setServerIntegrations } from "@/lib/workspace-api"
+import type { ServerIntegrationSettings } from "@ucch/protocol"
 
 /**
  * Settings → Admin → Integrations: outside services the whole application
- * uses. For now one, the draw.io server that `.drawio` files open in.
+ * uses -- the draw.io server `.drawio` files open in, and the Collabora
+ * Online server Office documents and PDFs open in.
  */
 export function IntegrationSettings() {
+  const query = useQuery({ queryKey: qk.serverIntegrations, queryFn: fetchServerIntegrations })
+  const view = query.data
+  const readOnly = view && !view.canEdit ? " Only a server admin can change it." : ""
+  return (
+    <>
+      <UrlIntegration
+        field="drawioUrl"
+        icon={WorkflowIcon}
+        title="draw.io server"
+        placeholder="https://drawio.example.com"
+        description={
+          <>
+            A draw.io (diagrams.net) server, such as a self-hosted <code>jgraph/drawio</code> container. With one set, a{" "}
+            <code>.drawio</code> file in the file view opens as a diagram you can edit, and saving writes the file back.
+            Empty: those files open as XML.
+            {readOnly}
+          </>
+        }
+      />
+      <UrlIntegration
+        field="collaboraUrl"
+        icon={FileTextIcon}
+        title="Collabora Online"
+        placeholder={view?.collabora?.fromEnv ?? "https://collabora.example.com"}
+        description={
+          <>
+            A Collabora Online (CODE) server. With one set, Word, Excel, PowerPoint, OpenDocument and PDF files in the file
+            view open in its editor, and it saves them back as you edit. Collabora fetches and saves the files through this
+            server, so its <code>aliasgroup1</code> must allow this server&apos;s address.
+            {view?.collabora?.fromEnv && (
+              <>
+                {" "}Empty: <code>COLLABORA_URL</code> from the server&apos;s environment is used.
+              </>
+            )}
+            {!view?.collabora?.fromEnv && " Empty: the built-in Word and Excel editors."}
+            {readOnly}
+          </>
+        }
+      />
+    </>
+  )
+}
+
+/** One integration's server URL: shown, changed and cleared on its own. */
+function UrlIntegration({
+  field,
+  icon,
+  title,
+  description,
+  placeholder,
+}: {
+  field: keyof ServerIntegrationSettings
+  icon: LucideIcon
+  title: string
+  description: React.ReactNode
+  placeholder: string
+}) {
   const inputId = React.useId()
   const queryClient = useQueryClient()
   const query = useQuery({ queryKey: qk.serverIntegrations, queryFn: fetchServerIntegrations })
@@ -24,7 +83,7 @@ export function IntegrationSettings() {
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
-  const current = view?.settings.drawioUrl ?? ""
+  const current = view?.settings[field] ?? ""
   const value = draft ?? current
   const editable = Boolean(view?.canEdit) && !saving
 
@@ -32,7 +91,7 @@ export function IntegrationSettings() {
     setSaving(true)
     setError(null)
     try {
-      queryClient.setQueryData(qk.serverIntegrations, await setServerIntegrations({ drawioUrl: next.trim() }))
+      queryClient.setQueryData(qk.serverIntegrations, await setServerIntegrations({ [field]: next.trim() }))
       setDraft(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -42,19 +101,7 @@ export function IntegrationSettings() {
   }
 
   return (
-    <SettingsSection
-      icon={WorkflowIcon}
-      title="draw.io server"
-      description={
-        <>
-          A draw.io (diagrams.net) server, such as a self-hosted <code>jgraph/drawio</code> container. With one set, a{" "}
-          <code>.drawio</code> file in the file view opens as a diagram you can edit, and saving writes the file back.
-          Empty: those files open as XML.
-          {view && !view.canEdit && " Only a server admin can change it."}
-        </>
-      }
-      bare
-    >
+    <SettingsSection icon={icon} title={title} description={description} bare>
       {!view ? (
         query.isError ? (
           <p role="alert" className="text-danger text-sm">
@@ -79,7 +126,7 @@ export function IntegrationSettings() {
               id={inputId}
               type="url"
               inputMode="url"
-              placeholder="https://drawio.example.com"
+              placeholder={placeholder}
               value={value}
               disabled={!editable}
               onChange={(e) => setDraft(e.target.value)}

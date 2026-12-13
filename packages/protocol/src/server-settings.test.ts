@@ -66,8 +66,8 @@ describe("the progress file", () => {
 
 describe("server integrations", () => {
   it("defaults to no draw.io server", () => {
-    expect(readServerIntegrations(undefined)).toEqual({ drawioUrl: "" });
-    expect(readServerIntegrations({ drawioUrl: 42 })).toEqual({ drawioUrl: "" });
+    expect(readServerIntegrations(undefined)).toEqual({ drawioUrl: "", collaboraUrl: "" });
+    expect(readServerIntegrations({ drawioUrl: 42 })).toEqual({ drawioUrl: "", collaboraUrl: "" });
   });
 
   it("keeps an http(s) URL, trimmed and without a trailing slash", () => {

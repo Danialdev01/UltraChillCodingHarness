@@ -15,12 +15,19 @@ A cloud coding harness. Clone a GitHub repository into a container, run it, poin
 - Stack: node
 
 The sidebar icon column shows the usage quota gauge. Server resource readings are available in the session context card.
-The right sidebar reserves its width immediately and slides only the inner panel to avoid repeated chat and terminal layouts.
+The right sidebar reserves its width immediately and gives the inner panel a 75 ms fade and 12 px slide to avoid repeated chat and terminal layouts.
 Page switches use TransitionLink and useTransitionRouter without browser snapshots. The incoming page fades from 82% opacity over 90 ms unless reduced motion is enabled. Session and workspace rows warm routes after 100 ms of intent. Project session history starts on click and transfers to the matching chat on the same connection.
 
 ## Office files
 
 The file editor previews and edits workspace `.docx` and `.xlsx` files. Word saves rebuild the document with basic formatting. Excel saves retain formulas and request recalculation when opened in Excel. Office files save explicitly and reject writes if the workspace file changed since it was opened.
+
+With a Collabora Online server (`COLLABORA_URL` env, or Admin → Integrations), Word, Excel, PowerPoint,
+OpenDocument and PDF files open in Collabora instead, through the server's WOPI host (`apps/server/src/wopi.ts`,
+`/api/wopi/files/:id`). Collabora's `aliasgroup1` must allow `WOPI_HOST_ORIGIN` (default `PUBLIC_WEB_ORIGIN`).
+
+Markdown files open as a document in the notes' Tiptap editor (`components/markdown-file.tsx`) and save as you
+write; the pen in the path bar switches to the source. YAML frontmatter is kept aside and put back unchanged.
 
 ## Development database
 

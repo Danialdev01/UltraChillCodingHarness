@@ -33,6 +33,11 @@ services:
       # Where the browser reaches the app, when that is not scheme://ROOT_DOMAIN
       # (a local port, say).
       PUBLIC_WEB_ORIGIN: ${PUBLIC_WEB_ORIGIN:-http://localhost:3000}
+      # Collabora Online, for Office documents and PDFs (Admin → Integrations
+      # can set it too). Its aliasgroup1 must allow WOPI_HOST_ORIGIN, which
+      # defaults to PUBLIC_WEB_ORIGIN.
+      COLLABORA_URL: ${COLLABORA_URL:-}
+      WOPI_HOST_ORIGIN: ${WOPI_HOST_ORIGIN:-}
       ENABLE_MYSQL: ${ENABLE_MYSQL:-false}
       AGENT_ALLOW_HOST_SHELL: "true"
       # Codex's bubblewrap sandbox cannot start in a container; see Dockerfile.

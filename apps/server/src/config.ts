@@ -57,6 +57,20 @@ const Env = z.object({
    * rather than `ucch.localhost`, which no dev server listens on.
    */
   PUBLIC_WEB_ORIGIN: z.string().url().optional(),
+  /**
+   * A Collabora Online server (`https://collabora.example.com`) that Word,
+   * Excel, PowerPoint, OpenDocument and PDF files open in, used while
+   * Settings → Admin → Integrations leaves it empty. Collabora fetches and
+   * saves the files through this server's WOPI host (`wopi.ts`), so its
+   * `aliasgroup1` must allow `WOPI_HOST_ORIGIN`.
+   */
+  COLLABORA_URL: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().optional()),
+  /**
+   * The origin Collabora reaches this server's WOPI host on, when it is not
+   * `webOrigin` (the browser's) -- an internal hostname, say. Must match one
+   * of Collabora's alias groups.
+   */
+  WOPI_HOST_ORIGIN: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().optional()),
 
   /**
    * The web app behind this server, in the single container: everything that

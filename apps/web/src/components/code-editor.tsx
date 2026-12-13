@@ -3,7 +3,7 @@
 import * as React from "react"
 import dynamic from "next/dynamic"
 import { useQuery } from "@tanstack/react-query"
-import { FileIcon, Loader2Icon, RadioIcon, SaveIcon, XIcon } from "lucide-react"
+import { BookOpenIcon, FileIcon, Loader2Icon, PencilIcon, RadioIcon, SaveIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/segmented"
@@ -21,6 +21,7 @@ import { fetchGitHeadContent } from "@/lib/git-api"
 import { qk } from "@/lib/query-keys"
 import { basename } from "@/lib/files-api"
 import { officeKindFor } from "@/lib/office"
+import { collaboraLabel, isCollaboraFile, useCollabora } from "@/lib/collabora"
 import { targetOf } from "@/lib/project-target"
 import { displayPath, isResourceTab, parseResourceTab } from "@/lib/resource-tabs"
 import { resourceContentUrl } from "@/lib/resources-api"
@@ -52,6 +53,25 @@ const OfficeFile = dynamic(() => import("@/components/office/office-file"), {
   ssr: false,
   loading: () => <div role="status" className="p-4 text-sm">Opening file…</div>,
 })
+
+const CollaboraFrame = dynamic(() => import("@/components/office/collabora-frame"), {
+  ssr: false,
+  loading: () => <div role="status" className="p-4 text-sm">Opening file…</div>,
+})
+
+const MarkdownFile = dynamic(() => import("@/components/markdown-file").then((m) => m.MarkdownFile), {
+  ssr: false,
+  loading: () => (
+    <div className="min-h-0 flex-1">
+      <CodeLinesSkeleton />
+    </div>
+  ),
+})
+
+/** A Markdown file: opened as a document, with its source a click away. */
+function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown)$/i.test(path)
+}
 
 /**
  * The file view: a tab per open file, and the active one's contents.
@@ -89,7 +109,14 @@ export function CodeEditor() {
   const hash = project?.hash
   const sessionHash = project?.sessionHash
   const officeTarget = React.useMemo(() => hash ? targetOf({ hash, sessionHash }) : null, [hash, sessionHash])
-  const officeKind = activeTab ? officeKindFor(activeTab) : null
+  // With a Collabora server, every Office document and PDF opens in it; until
+  // it is known whether there is one, such a file waits rather than flashing
+  // the built-in editor first.
+  const collabora = useCollabora()
+  const inCollabora = (path: string) => collabora.enabled && isCollaboraFile(path)
+  const collaboraPending = activeTab !== null && !collabora.loaded && isCollaboraFile(activeTab)
+  const activeInCollabora = activeTab !== null && inCollabora(activeTab)
+  const officeKind = activeTab && !activeInCollabora && !collaboraPending ? officeKindFor(activeTab) : null
   const { buffers, setBuffer } = useFileBuffers()
   // Where this person is, for everyone else's presence stack.
   const dirty = activeTab !== null && dirtyFiles.has(activeTab)
@@ -103,6 +130,11 @@ export function CodeEditor() {
   const isDrawio = activeTab !== null && /\.drawio$/i.test(activeTab)
   const drawioPending = isDrawio && !drawio.loaded
   const showDiagram = isDrawio && drawio.server !== null && !drawioAsXml.has(activeTab!)
+
+  // A Markdown file opens as a document; the pen shows its source, per tab.
+  const [markdownAsSource, setMarkdownAsSource] = React.useState<ReadonlySet<string>>(new Set())
+  const isMarkdown = activeTab !== null && isMarkdownPath(activeTab)
+  const showDocument = isMarkdown && !markdownAsSource.has(activeTab!)
 
   /**
    * The leader menu that is open, if one is: `SPC s s` lists this file's
@@ -257,10 +289,14 @@ export function CodeEditor() {
             {/* Nothing to save on a preview: the file is shown, not
                 edited, and a permanently disabled Save button would only
                 read as something being broken. */}
-            {showDiagram ? (
+            {activeInCollabora ? (
+              <span className="ml-auto shrink-0" title="Opened in Collabora Online, which saves as you edit">
+                {collaboraLabel(activeTab)}
+              </span>
+            ) : showDiagram || showDocument ? (
               <span
                 className="ml-auto flex shrink-0 items-center gap-1 text-xs"
-                title="Saved to the workspace as you draw"
+                title={showDocument ? "Saved to the workspace as you write" : "Saved to the workspace as you draw"}
               >
                 {saving.has(activeTab) ? <Loader2Icon className="size-3.5 animate-spin" /> : <SaveIcon className="size-3.5" />}
                 {saving.has(activeTab) ? "Saving" : "Autosave"}
@@ -315,6 +351,26 @@ export function CodeEditor() {
                 Save
               </Button>
             )}
+            {isMarkdown && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6 shrink-0"
+                aria-pressed={!showDocument}
+                title={showDocument ? "Edit the Markdown source" : "Back to the document"}
+                onClick={() =>
+                  setMarkdownAsSource((current) => {
+                    const next = new Set(current)
+                    if (next.has(activeTab)) next.delete(activeTab)
+                    else next.add(activeTab)
+                    return next
+                  })
+                }
+              >
+                {showDocument ? <PencilIcon className="size-3.5" /> : <BookOpenIcon className="size-3.5" />}
+                <span className="sr-only">{showDocument ? "Edit the Markdown source" : "Back to the document"}</span>
+              </Button>
+            )}
             {isDrawio && drawio.server && (
               <Segmented
                 size="sm"
@@ -337,7 +393,11 @@ export function CodeEditor() {
             )}
           </div>
 
-          {!officeKind && (isPreviewable(activeTab) ? (
+          {collaboraPending ? (
+            <div className="min-h-0 flex-1">
+              <CodeLinesSkeleton />
+            </div>
+          ) : !officeKind && !activeInCollabora && (isPreviewable(activeTab) ? (
             project && <FilePreview hash={targetOf(project)} path={activeTab} src={resourcePreviewUrl(activeTab)} />
           ) : drawioPending || (loadingFiles.has(activeTab) && buffers[activeTab] === undefined) ? (
             <div className="min-h-0 flex-1">
@@ -349,6 +409,12 @@ export function CodeEditor() {
             <div className="text-muted-foreground flex min-h-0 flex-1 items-center justify-center p-8 text-sm">
               {fileErrors[activeTab] ?? "This file could not be opened."}
             </div>
+          ) : showDocument ? (
+            <MarkdownFile
+              key={activeTab}
+              text={buffers[activeTab]!}
+              onSave={(markdown) => save(activeTab, markdown)}
+            />
           ) : showDiagram ? (
             <DrawioFile
               key={activeTab}
@@ -374,15 +440,22 @@ export function CodeEditor() {
         </>
       )}
 
-      {officeTarget && tabs.map((path) => {
-        const kind = officeKindFor(path)
-        if (!kind) return null
+      {/* Kept mounted while their tab is in the background: reopening a
+          document would lose its place, and in Collabora its undo history. */}
+      {officeTarget && collabora.loaded && tabs.map((path) => {
+        const collab = inCollabora(path)
+        const kind = collab ? null : officeKindFor(path)
+        if (!collab && !kind) return null
         return (
           <div
-            key={JSON.stringify([officeTarget, path])}
+            key={JSON.stringify([officeTarget, path, collab])}
             className={cn("min-h-0 flex-1 flex-col font-sans", path === activeTab ? "flex" : "hidden")}
           >
-            <OfficeFile target={officeTarget} path={path} kind={kind} />
+            {collab ? (
+              <CollaboraFrame target={officeTarget} path={path} />
+            ) : (
+              <OfficeFile target={officeTarget} path={path} kind={kind!} />
+            )}
           </div>
         )
       })}

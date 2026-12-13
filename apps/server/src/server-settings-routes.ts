@@ -122,6 +122,8 @@ export interface ServerSettingsRouteDeps {
   disk?(): Promise<{ usedBytes: number; totalBytes: number } | null>;
   /** Top consumers; only asked for an admin, since it names every workspace's sessions. */
   consumers?(): Promise<ServerConsumer[]>;
+  /** `COLLABORA_URL`: the Collabora server used while the setting is empty. */
+  collaboraEnvUrl?: string;
 }
 
 /**
@@ -204,6 +206,10 @@ export function registerServerSettingsRoutes(app: FastifyInstance, deps: ServerS
   const integrations = async (userId: string): Promise<ServerIntegrationsView> => ({
     settings: deps.store.integrations,
     canEdit: await canEdit(userId),
+    collabora: {
+      enabled: Boolean(deps.store.integrations.collaboraUrl || deps.collaboraEnvUrl),
+      fromEnv: deps.store.integrations.collaboraUrl ? null : (deps.collaboraEnvUrl ?? null),
+    },
   });
 
   app.get("/api/server/integrations", async (request, reply) => {

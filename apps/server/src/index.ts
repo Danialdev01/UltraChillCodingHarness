@@ -109,6 +109,7 @@ import { OrchestrationEngine, applyProjection, type Reactors } from "./engine.js
 import { recoverInterruptedTurns } from "./restart-recovery.js";
 import { ResourceGovernor } from "./resource-governor.js";
 import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
+import { registerWopiRoutes, WopiTokens } from "./wopi.js";
 import { AccountAccessService, areaOfRoute, areaRefusal } from "./account-access.js";
 import { usageReport } from "./usage-report.js";
 import { UsageHistoryJob } from "./usage-history.js";
@@ -5356,6 +5357,7 @@ registerServerSettingsRoutes(app, {
     const totalBytes = stats.blocks * stats.bsize;
     return { totalBytes, usedBytes: totalBytes - stats.bavail * stats.bsize };
   },
+  collaboraEnvUrl: config.COLLABORA_URL?.replace(/\/+$/, ""),
   consumers: () =>
     listConsumers({
       db,
@@ -5364,6 +5366,50 @@ registerServerSettingsRoutes(app, {
       groupUsage: () => resources.groupUsage(),
       cores: () => resources.cpuReading?.cores ?? null,
     }),
+});
+
+/**
+ * Office and PDF files in Collabora Online (wopi.ts): the editor's URL for
+ * the browser, and the WOPI host Collabora reads and saves them through.
+ */
+registerWopiRoutes(app, {
+  tokens: new WopiTokens(config.SECRET_KEY),
+  collaboraUrl: () => serverSettings.integrations.collaboraUrl || config.COLLABORA_URL?.replace(/\/+$/, "") || null,
+  hostOrigin: (config.WOPI_HOST_ORIGIN ?? webOrigin(config)).replace(/\/+$/, ""),
+  webOrigin: webOrigin(config),
+  bodyLimit: config.UPLOAD_MAX_BYTES,
+  principalFor: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  project: async (hash, userId) => {
+    const project = await workspaceService.findByHash(hash, userId);
+    return project ? { id: project.id, canWrite: can(project.membership, "project.write"), summary: project } : null;
+  },
+  tree: (project, session) =>
+    sessionTarget({ query: session ? { session } : {} }, project.summary),
+  displayName: async (userId) => {
+    const [row] = await db.select({ name: users.name, login: users.login }).from(users).where(eq(users.id, userId)).limit(1);
+    return row?.name || row?.login || "Someone";
+  },
+  resolve: (tree, path) => workspaceFiles.resolve(tree, path),
+  readBytes: async (tree, path) => {
+    const read = await workspaceFiles.readBytes(tree, path);
+    return read.kind === "file" ? readAll(read.stream, read.size + 1) : null;
+  },
+  writeBytes: (tree, path, bytes) => workspaceFiles.writeBytes(tree, path, bytes),
+  overQuota: (projectId) => storageQuota.refusalForProject(projectId),
+  saved: async (tree, projectId, path, change, userId) => {
+    await announceFileChange(tree, path, change, { userId, clientId: "collabora" });
+    void audit.record({
+      projectId,
+      userId,
+      clientId: "collabora",
+      action: change === "added" ? "file.create" : "file.write",
+      targetType: "file",
+      targetId: path,
+      summary: `Edited ${path} in Collabora`,
+      coalesce: true,
+    });
+  },
+  log: app.log,
 });
 
 /**

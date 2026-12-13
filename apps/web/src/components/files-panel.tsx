@@ -41,6 +41,7 @@ import { projectQueries, treeKey } from "@/lib/queries/project-data"
 import { movableInto } from "@/lib/file-drop"
 import { isPreviewable } from "@ucch/protocol/plain"
 import { isOfficeFile } from "@/lib/office"
+import { isCollaboraFile } from "@/lib/collabora"
 import type { Project } from "@/lib/session"
 import { isOwnChange, useProjectEvents, useToast } from "@/lib/realtime"
 import { codeReference, type CodeReference } from "@/lib/code-chat"
@@ -615,7 +616,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       if (isPreviewable(path)) return
       // A Word or Excel document likewise: its editor fetches the bytes
       // itself, and as text it would only be refused as binary.
-      if (isOfficeFile(path)) return
+      if (isOfficeFile(path) || isCollaboraFile(path)) return
 
       // Always reread: the agent may have rewritten the file since it was
       // last opened, and the version on disk is the one being edited.

@@ -181,6 +181,10 @@ export interface ServerConsumer {
  *   `jgraph/drawio` container. With it set, a `.drawio` file in the file view
  *   opens in that server's editor, embedded, instead of as XML. Empty: the
  *   file opens as text.
+ * - `collaboraUrl` is a Collabora Online server. With it set (or
+ *   `COLLABORA_URL` in the server's environment), Word, Excel, PowerPoint,
+ *   OpenDocument and PDF files open in its editor, embedded, through the
+ *   server's WOPI host. Empty: the built-in Word and Excel editors.
  */
 export const ServerIntegrationSettings = z.object({
   drawioUrl: z
@@ -188,6 +192,13 @@ export const ServerIntegrationSettings = z.object({
     .trim()
     .max(2048)
     .refine((value) => value === "" || isHttpUrl(value), "The draw.io server must be an http(s) URL.")
+    .transform((value) => value.replace(/\/+$/, ""))
+    .default(""),
+  collaboraUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .refine((value) => value === "" || isHttpUrl(value), "The Collabora server must be an http(s) URL.")
     .transform((value) => value.replace(/\/+$/, ""))
     .default(""),
 });
@@ -224,4 +235,10 @@ export interface ServerIntegrationsView {
   settings: ServerIntegrationSettings;
   /** Whether the caller may change them. */
   canEdit: boolean;
+  /**
+   * Whether Office files open in Collabora: `collaboraUrl` is set, or the
+   * server's `COLLABORA_URL` is. `fromEnv` is the latter's URL when
+   * the setting is empty, so the settings page can say where it comes from.
+   */
+  collabora: { enabled: boolean; fromEnv: string | null };
 }
