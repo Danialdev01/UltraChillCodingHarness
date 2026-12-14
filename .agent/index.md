@@ -18,6 +18,8 @@ The sidebar icon column shows the usage quota gauge. Server resource readings ar
 The right sidebar reserves its width immediately and gives the inner panel a 75 ms fade and 12 px slide to avoid repeated chat and terminal layouts.
 Page switches use TransitionLink and useTransitionRouter without browser snapshots. The incoming page fades from 82% opacity over 90 ms unless reduced motion is enabled. Session and workspace rows warm routes after 100 ms of intent. Project session history starts on click and transfers to the matching chat on the same connection.
 
+See [AI integration](../documentation/ref/ai-integration.md) for subscription login, chat routing, OMP and a proposed video rendering workflow.
+
 ## Office files
 
 The file editor previews and edits workspace `.docx` and `.xlsx` files. Word saves rebuild the document with basic formatting. Excel saves retain formulas and request recalculation when opened in Excel. Office files save explicitly and reject writes if the workspace file changed since it was opened.
@@ -106,6 +108,7 @@ date by the harness.
 - `progress/bbfb876d.md`
 - `progress/ce455c45.md`
 - `progress/d5a8edda.md`
+- `progress/f8a28add.md`
 - `references/todo/`: images and files attached to the todos in `todo.md`, one folder per task; generated -- read, do not edit
 - `session/`: per-session scratch, never committed: browser screenshots (`session/shots/`), recordings and captures, and chat attachments (`session/attachments/`); a session's files are deleted with it
 - `todo.md`: the planned work: every task on the app's Tasks board by stage, with its description and attachments; generated -- read, do not edit

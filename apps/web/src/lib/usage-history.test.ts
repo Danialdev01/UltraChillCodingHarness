@@ -14,6 +14,10 @@ const figures = (requests: number, tokens: number, costUsd: number, timeSpentMs:
   failed: 0,
   toolCalls: 0,
   toolErrors: 0,
+  toolResultBytes: 0,
+  toolRawBytes: 0,
+  capturedOutputs: 0,
+  capturedBytes: 0,
 })
 
 const record = (day: string, sessions: string[], models: [string | null, number, number][]): UsageDay => ({

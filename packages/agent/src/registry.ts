@@ -3,7 +3,8 @@ import { coordinationTools } from "./tools/coordination.js";
 import { KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_WRITE_TOOLS, knowledgeTools } from "./tools/knowledge.js";
 import { CODE_INDEX_TOOL_NAMES, codeIndexTools } from "./tools/code-index.js";
 import { DB_TOOL_NAMES, databaseTools } from "./tools/database.js";
-import type { ToolContext } from "./tool.js";
+import { OUTPUT_TOOL_NAMES, outputTools } from "./tools/outputs.js";
+import type { OutputStore, ToolContext } from "./tool.js";
 import type { AnyTool } from "./tool.js";
 import { deleteFile, editFile, listDir, readFile, writeFile } from "./tools/fs.js";
 import { glob, grep } from "./tools/search.js";
@@ -96,6 +97,10 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // where the server binds them (`RegistryOptions.skills`), on every preset
   // but `minimal`.
   useSkill,
+  // The way back to hidden tool output (plan12). At the end for the reason
+  // above; offered only where the server binds the store
+  // (`RegistryOptions.outputs`), on every preset.
+  ...outputTools,
 ]);
 
 /**
@@ -177,7 +182,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -292,6 +297,19 @@ export interface RegistryOptions {
    * `minimal`.
    */
   skills?: ToolContext["skills"];
+  /**
+   * The hidden-output store (plan12), bound by the server where it has a
+   * database. Absent withholds `output_search` and `output_read`, and the
+   * loop then clamps large results as it always did -- headless runs and
+   * tests are unchanged.
+   *
+   * On every preset, `minimal` included, unlike the knowledge reads: those
+   * are an extra a preset may go without, while these are the only way back
+   * to what the loop itself hid. Any preset can produce a large result
+   * (`grep` is on `minimal`), and a handle the model cannot follow is a
+   * marker that only says something is missing.
+   */
+  outputs?: OutputStore;
 }
 
 /** `RegistryOptions.browser`, with the old boolean read as "full". */
@@ -327,6 +345,7 @@ export function selectPreset(
         if (!(KNOWLEDGE_WRITE_TOOLS as readonly string[]).includes(tool.name)) return true;
         return preset === "standard" || preset === "ptc" || preset === "documentation";
       }
+      if (OUTPUT_TOOL_NAMES.includes(tool.name)) return Boolean(options.outputs);
       if (CODE_INDEX_TOOL_NAMES.includes(tool.name)) return Boolean(options.codeIndex) && preset !== "minimal";
       if (DB_TOOL_NAMES.includes(tool.name)) return Boolean(options.database) && preset !== "minimal";
       // A read that only the person's own instructions answer: every preset but `minimal`.

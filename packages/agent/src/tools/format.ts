@@ -36,6 +36,17 @@ export function clamp(text: string, maxBytes: number = DEFAULT_CLAMP_BYTES): str
 }
 
 /**
+ * `clamp`, keeping the whole text as `raw` when the clamp dropped anything
+ * (plan12): the loop then decides whether to store it out of the context
+ * and show the model a handle to it, rather than the middle being lost.
+ * Spread into a `ToolResult`.
+ */
+export function clampKeepingRaw(text: string, maxBytes: number = DEFAULT_CLAMP_BYTES): { content: string; raw?: string } {
+  const content = clamp(text, maxBytes);
+  return content === text ? { content } : { content, raw: text };
+}
+
+/**
  * `cat -n`, right-aligned to the widest number in the range.
  *
  * Line numbers are what make `edit_file` usable: without them the model

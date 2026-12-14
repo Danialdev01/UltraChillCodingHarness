@@ -26,9 +26,11 @@ const harnesses: HarnessAvailability[] = [
  * A runner whose child session answers each turn it is started with by the
  * next of `turns`: the events its bus would carry.
  */
+const PARENT_ROW = [{ id: PARENT, projectId: PROJECT, provider: "claude", createdByUserId: USER, parentThreadId: null, creator: USER }];
+
 function runner(turns: DomainEvent[][], overrides: Partial<SubagentDeps> = {}, extraRows: unknown[][] = []) {
   const rows: unknown[][] = [
-    [{ id: PARENT, projectId: PROJECT, provider: "claude", createdByUserId: USER, parentThreadId: null, creator: USER }],
+    PARENT_ROW,
     [{ model: "claude-sonnet-5-5" }],
     ...extraRows,
   ];
@@ -144,11 +146,13 @@ describe("SubagentRunner", () => {
     expect(commands).toEqual([]);
   });
 
-  it("asks the parent how to carry on after a limit, and switches the child to the answer", async () => {
+  it("asks the parent how to carry on after a limit no subscription can carry, and switches the child to the answer", async () => {
     const limited: DomainEvent[] = [
       { type: "agent.turn_failed", threadId: CHILD, turnId: TURN, error: "You've hit your usage limit", limit: true },
     ];
-    const { run, onParent, commands, choices } = runner([limited, reply("Carried on and finished.")]);
+    const { run, onParent, commands, choices } = runner([limited, reply("Carried on and finished.")], {
+      harnesses: async () => harnesses.map((h) => (h.provider === "codex" ? { ...h, usable: false, blocker: "Sign in to Codex in Settings" } : h)),
+    });
     const done = run.spawn(PARENT, USER, { description: "Dev", task: "Build it", model: "opus 5.5" }, new AbortController().signal);
     const deadline = Date.now() + 2_000;
     while (!onParent.some((e) => e.type === "agent.choice_requested") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
@@ -205,28 +209,116 @@ describe("background subagents", () => {
   });
 });
 
-describe("automatic same-model fallback", () => {
+describe("subscription-first fallback", () => {
   const catalogue = async () => [{ id: "anthropic/claude-opus-5.5" }];
   const limited: DomainEvent[] = [{ type: "agent.turn_failed", threadId: CHILD, turnId: TURN, error: "subscription limit", limit: true }];
-  it("starts on OMP above the quota threshold without attempting Claude", async () => {
-    const { run, commands, onParent } = runner([reply("done")], { catalogue,
-      harnesses: async () => harnesses.map((h) => ({ ...h, ...(h.provider === "claude" ? { usedPercent: 95 } : {}) })) });
-    expect(await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal)).toEqual({ text: "done" });
-    expect(commands[1]).toMatchObject({ type: "thread.send", provider: "omp", model: "anthropic/claude-opus-5.5" });
-    expect(onParent[0]).toMatchObject({ routing: expect.stringContaining("95% exceeds 90%") });
+  const over = (...providers: string[]) => async () => harnesses.map((h) => (providers.includes(h.provider) ? { ...h, usedPercent: 95 } : h));
+
+  const signedOut = (...providers: string[]) => async () => harnesses.map((h) => (providers.includes(h.provider) ? { ...h, usable: false, blocker: "Sign in" } : h));
+  const card = async (onParent: DomainEvent[]) => {
+    const deadline = Date.now() + 1_000;
+    while (!onParent.some((e) => e.type === "agent.choice_requested") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    const found = onParent.find((e) => e.type === "agent.choice_requested");
+    if (found?.type !== "agent.choice_requested") throw new Error("no card");
+    return found;
+  };
+
+  it("runs a named Claude model on Claude Code above the quota threshold: the session runs there", async () => {
+    const { run, commands } = runner([reply("done")], { catalogue, harnesses: over("claude") });
+    expect(await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "sonnet 5.5" }, new AbortController().signal)).toEqual({ text: "done" });
+    expect(commands[1]).toMatchObject({ type: "thread.send", provider: "claude", model: "claude-sonnet-5-5" });
   });
-  it("switches an established child session automatically after a limit", async () => {
-    const { run, commands, onParent } = runner([limited, reply("continued")], { catalogue }, [[{ provider: "claude" }]]);
-    expect(await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal)).toEqual({ text: "continued" });
-    expect(commands.at(-1)).toMatchObject({ type: "thread.switch_harness", targetProvider: "omp", model: "anthropic/claude-opus-5.5" });
-    expect(onParent).toEqual(expect.arrayContaining([expect.objectContaining({ type: "agent.subagent_routed", provider: "omp" })]));
+  it("starts on the other subscription when the named model's cannot run it, not OpenRouter", async () => {
+    const { run, commands, onParent } = runner([reply("done")], { catalogue, harnesses: signedOut("claude") });
+    expect(await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal)).toEqual({ text: "done" });
+    expect(commands[1]).toMatchObject({ type: "thread.send", provider: "codex" });
+    expect(onParent[0]).toMatchObject({ routing: expect.stringContaining("other subscription") });
+  });
+  it("asks the person before OpenRouter, and runs there only when they allow it", async () => {
+    const { run, commands, onParent, choices } = runner([reply("done")], { catalogue, harnesses: signedOut("claude", "codex") });
+    const spawned = run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal);
+    const asked = await card(onParent);
+    expect(asked).toMatchObject({ kind: "subagent_openrouter", options: [expect.objectContaining({ id: "allow", model: "anthropic/claude-opus-5.5" })] });
+    expect(commands).toEqual([]);
+    expect(choices.answer(asked.requestId, { optionId: "allow" })).toBe(true);
+    expect(await spawned).toEqual({ text: "done" });
+    expect(commands[1]).toMatchObject({ type: "thread.send", provider: "omp", model: "anthropic/claude-opus-5.5" });
+  });
+  it("starts nothing on OpenRouter when the person declines", async () => {
+    const { run, commands, onParent, choices } = runner([], { catalogue, harnesses: signedOut("claude", "codex") });
+    const spawned = run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal);
+    choices.answer((await card(onParent)).requestId, { optionId: null });
+    expect(await spawned).toMatchObject({ error: expect.stringContaining("did not allow") });
+    expect(commands).toEqual([]);
+  });
+  it("uses OpenRouter without asking when the request names it", async () => {
+    const { run, commands, onParent } = runner([reply("done")], { catalogue });
+    await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5 via openrouter" }, new AbortController().signal);
+    expect(commands[1]).toMatchObject({ type: "thread.send", provider: "omp", model: "anthropic/claude-opus-5.5" });
     expect(onParent.some((e) => e.type === "agent.choice_requested")).toBe(false);
   });
-  it("can retry on OMP when the CLI rejected the model before creating a session", async () => {
+  it("carries an established child on to Codex by itself after a Claude Code limit, with the brief", async () => {
+    const { run, commands, onParent } = runner([limited, reply("continued")], { catalogue }, [[{ provider: "claude" }]]);
+    expect(await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal)).toEqual({ text: "continued" });
+    expect(commands.at(-1)).toMatchObject({ type: "thread.switch_harness", targetProvider: "codex", reason: "limit", message: expect.stringContaining("handoff brief") });
+    expect(onParent).toEqual(expect.arrayContaining([expect.objectContaining({ type: "agent.subagent_routed", provider: "codex" })]));
+    expect(onParent.some((e) => e.type === "agent.choice_requested")).toBe(false);
+  });
+  it("carries a Codex child on to Claude Code after a Codex limit", async () => {
+    const { run, commands } = runner([limited, reply("continued")], {}, [[{ provider: "codex" }]]);
+    expect(await run.spawn(PARENT, USER, { description: "Research", task: "Compare queue libraries", model: "gpt6 sol" }, new AbortController().signal)).toEqual({ text: "continued" });
+    expect(commands.at(-1)).toMatchObject({ type: "thread.switch_harness", targetProvider: "claude" });
+  });
+  it("retries on the other subscription when the CLI rejected the model before creating a session", async () => {
     const rejected: DomainEvent[] = [{ type: "agent.turn_failed", threadId: CHILD, turnId: TURN, error: "model is not available" }];
     const { run, commands } = runner([rejected, reply("done")], { catalogue }, [[{ provider: null }]]);
     await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal);
-    expect(commands.at(-1)).toMatchObject({ type: "thread.send", provider: "omp", model: "anthropic/claude-opus-5.5" });
+    expect(commands.at(-1)).toMatchObject({ type: "thread.send", provider: "codex" });
+  });
+  it("falls back to OpenRouter by itself when the request names it and both subscriptions are spent", async () => {
+    const { run, commands } = runner([limited, limited, reply("done")], { catalogue }, [[{ provider: "claude" }], [{ provider: "codex" }]]);
+    await run.spawn(PARENT, USER, { description: "Review on OpenRouter if needed", task: "Inspect", model: "opus 5.5" }, new AbortController().signal);
+    expect(commands.filter((c) => c.type === "thread.switch_harness").map((c) => (c as { targetProvider: string }).targetProvider)).toEqual(["codex", "omp"]);
+  });
+  it("routes new subagents away from a harness that just hit its limit", async () => {
+    const { run, commands } = runner([limited, reply("one"), reply("two")], {}, [[{ provider: "claude" }], PARENT_ROW, [{ model: "claude-sonnet-5-5" }]]);
+    await run.spawn(PARENT, USER, { description: "Dev", task: "Build it" }, new AbortController().signal);
+    await run.spawn(PARENT, USER, { description: "Dev 2", task: "Build the other part" }, new AbortController().signal);
+    expect(commands.filter((c) => c.type === "thread.send").at(-1)).toMatchObject({ provider: "codex" });
+  });
+});
+
+describe("task-sized models", () => {
+  it("runs a search on a cheaper model than the session's", async () => {
+    const { run, commands } = runner([reply("found")], {}, []);
+    await run.spawn(PARENT, USER, { description: "Find callers", task: "List every caller of fetchUser" }, new AbortController().signal);
+    // The parent runs claude-sonnet-5-5, already a cheap one: kept.
+    expect(commands[1]).toMatchObject({ provider: "claude", model: "claude-sonnet-5-5" });
+  });
+  it("runs debugging on the frontier model", async () => {
+    const { run, commands } = runner([reply("fixed")]);
+    await run.spawn(PARENT, USER, { description: "Debug the retry", task: "Find the root cause of the flaky retry test" }, new AbortController().signal);
+    expect(commands[1]).toMatchObject({ provider: "claude", model: "opus" });
+  });
+});
+
+describe("duplicate subagents", () => {
+  it("joins a running subagent doing the same work instead of starting another", async () => {
+    const { run, commands } = runner([reply("Plan written.")]);
+    const task = "Write plan 2 covering delivery tracking, analytics dashboards and the reporting API.";
+    const first = run.spawn(PARENT, USER, { description: "Plan 2 · delivery & analytics", task }, new AbortController().signal);
+    const second = run.spawn(PARENT, USER, { description: "Plan 2 · clone", task: `${task} Carry on where the other left off.` }, new AbortController().signal);
+    expect(await first).toEqual({ text: "Plan written." });
+    expect(await second).toMatchObject({ text: expect.stringContaining("Plan written.") });
+    expect(commands.filter((c) => c.type === "thread.create")).toHaveLength(1);
+  });
+  it("gives a background duplicate the running one's handle", async () => {
+    const { run, commands } = runner([[]]);
+    const one = await run.spawn(PARENT, USER, { description: "Review", task: "Inspect the module", background: true }, new AbortController().signal);
+    const two = await run.spawn(PARENT, USER, { description: "Review", task: "Inspect the module", background: true }, new AbortController().signal);
+    expect(JSON.parse((two as { text: string }).text)).toMatchObject({ sessionId: JSON.parse((one as { text: string }).text).sessionId, duplicate: true });
+    expect(commands.filter((c) => c.type === "thread.create")).toHaveLength(1);
+    run.cancel(PARENT);
   });
 });
 

@@ -9,7 +9,7 @@ import type { TokenSplit } from "./usage-report.js";
  */
 
 /** The shape of `UsageDay.breakdown` and the export; bump when it changes. */
-export const USAGE_HISTORY_VERSION = 1;
+export const USAGE_HISTORY_VERSION = 2;
 
 /** How many days back the pages and the export read by default, and at most. */
 export const USAGE_HISTORY_DEFAULT_DAYS = 30;
@@ -28,6 +28,17 @@ export interface UsageDayFigures extends TokenSplit {
   failed: number;
   toolCalls: number;
   toolErrors: number;
+  /**
+   * Tool output in bytes (plan12 Phase 0): what the model was given, and what
+   * the tools produced before any clamp or capture; their difference is what
+   * was kept out of the context. Records written before these were counted
+   * read them as 0.
+   */
+  toolResultBytes: number;
+  toolRawBytes: number;
+  /** Outputs stored whole on the server instead of shown, and their size. */
+  capturedOutputs: number;
+  capturedBytes: number;
 }
 
 export interface UsageDayModel extends UsageDayFigures {

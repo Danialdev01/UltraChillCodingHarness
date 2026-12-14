@@ -1716,7 +1716,9 @@ describe("automatic switch on a usage limit (OM4.6)", () => {
         appended.push(batch);
         return [];
       },
-      threadHistory: async () => log.map((event, i) => ({ id: String(i), threadId: THREAD, projectId: PROJECT, seq: i, createdAt: "", event })),
+      // What came before, then what the turn appended, as the real store reads it.
+      threadHistory: async () =>
+        [...log, ...appended.flat()].map((event, i) => ({ id: String(i), threadId: THREAD, projectId: PROJECT, seq: i, createdAt: "", event })),
     } as unknown as EventStore;
     const dispatched: Command[] = [];
     const errors: unknown[] = [];
@@ -1796,7 +1798,7 @@ describe("automatic switch on a usage limit (OM4.6)", () => {
     ]);
     expect(run.dispatched).toEqual([]);
 
-    log.push(asking);
+    // The card is in the history already, after the turn that hit the limit.
     run.agent.react(
       { type: "thread.choice_reply", threadId: THREAD, requestId: asking.requestId, optionId: "custom", model: "moonshotai/kimi-k2" },
       [],

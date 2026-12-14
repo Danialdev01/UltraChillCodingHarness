@@ -12,3 +12,10 @@
 - [x] markdown tiptap view + pen toggle
 - [x] admin settings field
 - [x] .env COLLABORA_URL, typecheck, tests, lint
+
+# Spec
+Document current subscription UI, backend, chat and OMP for video app reuse in documentation/ref/ai-integration.md.
+# Todo
+- [x] Trace account and chat paths
+- [x] Write reference and update index
+- [x] Verify references and diff

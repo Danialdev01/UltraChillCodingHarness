@@ -2,10 +2,12 @@ import type {
   ServerResourcesView,
   UsageBilling,
   UsageBucket,
+  UsageContextRow,
   UsageModelRow,
   UsageRange,
   UsageReport,
 } from "@ucch/protocol"
+import { sumContextRows } from "@ucch/protocol/plain"
 
 /**
  * The arithmetic behind Settings → Admin → Usage, apart from the components
@@ -261,4 +263,27 @@ export function bucketLabel(t: string, bucket: "hour" | "day", today: string): s
   if (t.slice(0, 10) === today) return "Today"
   const [y, m, d] = t.slice(0, 10).split("-").map(Number)
   return new Date(Date.UTC(y!, m! - 1, d!)).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })
+}
+
+/** One harness's Context rows: its sum first, then its models, most turns first. */
+export interface ContextGroup {
+  provider: string
+  total: Omit<UsageContextRow, "provider" | "model">
+  models: UsageContextRow[]
+}
+
+/**
+ * The Context card's rows grouped by harness, the busiest harness first, so
+ * the table reads as a harness line followed by its models (plan12 Phase 0).
+ */
+export function contextGroups(rows: readonly UsageContextRow[]): ContextGroup[] {
+  const byProvider = new Map<string, UsageContextRow[]>()
+  for (const row of rows) {
+    const list = byProvider.get(row.provider)
+    if (list) list.push(row)
+    else byProvider.set(row.provider, [row])
+  }
+  return [...byProvider]
+    .map(([provider, models]) => ({ provider, total: sumContextRows(models), models: [...models].sort((a, b) => b.turns - a.turns) }))
+    .sort((a, b) => b.total.turns - a.total.turns || a.provider.localeCompare(b.provider))
 }

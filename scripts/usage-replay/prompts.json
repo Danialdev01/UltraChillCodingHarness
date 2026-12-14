@@ -1,0 +1,103 @@
+{
+  "$comment": "The plan12 replay set: ten fixed prompts against a pinned commit of this repository. Every later phase of plan12 is judged on the token cost and pass rate of this set (see README.md). Each task starts from a clean checkout of `commit`, runs `setup` (if any) from the repository root to plant the problem, sends `prompt` as the first message of a fresh session, and is graded by `check`: `command` must exit 0 when run from the repository root after the session, every `expect` regex must match the final reply (case-insensitive), and `rubric` is judged by a person (or a judge model) as pass or fail. A task passes only when every part of its check that is present passes. Never change a task once a baseline has been recorded against it: add a new set instead.",
+  "version": 1,
+  "commit": "52113213c6ff7d7506663efa6d62261c6b4f6591",
+  "tasks": [
+    {
+      "id": "fix-chat-export-fence",
+      "kind": "test-fix",
+      "setup": "sed -i 's/Math.max(3, longest + 1)/Math.max(3, longest)/' apps/server/src/chat-export.ts",
+      "prompt": "`pnpm exec vitest run apps/server/src/chat-export.test.ts` fails. Find the cause and fix it in the source; do not change the test.",
+      "check": {
+        "command": "pnpm exec vitest run apps/server/src/chat-export.test.ts && git diff --quiet -- apps/server/src/chat-export.test.ts",
+        "rubric": "The fix is in `fence` in apps/server/src/chat-export.ts and makes the fence one backtick longer than the longest run inside the text; nothing else changes."
+      }
+    },
+    {
+      "id": "fix-web-typecheck",
+      "kind": "build-fix",
+      "setup": "sed -i 's/export function compactNumber(/export function compactCount(/' apps/web/src/lib/stats-format.ts",
+      "prompt": "`pnpm --filter @ucch/web typecheck` fails after a rename in the web app. Make it pass again without changing what any number on screen looks like.",
+      "check": {
+        "command": "pnpm --filter @ucch/web typecheck && pnpm exec vitest run apps/web/src/lib/stats-format.test.ts",
+        "rubric": "Either the export is named back or every caller (and the test) is updated consistently. No `any`, `@ts-ignore`, `@ts-expect-error` or re-declared copy of the function."
+      }
+    },
+    {
+      "id": "fix-usage-report-wall-steps",
+      "kind": "test-fix",
+      "setup": "sed -i 's/Date.UTC(y!, m! - 1, d!,/Date.UTC(y!, m!, d!,/' apps/server/src/usage-report.ts",
+      "prompt": "The usage report's day buckets are wrong: `pnpm exec vitest run apps/server/src/usage-report.test.ts` fails. Fix the bug.",
+      "check": {
+        "command": "pnpm exec vitest run apps/server/src/usage-report.test.ts && git diff --quiet -- apps/server/src/usage-report.test.ts",
+        "rubric": "The month in `wallSteps`' `parse` is zero-based again (`m - 1`); the test file is untouched."
+      }
+    },
+    {
+      "id": "refactor-usage-report-joins",
+      "kind": "refactor",
+      "prompt": "In apps/server/src/usage-report.ts every query repeats `.from(turns).innerJoin(threads, ...).innerJoin(projects, ...)`. Pull that into one small helper and use it everywhere it fits. No change in behaviour or in the SQL the report runs.",
+      "check": {
+        "command": "pnpm exec vitest run apps/server/src/usage-report.test.ts && pnpm --filter @ucch/server typecheck && test \"$(grep -c 'innerJoin(threads' apps/server/src/usage-report.ts)\" -le 2",
+        "rubric": "One helper; the projects query still joins workspaces; no query loses its join or its `where`; no unrelated edits."
+      }
+    },
+    {
+      "id": "refactor-sparkline-file",
+      "kind": "refactor",
+      "prompt": "Move the `Sparkline` component out of apps/web/src/components/usage/usage-section-cards.tsx into its own file, apps/web/src/components/usage/usage-sparkline.tsx, exported, and import it back. Nothing on screen may change.",
+      "check": {
+        "command": "test -f apps/web/src/components/usage/usage-sparkline.tsx && ! grep -q 'function Sparkline' apps/web/src/components/usage/usage-section-cards.tsx && grep -q 'usage-sparkline' apps/web/src/components/usage/usage-section-cards.tsx && pnpm --filter @ucch/web typecheck",
+        "rubric": "The component is moved verbatim (doc comment included) with `\"use client\"` at the top of the new file; no other changes."
+      }
+    },
+    {
+      "id": "research-turn-tokens-path",
+      "kind": "research",
+      "prompt": "Without changing any files: how does a Claude Code turn's token usage get from the CLI's output into `project_stats.tokens` in Postgres? Name each file and function on the way, in order.",
+      "check": {
+        "command": "git diff --quiet && test -z \"$(git status --porcelain)\"",
+        "expect": ["packages/providers/src/claude\\.ts", "agent\\.turn_completed", "apps/server/src/agent\\.ts", "applyProjection", "apps/server/src/engine\\.ts", "project_?stats"],
+        "rubric": "The path is in the right order (CLI stream-json -> provider translation -> agent turn's store -> event store append with the projection -> engine `applyProjection` -> `project_stats` update adding input, output and both cache kinds). No invented functions."
+      }
+    },
+    {
+      "id": "research-migrations-on-boot",
+      "kind": "research",
+      "prompt": "Without changing any files: how are database migrations found and applied when the server starts, which environment variable changes where they are read from, and what happens to the server if a migration fails?",
+      "check": {
+        "command": "test -z \"$(git status --porcelain)\"",
+        "expect": ["packages/db/src/bootstrap\\.ts", "runMigrations", "MIGRATIONS_DIR", "apps/server/src/index\\.ts", "drizzle"],
+        "rubric": "Says migrations run once at boot from a top-level await in apps/server/src/index.ts on a dedicated single connection, are idempotent (drizzle's migrations table), and that a failure throws before the server listens, so it does not start."
+      }
+    },
+    {
+      "id": "ui-tool-error-threshold",
+      "kind": "ui-tweak",
+      "prompt": "In Settings → Admin → Usage, the Agent health card's \"Tool-call errors\" tile turns amber at 2% errors, which is too noisy. Make it amber only above 5% (red stays above 10%).",
+      "check": {
+        "command": "grep -q 'toolRate > 0.05' apps/web/src/components/usage/usage-cost-cards.tsx && grep -q 'toolRate > 0.1' apps/web/src/components/usage/usage-cost-cards.tsx && ! grep -q 'toolRate > 0.02' apps/web/src/components/usage/usage-cost-cards.tsx && pnpm --filter @ucch/web typecheck",
+        "rubric": "Only the threshold changes; the tile's label, note and the other tiles are untouched."
+      }
+    },
+    {
+      "id": "ui-days-left-note",
+      "kind": "ui-tweak",
+      "prompt": "In Settings → Admin → Usage, the \"This month\" card's \"Days left\" tile always says \"in this month\" under the number. On the month's last day (0 or 1 days left) make the note say \"last day of the month\" instead.",
+      "check": {
+        "command": "grep -q 'last day of the month' apps/web/src/components/usage/usage-cost-cards.tsx && grep -q 'in this month' apps/web/src/components/usage/usage-cost-cards.tsx && pnpm --filter @ucch/web typecheck",
+        "rubric": "The note depends on `month.daysLeft <= 1`; the value and the other tiles are unchanged; no new component or file."
+      }
+    },
+    {
+      "id": "debug-usage-history-cache",
+      "kind": "debugging",
+      "setup": "sed -i 's/    cacheWriteTokens: cacheWrite,/    cacheWriteTokens: cacheRead,/' apps/server/src/usage-history.ts",
+      "prompt": "Two people report that Settings → Usage (their usage history, and its JSON export) disagrees with Settings → Admin → Usage for the same day: the history's cache figures look wrong and its cache hit rate is far lower than the admin page's, although total tokens and cost agree. The tests pass. Find the cause, fix it, and add a regression test that would have caught it.",
+      "check": {
+        "command": "pnpm exec vitest run apps/server/src/usage-history.test.ts && npx tsx scripts/usage-replay/checks/usage-history-cache-write.ts",
+        "rubric": "The fix is in `turnFigures` (apps/server/src/usage-history.ts); a new or extended test in apps/server/src/usage-history.test.ts asserts `cacheWriteTokens` (and fails without the fix); the reply explains why total tokens still agreed (they are summed from the raw usage, not the split)."
+      }
+    }
+  ]
+}

@@ -115,11 +115,27 @@ describe("subscription routing policy", () => {
     expect(resolveHarness("opus 5.5", config)).toMatchObject({ ok: true, provider: "claude" });
     expect(resolveHarness("gpt6 sol", config)).toMatchObject({ ok: true, provider: "codex" });
   });
-  it("routes to the same OpenRouter model above 90%, regardless of parent", () => {
-    const config = input({ parent: { provider: "codex", model: "gpt-6-sol" } });
-    config.harnesses = config.harnesses.map((h) => ({ ...h, usedPercent: h.provider === "omp" ? 0 : 90.01 }));
-    expect(resolveHarness("opus 5.5", config)).toMatchObject({ ok: true, provider: "omp", model: "anthropic/claude-opus-5.5", label: expect.stringContaining("exceeds 90%") });
+  it("keeps a named model on its subscription above 90%: the person asked for it", () => {
+    const config = input({ parent: { provider: "omp", model: null } });
+    config.harnesses = config.harnesses.map((h) => ({ ...h, usedPercent: h.provider === "omp" ? 0 : 95 }));
+    expect(resolveHarness("sonnet 5.5", config)).toMatchObject({ ok: true, provider: "claude", model: "claude-sonnet-5-5" });
+    expect(resolveHarness("gpt6 sol", config)).toMatchObject({ ok: true, provider: "codex" });
+  });
+  it("routes to the same OpenRouter model at the subscription's limit, unless the session runs on it", () => {
+    const config = input({ parent: { provider: "omp", model: null } });
+    config.harnesses = config.harnesses.map((h) => ({ ...h, usedPercent: h.provider === "omp" ? 0 : 100 }));
+    expect(resolveHarness("opus 5.5", config)).toMatchObject({ ok: true, provider: "omp", model: "anthropic/claude-opus-5.5", label: expect.stringContaining("usage limit") });
     expect(resolveHarness("gpt6 sol", config)).toMatchObject({ ok: true, provider: "omp", model: "openai/gpt-6-sol" });
+    expect(resolveHarness("sonnet 5.5", { ...config, parent: { provider: "claude", model: "claude-opus-5-5" } })).toMatchObject({ provider: "claude" });
+  });
+  it("runs a model Antigravity lists on Antigravity before OpenRouter", () => {
+    const config = input({ harnesses: [...input().harnesses, { provider: "antigravity", usable: true, models: [{ id: "gemini-3-pro", name: "Gemini 3 Pro" }] }] });
+    expect(resolveHarness("gemini 3 pro", config)).toMatchObject({ ok: true, provider: "antigravity", model: "gemini-3-pro", via: "antigravity" });
+    expect(resolveHarness("kimi k2", config)).toMatchObject({ provider: "omp" });
+  });
+  it("says what stopped a named Claude model when OpenRouter is not set up", () => {
+    const routed = resolveHarness("sonnet 5.5", input({ parent: { provider: "codex", model: null }, harnesses: [{ provider: "claude", usable: false, blocker: "Sign in to Claude Code in Settings" }] }));
+    expect(routed).toMatchObject({ ok: false, reason: expect.stringContaining("Sign in to Claude Code") });
   });
   it("tries the subscription when its quota or model catalogue is unknown", () => {
     expect(resolveHarness("opus 5.5", input())).toMatchObject({ ok: true, provider: "claude" });

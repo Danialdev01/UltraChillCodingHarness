@@ -964,6 +964,8 @@ describe("the tool surface", () => {
       "db_query",
       "image_generate",
       "use_skill",
+      "output_search",
+      "output_read",
     ]);
   });
 
@@ -1095,7 +1097,9 @@ describe("the tool surface", () => {
           // Bound by the server (`RegistryOptions.images`), like the code index.
           n !== "image_generate" &&
           // Bound by the server (`RegistryOptions.skills`) when the owner has skills.
-          n !== "use_skill",
+          n !== "use_skill" &&
+          // Bound by the server (`RegistryOptions.outputs`) where it has a database.
+          !n.startsWith("output_"),
       ),
     );
   });

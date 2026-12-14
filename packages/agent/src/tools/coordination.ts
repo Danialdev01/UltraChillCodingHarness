@@ -2,7 +2,7 @@ import { z } from "zod/v4";
 import { defineTool } from "../tool.js";
 
 export const coordinationTools = [
-  defineTool({ name: "ucch_agent", description: "Start a subagent on a requested model across harnesses. Use background=true to coordinate while it works. Subscription usage above 90% falls back to the same model on OMP/OpenRouter.", permission: "exec", timeoutMs: 3_600_000,
+  defineTool({ name: "ucch_agent", description: "Start a subagent on a requested model across harnesses. Use background=true to coordinate while it works. Leave model out to size it to the task. At a subscription limit the other subscription carries it on; OpenRouter only when asked for or the only way. A call for work already running joins it.", permission: "exec", timeoutMs: 3_600_000,
     inputSchema: z.strictObject({ description: z.string().min(1).max(200), task: z.string().min(1).max(60_000), model: z.string().max(200).nullable(), background: z.boolean().nullable() }),
     run: (args, ctx) => ctx.coordination!("ucch_agent", args, ctx) }),
   defineTool({ name: "ucch_sessions", description: "List every session in this workspace -- across all its projects, whether active, archived or settled -- with IDs, titles, projects, state and status. Pass query to match titles and project names.", permission: "read",

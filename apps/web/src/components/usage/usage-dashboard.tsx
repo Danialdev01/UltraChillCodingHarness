@@ -24,7 +24,7 @@ import { NativeSelect } from "@/components/ui/native-select"
 
 import { AgentHealth, ModelTable, MonthCard, ProjectSpend } from "./usage-cost-cards"
 import { UsageAreaChart } from "./usage-area-chart"
-import { UsageSectionCards } from "./usage-section-cards"
+import { UsageContextCard, UsageSectionCards } from "./usage-section-cards"
 import { UsageHistory } from "./usage-history"
 import { UsageTopLists } from "./usage-top-lists"
 import { SegmentedTabs } from "./usage-parts"
@@ -138,7 +138,7 @@ export function UsageDashboard({ storage }: { storage: WorkspaceStorage | null }
           </Button>
         </div>
       ) : (
-        <UsageSectionCards report={data} range={range} storage={storage} disk={resources.view?.live.disk ?? null} />
+        <UsageSectionCards report={data} range={range} />
       )}
 
       <div className="flex flex-wrap gap-4">
@@ -171,6 +171,8 @@ export function UsageDashboard({ storage }: { storage: WorkspaceStorage | null }
         <ProjectSpend report={data} />
         <AgentHealth report={data} />
       </div>
+
+      <UsageContextCard report={data} names={names} />
 
       <CodeIndexCohorts report={data} />
 

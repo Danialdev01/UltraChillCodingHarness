@@ -1,7 +1,7 @@
 import { z } from "zod/v4";
 import type { BrowseResult, ResearchProvider } from "../research.js";
 import { defineTool, type ToolContext, type ToolResult } from "../tool.js";
-import { clamp, describe } from "./format.js";
+import { clampKeepingRaw, describe } from "./format.js";
 import { refuseUnsafe } from "./web.js";
 
 /**
@@ -64,7 +64,7 @@ export const researchSearch = defineTool({
       const more = result.truncated ? `\n(${result.omitted} further sources not listed)` : "";
       sections.push(`Sources:\n${listed}${more}`);
     }
-    return { content: clamp(sections.join("\n\n")), display: { title: input.query } };
+    return { ...clampKeepingRaw(sections.join("\n\n")), display: { title: input.query } };
   },
 });
 
@@ -125,7 +125,7 @@ export const researchRead = defineTool({
     if (outcome.ok) {
       const head = outcome.title ? `${outcome.url}\n# ${outcome.title}` : outcome.url;
       return {
-        content: clamp(`${head}\n\n${outcome.text}`),
+        ...clampKeepingRaw(`${head}\n\n${outcome.text}`),
         display: { title: target.value.hostname },
       };
     }
@@ -216,7 +216,7 @@ async function browse(
     result.output,
   ];
   return {
-    content: clamp(sections.join("\n\n")),
+    ...clampKeepingRaw(sections.join("\n\n")),
     display: { title: new URL(url).hostname },
   };
 }

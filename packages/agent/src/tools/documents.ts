@@ -10,7 +10,7 @@ import {
 } from "../documents.js";
 import { ExecInterruptedError } from "../executor.js";
 import { defineTool, type ToolContext, type ToolResult } from "../tool.js";
-import { clamp, describe } from "./format.js";
+import { clamp, clampKeepingRaw, describe } from "./format.js";
 
 /**
  * The document pipeline, as typed tools over the doc kit's scripts.
@@ -163,8 +163,11 @@ export const docRead = defineTool({
     const body = typeof text === "string" ? text : "";
     const shown = clamp(body, MAX_READ_BYTES);
     const more = shown.length < body.length ? "\n\n(truncated: read a page range)" : "";
+    const header = JSON.stringify(facts, null, 1);
     return {
-      content: `${JSON.stringify(facts, null, 1)}\n\n${shown}${more}`,
+      content: `${header}\n\n${shown}${more}`,
+      // The whole text, for the loop to store out of the context (plan12).
+      ...(shown !== body ? { raw: `${header}\n\n${body}` } : {}),
       display: { path: input.path },
     };
   },
@@ -248,7 +251,7 @@ export const docInspect = defineTool({
     const looked = images.map((image) => (image.page ? `p${image.page}` : (image.name ?? "figure"))).join(", ");
     const total = typeof outcome.value.pages === "number" ? ` of ${outcome.value.pages} pages` : "";
     return {
-      content: clamp(`Looked at ${looked}${total}.\n\n${seen || "(the vision model returned nothing)"}`),
+      ...clampKeepingRaw(`Looked at ${looked}${total}.\n\n${seen || "(the vision model returned nothing)"}`),
       display: { path: input.path, title: input.question ?? "layout review" },
     };
   },
@@ -413,7 +416,7 @@ export const docRender = defineTool({
       ...(warnings.length ? ["Warnings:", ...warnings.map((w) => `- ${w}`)] : []),
       ...(figureErrors.length ? ["Figures left as code blocks:", ...figureErrors.map((e) => `- ${e}`)] : []),
     ];
-    return { content: clamp(lines.join("\n")), display: { path: written } };
+    return { ...clampKeepingRaw(lines.join("\n")), display: { path: written } };
   },
 });
 

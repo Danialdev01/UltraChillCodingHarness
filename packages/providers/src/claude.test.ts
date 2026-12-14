@@ -237,6 +237,28 @@ describe("claudeArgv", () => {
   });
 });
 
+describe("ClaudeNormaliser on a resumed session with something queued first", () => {
+  // 2.1.346, resumed after a stop: the CLI first answered the notice that the
+  // last process's background shell was stopped, then read the prompt.
+  it("does not end the turn on a result from before the prompt was read", () => {
+    const n = new ClaudeNormaliser({ ...ids, workspace: WORKSPACE, awaitPrompt: true });
+    n.push(JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: "No response requested." }] } }));
+    const early = n.push(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "No response requested.", total_cost_usd: 0 }));
+    expect(early.some((e) => e.type === "agent.turn_completed")).toBe(false);
+    expect(n.push(JSON.stringify({ type: "user", isReplay: true, message: { role: "user", content: "--continue" } }))).toEqual([]);
+    n.push(JSON.stringify({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Carrying on." }] } }));
+    const done = n.push(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Carrying on.", total_cost_usd: 0.01 }));
+    expect(done.find((e) => e.type === "agent.turn_completed")).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("ends the turn on the prompt's own result", () => {
+    const n = new ClaudeNormaliser({ ...ids, workspace: WORKSPACE, awaitPrompt: true });
+    n.push(JSON.stringify({ type: "user", isReplay: true, message: { role: "user", content: "hi" } }));
+    const done = n.push(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "hello", total_cost_usd: 0 }));
+    expect(done.some((e) => e.type === "agent.turn_completed")).toBe(true);
+  });
+});
+
 describe("ClaudeNormaliser on a usage limit", () => {
   // Recorded from 2.1.316 in subscription mode against a local API that
   // answered 429 with the plan's headers (`unified-status: rejected`).
@@ -276,6 +298,19 @@ describe("ClaudeNormaliser on a usage limit", () => {
     n.push(JSON.stringify({ type: "assistant", error: "rate_limit", message: { id: "m", content: [] } }));
     const [failed] = n.push(JSON.stringify({ type: "result", subtype: "success", is_error: true, result: "API Error: 429 rate_limit_error" }));
     expect(failed).toEqual({ type: "agent.turn_failed", threadId: ids.threadId, turnId: ids.turnId, error: "API Error: 429 rate_limit_error" });
+  });
+
+  // A refusal the CLI got past -- a later reading lets requests through, or
+  // extra usage pays for them -- is no limit when the turn fails otherwise.
+  it("does not flag a refusal that no longer stands, or one extra usage covers", () => {
+    const failure = (...infos: object[]) => {
+      const n = new ClaudeNormaliser({ ...ids, workspace: WORKSPACE });
+      for (const info of infos) n.push(JSON.stringify({ type: "rate_limit_event", rate_limit_info: info }));
+      return n.finish({ code: 1, signal: null, interrupted: false, stderrTail: "boom" }).find((e) => e.type === "agent.turn_failed");
+    };
+    expect(failure({ status: "rejected" }, { status: "allowed" })).not.toHaveProperty("limit");
+    expect(failure({ status: "rejected", isUsingOverage: true })).not.toHaveProperty("limit");
+    expect(failure({ status: "allowed" }, { status: "rejected" })).toMatchObject({ limit: true });
   });
 
   it("reads the CLI's limit wordings", () => {

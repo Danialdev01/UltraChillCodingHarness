@@ -60,6 +60,10 @@ export interface UsageTurnRow {
   error: string | null;
   toolCalls: number;
   toolErrors: number;
+  toolResultBytes: number;
+  toolRawBytes: number;
+  capturedOutputs: number;
+  capturedBytes: number;
 }
 
 /** The UTC calendar day of an instant, `YYYY-MM-DD`. */
@@ -90,13 +94,21 @@ function zero(): UsageDayFigures {
     failed: 0,
     toolCalls: 0,
     toolErrors: 0,
+    toolResultBytes: 0,
+    toolRawBytes: 0,
+    capturedOutputs: 0,
+    capturedBytes: 0,
   };
 }
 
 const FIGURE_KEYS = Object.keys(zero()) as (keyof UsageDayFigures)[];
 
+/**
+ * A figure a record written before it was counted lacks (the tool-output
+ * bytes, plan12) adds as 0, so merging an old session never makes NaN.
+ */
 function add(into: UsageDayFigures, more: UsageDayFigures): void {
-  for (const key of FIGURE_KEYS) into[key] += more[key];
+  for (const key of FIGURE_KEYS) into[key] = (into[key] ?? 0) + (more[key] ?? 0);
 }
 
 /** Keeps only the figures, whatever else the object carries. */
@@ -125,6 +137,10 @@ function turnFigures(row: UsageTurnRow): UsageDayFigures {
     failed: row.error ? 1 : 0,
     toolCalls: row.toolCalls,
     toolErrors: row.toolErrors,
+    toolResultBytes: row.toolResultBytes,
+    toolRawBytes: row.toolRawBytes,
+    capturedOutputs: row.capturedOutputs,
+    capturedBytes: row.capturedBytes,
   };
 }
 
@@ -312,6 +328,10 @@ export async function readDayTurns(db: Database, day: string): Promise<UsageTurn
       error: turns.error,
       toolCalls: turns.toolCalls,
       toolErrors: turns.toolErrors,
+      toolResultBytes: turns.toolResultBytes,
+      toolRawBytes: turns.toolRawBytes,
+      capturedOutputs: turns.capturedOutputs,
+      capturedBytes: turns.capturedBytes,
     })
     .from(turns)
     .innerJoin(threads, eq(turns.threadId, threads.id))
@@ -341,6 +361,11 @@ export function recordOf(row: UsageDayRow): UsageDay {
       failed: row.breakdown.sessions.reduce((n, s) => n + s.failed, 0),
       toolCalls: row.breakdown.sessions.reduce((n, s) => n + s.toolCalls, 0),
       toolErrors: row.breakdown.sessions.reduce((n, s) => n + s.toolErrors, 0),
+      // Not columns: summed from the sessions like the tool counts; 0 on older records.
+      toolResultBytes: row.breakdown.sessions.reduce((n, s) => n + (s.toolResultBytes ?? 0), 0),
+      toolRawBytes: row.breakdown.sessions.reduce((n, s) => n + (s.toolRawBytes ?? 0), 0),
+      capturedOutputs: row.breakdown.sessions.reduce((n, s) => n + (s.capturedOutputs ?? 0), 0),
+      capturedBytes: row.breakdown.sessions.reduce((n, s) => n + (s.capturedBytes ?? 0), 0),
       sessions: row.sessions,
       projects: row.projects,
     },

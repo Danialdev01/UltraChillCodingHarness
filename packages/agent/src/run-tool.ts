@@ -52,6 +52,16 @@ export interface ToolOutcome {
   durationMs: number;
   /** Pictures the tool produced, for a model that can see them. */
   images?: ToolImage[];
+  /**
+   * The whole output when `content` was clamped (plan12): the tool's own
+   * `raw`, or what `finish` cut. The loop stores it out of the context or
+   * drops it; it never reaches the model or the event log.
+   */
+  raw?: string;
+  /** Set by the loop's capture: the raw output's size, for the turn's counters. */
+  rawBytes?: number;
+  /** Set by the loop's capture when the output was stored: its `out_…` handle. */
+  outputId?: string;
 }
 
 /**
@@ -68,14 +78,22 @@ export async function runTool(call: ToolCall, input: ToolRunInput): Promise<Tool
   const started = Date.now();
   const name = call.function.name;
 
-  const finish = (content: string, isError: boolean): ToolOutcome => ({
-    toolUseId: call.id,
+  const finish = (content: string, isError: boolean, raw?: string): ToolOutcome => {
     // Never empty and never unbounded: several providers reject an empty
     // tool result, and one `bash` producing 40 MB would end the turn.
-    content: clamp(content.trim() === "" ? "(the tool returned no output)" : content),
-    isError,
-    durationMs: Date.now() - started,
-  });
+    const text = content.trim() === "" ? "(the tool returned no output)" : content;
+    const clamped = clamp(text);
+    // What the clamp cut is kept for the loop, so a tool that does not clamp
+    // itself (`db_query`, the server's 64 KB) is captured whole too.
+    const whole = raw ?? (clamped === text ? undefined : text);
+    return {
+      toolUseId: call.id,
+      content: clamped,
+      isError,
+      durationMs: Date.now() - started,
+      ...(whole !== undefined ? { raw: whole } : {}),
+    };
+  };
 
   // Checked before dispatch, which is what satisfies §6.4's "cancellation
   // must interrupt between tool calls". A sibling already dispatched still
@@ -130,6 +148,7 @@ export async function runTool(call: ToolCall, input: ToolRunInput): Promise<Tool
   const ctx: ToolContext = {
     ...(input.registry?.coordination ? { coordination: input.registry.coordination } : {}),
     ...(input.registry?.knowledge ? { knowledge: input.registry.knowledge } : {}),
+    ...(input.registry?.outputs ? { outputs: input.registry.outputs } : {}),
     ...(input.registry?.codeIndex ? { codeIndex: input.registry.codeIndex } : {}),
     ...(input.registry?.database ? { database: input.registry.database } : {}),
     ...(input.registry?.images ? { images: input.registry.images } : {}),
@@ -188,8 +207,8 @@ export async function runTool(call: ToolCall, input: ToolRunInput): Promise<Tool
       );
     });
 
-    const result: { content: string; isError?: boolean; images?: ToolImage[] } = await Promise.race([tool.run(parsed.value, ctx), deadline]);
-    const outcome = finish(result.content, result.isError ?? false);
+    const result: { content: string; isError?: boolean; images?: ToolImage[]; raw?: string } = await Promise.race([tool.run(parsed.value, ctx), deadline]);
+    const outcome = finish(result.content, result.isError ?? false, result.raw);
     return result.images?.length ? { ...outcome, images: result.images } : outcome;
   } catch (error) {
     if (input.signal.aborted) return finish(`${name} was cancelled.`, true);

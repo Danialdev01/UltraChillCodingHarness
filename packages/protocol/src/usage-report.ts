@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { UsageContextRow } from "./usage-context.js";
 import { USAGE_BILLING, USAGE_RANGES } from "./usage-ranges.js";
 
 /**
@@ -126,6 +127,8 @@ export interface UsageReport {
   health: UsageHealth;
   /** Turns with and without the code index, per harness, in the range. */
   codeIndex: UsageCodeIndexCohort[];
+  /** Input and tool output per harness and model, in the range; absent in older reports. */
+  context?: UsageContextRow[];
   /** The month so far and the last seven days, whatever the range: the budget card. */
   month: {
     costUsd: number;

@@ -32,10 +32,13 @@ export * from "./effort.js";
 export * from "./runtime-names.js";
 export * from "./usage-ranges.js";
 export * from "./usage-history.js";
+export * from "./usage-context.js";
 export * from "./frameworks.js";
 export * from "./model-routing.js";
 export * from "./agent-directives.js";
 export * from "./model-profiles.js";
+export * from "./subagent-routing.js";
+export * from "./tool-output.js";
 export * from "./skills.js";
 
 /** The most the per-project terminal setting (`WorkspaceAgentSettings.terminals`) may be set to. */

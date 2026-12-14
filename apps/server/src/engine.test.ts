@@ -488,6 +488,40 @@ describe("project_stats", () => {
   });
 });
 
+describe("agent.tool_result", () => {
+  const result = (more: Partial<Extract<DomainEvent, { type: "agent.tool_result" }>> = {}): DomainEvent => ({
+    type: "agent.tool_result",
+    threadId: THREAD,
+    turnId: TURN,
+    toolUseId: "tu1",
+    content: "héllo",
+    isError: false,
+    durationMs: 3,
+    ...more,
+  });
+
+  it("adds the call and the bytes the model was given, in UTF-8, to the turn in one update", async () => {
+    const statements = await apply([result()]);
+    expect(statements).toHaveLength(1);
+    const { values } = statements[0]!;
+    expect(rendered(values.toolCalls).sql).toBe('"turns"."tool_calls" + 1');
+    expect(values.toolErrors).toBeUndefined();
+    expect(rendered(values.toolResultBytes)).toEqual({ sql: '"turns"."tool_result_bytes" + $1', params: [6] });
+    // Nothing was clamped or captured: what the tool produced is what was shown.
+    expect(rendered(values.toolRawBytes)).toEqual({ sql: '"turns"."tool_raw_bytes" + $1', params: [6] });
+    // Captured outputs are the output store's to count, never the projection's.
+    expect(values.capturedOutputs).toBeUndefined();
+    expect(values.capturedBytes).toBeUndefined();
+  });
+
+  it("adds what the tool produced when it was more than the model saw", async () => {
+    const [update] = await apply([result({ content: "short", rawBytes: 41_233, isError: true })]);
+    expect(rendered(update!.values.toolRawBytes).params).toEqual([41_233]);
+    expect(rendered(update!.values.toolResultBytes).params).toEqual([5]);
+    expect(rendered(update!.values.toolErrors).sql).toBe('"turns"."tool_errors" + 1');
+  });
+});
+
 describe("OrchestrationEngine", () => {
   it("answers a send that lost the claim with conflict, and starts nothing", async () => {
     // Both sends read the thread idle; the projection of the second finds it

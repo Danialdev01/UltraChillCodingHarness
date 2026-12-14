@@ -603,6 +603,20 @@
       "when": 1797056614753,
       "tag": "0085_skill_uses",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797214933580,
+      "tag": "0086_turn_output_bytes",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797214936352,
+      "tag": "0087_tool_outputs",
+      "breakpoints": true
     }
   ]
 }

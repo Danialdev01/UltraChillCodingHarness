@@ -48,7 +48,7 @@ export function MarkdownFile({ text, onSave }: { text: string; onSave: (markdown
 
   return (
     <div className="font-sans min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-[var(--ucch-doc-width,48rem)] px-8 pt-8 pb-32 md:px-12">
+      <div className="w-full px-6 pt-8 pb-32 md:px-10">
         <TaskPlanEditorImpl
           value={body.trim()}
           placeholder="Write, or press / for blocks…"

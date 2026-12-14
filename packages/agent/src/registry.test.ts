@@ -240,8 +240,9 @@ describe("use_skill", () => {
     expect(toolsFor("minimal", { skills }).map((t) => t.name)).not.toContain("use_skill");
   });
 
-  it("sits at the end of ALL, so adding it moved no other tool", () => {
-    expect(ALL.at(-1)?.name).toBe("use_skill");
+  it("sits after every tool before it, so adding it moved no other tool", () => {
+    // Only the output tools (plan12) have been appended since.
+    expect(ALL.at(-3)?.name).toBe("use_skill");
   });
 
   it("answers with the skill, and refuses one that is not enabled", async () => {
@@ -252,3 +253,37 @@ describe("use_skill", () => {
   });
 });
 
+
+describe("output_search and output_read", () => {
+  const outputs = {
+    store: async () => ({ id: "out_aaaaaaaaaa", bytes: 0, lines: 0 }),
+    call: async () => ({ content: "" }),
+  };
+  const OUTPUT = ["output_search", "output_read"];
+
+  it("are withheld without a store, so headless runs and tests are unchanged", () => {
+    for (const preset of ["readonly", "minimal", "standard", "ptc", "research", "documentation"] as const) {
+      const names = toolsFor(preset).map((t) => t.name);
+      for (const name of OUTPUT) expect(names).not.toContain(name);
+    }
+  });
+
+  it("are offered on every preset, minimal included, where the server binds the store", () => {
+    // The way back to what the loop hid: any preset can produce a large result.
+    for (const preset of ["readonly", "minimal", "standard", "ptc", "research", "documentation"] as const) {
+      const names = toolsFor(preset, { outputs }).map((t) => t.name);
+      expect(names.slice(-2)).toEqual(OUTPUT);
+    }
+  });
+
+  it("change no other tool's schema or position", () => {
+    const without = schemasFor("standard");
+    const withOutputs = schemasFor("standard", { outputs });
+    expect(withOutputs.slice(0, without.length)).toEqual(without);
+    expect(withOutputs.length).toBe(without.length + 2);
+  });
+
+  it("are not OMP host tools: the bridge has its own", () => {
+    expect(hostToolsFor("standard", { outputs }).map((t) => t.name)).not.toContain("output_search");
+  });
+});

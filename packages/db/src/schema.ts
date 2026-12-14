@@ -771,6 +771,15 @@ export const turns = pgTable(
      * index is meant to save (plan7 §8).
      */
     lookupCalls: integer("lookup_calls").notNull().default(0),
+    /**
+     * Tool output this turn (plan12 Phase 0): the bytes the model was given,
+     * the bytes the tools produced before any clamp or capture, and the
+     * outputs stored out of the context (`tool_outputs`) with their raw size.
+     */
+    toolResultBytes: integer("tool_result_bytes").notNull().default(0),
+    toolRawBytes: integer("tool_raw_bytes").notNull().default(0),
+    capturedOutputs: integer("captured_outputs").notNull().default(0),
+    capturedBytes: integer("captured_bytes").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2059,4 +2068,57 @@ export const nodeCredentialCache = pgTable(
     syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.nodeId, t.subject, t.provider, t.dirName] })],
+);
+
+/**
+ * Tool output kept out of the model's context (plan12 Phase 1): a result
+ * over `CAPTURE_THRESHOLD_BYTES` is stored here whole, the model sees its
+ * head, tail and this row's id (`out_…`), and `output_search` /
+ * `output_read` get the rest back. Scoped to its thread and deleted with it.
+ */
+export const toolOutputs = pgTable(
+  "tool_outputs",
+  {
+    /** The handle the model sees: `out_` and ten base32 characters. */
+    id: text("id").primaryKey(),
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => threads.id, { onDelete: "cascade" }),
+    turnId: uuid("turn_id").references(() => turns.id, { onDelete: "set null" }),
+    tool: text("tool").notNull(),
+    /** The command, URL or path the output came from. */
+    title: text("title").notNull().default(""),
+    bytes: integer("bytes").notNull(),
+    lines: integer("lines").notNull(),
+    storedBytes: integer("stored_bytes").notNull(),
+    /** Over `OUTPUT_MAX_STORED_BYTES`: only the first part is stored. */
+    truncated: boolean("truncated").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("tool_outputs_thread_idx").on(t.threadId, t.createdAt)],
+);
+
+/**
+ * A stored output in pieces of at most 16 KB, cut at line boundaries: a
+ * `tsvector` must stay under 1 MB with positions under 16,384, and
+ * `ts_headline` is run on the few top pieces only.
+ */
+export const toolOutputChunks = pgTable(
+  "tool_output_chunks",
+  {
+    outputId: text("output_id")
+      .notNull()
+      .references(() => toolOutputs.id, { onDelete: "cascade" }),
+    ord: integer("ord").notNull(),
+    /** The 1-based line the piece starts on. */
+    firstLine: integer("first_line").notNull(),
+    body: text("body").notNull(),
+    // 'simple', not 'english': output is code, paths and logs, where stemming hurts.
+    tsv: tsvector("tsv").generatedAlwaysAs(sql`to_tsvector('simple', "body")`),
+  },
+  (t) => [
+    primaryKey({ columns: [t.outputId, t.ord] }),
+    index("tool_output_chunks_tsv_idx").using("gin", t.tsv),
+    index("tool_output_chunks_trgm_idx").using("gin", sql`${t.body} gin_trgm_ops`),
+  ],
 );

@@ -1,7 +1,7 @@
 import { z } from "zod/v4";
 import { ExecInterruptedError } from "../executor.js";
 import { defineTool, type ToolResult } from "../tool.js";
-import { clamp, describe } from "./format.js";
+import { clampKeepingRaw, describe } from "./format.js";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 600_000;
@@ -51,7 +51,9 @@ export const bash = defineTool({
       });
 
       return {
-        content: report(result.stdout, result.stderr, result.exitCode, result.truncated),
+        // The whole report rides along as `raw` when the clamp cut it: the
+        // loop stores it out of the context and shows a handle instead.
+        ...clampKeepingRaw(report(result.stdout, result.stderr, result.exitCode, result.truncated)),
         isError: result.exitCode !== 0,
         display: { title: input.command },
       };
@@ -65,14 +67,14 @@ export const bash = defineTool({
           error.result.exitCode,
           error.result.truncated,
         );
-        return { content: `${error.message}\n\n${partial}`, isError: true };
+        return { ...clampKeepingRaw(`${error.message}\n\n${partial}`), isError: true };
       }
       return { content: `Could not run the command: ${describe(error)}`, isError: true };
     }
   },
 });
 
-/** Both streams, labelled, with the exit code -- never an empty string. */
+/** Both streams, labelled, with the exit code -- never an empty string. Unclamped: the caller clamps. */
 function report(stdout: string, stderr: string, exitCode: number, truncated: boolean): string {
   const sections: string[] = [];
   if (stdout.trim()) sections.push(stdout.trimEnd());
@@ -80,5 +82,5 @@ function report(stdout: string, stderr: string, exitCode: number, truncated: boo
   if (sections.length === 0) sections.push("(no output)");
   if (truncated) sections.push("(output was truncated by the executor)");
   sections.push(`exit code: ${exitCode}`);
-  return clamp(sections.join("\n\n"));
+  return sections.join("\n\n");
 }

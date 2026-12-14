@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest"
-import type { ServerResourcesView, UsageBucket, UsageModelRow } from "@ucch/protocol"
+import type { ServerResourcesView, UsageBucket, UsageContextRow, UsageModelRow } from "@ucch/protocol"
+import { contextFigures } from "@ucch/protocol/plain"
 
 import {
   aliasMap,
   bucketLabel,
   cacheHitRate,
   chartSeries,
+  contextGroups,
   delta,
   forecast,
   formatDuration,
@@ -150,3 +152,46 @@ describe("usageAlerts", () => {
     expect(alerts.map((a) => a.id)).toEqual(["disk_high", "agents_paused"])
   })
 })
+
+describe("contextGroups", () => {
+  const ctx = (provider: string, model: string | null, turns: number, more: Partial<UsageContextRow> = {}): UsageContextRow => ({
+    provider,
+    model,
+    turns,
+    inputTokens: 100 * turns,
+    cacheReadTokens: 300 * turns,
+    cacheWriteTokens: 0,
+    outputTokens: 10 * turns,
+    costUsd: 0.01 * turns,
+    toolResultBytes: 1_000 * turns,
+    toolRawBytes: 1_000 * turns,
+    capturedOutputs: 0,
+    capturedBytes: 0,
+    ...more,
+  })
+
+  it("puts the busiest harness first, each with its models by turns, and sums them", () => {
+    const groups = contextGroups([
+      ctx("native", "gpt-5", 1),
+      ctx("claude", "opus", 2, { toolRawBytes: 50_000 }),
+      ctx("claude", "sonnet", 5),
+    ])
+    expect(groups.map((g) => [g.provider, g.models.map((m) => m.model)])).toEqual([
+      ["claude", ["sonnet", "opus"]],
+      ["native", ["gpt-5"]],
+    ])
+    expect(groups[0]!.total).toMatchObject({ turns: 7, toolResultBytes: 7_000, toolRawBytes: 55_000 })
+  })
+
+  it("reads per turn, cache-read share and bytes kept out from a group's sum", () => {
+    const figures = contextFigures(contextGroups([ctx("claude", "opus", 2, { toolRawBytes: 50_000, cacheWriteTokens: 200 })])[0]!.total)
+    expect(figures).toEqual({ turns: 2, inputPerTurn: 500, cacheReadShare: 0.75, toolBytesPerTurn: 1_000, keptOutBytes: 48_000 })
+    expect(contextFigures({ ...ctx("x", null, 0), inputTokens: 0, cacheReadTokens: 0 })).toMatchObject({
+      inputPerTurn: null,
+      cacheReadShare: null,
+      toolBytesPerTurn: null,
+      keptOutBytes: 0,
+    })
+  })
+})
+

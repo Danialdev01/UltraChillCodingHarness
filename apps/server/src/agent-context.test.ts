@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DomainEvent } from "@ucch/protocol";
-import { lastWasCompaction, openRequests } from "./agent.js";
+import { lastWasCompaction, limitStillOpen, openRequests } from "./agent.js";
 import { readingOf, usageEventOf } from "./engine.js";
 
 const THREAD = "44444444-4444-4444-4444-444444444444";
@@ -76,6 +76,15 @@ describe("the idle compaction's view of the log (plan2 §3.3)", () => {
     expect(
       openRequests([permission("p1"), { type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "x" }]),
     ).toBe(false);
+  });
+
+  it("keeps a limit open only until another turn starts", () => {
+    const limited: DomainEvent = { type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "limit", limit: true };
+    const started: DomainEvent = { type: "turn.started", threadId: THREAD, turnId: TURN, provider: "claude" };
+    expect(limitStillOpen([started, limited])).toBe(true);
+    expect(limitStillOpen([started, limited, started])).toBe(false);
+    expect(limitStillOpen([started, { type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "boom" }])).toBe(false);
+    expect(limitStillOpen([])).toBe(false);
   });
 
   it("knows a session was just compacted, and not once something was said after", () => {

@@ -42,6 +42,11 @@ export interface ExportTurn {
   error: string | null;
   toolCalls: number;
   toolErrors: number;
+  /** Tool output in bytes (plan12 Phase 0): given to the model, produced, and stored instead of shown. */
+  toolResultBytes: number;
+  toolRawBytes: number;
+  capturedOutputs: number;
+  capturedBytes: number;
   contextReading: ContextReading | null;
   createdAt: Date;
   endedAt: Date | null;
@@ -97,6 +102,9 @@ function json(value: unknown): string {
 
 const n = (value: number | null | undefined) => (value === null || value === undefined ? "–" : value.toLocaleString("en-US"));
 const usd = (value: number | null | undefined) => (value === null || value === undefined ? "–" : `$${value.toFixed(4)}`);
+/** Tool output given to the model, and what the tools produced when that was more. */
+const toolBytes = (turn: ExportTurn) =>
+  turn.toolRawBytes > turn.toolResultBytes ? `${n(turn.toolResultBytes)} of ${n(turn.toolRawBytes)}` : n(turn.toolResultBytes);
 const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\n/g, " ");
 
 function contextLine(reading: ContextReading | null): string {
@@ -208,14 +216,14 @@ function renderSession(session: ExportSession, label: string, all: readonly Expo
   // -- Turns ---------------------------------------------------------------------
   if (turns.length > 0) {
     out.push("## Turns", "");
-    out.push("| # | Started | Model | Input | Output | Cache read | Cache write | Cost | Context after | Tools (errors) | Ended | Stop |");
-    out.push("|---|---|---|---|---|---|---|---|---|---|---|---|");
+    out.push("| # | Started | Model | Input | Output | Cache read | Cache write | Cost | Context after | Tools (errors) | Tool output bytes | Ended | Stop |");
+    out.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     let total = 0;
     for (const turn of turns) {
       total += turn.costUsd;
       const u = turn.usage;
       out.push(
-        `| ${turn.seq} | ${turn.createdAt.toISOString()} | ${cell(turn.model ?? "–")} | ${n(u?.inputTokens)} | ${n(u?.outputTokens)} | ${n(u?.cacheReadInputTokens)} | ${n(u?.cacheCreationInputTokens)} | ${usd(turn.costUsd)} | ${contextLine(turn.contextReading)} | ${turn.toolCalls} (${turn.toolErrors}) | ${turn.endedAt?.toISOString() ?? "–"} | ${cell(turn.error ? `failed: ${turn.error}` : (turn.stopReason ?? "–"))} |`,
+        `| ${turn.seq} | ${turn.createdAt.toISOString()} | ${cell(turn.model ?? "–")} | ${n(u?.inputTokens)} | ${n(u?.outputTokens)} | ${n(u?.cacheReadInputTokens)} | ${n(u?.cacheCreationInputTokens)} | ${usd(turn.costUsd)} | ${contextLine(turn.contextReading)} | ${turn.toolCalls} (${turn.toolErrors}) | ${toolBytes(turn)} | ${turn.endedAt?.toISOString() ?? "–"} | ${cell(turn.error ? `failed: ${turn.error}` : (turn.stopReason ?? "–"))} |`,
       );
     }
     out.push("", `Total cost: ${usd(total)}`, "");
@@ -341,7 +349,12 @@ function renderEvent(stored: StoredEvent, turnById: Map<string, ExportTurn>, too
         `- Tokens: input ${n(event.usage.inputTokens)} · output ${n(event.usage.outputTokens)} · cache read ${n(event.usage.cacheReadInputTokens)} · cache write ${n(event.usage.cacheCreationInputTokens)}`,
         `- Cost: ${usd(event.costUsd)}`,
       ];
-      if (turn) lines.push(`- Tool calls: ${turn.toolCalls} (${turn.toolErrors} errors)`);
+      if (turn) {
+        lines.push(`- Tool calls: ${turn.toolCalls} (${turn.toolErrors} errors)`);
+        lines.push(
+          `- Tool output: ${n(turn.toolResultBytes)} bytes given to the model · ${n(turn.toolRawBytes)} produced · ${n(Math.max(0, turn.toolRawBytes - turn.toolResultBytes))} kept out · ${n(turn.capturedOutputs)} stored (${n(turn.capturedBytes)} bytes)`,
+        );
+      }
       if (turn?.contextReading) lines.push("- Context after the turn:", ...readingList(turn.contextReading).map((line) => `  ${line}`));
       return lines;
     }
@@ -449,6 +462,10 @@ export async function loadSessionExport(
           error: turns.error,
           toolCalls: turns.toolCalls,
           toolErrors: turns.toolErrors,
+          toolResultBytes: turns.toolResultBytes,
+          toolRawBytes: turns.toolRawBytes,
+          capturedOutputs: turns.capturedOutputs,
+          capturedBytes: turns.capturedBytes,
           contextReading: turns.contextReading,
           createdAt: turns.createdAt,
           endedAt: turns.endedAt,

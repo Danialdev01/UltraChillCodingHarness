@@ -5,7 +5,7 @@ import { z } from "zod/v4";
 import { isBlocked } from "../net/address.js";
 import { decodedBody, publicRequest } from "../net/public-request.js";
 import { defineTool, type ToolResult } from "../tool.js";
-import { clamp, describe } from "./format.js";
+import { clampKeepingRaw, describe } from "./format.js";
 
 /** Bytes read from a fetched page before the rest is dropped. */
 const MAX_FETCH_BYTES = 2 * 1024 * 1024;
@@ -62,7 +62,7 @@ export const webSearch = defineTool({
       const more = result.truncated ? `\n(${result.omitted} further sources not listed)` : "";
       sections.push(`Sources:\n${listed}${more}`);
     }
-    return { content: clamp(sections.join("\n\n")), display: { title: input.query } };
+    return { ...clampKeepingRaw(sections.join("\n\n")), display: { title: input.query } };
   },
 });
 
@@ -137,7 +137,7 @@ export const webFetch = defineTool({
       }
 
       return {
-        content: clamp(`${target.href}\n\n${text}`),
+        ...clampKeepingRaw(`${target.href}\n\n${text}`),
         display: { title: target.hostname },
       };
     } catch (error) {

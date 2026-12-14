@@ -1,7 +1,7 @@
-import { and, eq, gte, inArray, lt, sql, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { projects, threads, turns, workspaces, type Database } from "@ucch/db";
 import { SUBSCRIPTION_PROVIDERS } from "@ucch/protocol/plain";
-import type { UsageBilling, UsageBucket, UsageRange, UsageReport } from "@ucch/protocol";
+import type { UsageBilling, UsageBucket, UsageContextRow, UsageRange, UsageReport } from "@ucch/protocol";
 
 /**
  * Settings → Admin → Usage: one workspace's bill, unit costs and turn health
@@ -50,6 +50,58 @@ export function wallSteps(start: string, end: string, bucket: "hour" | "day"): s
 export interface UsageScope {
   workspaceId?: string;
   userId?: string;
+}
+
+const tokenSum = (key: string) => sql<number>`coalesce(sum((${turns.usage} ->> ${key})::double precision), 0)`;
+const intSum = (column: AnyColumn) => sql<number>`coalesce(sum(${column}), 0)::double precision`;
+
+/**
+ * The Context card's rows (plan12 Phase 0): input and tool output per
+ * harness and model, for the turns `where` picks. The usage report and
+ * `scripts/usage-report.ts` both read it, so their figures match.
+ */
+export async function usageContext(db: Database, where: SQL | undefined): Promise<UsageContextRow[]> {
+  const rows = await db
+    .select({
+      provider: sql<string>`coalesce(${threads.provider}, 'native')`,
+      model: turns.model,
+      turns: sql<number>`count(*)::int`,
+      inputTokens: tokenSum("inputTokens"),
+      cacheReadTokens: tokenSum("cacheReadInputTokens"),
+      cacheWriteTokens: tokenSum("cacheCreationInputTokens"),
+      outputTokens: tokenSum("outputTokens"),
+      costUsd: sql<number>`coalesce(sum(${turns.costUsd})::double precision, 0)`,
+      toolResultBytes: intSum(turns.toolResultBytes),
+      toolRawBytes: intSum(turns.toolRawBytes),
+      capturedOutputs: intSum(turns.capturedOutputs),
+      capturedBytes: intSum(turns.capturedBytes),
+    })
+    .from(turns)
+    .innerJoin(threads, eq(turns.threadId, threads.id))
+    .innerJoin(projects, eq(threads.projectId, projects.id))
+    .where(where)
+    .groupBy(sql`1`, turns.model);
+  return rows
+    .map((row) => ({
+      provider: row.provider,
+      model: row.model,
+      turns: Number(row.turns),
+      inputTokens: Number(row.inputTokens),
+      cacheReadTokens: Number(row.cacheReadTokens),
+      cacheWriteTokens: Number(row.cacheWriteTokens),
+      outputTokens: Number(row.outputTokens),
+      costUsd: Number(row.costUsd),
+      toolResultBytes: Number(row.toolResultBytes),
+      toolRawBytes: Number(row.toolRawBytes),
+      capturedOutputs: Number(row.capturedOutputs),
+      capturedBytes: Number(row.capturedBytes),
+    }))
+    .sort((a, b) => a.provider.localeCompare(b.provider) || b.turns - a.turns);
+}
+
+/** Every turn on the server that started in `[from, to)`: the baseline script's scope. */
+export function usageContextBetween(db: Database, from: Date, to: Date): Promise<UsageContextRow[]> {
+  return usageContext(db, and(gte(turns.createdAt, from), lt(turns.createdAt, to)));
 }
 
 export async function usageReport(
@@ -111,13 +163,12 @@ export async function usageReport(
     userId ? sql`coalesce(${threads.credentialUserId}, ${threads.createdByUserId}, ${projects.userId}) = ${userId}` : undefined,
     billed,
   );
-  const tokenSum = (key: string) => sql<number>`coalesce(sum((${turns.usage} ->> ${key})::double precision), 0)`;
   const cost = sql<number>`coalesce(sum(${turns.costUsd})::double precision, 0)`;
   const allTokens = sql<number>`${tokenSum("inputTokens")} + ${tokenSum("outputTokens")} + ${tokenSum("cacheReadInputTokens")} + ${tokenSum("cacheCreationInputTokens")}`;
   const where = (start: Date, end: Date) => and(inWorkspace, gte(turns.createdAt, start), lt(turns.createdAt, end));
   const bucketExpr = sql<string>`to_char(date_trunc(${bucket}, ${turns.createdAt} at time zone ${tz}), 'YYYY-MM-DD"T"HH24:MI:SS')`;
 
-  const [modelRows, previousRows, seriesRows, projectRows, healthRows, monthRows, cohortRows] = await Promise.all([
+  const [modelRows, previousRows, seriesRows, projectRows, healthRows, monthRows, cohortRows, context] = await Promise.all([
     db
       .select({
         model: turns.model,
@@ -225,6 +276,7 @@ export async function usageReport(
       .innerJoin(projects, eq(threads.projectId, projects.id))
       .where(where(from, to))
       .groupBy(sql`1`, turns.codeIndex),
+    usageContext(db, where(from, to)),
   ]);
 
   const models = modelRows
@@ -337,6 +389,7 @@ export async function usageReport(
         costUsd: Number(row.costUsd),
       }))
       .sort((a, b) => a.provider.localeCompare(b.provider) || Number(b.codeIndex) - Number(a.codeIndex)),
+    context,
     month: {
       costUsd: Number(month?.costUsd ?? 0),
       last7DaysUsd: Number(month?.last7DaysUsd ?? 0),

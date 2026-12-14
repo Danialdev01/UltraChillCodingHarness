@@ -131,6 +131,8 @@ export function ChoicePromptCard({
           title={
             choice.kind === "subagent_limit"
               ? "Stop the subagent; its parent is told it could not finish"
+              : choice.kind === "subagent_openrouter"
+                ? "Do not start the subagent on OpenRouter; its parent is told you declined"
               : choice.kind === "resume_compact"
                 ? "Send the message to the session as it is"
                 : "Leave the session where it is"

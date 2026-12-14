@@ -25,6 +25,10 @@ function turn(overrides: Partial<UsageTurnRow> = {}): UsageTurnRow {
     error: null,
     toolCalls: 3,
     toolErrors: 1,
+    toolResultBytes: 4_000,
+    toolRawBytes: 50_000,
+    capturedOutputs: 1,
+    capturedBytes: 46_000,
     ...overrides,
   };
 }
@@ -99,6 +103,28 @@ describe("buildUsageDays", () => {
     const [ann] = buildUsageDays([], earlier, DAY, true, NOW);
     expect(ann).toMatchObject({ userId: "u1", complete: true, totals: expect.objectContaining({ requests: 1 }) });
     expect(ann!.meta.userEmail).toBe("a@example.com");
+  });
+
+  it("sums the tool-output bytes by model, project and session", () => {
+    const [ann] = buildUsageDays([turn(), turn({ model: "gpt-5", toolRawBytes: 4_000, capturedOutputs: 0, capturedBytes: 0 })], [], DAY, false, NOW);
+    expect(ann!.totals).toMatchObject({ toolResultBytes: 8_000, toolRawBytes: 54_000, capturedOutputs: 1, capturedBytes: 46_000 });
+    expect(ann!.breakdown.models.find((m) => m.model === "gpt-5")).toMatchObject({ toolResultBytes: 4_000, toolRawBytes: 4_000 });
+    expect(ann!.breakdown.sessions[0]).toMatchObject({ toolRawBytes: 54_000 });
+  });
+
+  it("merges a record written before the byte counts as 0 bytes, not NaN", () => {
+    const [earlier] = buildUsageDays([turn({ threadId: "old" })], [], DAY, false, NOW);
+    for (const s of earlier!.breakdown.sessions) {
+      const legacy = s as Partial<typeof s>;
+      delete legacy.toolResultBytes;
+      delete legacy.toolRawBytes;
+      delete legacy.capturedOutputs;
+      delete legacy.capturedBytes;
+      for (const m of s.models) delete (m as Partial<typeof m>).toolRawBytes;
+    }
+    const [ann] = buildUsageDays([turn()], [earlier!], DAY, true, NOW);
+    expect(ann!.totals).toMatchObject({ requests: 2, toolResultBytes: 4_000, toolRawBytes: 50_000 });
+    expect(ann!.breakdown.models[0]!.toolRawBytes).toBe(50_000);
   });
 
   it("counts a turn without usage as a request with no tokens", () => {

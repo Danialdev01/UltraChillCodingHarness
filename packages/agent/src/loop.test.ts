@@ -2,10 +2,12 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { WIDGET_TURN_NUDGE, type DomainEvent } from "@ucch/protocol";
+import { outputExcerpt, WIDGET_TURN_NUDGE, type DomainEvent } from "@ucch/protocol";
 import type { Complete, CompletionRequest, CompletionResult, ToolCall } from "./completion.js";
 import { HostExecutor } from "./executors/host.js";
 import { runTool, runTurn, type TurnInput } from "./loop.js";
+import type { OutputStore } from "./tool.js";
+import { clamp } from "./tools/format.js";
 
 const PROJECT = "33333333-3333-3333-3333-333333333333";
 const THREAD = "44444444-4444-4444-4444-444444444444";
@@ -1133,3 +1135,158 @@ describe("steering a turn mid-flight", () => {
     expect(appended.filter((e) => e.type === "agent.turn_completed")).toHaveLength(1);
   });
 });
+
+describe("large tool output (plan12)", () => {
+  /** A store that records what it kept, or fails every time. */
+  function outputStore(fail = false) {
+    const stored: { tool: string; title: string; text: string }[] = [];
+    const outputs: OutputStore = {
+      store: async (input) => {
+        if (fail) throw new Error("database is down");
+        stored.push({ tool: input.tool, title: input.title, text: input.text });
+        // out_aaaaaaaaaa, out_bbbbbbbbbb, ...: the real format, one per output.
+        return { id: `out_${String.fromCharCode(96 + stored.length).repeat(10)}`, bytes: input.text.length, lines: 0 };
+      },
+      call: async () => ({ content: "" }),
+    };
+    return { outputs, stored };
+  }
+
+  /** ~108 KB on stdout: far over both the capture threshold and the clamp. */
+  const LONG = '{"command":"seq 1 20000","timeout_ms":null}';
+
+  const turnWith = (registry: TurnInput["registry"], over: Partial<TurnInput> = {}) => {
+    const script = scripted(
+      reply({ toolCalls: [call("call_0", "bash", LONG)], finishReason: "tool_calls" }),
+      reply({ text: "done", finishReason: "stop" }),
+    );
+    return { script, ...harness({ complete: script.complete, registry, ...over }) };
+  };
+
+  const resultOf = (events: readonly DomainEvent[]) =>
+    events.find((event) => event.type === "agent.tool_result") as Extract<DomainEvent, { type: "agent.tool_result" }>;
+
+  it("without a store, clamps exactly as before and still counts the raw bytes", async () => {
+    const { input, appended, script } = turnWith({});
+    await runTurn(input);
+    const result = resultOf(appended);
+    // The tool's clamp and then runTool's, exactly as before capture existed.
+    expect(result.content).toBe(clamp(clamp(fullSeq())));
+    expect(result.rawBytes).toBe(Buffer.byteLength(fullSeq()));
+    expect(result.outputId).toBeUndefined();
+    expect("raw" in result).toBe(false);
+    expect(script.requests[0]!.tools!.map((tool) => tool.function.name)).not.toContain("output_search");
+  });
+
+  it("stores a large result and shows head, marker and tail; the event holds what the model saw", async () => {
+    const { outputs, stored } = outputStore();
+    const { input, appended, script } = turnWith({ outputs });
+    await runTurn(input);
+
+    const result = resultOf(appended);
+    expect(stored).toEqual([{ tool: "bash", title: "seq 1 20000", text: fullSeq() }]);
+    expect(result.outputId).toMatch(/^out_[a-z]{10}$/);
+    expect(result.rawBytes).toBe(Buffer.byteLength(fullSeq()));
+    expect(result.content).toBe(outputExcerpt(fullSeq(), result.outputId!).content);
+    expect("raw" in result).toBe(false);
+    // What the model was sent next is byte for byte what the log recorded.
+    const sent = script.requests[1]!.messages.find((m) => m.role === "tool")!;
+    expect(sent.content).toBe(result.content);
+    expect(script.requests[0]!.tools!.map((tool) => tool.function.name)).toContain("output_search");
+  });
+
+  it("replays the captured bytes, so the cache holds across turns", async () => {
+    const { outputs } = outputStore();
+    const first = turnWith({ outputs });
+    await runTurn(first.input);
+    const result = resultOf(first.appended);
+
+    const script = scripted(reply({ text: "again", finishReason: "stop" }));
+    const { input } = harness({
+      complete: script.complete,
+      registry: { outputs },
+      history: [{ type: "user.message", threadId: THREAD, text: "run it" }, ...first.appended],
+    });
+    await runTurn(input);
+    const replayed = script.requests[0]!.messages.find((m) => m.role === "tool")!;
+    expect(replayed.content).toBe(result.content);
+    expect(String(replayed.content)).toContain(`hidden: output ${result.outputId}`);
+  });
+
+  it("falls back to the clamp when the store fails, and says so to the operator", async () => {
+    const { outputs } = outputStore(true);
+    const diagnostics: string[] = [];
+    const { input, appended } = turnWith({ outputs }, { onDiagnostic: (message) => diagnostics.push(message) });
+    await runTurn(input);
+    const result = resultOf(appended);
+    // The tool's clamp and then runTool's, exactly as before capture existed.
+    expect(result.content).toBe(clamp(clamp(fullSeq())));
+    expect(result.outputId).toBeUndefined();
+    expect(result.rawBytes).toBe(Buffer.byteLength(fullSeq()));
+    expect(diagnostics.some((line) => line.includes("database is down"))).toBe(true);
+  });
+
+  it("leaves a small result alone, with its size", async () => {
+    const { outputs, stored } = outputStore();
+    const script = scripted(
+      reply({ toolCalls: [call("call_0", "bash", '{"command":"echo hi","timeout_ms":null}')], finishReason: "tool_calls" }),
+      reply({ text: "done", finishReason: "stop" }),
+    );
+    const { input, appended } = harness({ complete: script.complete, registry: { outputs } });
+    await runTurn(input);
+    const result = resultOf(appended);
+    expect(stored).toHaveLength(0);
+    expect(result.content).toBe("hi\n\nexit code: 0");
+    expect(result.rawBytes).toBe(Buffer.byteLength("hi\n\nexit code: 0"));
+    expect(result.outputId).toBeUndefined();
+  });
+
+  it("stores what pruning cuts, and the stub names the handle", async () => {
+    const { outputs, stored } = outputStore();
+    const script = scripted(reply({ text: "done", finishReason: "stop" }));
+    const history = Array.from({ length: 20 }, (_, i) => [
+      { type: "user.message" as const, threadId: THREAD, text: `ask ${i}` },
+      {
+        type: "agent.message" as const,
+        threadId: THREAD,
+        turnId: TURN,
+        content: [{ type: "tool_use", id: `call_${i}`, name: "grep", input: {}, arguments: `{"pattern":"p${i}"}` }],
+      },
+      { type: "agent.tool_result" as const, threadId: THREAD, turnId: TURN, toolUseId: `call_${i}`, content: "x".repeat(40_000), isError: false, durationMs: 1 },
+    ]).flat();
+    const { input } = harness({ complete: script.complete, history, contextLength: 160_000, registry: { outputs } });
+    await runTurn(input);
+
+    const results = script.requests[0]!.messages.filter((m) => m.role === "tool");
+    expect(String(results[0]!.content)).toMatch(/output out_[a-z]{10}: search it with output_search/);
+    expect(stored[0]).toEqual({ tool: "grep", title: "p0", text: "x".repeat(40_000) });
+  });
+
+  it("follows a compaction summary with where the older output went", async () => {
+    const { outputs } = outputStore();
+    const history = Array.from({ length: 40 }, (_, i) => [
+      { type: "user.message" as const, threadId: THREAD, text: `ask ${i}` },
+      {
+        type: "agent.message" as const,
+        threadId: THREAD,
+        turnId: TURN,
+        content: [{ type: "tool_use", id: `call_${i}`, name: "grep", input: {}, arguments: `{"pattern":"p${i}"}` }],
+      },
+      { type: "agent.tool_result" as const, threadId: THREAD, turnId: TURN, toolUseId: `call_${i}`, content: "x".repeat(40_000), isError: false, durationMs: 1 },
+    ]).flat();
+    for (const registry of [{ outputs }, {}]) {
+      const script = scripted(reply({ text: "Summary.", finishReason: "stop" }), reply({ text: "done", finishReason: "stop" }));
+      const { input, appended } = harness({ complete: script.complete, history, contextLength: 60_000, registry });
+      await runTurn(input);
+      const checkpoint = appended.find((event) => event.type === "context.injected" && event.source === "compaction");
+      const note = "Tool output from before this point is searchable with output_search.";
+      if ("outputs" in registry) expect(checkpoint).toHaveProperty("content", `Summary.\n\n${note}`);
+      else expect(checkpoint).toHaveProperty("content", "Summary.");
+    }
+  });
+});
+
+/** What `seq 1 20000` reports through `bash`. */
+function fullSeq(): string {
+  return `${Array.from({ length: 20_000 }, (_, i) => i + 1).join("\n")}\n\nexit code: 0`;
+}

@@ -12,99 +12,35 @@ _Nothing here._
 
 _Nothing here._
 
-## In progress (10)
+## In progress (2)
 
-### I dont understand what it means by queue.
+### fix the chat section says the ai harness reached its limit but it inside the sidebar info chat section says it still have and i checked inside the official claude code web it says it still have.
 
-<!-- task:a4199ce3-e046-4054-8a43-62f564c45b14 -->
-- stage: in_progress · status: idle · updated: 2026-12-10T03:18:30.712Z
-
-if the it hit the cpu and ram resource and it is waiting then mention it, now i dont understand why its not running the task.
-
-References:
-
-- ![ArcoLinux_2026-12-10_10-39-43.png](references/todo/a4199ce3-e046-4054-8a43-62f564c45b14/ArcoLinux_2026-12-10_10-39-43.png)
-
-### fix "The switch did not happen: this thread already runs on that account", make it so that if it hits the limit it will auto handover to the other claude account.
-
-<!-- task:187e3112-8cea-48d9-98fe-2c17237c31df -->
-- stage: in_progress · status: idle · updated: 2026-12-10T03:26:45.507Z
-
-.
-
-### Add task manager for each ai agent task. make sure the task is agent is not stuck in a loop.
-
-<!-- task:8f1c5f09-007d-4928-8219-48ad898352e0 -->
-- stage: in_progress · status: idle · updated: 2026-12-10T03:33:20.379Z
-
-.
-
-### remove the error when i handover "Claude Code, on the account taking over, wrote this brief: OMP could not write it: 404 google/gemini-2.5-flash is no longer available on OpenRouter: no provider serv"
-
-<!-- task:10c3da58-31fd-425b-9980-2b4bc90e0fe2 -->
-- stage: in_progress · status: idle · updated: 2026-12-10T09:02:20.949Z
-
-.
-
-### Inside my account ai provider section, create a cron shedule to activate my account session timer for the session limit reset time.
-
-<!-- task:157aab30-2d6f-416a-b15d-e14c2876d902 -->
-- stage: in_progress · status: idle · updated: 2026-12-10T09:04:55.256Z
-
-.
-
-### Create a button select option infront of items inside the /task inbox section like linear.
-
-<!-- task:02c9fa55-5cd7-49c1-a469-c7e08f1d227a -->
-- stage: in_progress · status: idle · updated: 2026-12-10T09:43:17.698Z
-
-.
-
-### fix for codex it didnt auto compress context window
-
-<!-- task:db209557-d821-4b60-8258-8cadae5f440b -->
-- stage: in_progress · status: idle · updated: 2026-12-10T09:50:35.240Z
+<!-- task:5dc75908-3ea2-4691-a7ad-6ad383bae4bd -->
+- stage: in_progress · status: idle · updated: 2026-12-14T03:01:56.921Z
 
 .
 
 References:
 
-- ![ArcoLinux_2026-12-10_11-15-24.png](references/todo/db209557-d821-4b60-8258-8cadae5f440b/ArcoLinux_2026-12-10_11-15-24.png)
+- ![ArcoLinux_2026-12-14_10-56-22.png](references/todo/5dc75908-3ea2-4691-a7ad-6ad383bae4bd/ArcoLinux_2026-12-14_10-56-22.png)
 
-### Fix for the codex sub usage, it doesnt live update the context window usage.
+### fix when i send the first time it stops after 1s but after sending the second time it starts the task.
 
-<!-- task:d48a71c6-528e-45e8-b71d-ab46ab822013 -->
-- stage: in_progress · status: idle · updated: 2026-12-10T22:47:09.492Z
-
-.
-
-References:
-
-- ![ArcoLinux_2026-12-10_12-47-59.png](references/todo/d48a71c6-528e-45e8-b71d-ab46ab822013/ArcoLinux_2026-12-10_12-47-59.png)
-
-### Make sure the /list command also include the files for the task selected.
-
-<!-- task:f8f164f9-e7a9-4f68-8a5b-bbecf8f3464c -->
-- stage: in_progress · status: idle · updated: 2026-12-11T23:45:37.370Z
-
-.
-
-### Make it so that the bars turn orange if it hit the limit based on the admin set, red if it uses 100% of the available resource.
-
-<!-- task:b5bd3b19-f134-469d-bcca-5c5417d47fa5 -->
-- stage: in_progress · status: idle · updated: 2026-12-12T00:22:39.832Z
+<!-- task:86a761c7-f20d-4e64-a08a-28ca1fa155f8 -->
+- stage: in_progress · status: idle · updated: 2026-12-14T03:12:40.843Z
 
 .
 
 References:
 
-- ![ArcoLinux_2026-12-12_08-05-22.png](references/todo/b5bd3b19-f134-469d-bcca-5c5417d47fa5/ArcoLinux_2026-12-12_08-05-22.png)
+- ![ArcoLinux_2026-12-14_11-00-46.png](references/todo/86a761c7-f20d-4e64-a08a-28ca1fa155f8/ArcoLinux_2026-12-14_11-00-46.png)
 
 ## In review (0)
 
 _Nothing here._
 
-## Done (23)
+## Done (34)
 
 ### AI Agent database control
 
@@ -112,6 +48,107 @@ _Nothing here._
 - stage: done · status: idle · updated: 2026-12-10T03:17:19.236Z
 
 Make it so that all of the ai agent session can create sql to CRUD using the database info. So the AI will create the sql command then the user will be prompt of the sql command to approve it. The ai will have context on what database is available to use on the workspace based on the database connection section. the ai doesnt have the credentials of the database but it will use the mcp to talk to the database using the credentials stored inside the application from the database connection section.
+
+### Sub agent harness limit
+
+<!-- task:d8055a09-483c-47a4-9c73-d0ec8895a52a -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:43.569Z
+
+If before this the session have created a sub agent using a spesific ai harness like codex but the codex subscription hits its limit, then switch to claude code then it cannot run the ai agent, the new harness will read the content of the prev sub agent and clone it using available model inside the claude code harness. make this work if its switched too(claude code limit hit and continue using codex).   
+
+Make sure the system prevent creating duplicate ai agents. And make sure the system create AI sub agent optimized for the task, for example if the sub agent is for file searching or following code instructure then dont use large models, use cheap models like sol or sonnet. but if its for researching or debugging use the existing type or higher.   
+
+Make sure to always use the subscription harness first. If you want to create sub agents using openrouter or anonrouter make sure the prompt says directly or its the only way to complete the task.
+
+References:
+
+- ![ArcoLinux_2026-12-13_10-50-34.png](references/todo/d8055a09-483c-47a4-9c73-d0ec8895a52a/ArcoLinux_2026-12-13_10-50-34.png)
+
+### Make sure the /list command also include the files for the task selected.
+
+<!-- task:f8f164f9-e7a9-4f68-8a5b-bbecf8f3464c -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:42.119Z
+
+.
+
+### Inside my account ai provider section, create a cron shedule to activate my account session timer for the session limit reset time.
+
+<!-- task:157aab30-2d6f-416a-b15d-e14c2876d902 -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:33.200Z
+
+.
+
+### Make it so that the bars turn orange if it hit the limit based on the admin set, red if it uses 100% of the available resource.
+
+<!-- task:b5bd3b19-f134-469d-bcca-5c5417d47fa5 -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:40.486Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-12_08-05-22.png](references/todo/b5bd3b19-f134-469d-bcca-5c5417d47fa5/ArcoLinux_2026-12-12_08-05-22.png)
+
+### Fix for the codex sub usage, it doesnt live update the context window usage.
+
+<!-- task:d48a71c6-528e-45e8-b71d-ab46ab822013 -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:37.894Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-10_12-47-59.png](references/todo/d48a71c6-528e-45e8-b71d-ab46ab822013/ArcoLinux_2026-12-10_12-47-59.png)
+
+### fix for codex it didnt auto compress context window
+
+<!-- task:db209557-d821-4b60-8258-8cadae5f440b -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:36.252Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-10_11-15-24.png](references/todo/db209557-d821-4b60-8258-8cadae5f440b/ArcoLinux_2026-12-10_11-15-24.png)
+
+### Create a button select option infront of items inside the /task inbox section like linear.
+
+<!-- task:02c9fa55-5cd7-49c1-a469-c7e08f1d227a -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:34.727Z
+
+.
+
+### remove the error when i handover "Claude Code, on the account taking over, wrote this brief: OMP could not write it: 404 google/gemini-2.5-flash is no longer available on OpenRouter: no provider serv"
+
+<!-- task:10c3da58-31fd-425b-9980-2b4bc90e0fe2 -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:31.621Z
+
+.
+
+### Add task manager for each ai agent task. make sure the task is agent is not stuck in a loop.
+
+<!-- task:8f1c5f09-007d-4928-8219-48ad898352e0 -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:30.205Z
+
+.
+
+### fix "The switch did not happen: this thread already runs on that account", make it so that if it hits the limit it will auto handover to the other claude account.
+
+<!-- task:187e3112-8cea-48d9-98fe-2c17237c31df -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:28.621Z
+
+.
+
+### I dont understand what it means by queue.
+
+<!-- task:a4199ce3-e046-4054-8a43-62f564c45b14 -->
+- stage: done · status: idle · updated: 2026-12-13T12:55:25.334Z
+
+if the it hit the cpu and ram resource and it is waiting then mention it, now i dont understand why its not running the task.
+
+References:
+
+- ![ArcoLinux_2026-12-10_10-39-43.png](references/todo/a4199ce3-e046-4054-8a43-62f564c45b14/ArcoLinux_2026-12-10_10-39-43.png)
 
 ### Make it so that the system will have a cronjob everyday to store stats info
 

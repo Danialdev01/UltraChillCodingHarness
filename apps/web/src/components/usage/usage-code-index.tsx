@@ -196,7 +196,8 @@ function Fact({ label, value, tone }: { label: string; value: string; tone?: "wa
   )
 }
 
-const PROVIDER_LABEL: Record<string, string> = Object.fromEntries(PROVIDERS)
+/** A harness id as people say it; the Context card's too. */
+export const PROVIDER_LABEL: Record<string, string> = Object.fromEntries(PROVIDERS)
 
 /** Per harness, turns with the code tools beside turns without: what the A/B gate reads (plan7 §8). */
 export function CodeIndexCohorts({ report }: { report: UsageReport | null | undefined }) {

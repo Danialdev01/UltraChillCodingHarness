@@ -2,6 +2,7 @@ import { asksForWidget, cacheHitRatio, isModelImageType, occupancy, WIDGET_TURN_
 import { BROWSER_ENTRY, type BrowserProvider } from "@ucch/browser/tools";
 import type { ChatMessage, Complete, TextPart, ToolCall, UserContentPart } from "./completion.js";
 import type { Executor } from "./executor.js";
+import { captureResult, outputTitle } from "./capture.js";
 import {
   compact,
   measure,
@@ -10,6 +11,8 @@ import {
   usableTokens,
   COMPACT_RATIO,
   PRUNE_RATIO,
+  SEARCHABLE_AFTER_COMPACTION,
+  type PruneStore,
 } from "./context.js";
 import { buildPrompt, segmentsFor } from "./prompt.js";
 import { browserToolset, namedToolset, schemasFor, toolsFor, type RegistryOptions, type ToolPreset } from "./registry.js";
@@ -17,7 +20,7 @@ import type { DocumentsBackends } from "./documents.js";
 import type { ResearchBackends } from "./research.js";
 import { runTool, turnTool, type ToolOutcome } from "./run-tool.js";
 import { rebuild } from "./session-log.js";
-import { executionModeOf, type AnyTool } from "./tool.js";
+import { executionModeOf, type AnyTool, type OutputStore } from "./tool.js";
 import type { UploadStaging } from "./uploads.js";
 import { clamp } from "./tools/format.js";
 
@@ -292,6 +295,14 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   /** Failed calls this turn, by tool and verbatim arguments. See below. */
   const repeated = new Map<string, number>();
 
+  // The hidden-output store (plan12), only where the turn also offers the
+  // tools that read it back: a handle the model cannot follow is a marker
+  // that only says something is missing. A named toolset without them, or
+  // no store, leaves every result clamped as it always was.
+  const outputs: OutputStore | undefined =
+    input.registry.outputs && turnTool(input, "output_search") ? input.registry.outputs : undefined;
+  const prune = outputs ? pruneStore(outputs, input) : undefined;
+
   for (let i = 0; i < input.maxIterations; i++) {
     // Held here while the server is at its CPU limit (plan6 §3): between
     // steps, so no stream or tool is cut off. A cancel lets it go.
@@ -306,7 +317,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     // Before the request, not after it: the tool results from the previous
     // iteration are already in `messages`, and they are what pushes a long
     // turn over the edge.
-    const fitted = await fit(messages, input);
+    const fitted = await fit(messages, input, prune);
     if (fitted.usage) {
       usage.inputTokens += fitted.usage.inputTokens;
       usage.outputTokens += fitted.usage.outputTokens;
@@ -466,6 +477,27 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     // can be lost to another's failure.
     const results = await dispatch(calls, registry === input.registry ? input : { ...input, registry });
 
+    // Large output stored out of the context, before anything else touches
+    // the content: what is appended below is the excerpt, so a replay sends
+    // the bytes the model saw and the cache holds. Every result gets
+    // `rawBytes` and loses `raw`, store or not.
+    await Promise.all(
+      results.map((result, index) => {
+        const call = calls[index]!;
+        return captureResult(result, {
+          store: outputs,
+          threadId,
+          turnId,
+          tool: call.function.name,
+          title: outputTitle(call.function.name, call.function.arguments),
+          onError: (error) =>
+            input.onDiagnostic?.(
+              `could not store the output of ${call.function.name} in turn ${turnId}, kept it clamped: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+        });
+      }),
+    );
+
     // A model that cannot see why a call failed will often send it again
     // unchanged, and again, until the iteration cap ends the turn with
     // nothing done and the whole thing billed. Saying so plainly is what
@@ -508,6 +540,8 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
           content: result.content,
           isError: result.isError,
           durationMs: result.durationMs,
+          ...(result.rawBytes !== undefined ? { rawBytes: result.rawBytes } : {}),
+          ...(result.outputId ? { outputId: result.outputId } : {}),
         },
       ]);
     }
@@ -563,6 +597,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
 async function fit(
   messages: ChatMessage[],
   input: TurnInput,
+  prune?: PruneStore,
 ): Promise<{ usage?: TokenUsage; costUsd: number; error?: string }> {
   const limit = usableTokens({
     contextLength: input.contextLength ?? null,
@@ -573,7 +608,7 @@ async function fit(
   let tokens = measure(messages);
   if (tokens <= limit * PRUNE_RATIO) return { costUsd: 0 };
 
-  const pruned = pruneToolResults(messages, Math.floor(limit * PRUNE_RATIO));
+  const pruned = await pruneToolResults(messages, Math.floor(limit * PRUNE_RATIO), undefined, prune);
   if (pruned.reclaimed > 0) {
     messages.splice(0, messages.length, ...pruned.messages);
     tokens -= pruned.reclaimed;
@@ -593,6 +628,9 @@ async function fit(
   // many, so there is no older half to summarise.
   if (!outcome) return tokens > limit ? { costUsd: 0, error: OVER_BUDGET } : { costUsd: 0 };
 
+  // Part of the checkpoint itself, so a replay rebuilds the same message.
+  const summary = prune ? `${outcome.summary}\n\n${SEARCHABLE_AFTER_COMPACTION}` : outcome.summary;
+
   // The checkpoint is durable before it is used, so a restart replays the
   // same folded conversation rather than the unfolded one.
   await input.append([
@@ -601,8 +639,8 @@ async function fit(
       threadId: input.threadId,
       turnId: input.turnId,
       source: "compaction",
-      content: outcome.summary,
-      tokens: measure([summaryMessage(outcome.summary)]),
+      content: summary,
+      tokens: measure([summaryMessage(summary)]),
       compaction: { tokensBefore: tokens },
     },
   ]);
@@ -612,7 +650,7 @@ async function fit(
     0,
     messages.length,
     ...head,
-    summaryMessage(outcome.summary),
+    summaryMessage(summary),
     ...messages.slice(outcome.replacedThrough),
   );
 
@@ -622,7 +660,7 @@ async function fit(
   // give that up before giving up the turn -- a cut-down file the model can
   // re-read beats an error it cannot do anything with.
   if (measure(messages) > limit) {
-    const last = pruneToolResults(messages, limit, 1);
+    const last = await pruneToolResults(messages, limit, 1, prune);
     if (last.reclaimed > 0) messages.splice(0, messages.length, ...last.messages);
   }
 
@@ -631,6 +669,32 @@ async function fit(
   }
 
   return { usage: outcome.usage, costUsd: outcome.costUsd };
+}
+
+/**
+ * Pruning's store (plan12): a result about to be cut is stored first, so the
+ * stub can name a handle. Remembered per tool call for the turn, so every
+ * pass that prunes the same message writes the same stub -- one output
+ * stored once, and the same bytes in the prefix.
+ */
+function pruneStore(outputs: OutputStore, input: TurnInput): PruneStore {
+  const handles = new Map<string, Promise<string | null>>();
+  return ({ toolCallId, name, arguments: args, content }) => {
+    let handle = handles.get(toolCallId);
+    if (!handle) {
+      handle = outputs
+        .store({ threadId: input.threadId, turnId: input.turnId, tool: name, title: outputTitle(name, args), text: content })
+        .then((stored) => stored.id)
+        .catch((error: unknown) => {
+          input.onDiagnostic?.(
+            `could not store a pruned ${name} result in turn ${input.turnId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return null;
+        });
+      handles.set(toolCallId, handle);
+    }
+    return handle;
+  };
 }
 
 /** What a turn says when neither escalation could make room. */

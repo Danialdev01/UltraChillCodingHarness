@@ -956,8 +956,11 @@ const AgentChoiceRequested = z.object({
   type: z.literal("agent.choice_requested"),
   threadId: z.string().uuid(),
   requestId: z.string().min(1).max(100),
-  /** `resume_compact`: a big session idle past its cache's life is offered a compaction before it resumes. */
-  kind: z.enum(["harness_limit", "subagent_limit", "resume_compact"]),
+  /**
+   * `resume_compact`: a big session idle past its cache's life is offered a compaction before it resumes.
+   * `subagent_openrouter`: a subagent would run on OpenRouter (billed to a key); the person allows it first.
+   */
+  kind: z.enum(["harness_limit", "subagent_limit", "resume_compact", "subagent_openrouter"]),
   title: z.string(),
   detail: z.string().optional(),
   options: z.array(ChoiceOption).max(12),
@@ -997,6 +1000,14 @@ const AgentToolResult = z.object({
   content: z.string(),
   isError: z.boolean(),
   durationMs: z.number().int().nonnegative(),
+  /**
+   * What the tool produced, in bytes, before any clamp or capture (plan12
+   * Phase 0). For Claude Code and Codex it is what the CLI reported, so a
+   * lower bound. Absent on results from before it was recorded.
+   */
+  rawBytes: z.number().int().nonnegative().optional(),
+  /** The stored output's handle when the result was captured (`out_…`). */
+  outputId: z.string().optional(),
 });
 
 /**

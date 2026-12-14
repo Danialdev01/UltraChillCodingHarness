@@ -579,11 +579,26 @@ export class ClaudeNormaliser implements Normaliser {
       followup?: { subagentId: string; handle: string };
       /** The lifetime the session's cache was last written with, from the previous turn. */
       cacheTtlMs?: number;
+      /**
+       * The CLI echoes the prompt when it takes it in (`--replay-user-messages`):
+       * a `result` before that echo answered something else, and is not the turn's end.
+       */
+      awaitPrompt?: boolean;
     },
   ) {
     if (ctx.followup) this.#tasks.set(ctx.followup.handle, ctx.followup.subagentId);
     this.#cacheTtlMs = ctx.cacheTtlMs ?? null;
+    this.#promptTaken = ctx.awaitPrompt !== true;
   }
+
+  /**
+   * Whether the CLI has read this turn's prompt. A resumed session can have
+   * something of its own queued first -- the notice that a background task
+   * of the previous process was stopped -- which it answers ("No response
+   * requested.") with a `result` of its own before reading the prompt.
+   * Ending the turn there closed stdin under the prompt's real answer.
+   */
+  #promptTaken: boolean;
 
   get sessionId(): string | null {
     return this.#sessionId;
@@ -820,8 +835,11 @@ export class ClaudeNormaliser implements Normaliser {
 
       case "rate_limit_event":
         // `allowed`, `allowed_warning` or `rejected` (2.1.316's SDK schema);
-        // only a refusal says this turn met the limit.
-        if (line.rate_limit_info?.status === "rejected") this.#limited = true;
+        // only a refusal says this turn met the limit, and only while it
+        // stands: a later reading that lets requests through (the CLI fell
+        // back, or extra usage is paying) takes it back, as does a refusal
+        // that extra usage covers.
+        if (line.rate_limit_info) this.#limited = isRefusal(line.rate_limit_info);
         return line.rate_limit_info ? [{ type: "agent.rate_limit", ...ids, provider: "claude", ...claudeRateLimit(line.rate_limit_info) }] : [];
 
       case "stream_event": {
@@ -909,6 +927,8 @@ export class ClaudeNormaliser implements Normaliser {
           const said = replayText(line.message?.content);
           const at = said === null ? -1 : this.#steers.indexOf(said);
           if (at >= 0) this.#steers.splice(at, 1);
+          // Not a steer: the prompt, which comes first.
+          else this.#promptTaken = true;
           return [];
         }
         // The summary a compaction left in the history's place (2.1.330:
@@ -984,9 +1004,10 @@ export class ClaudeNormaliser implements Normaliser {
         // Background tasks still running: the model ended its reply, not the
         // turn. Holding stdin open keeps their permission prompts answerable
         // (closed, every one fails with "Stream closed"), and the turn ends
-        // on the `result` that follows them.
+        // on the `result` that follows them. So does a result from before
+        // the prompt was read (`#promptTaken`).
         this.#learnWindow(line.modelUsage);
-        if (!line.is_error && !this.#interrupted && (this.#backgroundTasks.size > 0 || this.#steers.length > 0)) {
+        if (!line.is_error && !this.#interrupted && (this.#backgroundTasks.size > 0 || this.#steers.length > 0 || !this.#promptTaken)) {
           const events = [...this.#compactionDivider(""), ...this.#flushMessage()];
           if (this.#usedTokens !== null) events.push(...this.#contextEvent(this.#usedTokens));
           this.#usage = addUsage(this.#usage, mapUsage(line.usage));
@@ -1334,7 +1355,14 @@ export interface ClaudeRateLimitInfo {
   status?: string;
   rateLimitType?: string;
   resetsAt?: number;
+  /** True while the plan's window is spent and extra usage pays for the requests. */
+  isUsingOverage?: boolean;
   unifiedWindows?: { five_hour?: ClaudeRateWindow; seven_day?: ClaudeRateWindow };
+}
+
+/** Whether a `rate_limit_event` says requests are being refused now. */
+export function isRefusal(info: ClaudeRateLimitInfo): boolean {
+  return info.status === "rejected" && info.isUsingOverage !== true;
 }
 
 const epochIso = (seconds: unknown) =>
@@ -1560,6 +1588,8 @@ export class ClaudeProvider implements AgentProvider {
       ...(input.model ? { model: input.model } : {}),
       ...(followup ? { followup } : {}),
       ...(input.cacheTtlMs ? { cacheTtlMs: input.cacheTtlMs } : {}),
+      // `claudeArgv` always passes `--replay-user-messages`.
+      awaitPrompt: true,
     });
     return runCli({
       provider: "claude",

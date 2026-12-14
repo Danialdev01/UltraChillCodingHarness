@@ -1,4 +1,4 @@
-import { CHARS_PER_TOKEN, CONTEXT_HANDOVER_RATIO, estimateTokens, type TokenUsage } from "@ucch/protocol";
+import { CHARS_PER_TOKEN, CONTEXT_HANDOVER_RATIO, estimateTokens, outputHandleIn, type TokenUsage } from "@ucch/protocol";
 import type { ChatMessage, Complete } from "./completion.js";
 
 /**
@@ -120,21 +120,45 @@ export function usableTokens(budget: ContextBudget): number | null {
 }
 
 /**
+ * Stores a tool result that is about to be pruned (plan12), and returns its
+ * `out_…` handle -- or null when it could not be stored, and the stub then
+ * says so the old way. Bound by the loop to the turn's output store.
+ */
+export type PruneStore = (result: {
+  toolCallId: string;
+  /** The tool and its arguments, from the assistant message that called it. */
+  name: string;
+  arguments: string;
+  content: string;
+}) => Promise<string | null>;
+
+/** A pruned result over this, with no handle yet, is stored before it is cut. */
+const PRUNE_STORE_BYTES = 2_048;
+
+/**
  * Replaces the oldest oversized tool results with a bounded head and tail.
  *
  * Oldest first, and it stops as soon as the conversation is back under the
  * threshold: the point is to reclaim enough, not to reclaim everything. A
  * result it rewrites says so in the marker, so the model reads a gap rather
- * than a short answer and knows it can call the tool again.
+ * than a short answer and knows how to get the rest back: through the
+ * output's handle when it has one -- a captured result already names it,
+ * and `store` gives one to a result that does not -- else by calling the
+ * tool again.
+ *
+ * The stub is a function of the message and its handle alone, so a caller
+ * that remembers handles per call (the loop does, for the turn) gets the same
+ * bytes from every pass, and the rewritten prefix stays cacheable.
  *
  * Returns the same array when it changed nothing, which is what the caller
  * checks to decide whether the cache was worth spending.
  */
-export function pruneToolResults(
+export async function pruneToolResults(
   messages: readonly ChatMessage[],
   targetTokens: number,
   keepRecent: number = KEEP_RECENT_RESULTS,
-): { messages: ChatMessage[]; reclaimed: number } {
+  store?: PruneStore,
+): Promise<{ messages: ChatMessage[]; reclaimed: number }> {
   const prunable: number[] = [];
   messages.forEach((message, index) => {
     if (message.role === "tool") prunable.push(index);
@@ -153,7 +177,21 @@ export function pruneToolResults(
     const message = next[index]!;
     if (message.role !== "tool") continue;
 
-    const pruned = pruneOne(message.content);
+    const bytes = Buffer.byteLength(message.content, "utf8");
+    if (bytes <= PRUNED_RESULT_BYTES * 2) continue;
+
+    let handle = outputHandleIn(message.content);
+    if (!handle && store && bytes > PRUNE_STORE_BYTES) {
+      const call = callFor(messages, message.tool_call_id);
+      handle = await store({
+        toolCallId: message.tool_call_id,
+        name: call?.function.name ?? "tool",
+        arguments: call?.function.arguments ?? "",
+        content: message.content,
+      }).catch(() => null);
+    }
+
+    const pruned = pruneOne(message.content, handle);
     if (pruned === null) continue;
 
     const saved = estimateTokens(message.content.length - pruned.length);
@@ -170,28 +208,52 @@ export function pruneToolResults(
   return { messages: next, reclaimed };
 }
 
+/** The assistant's call a tool result answers, for the stored output's label. */
+function callFor(messages: readonly ChatMessage[], toolCallId: string) {
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const call = message.tool_calls?.find((candidate) => candidate.id === toolCallId);
+    if (call) return call;
+  }
+  return undefined;
+}
+
 /**
  * One result, cut to a head and a tail.
  *
  * Both ends for the same reason `clamp` keeps both: a command's first error
  * is at the top and its verdict is at the bottom. Null when the result is
  * already small enough that rewriting it would cost more cache than it saved.
+ *
+ * With a handle, the stub names it: the excerpt's own marker sits in the
+ * middle that is cut, and without the handle the stored output would be
+ * unreachable from here on.
  */
-function pruneOne(content: string): string | null {
+function pruneOne(content: string, handle: string | null = null): string | null {
   const buffer = Buffer.from(content, "utf8");
   if (buffer.length <= PRUNED_RESULT_BYTES * 2) return null;
 
   const head = Math.floor(PRUNED_RESULT_BYTES * 0.6);
   const tail = PRUNED_RESULT_BYTES - head;
   const elided = buffer.length - PRUNED_RESULT_BYTES;
+  const way = handle
+    ? `the whole result is output ${handle}: search it with output_search(query, output_id) or read it with output_read(output_id, from_line)`
+    : "call the tool again if you need them";
 
   return (
     buffer.subarray(0, head).toString("utf8") +
     `\n\n… ${elided.toLocaleString("en-US")} bytes of an older tool result elided to make ` +
-    `room; call the tool again if you need them …\n\n` +
+    `room; ${way} …\n\n` +
     buffer.subarray(buffer.length - tail).toString("utf8")
   );
 }
+
+/**
+ * Follows a compaction summary when the turn has an output store (plan12):
+ * the summary folds away the results that named handles, and this is what
+ * tells the model the output behind them is still there.
+ */
+export const SEARCHABLE_AFTER_COMPACTION = "Tool output from before this point is searchable with output_search.";
 
 export interface CompactionInput {
   messages: readonly ChatMessage[];

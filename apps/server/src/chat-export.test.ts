@@ -75,6 +75,10 @@ describe("renderSessionExport", () => {
         error: null,
         toolCalls: 1,
         toolErrors: 1,
+        toolResultBytes: 12,
+        toolRawBytes: 9_000,
+        capturedOutputs: 1,
+        capturedBytes: 8_988,
         contextReading: reading,
         createdAt: new Date("2026-11-29T10:00:01Z"),
         endedAt: new Date("2026-11-29T10:00:09Z"),
@@ -144,7 +148,8 @@ describe("renderSessionExport", () => {
   });
 
   it("has each turn's usage and context reading", () => {
-    expect(markdown).toContain("| 1 | 2026-11-29T10:00:01.000Z | claude-opus-5-5 | 10 | 20 | 30 | 40 | $0.5000 | 50,000 / 200,000 (25%) | 1 (1) |");
+    expect(markdown).toContain("| 1 | 2026-11-29T10:00:01.000Z | claude-opus-5-5 | 10 | 20 | 30 | 40 | $0.5000 | 50,000 / 200,000 (25%) | 1 (1) | 12 of 9,000 |");
+    expect(markdown).toContain("- Tool output: 12 bytes given to the model · 9,000 produced · 8,988 kept out · 1 stored (8,988 bytes)");
     expect(markdown).toContain("- Context after the turn:");
     expect(markdown).toContain("cli-session-1");
   });

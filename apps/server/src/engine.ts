@@ -1071,16 +1071,25 @@ export async function applyProjection(
         }
         break;
 
-      case "agent.tool_result":
-        // Counted, not stored: the usage report's tool-call error rate.
+      case "agent.tool_result": {
+        // Counted, not stored: the usage report's tool-call error rate, and
+        // (plan12 Phase 0) how many bytes of tool output reached the model
+        // against how many the tool produced. `rawBytes` is absent when nothing
+        // was clamped or captured, so it falls back to what the model saw.
+        // Captured outputs are counted by the output store, not here.
+        const resultBytes = Buffer.byteLength(event.content, "utf8");
+        const rawBytes = event.rawBytes ?? resultBytes;
         await tx
           .update(turns)
           .set({
             toolCalls: sql`${turns.toolCalls} + 1`,
             ...(event.isError ? { toolErrors: sql`${turns.toolErrors} + 1` } : {}),
+            toolResultBytes: sql`${turns.toolResultBytes} + ${resultBytes}`,
+            toolRawBytes: sql`${turns.toolRawBytes} + ${rawBytes}`,
           })
           .where(eq(turns.id, event.turnId));
         break;
+      }
 
       case "checkpoint.captured":
         await tx

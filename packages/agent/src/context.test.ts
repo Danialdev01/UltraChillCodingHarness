@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Complete, CompletionResult } from "./completion.js";
 import { compact, measure, pruneToolResults, summaryMessage, usableTokens } from "./context.js";
 
@@ -74,36 +74,36 @@ describe("usableTokens", () => {
 });
 
 describe("pruneToolResults", () => {
-  it("brings a heavy conversation under a reachable target", () => {
+  it("brings a heavy conversation under a reachable target", async () => {
     const messages = conversation(12);
     const before = measure(messages);
     const target = Math.floor(before * 0.6);
 
-    const { messages: pruned, reclaimed } = pruneToolResults(messages, target);
+    const { messages: pruned, reclaimed } = await pruneToolResults(messages, target);
     expect(reclaimed).toBeGreaterThan(0);
     expect(measure(pruned)).toBeLessThanOrEqual(target);
   });
 
-  it("stops once it is under, rather than pruning everything it could", () => {
+  it("stops once it is under, rather than pruning everything it could", async () => {
     const messages = conversation(12);
     const target = Math.floor(measure(messages) * 0.8);
-    const { messages: pruned } = pruneToolResults(messages, target);
+    const { messages: pruned } = await pruneToolResults(messages, target);
     // The oldest went; the seventh-from-last was never needed and is intact.
     expect(pruned[3]).not.toEqual(messages[3]);
     expect(pruned.at(-13)).toEqual(messages.at(-13));
   });
 
-  it("cannot go below the results it is protecting", () => {
+  it("cannot go below the results it is protecting", async () => {
     // Six recent results at 20 KB each is the floor, and it is a floor by
     // design: below it the turn keeps its tokens and loses its work.
     const messages = conversation(12);
-    const { messages: pruned } = pruneToolResults(messages, 0);
+    const { messages: pruned } = await pruneToolResults(messages, 0);
     expect(measure(pruned)).toBeGreaterThan(6 * 20_000 / 4);
   });
 
-  it("leaves the most recent results alone", () => {
+  it("leaves the most recent results alone", async () => {
     const messages = conversation(12);
-    const { messages: pruned } = pruneToolResults(messages, 0);
+    const { messages: pruned } = await pruneToolResults(messages, 0);
     // The last six are what the model is working from -- the file it is about
     // to edit, the output it is about to fix.
     expect(pruned.at(-1)).toEqual(messages.at(-1));
@@ -112,23 +112,57 @@ describe("pruneToolResults", () => {
     expect(pruned[3]).not.toEqual(messages[3]);
   });
 
-  it("says what it elided, so the model can ask again", () => {
-    const { messages: pruned } = pruneToolResults(conversation(12), 0);
+  it("says what it elided, so the model can ask again", async () => {
+    const { messages: pruned } = await pruneToolResults(conversation(12), 0);
     expect(String(pruned[3]!.content)).toContain("call the tool again");
   });
 
-  it("changes nothing when there is too little to reclaim", () => {
+  it("changes nothing when there is too little to reclaim", async () => {
     // Pruning rewrites the middle of the prefix and so costs the cache from
     // that point. Spending that to save a few hundred tokens is a loss.
     const messages = conversation(12, 300);
-    const { messages: out, reclaimed } = pruneToolResults(messages, 0);
+    const { messages: out, reclaimed } = await pruneToolResults(messages, 0);
     expect(reclaimed).toBe(0);
     expect(out).toEqual(messages);
   });
 
-  it("never touches the system prompt", () => {
+  it("keeps the handle of a captured result, and points at output_search", async () => {
     const messages = conversation(12);
-    const { messages: pruned } = pruneToolResults(messages, 0);
+    const captured = `head\n\n… 41,233 bytes (612 lines) hidden: output out_7k2m3q4xfa — output_search(query, output_id) or output_read(output_id, from_line) …\n\n${"y".repeat(19_000)}`;
+    messages[3] = { role: "tool", tool_call_id: "c0", content: captured };
+    const store = vi.fn(async () => "out_bbbbbbbbbb");
+    const { messages: pruned } = await pruneToolResults(messages, 0, undefined, store);
+    const stub = String(pruned[3]!.content);
+    expect(stub).toContain("out_7k2m3q4xfa");
+    expect(stub).toContain("search it with output_search(query, output_id)");
+    expect(stub).not.toContain("call the tool again");
+    // Already stored: not stored again.
+    expect(store).not.toHaveBeenCalledWith(expect.objectContaining({ toolCallId: "c0" }));
+  });
+
+  it("stores a result without a handle before pruning it, and names the new handle", async () => {
+    const messages = conversation(12);
+    const store = vi.fn(async ({ toolCallId }: { toolCallId: string }) => `out_${toolCallId.padEnd(10, "a")}`);
+    const { messages: pruned } = await pruneToolResults(messages, 0, undefined, store);
+    expect(store).toHaveBeenCalledWith({ toolCallId: "c0", name: "read_file", arguments: "{}", content: "x".repeat(20_000) });
+    expect(String(pruned[3]!.content)).toContain("output out_c0aaaaaaaa");
+    // The same handle gives the same stub, so a second pass keeps the prefix.
+    const again = await pruneToolResults(messages, 0, undefined, store);
+    expect(again.messages[3]).toEqual(pruned[3]);
+  });
+
+  it("keeps the old wording when the store has no handle to give", async () => {
+    const { messages: pruned } = await pruneToolResults(conversation(12), 0, undefined, async () => null);
+    expect(String(pruned[3]!.content)).toContain("call the tool again");
+    const failing = await pruneToolResults(conversation(12), 0, undefined, async () => {
+      throw new Error("down");
+    });
+    expect(String(failing.messages[3]!.content)).toContain("call the tool again");
+  });
+
+  it("never touches the system prompt", async () => {
+    const messages = conversation(12);
+    const { messages: pruned } = await pruneToolResults(messages, 0);
     expect(pruned[0]).toEqual(messages[0]);
   });
 });

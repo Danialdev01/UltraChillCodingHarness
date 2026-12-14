@@ -14,7 +14,6 @@ import {
   FileDiffIcon,
   FolderIcon,
   GitBranchIcon,
-  GitCommitHorizontalIcon,
   GlobeIcon,
   Loader2Icon,
   PaletteIcon,
@@ -217,26 +216,6 @@ function CardBody({
             </Row>
           </>
         )}
-        {manageable && kind === "project" && (
-          <>
-            <Row
-              icon={GitCommitHorizontalIcon}
-              onClick={!noRepo && status ? () => setMode("git") : undefined}
-              title="Review, stage, and commit this session's changes"
-            >
-              <span>Commit</span>
-              <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums" aria-live="polite">
-                {!read
-                  ? "…"
-                  : noRepo
-                    ? "unavailable"
-                    : status
-                      ? `${status.files.length}${status.truncated ? "+" : ""} changed`
-                      : null}
-              </span>
-            </Row>
-          </>
-        )}
       </div>
 
       {/* Git: a session without a repository has nothing to say here. */}
@@ -307,11 +286,11 @@ function CardBody({
       {/* Docker containers this project's sessions and terminals started: below the limit, as it is spend of its own. */}
       <SessionContainers projectHash={project.hash} threadId={threadId ?? null} />
 
-      {/* Lineage: the subagents out now, those back a moment ago, and everyone before them, folded. */}
+      {/* Agents: the subagents out now, those back a moment ago, and everyone before them, folded. */}
       {(active.length > 0 || done.length > 0) && (
         <div className="flex flex-col border-t px-1.5 py-1.5" data-testid="session-lineage">
           <p className="text-muted-foreground flex h-7 items-center px-1.5 text-xs">
-            Lineage
+            Agents
             {running > 0 && <span className="text-ucch-active">&nbsp;· {running} running</span>}
           </p>
           <div className="flex flex-col">

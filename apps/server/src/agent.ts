@@ -920,7 +920,12 @@ export class AgentTurnReactor {
     // The last probe, however old: a send never waits on CLI starts (`ProviderService.cards`).
     const cards = await this.options.providers?.cards(subject);
     const available = await this.#harnesses(subject, cards);
-    return Promise.all(available.map(async (h) => {
+    // Antigravity, for the models it lists: the person's own Google entitlement, tried before a key is billed.
+    const agy = cards?.antigravity;
+    const antigravity = agy?.availability === "ready" && agy.modelsAuthoritative && agy.models.length > 0
+      ? [{ provider: "antigravity" as const, label: agy.label, usable: true, blocker: null, custom: false, models: agy.models }]
+      : [];
+    const routed = await Promise.all(available.map(async (h) => {
       if (h.custom) {
         if (h.provider !== "omp" || !h.usable) return { ...h, usable: false, blocker: h.blocker ?? "Enable OMP to run cross-harness OpenRouter agents" };
         if (!this.#ompProbe || Date.now() - this.#ompProbe.at >= 30_000) {
@@ -941,6 +946,7 @@ export class AgentTurnReactor {
         ...(windows.length ? { usedPercent: Math.max(...windows.map((w) => w.usedPercent)) } : {}),
         ...(cards?.[provider].modelsAuthoritative ? { models: cards[provider].models } : {}) };
     }));
+    return [...routed, ...antigravity];
   }
 
   /** The shared browser is on for a workspace: the server has one, and the workspace has not turned it off. */
@@ -2305,6 +2311,9 @@ export class AgentTurnReactor {
       .limit(1);
     if (!row || row.parentThreadId) return;
     const history = await this.store.threadHistory(threadId);
+    // A turn started since (a message sent, the inbox delivered) overtakes
+    // the limit: it is running, so there is nothing to hand off.
+    if (!limitStillOpen(history.map(({ event }) => event))) return;
     const target = limitFallback(readAgentSettings(row.agent), provider);
     const bounced = history.some(
       ({ event }) =>
@@ -2368,6 +2377,9 @@ export class AgentTurnReactor {
         },
       },
     ];
+    // The options and the usage reading above can take seconds: a card
+    // landing on a turn that started meanwhile would sit over it.
+    if (!limitStillOpen((await this.store.threadHistory(threadId)).map(({ event }) => event))) return;
     await this.store.append({ projectId: row.projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
   }
 
@@ -2703,7 +2715,9 @@ export class AgentTurnReactor {
         if (event.type === "agent.subagent_finished") subagentsTotal.inc({ provider: runsOn, status: event.status });
         // The CLI's own usage reading: the meters' only source for Claude.
         if (event.type === "agent.rate_limit" && owner) {
-          if (event.resetsAt) limitResetsAt = event.resetsAt;
+          // An allowed reading's reset is only its window's (often the
+          // weekly one, days off), not when a limit lifts.
+          if (event.resetsAt && event.status === "rejected") limitResetsAt = event.resetsAt;
           if (event.provider === "claude") this.options.providers?.quotas?.record(owner.id, event.windows, profile);
         }
         if (event.type === "agent.tool_use" && isUcchAgentTool(event.name)) {
@@ -2740,6 +2754,13 @@ export class AgentTurnReactor {
         if (worktreeId && event.type === "file.changed") return { ...event, worktreeId };
         // Stopped by the governor rather than a person: the chat says paused, not stopped.
         if (pausedFor && event.type === "agent.turn_completed" && event.stopReason === "cancelled") return { ...event, stopReason: "paused" };
+        // What the tool produced, for the turn's byte counts (plan12 Phase 0):
+        // Claude Code and Codex hand over only what the CLI reported, so its
+        // size is the best figure there is -- a lower bound, since the CLI may
+        // already have cut it. Whatever set its own figure keeps it.
+        if (event.type === "agent.tool_result" && event.rawBytes === undefined && (runsOn === "claude" || runsOn === "codex")) {
+          return { ...event, rawBytes: Buffer.byteLength(event.content, "utf8") };
+        }
         return event;
       });
       // The prompt's file tree is cached between turns, and this is the half
@@ -5607,6 +5628,19 @@ export function openRequests(events: readonly DomainEvent[]): boolean {
     }
   }
   return open.size > 0;
+}
+
+/**
+ * Whether a thread's latest turn is the one that failed on a usage limit:
+ * false once another turn has started, which overtakes the limit card.
+ */
+export function limitStillOpen(events: readonly DomainEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type === "agent.turn_failed" && event.limit) return true;
+    if (event.type === "turn.started") return false;
+  }
+  return false;
 }
 
 /** Whether nothing was said since the session was last compacted: another compaction would fold nothing. */

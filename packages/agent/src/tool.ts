@@ -17,8 +17,29 @@ import type { WebProvider } from "./web.js";
  * import its own importers, which is fragile even where it happens to work.
  */
 
+/**
+ * Large tool output kept out of the context (plan12): the server's
+ * `tool_outputs` store, bound per turn. `store` keeps a whole output and
+ * returns its handle; `call` answers `output_search` and `output_read`,
+ * scoped to the calling thread (another thread's handle reads as not found).
+ */
+export interface OutputStore {
+  store(input: {
+    threadId: string;
+    turnId: string | null;
+    /** The tool that produced it, e.g. `bash`. */
+    tool: string;
+    /** The command, URL or path, for the search results' labels. */
+    title: string;
+    text: string;
+  }): Promise<{ id: string; bytes: number; lines: number }>;
+  call(name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">): Promise<ToolResult>;
+}
+
 /** What a tool is given when it runs. */
 export interface ToolContext {
+  /** The hidden-output store (plan12); absent in headless runs and tests without a database. */
+  outputs?: OutputStore;
   coordination?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
   /**
    * The workspace's knowledge -- notes, Resources, knowledge bases -- for the
@@ -130,6 +151,16 @@ export interface ToolResult {
    * them. `content` must still say what each is and where it was saved.
    */
   images?: ToolImage[];
+  /**
+   * The tool's whole output before it was clamped, when it was (plan12):
+   * the loop decides whether to store it out of the context. Never sent to
+   * the model, never persisted in the event log.
+   */
+  raw?: string;
+  /** Set by the loop when the output was captured: its `out_…` handle. */
+  outputId?: string;
+  /** Set by the loop: the raw output's size in bytes, for the turn's counters. */
+  rawBytes?: number;
 }
 
 /**

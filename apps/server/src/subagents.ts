@@ -2,9 +2,14 @@ import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import { projects, threads, turns, type Database } from "@ucch/db";
 import {
+  isSubscription,
   isTransient,
+  otherSubscription,
   resolveHarness,
-  parseModelRequest,
+  routeSubagent,
+  sameSubagentWork,
+  subagentModel,
+  wantsOpenRouter,
   type CatalogueModel,
   type Command,
   type DomainEvent,
@@ -59,6 +64,8 @@ export interface SubagentDeps {
 const RESULT_CHARS = 8_000;
 /** At most one progress line a second, as the CLI subagents' are. */
 const PROGRESS_MS = 1_000;
+/** How long a harness that hit its usage limit is passed over for new subagents. */
+const LIMIT_MEMORY_MS = 30 * 60_000;
 
 const PREAMBLE = [
   "You are a subagent. Another agent started you for one task. Your final reply is returned to it; you may also use the project messaging tools to coordinate while working.",
@@ -78,8 +85,29 @@ export type RunOutcome =
   | { kind: "failed"; error: string }
   | { kind: "cancelled"; error: string };
 
+/** A subagent a tool call started and has not finished: a twin call joins it. */
+interface RunningSubagent {
+  description: string;
+  task: string;
+  model?: string | undefined;
+  /** Its card's handle once launched; null when it never launched. */
+  handle: Promise<SubagentHandle | null>;
+  done: Promise<{ text: string } | { error: string }>;
+}
+
+interface SubagentHandle {
+  sessionId: string;
+  hash: string;
+  subagentId: string;
+  provider: ProviderId;
+  model: string | null;
+  routing: string;
+}
+
 interface LaunchRequest {
   description: string;
+  /** What it is to do: sizes the model when none is named. */
+  task?: string | undefined;
   model?: string | undefined;
   background?: boolean | undefined;
   /** A person may be asked how to go on at a usage limit. */
@@ -146,6 +174,10 @@ export interface ManagedAgent {
  */
 export class SubagentRunner {
   private readonly active = new Map<string, { parentThreadId: string; controller: AbortController }>();
+  /** Tool-call subagents still running, by parent: for joining duplicates. */
+  readonly #running = new Map<string, RunningSubagent[]>();
+  /** `subject:provider` → until when that harness is passed over, after a usage limit. */
+  readonly #limited = new Map<string, number>();
   constructor(private readonly deps: SubagentDeps) {}
 
   cancel(threadId: string): void {
@@ -159,6 +191,11 @@ export class SubagentRunner {
    * Runs one subagent to its end. `subject` is whose subscriptions pay (the
    * parent turn's); `call`, when the harness knows it, the tool call -- a
    * bridge call is matched to its parent's tool call by `claimCall`.
+   *
+   * A call for work a running subagent of the same parent is already doing
+   * (`sameSubagentWork`: the same task, or a "clone"/"retry" of it) starts
+   * nothing: it joins that one, waiting for its answer, or (background)
+   * gets its handle.
    */
   async spawn(
     parentThreadId: string,
@@ -166,6 +203,61 @@ export class SubagentRunner {
     request: SubagentRequest,
     signal: AbortSignal,
     call?: SubagentCall,
+  ): Promise<{ text: string } | { error: string }> {
+    const running = this.#running.get(parentThreadId) ?? [];
+    const twin = running.find((other) => sameSubagentWork(other, request));
+    if (twin) return this.#join(twin, request, signal);
+
+    let setHandle!: (handle: SubagentHandle | null) => void;
+    const entry: RunningSubagent = {
+      description: request.description,
+      task: request.task,
+      model: request.model,
+      handle: new Promise((resolve) => { setHandle = resolve; }),
+      done: Promise.resolve({ error: "" }),
+    };
+    running.push(entry);
+    this.#running.set(parentThreadId, running);
+    entry.done = this.#spawnOne(parentThreadId, subject, request, signal, call, setHandle).finally(() => {
+      setHandle(null);
+      const left = (this.#running.get(parentThreadId) ?? []).filter((other) => other !== entry);
+      if (left.length) this.#running.set(parentThreadId, left);
+      else this.#running.delete(parentThreadId);
+    });
+    if (!request.background) return entry.done;
+    const handle = await entry.handle;
+    return handle ? { text: JSON.stringify({ ...handle, status: "running" }) } : entry.done;
+  }
+
+  /** A duplicate call: the running twin's handle, or its answer. */
+  async #join(twin: RunningSubagent, request: SubagentRequest, signal: AbortSignal): Promise<{ text: string } | { error: string }> {
+    const note = `a subagent is already doing this ("${twin.description}"); joined it rather than starting a duplicate`;
+    if (request.background) {
+      const handle = await twin.handle;
+      if (handle) return { text: JSON.stringify({ ...handle, status: "running", duplicate: true, note }) };
+      return twin.done;
+    }
+    if (signal.aborted) return { error: "the subagent was stopped" };
+    let onAbort!: () => void;
+    const stopped = new Promise<{ error: string }>((resolve) => {
+      onAbort = () => resolve({ error: "the subagent was stopped" });
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      const outcome = await Promise.race([twin.done, stopped]);
+      return "text" in outcome ? { text: `(${note})\n\n${outcome.text}` } : outcome;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  async #spawnOne(
+    parentThreadId: string,
+    subject: string,
+    request: SubagentRequest,
+    signal: AbortSignal,
+    call: SubagentCall | undefined,
+    onHandle: (handle: SubagentHandle) => void,
   ): Promise<{ text: string } | { error: string }> {
     const launched = await this.#launch(
       parentThreadId,
@@ -175,6 +267,7 @@ export class SubagentRunner {
       async () => call ?? (await this.deps.claimCall(parentThreadId, request)),
     );
     if ("error" in launched) return launched;
+    onHandle({ sessionId: launched.childId, hash: launched.hash, subagentId: launched.subagentId, provider: launched.provider, model: launched.model, routing: launched.routing });
     const running = launched
       .run(launched.task(request.task))
       .then(async (outcome) => {
@@ -187,11 +280,26 @@ export class SubagentRunner {
         return { error: message };
       })
       .finally(() => launched.close());
-    if (!request.background) return running;
-    void running.then(async (outcome) => {
-      await this.deps.notify?.(parentThreadId, launched.childId, `Agent ${launched.childId} (${request.description}) ${"text" in outcome ? "completed" : "failed"}:\n${"text" in outcome ? outcome.text : outcome.error}`);
-    }).catch(this.deps.onError);
-    return { text: JSON.stringify({ sessionId: launched.childId, hash: launched.hash, subagentId: launched.subagentId, provider: launched.provider, model: launched.model, routing: launched.routing, status: "running" }) };
+    if (request.background) {
+      void running.then(async (outcome) => {
+        await this.deps.notify?.(parentThreadId, launched.childId, `Agent ${launched.childId} (${request.description}) ${"text" in outcome ? "completed" : "failed"}:\n${"text" in outcome ? outcome.text : outcome.error}`);
+      }).catch(this.deps.onError);
+    }
+    return running;
+  }
+
+  /** Harnesses a subject could run on now, less any that hit a usage limit a moment ago. */
+  async #harnesses(subject: string, model?: string): Promise<(HarnessAvailability & RoutingHarness)[]> {
+    const now = Date.now();
+    return (await this.deps.harnesses(subject, model)).map((h) => {
+      const until = this.#limited.get(`${subject}:${h.provider}`);
+      if (until === undefined) return h;
+      if (until <= now) {
+        this.#limited.delete(`${subject}:${h.provider}`);
+        return h;
+      }
+      return { ...h, usable: false, blocker: `${harnessLabel(h.provider)} hit its usage limit a moment ago` };
+    });
   }
 
   /**
@@ -239,6 +347,44 @@ export class SubagentRunner {
     };
   }
 
+  /**
+   * Asks the person, on the parent's chat, whether a subagent may run on
+   * OpenRouter. True only for an explicit yes; a dismissal or a stop is no.
+   */
+  async #allowOpenRouter(
+    projectId: string,
+    threadId: string,
+    description: string,
+    routing: { provider: ProviderId; model: string | null; label: string },
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const requestId = randomUUID();
+    const append = (events: DomainEvent[]) =>
+      this.deps.store.append({ projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
+    await append([
+      {
+        type: "agent.choice_requested",
+        threadId,
+        requestId,
+        kind: "subagent_openrouter",
+        title: `Run the subagent "${description}" on OpenRouter?`,
+        detail: `${routing.label}. OpenRouter is billed to your key, not to a subscription.`,
+        options: [
+          {
+            id: "allow",
+            label: `Use ${routing.model ?? "OpenRouter"}`,
+            provider: routing.provider,
+            ...(routing.model ? { model: routing.model } : {}),
+            detail: "Billed to the OpenRouter key in Settings",
+          },
+        ],
+      },
+    ]);
+    const answer = await this.deps.choices.wait(requestId, signal);
+    await append([{ type: "agent.choice_resolved", threadId, requestId, optionId: answer.optionId }]).catch(this.deps.onError);
+    return answer.optionId === "allow";
+  }
+
   /** Routes a subagent, makes its session and puts its card on the parent; its turns follow. */
   async #launch(
     parentThreadId: string,
@@ -273,14 +419,20 @@ export class SubagentRunner {
           .orderBy(desc(turns.seq))
           .limit(1);
     const requestedModel = request.model?.trim() || lastTurn?.model || undefined;
-    const harnesses = await this.deps.harnesses(subject, requestedModel);
+    const harnesses = await this.#harnesses(subject, requestedModel);
     const catalogue = requestedModel ? await this.deps.catalogue().catch(() => []) : [];
-    const routing = resolveHarness(request.model?.trim() || (parentProvider === "claude" || parentProvider === "codex" ? requestedModel : undefined), {
+    const routing = routeSubagent(request.model?.trim() || undefined, {
       harnesses,
       catalogue,
       parent: { provider: parentProvider, model: lastTurn?.model ?? null },
       customProvider: this.deps.customProvider,
+      description: request.description,
+      task: request.task ?? "",
+      // The server's own subagents (reviewers, council) are sized by their caller.
+      ...(request.task === undefined ? { effort: "standard" as const } : {}),
     });
+    /** OpenRouter without asking: the request named it. */
+    const openRouterAsked = wantsOpenRouter(request.model, request.description, request.task);
     if (!routing.ok) {
       return {
         error: routing.candidates.length
@@ -289,8 +441,17 @@ export class SubagentRunner {
       };
     }
 
-    const family = requestedModel ? parseModelRequest(requestedModel).family : null;
-    const subscription = harnesses.find((h) => h.provider === (family === "claude" ? "claude" : family === "openai" ? "codex" : routing.provider));
+    // OpenRouter bills a key, not the person's subscriptions: they allow it
+    // first, unless the request named it. The server's own subagents
+    // (reviewers, council) run on models the person picked for them.
+    if (routing.via === "openrouter" && request.attended && !openRouterAsked) {
+      const allowed = await this.#allowOpenRouter(parent.projectId, parentThreadId, request.description, routing, signal);
+      if (!allowed) {
+        return { error: `the person did not allow running this subagent on OpenRouter (${routing.label}). Ask them how to go on: a model a subscription offers, or OpenRouter by name` };
+      }
+    }
+
+    const subscription = harnesses.find((h) => h.provider === routing.provider);
     const quota = subscription?.quota ?? { status: subscription?.usedPercent === undefined ? "unknown" : "ok", ...(subscription?.usedPercent !== undefined ? { usedPercent: subscription.usedPercent } : {}) };
 
     const placed = await place();
@@ -357,6 +518,8 @@ export class SubagentRunner {
     let provider = routing.provider;
     let currentModel = routing.model;
     let autoFallback = false;
+    /** Harnesses this subagent has failed on: never bounced back to. */
+    const tried = new Set<ProviderId>();
     let toolCalls = 0;
     let lastProgress = 0;
     const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
@@ -427,26 +590,40 @@ export class SubagentRunner {
           return { kind: "cancelled", error: "the subagent was stopped" };
         }
         const recoverable = outcome.kind === "limit" || (outcome.kind === "failed" && /model.*(?:not (?:found|available|supported)|unavailable|access|invalid)|(?:unknown|invalid|unsupported) model|not (?:logged|signed) in|authentication|unauthorized|token.*expired/i.test(outcome.error));
-        if (recoverable && !autoFallback && (provider === "claude" || provider === "codex") && requestedModel) {
-          autoFallback = true;
-          const latest = await this.deps.harnesses(subject, requestedModel).catch(() => harnesses);
-          const fallback = resolveHarness(requestedModel, {
-            harnesses: latest.map((h) => ({ ...h, usable: h.provider === "omp" && h.usable })),
-            catalogue: await this.deps.catalogue().catch(() => catalogue),
-            parent: { provider, model: currentModel }, customProvider: "omp",
-          });
-          if (fallback.ok) {
-            provider = fallback.provider;
-            currentModel = fallback.model;
-            await onParent([{ type: "agent.subagent_routed", threadId: parentThreadId, subagentId, provider,
-              model: currentModel, routing: `${fallback.label}; automatic fallback: ${outcome.error}` }]);
+        if (outcome.kind === "limit" && provider !== "native") this.#limited.set(`${subject}:${provider}`, Date.now() + LIMIT_MEMORY_MS);
+        if (recoverable) tried.add(provider);
+        // Carry on by itself: first on the other subscription, with the
+        // brief of the work so far; OpenRouter only when the request named
+        // it, or (nobody to ask) it is the only way left.
+        if (recoverable && isSubscription(provider)) {
+          const latest = await this.#harnesses(subject, requestedModel).catch(() => harnesses);
+          const other = otherSubscription(provider);
+          const otherFree = !tried.has(other) && latest.some((h) => h.provider === other && h.usable && (h.usedPercent === undefined || h.usedPercent <= 90));
+          let next: { provider: ProviderId; model: string | null; label: string } | null = null;
+          if (otherFree) {
+            const model = subagentModel(other, routing.effort, currentModel ?? requestedModel ?? null, latest.find((h) => h.provider === other)?.models);
+            next = { provider: other, model, label: `${model ?? "default model"} on ${harnessLabel(other)}; carried on automatically: ${outcome.error}` };
+          } else if (!tried.has("omp") && (requestedModel || currentModel) && (openRouterAsked || !request.attended)) {
+            const fallback = resolveHarness(request.model?.trim() || requestedModel || currentModel!, {
+              harnesses: latest.map((h) => ({ ...h, usable: h.provider === "omp" && h.usable })),
+              catalogue: await this.deps.catalogue().catch(() => catalogue),
+              parent: { provider, model: currentModel }, customProvider: "omp",
+            });
+            if (fallback.ok) next = { provider: fallback.provider, model: fallback.model, label: `${fallback.label}; automatic fallback: ${outcome.error}` };
+          }
+          if (next) {
+            autoFallback = true;
+            provider = next.provider;
+            currentModel = next.model;
+            await onParent([{ type: "agent.subagent_routed", threadId: parentThreadId, subagentId, provider, model: currentModel, routing: next.label }]);
+            const target = next.provider;
             start = async () => {
               const [state] = await db.select({ provider: threads.provider }).from(threads).where(eq(threads.id, childId)).limit(1);
               if (!state?.provider) return this.deps.dispatch(principal, { type: "thread.send", threadId: childId,
-                provider, ...(currentModel ? { model: currentModel } : {}), text });
+                provider: target, ...(currentModel ? { model: currentModel } : {}), text });
               return this.deps.dispatch(principal, { type: "thread.switch_harness", threadId: childId,
-                targetProvider: provider, ...(currentModel ? { model: currentModel } : {}), reason: "limit",
-                message: first ? "Continue the assigned task from the handoff brief. Preserve completed work." : text });
+                targetProvider: target, ...(currentModel ? { model: currentModel } : {}), reason: "limit",
+                message: first ? "Continue the assigned task from the handoff brief. Preserve completed work; do not redo it." : text });
             };
             continue;
           }
@@ -457,7 +634,7 @@ export class SubagentRunner {
 
         // Its harness hit a usage limit: the person picks how it goes on.
         const requestId = randomUUID();
-        const latest = await this.deps.harnesses(subject, requestedModel).catch(() => harnesses);
+        const latest = await this.#harnesses(subject, requestedModel).catch(() => harnesses);
         await onParent([
           {
             type: "agent.choice_requested",
