@@ -55,6 +55,7 @@ import {
   isRiskyCommand,
   isOpenRouterLimit,
   isUcchAgentTool,
+  isSubscription,
   limitFallback,
   planDraftPrompt,
   planRoundOf,
@@ -91,6 +92,7 @@ import {
   type ReasoningEffort,
   type TokenUsage,
   type WorkspaceAgentSettings,
+  stoppedShort,
 } from "@ucch/protocol";
 import { shellQuote } from "./ssh-executor.js";
 import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog } from "@ucch/protocol/plain";
@@ -157,7 +159,8 @@ import { KNOWLEDGE_TOOLS_GUIDE, type KnowledgeCatalog } from "./knowledge-catalo
 import { enabledSkills, loadSkill } from "./skills.js";
 import { assembleCliInstructions, planSessionPrefix } from "./cli-instructions.js";
 export { ompInstructions } from "./cli-instructions.js";
-import { SubagentRunner, type SubagentCall, type SubagentRequest } from "./subagents.js";
+import { subagentsToRecreate } from "./handoff-subagents.js";
+import { SubagentRunner, type SubagentHarness, type SubagentCall, type SubagentRequest } from "./subagents.js";
 import { TurnSupervisor, type Finding, type SupervisorPolicy } from "./turn-supervisor.js";
 import type { OpenedMemory, SessionMemory } from "./session-memory.js";
 
@@ -409,6 +412,8 @@ interface TurnOptions {
 
 /** How a turn came out, for what follows it. */
 interface TurnReport {
+  /** It reached its own end: whatever asked it to stop came too late. */
+  finished?: boolean;
   turnId?: string;
   end?: "completed" | "cancelled" | "failed";
 }
@@ -608,6 +613,11 @@ export function asidePrompt(transcript: string, question: string): string {
   ].join("\n");
 }
 
+/** Whether a turn reached its own end, rather than being stopped, cut off by a limit or ended without saying how. */
+function finishedItself(stopReason: string | null): boolean {
+  return stopReason !== null && stopReason !== "cancelled" && !stoppedShort(stopReason);
+}
+
 export class AgentTurnReactor {
   /**
    * One controller per running turn.
@@ -729,7 +739,12 @@ export class AgentTurnReactor {
             store,
             bus,
             dispatch,
-            harnesses: (subject, model) => this.#routingHarnesses(subject, model),
+            harnesses: (subject, model, parent) => this.#routingHarnesses(subject, model, parent),
+            freeAccount: (threadId, subject, provider) => this.#freeAccount(threadId, subject, provider),
+            limitReset: async (threadId, subject, provider) => {
+              const limited = await this.#limitedThread(threadId, subject);
+              return limited ? this.#resetOf(limited.projectId, limited.owner, threadId, provider, null) : null;
+            },
             manage: (child) => this.messaging?.manage(child),
             release: (child) => this.messaging?.release(child),
             notify: async (parent, child, text) => { await this.messaging?.notify(parent, child, text); },
@@ -946,7 +961,7 @@ export class AgentTurnReactor {
     return harnessAvailability(cards, { cliEnabled: this.options.cliEnabled ?? false, ompEnabled: this.options.ompEnabled ?? false });
   }
 
-  async #routingHarnesses(subject: string, model?: string) {
+  async #routingHarnesses(subject: string, model?: string, parentThreadId?: string): Promise<SubagentHarness[]> {
     // The last probe, however old: a send never waits on CLI starts (`ProviderService.cards`).
     const cards = await this.options.providers?.cards(subject);
     const available = await this.#harnesses(subject, cards);
@@ -969,14 +984,58 @@ export class AgentTurnReactor {
         return { ...h, usable: installed, blocker: installed ? null : "OMP is not installed on this server" };
       }
       const provider = h.provider as "claude" | "codex";
-      const quota = await this.options.providers?.quotas.get(subject, provider);
+      // The account its parent runs on; another of the person's once that is spent.
+      const account = parentThreadId ? await this.#accountReading(parentThreadId, subject, provider) : null;
+      const quota = await this.options.providers?.quotas.get(subject, provider, account?.profile);
       const windows = quota?.status === "ok" ? quota.windows.filter((w) => !w.model || model?.toLowerCase().includes(w.model)) : [];
-      return { ...h, usable: h.usable && cards?.[provider].authMode !== "api-key",
+      return { ...h, ...(account?.moved ? { profileId: account.profile.id } : {}), usable: h.usable && cards?.[provider].authMode !== "api-key",
         quota: { status: quota?.status ?? "unavailable", ...(quota?.status === "ok" ? { checkedAt: quota.checkedAt } : {}), ...(windows.length ? { usedPercent: Math.max(...windows.map((w) => w.usedPercent)) } : {}) },
         ...(windows.length ? { usedPercent: Math.max(...windows.map((w) => w.usedPercent)) } : {}),
         ...(cards?.[provider].modelsAuthoritative ? { models: cards[provider].models } : {}) };
     }));
     return [...routed, ...antigravity];
+  }
+
+  /**
+   * The account a new subagent of `parentThreadId` would run on at
+   * `provider`: its parent's, or (`moved`) another that is free when that
+   * one is at its limit. Null when the server keeps no accounts.
+   */
+  async #accountReading(parentThreadId: string, subject: string, provider: "claude" | "codex"): Promise<{ profile: ProfileRef; moved: boolean } | null> {
+    if (!this.options.profiles) return null;
+    try {
+      const parent = await this.#limitedThread(parentThreadId, subject);
+      if (!parent) return null;
+      const own = await this.#profileFor(parent.projectId, parent.owner, parent.profileId, provider);
+      if (!own) return null;
+      const quota = await this.options.providers?.quotas.get(subject, provider, toRef(own));
+      const spent = toView(own).limitedUntil !== null || (quota?.status === "ok" && quota.windows.some((w) => w.id !== "spend" && !w.model && w.usedPercent >= 99));
+      const free = spent ? await this.#freeAccount(parentThreadId, subject, provider) : null;
+      return free ? { profile: { id: free.id, dirName: free.dirName }, moved: true } : { profile: toRef(own), moved: false };
+    } catch (error) {
+      // A project that refuses the account says so when the turn starts.
+      this.onError(error);
+      return null;
+    }
+  }
+
+  /** A thread's project and account, and who its turns bill; null when that is not `subject`. */
+  async #limitedThread(threadId: string, subject: string): Promise<{ projectId: string; profileId: string | null; owner: TurnOwner } | null> {
+    const [row] = await this.db
+      .select({ projectId: threads.projectId, profileId: threads.profileId, createdByUserId: threads.createdByUserId, credentialUserId: threads.credentialUserId })
+      .from(threads)
+      .where(eq(threads.id, threadId))
+      .limit(1);
+    const owner = row ? await this.#owner(row.projectId, row, subject) : null;
+    return row && owner ? { projectId: row.projectId, profileId: row.profileId, owner } : null;
+  }
+
+  /** The first of the subject's other accounts of `provider` a thread at its limit could move to now. */
+  async #freeAccount(threadId: string, subject: string, provider: ProviderId): Promise<LimitAccount | null> {
+    if (!this.options.profiles) return null;
+    const limited = await this.#limitedThread(threadId, subject);
+    if (!limited) return null;
+    return (await this.#otherAccounts(limited.projectId, limited.owner, threadId, provider)).find((account) => !account.blocker) ?? null;
   }
 
   /** The shared browser is on for a workspace: the server has one, and the workspace has not turned it off. */
@@ -1657,6 +1716,13 @@ export class AgentTurnReactor {
         return;
       }
       limited = await this.#turn(threadId, text, ready, controller, report, principal?.userId);
+      // Asked to stop for the server's resources, but it finished first: there
+      // is nothing left to carry on, and a continue scheduled anyway would
+      // leave a finished session waiting as "Paused".
+      if (report.finished) {
+        this.#pausing.delete(threadId);
+        this.#stoppedDuring.delete(threadId);
+      }
       reached = true;
     } finally {
       // Only if it is still ours: a turn that overran its own cancellation
@@ -2338,7 +2404,9 @@ export class AgentTurnReactor {
    * same thread, on another harness (`thread.switch_harness`), which is
    * asked the message that failed:
    *
-   * - on the workspace's fallback, without asking, when it turns automatic
+   * - on another of the person's accounts of the same provider, without
+   *   asking, when one is signed in and has room: same harness, same model;
+   * - else on the workspace's fallback, without asking, when it turns automatic
    *   handoff on (`agent_settings.autoHandoff`) -- once per chain, so a
    *   fallback limited too does not switch back on its own;
    * - otherwise on whichever the person picks from a card in the chat
@@ -2374,6 +2442,33 @@ export class AgentTurnReactor {
     // A turn started since (a message sent, the inbox delivered) overtakes
     // the limit: it is running, so there is nothing to hand off.
     if (!limitStillOpen(history.map(({ event }) => event))) return;
+    // Each account that stops on its limit is marked limited, so a chain of
+    // these ends once every account is spent.
+    const owner = this.options.profiles && row.projectId ? await this.#owner(row.projectId, row, principal.userId) : null;
+    const accounts = owner
+      ? await this.#otherAccounts(row.projectId, owner, threadId, provider).catch((error: unknown) => {
+          this.onError(error);
+          return [];
+        })
+      : [];
+    const free = accounts.find((account) => !account.blocker);
+    if (free) {
+      // The checks above can take seconds: a message sent meanwhile wins.
+      if (!limitStillOpen((await this.store.threadHistory(threadId)).map(({ event }) => event))) return;
+      const result = await dispatch(principal, {
+        type: "thread.switch_harness",
+        threadId,
+        targetProvider: provider,
+        targetProfileId: free.id,
+        ...(asked.model ? { model: asked.model } : {}),
+        ...(asked.effort ? { effort: asked.effort } : {}),
+        message: text,
+        reason: "limit",
+        auto: true,
+      });
+      if (result.ok) return;
+      this.onError(new Error(`automatic move of ${threadId} to another account refused: ${result.message}`));
+    }
     const target = limitFallback(readAgentSettings(row.agent), provider);
     const bounced = history.some(
       ({ event }) =>
@@ -2396,21 +2491,19 @@ export class AgentTurnReactor {
       this.onError(new Error(`automatic switch of ${threadId} refused: ${result.message}`));
     }
     if (!row.projectId) return;
-    const owner = await this.#owner(row.projectId, row, principal.userId);
-    if (!owner) return;
+    const payer = owner ?? (await this.#owner(row.projectId, row, principal.userId));
+    if (!payer) return;
     // The person is asked whatever else fails: waiting is always an answer.
     const options = limitOptions(
-      await this.#harnesses(owner.id).catch((error: unknown) => {
+      await this.#harnesses(payer.id).catch((error: unknown) => {
         this.onError(error);
         return [];
       }),
       provider,
-      await this.#otherAccounts(row.projectId, owner, threadId, provider).catch((error: unknown) => {
-        this.onError(error);
-        return [];
-      }),
+      accounts,
     );
-    const reset = await this.#resetOf(row.projectId, owner, threadId, provider, resetsAt);
+    const reset = await this.#resetOf(row.projectId, payer, threadId, provider, resetsAt);
+    const spent = accounts.filter((account) => account.blocker).map((account) => `${account.label}: ${account.blocker}.`);
     const { model, effort, mode, plan, images, subagentId, knowledge } = asked;
     const events: DomainEvent[] = [
       {
@@ -2420,7 +2513,8 @@ export class AgentTurnReactor {
         kind: "harness_limit",
         title: `${harnessLabel(provider)} hit its usage limit`,
         detail:
-          "Pick another harness and model to carry on with: the work so far goes over as a brief, and your last message is sent again. Or set a time to continue here.",
+          "Set a time to continue here, or carry on with another harness: the work so far goes over as a brief, and your last message is sent again." +
+          (spent.length ? ` No other ${harnessLabel(provider)} account can take over. ${spent.join(" ")}` : ""),
         options: [waitOption(provider), ...options].slice(0, 12),
         provider,
         message: text,
@@ -2562,7 +2656,8 @@ export class AgentTurnReactor {
     return Promise.all(
       rows.map(async (row) => {
         const card = await providers.profileHealth(owner.id, provider, toRef(row)).catch(() => null);
-        const view = toView({ ...row, authStatus: card?.authenticated ? "signed_in" : "signed_out" });
+        // An API key is billed by use: never taken as a subscription with room.
+        const view = toView({ ...row, authStatus: card?.authenticated && card.authMode !== "api-key" ? "signed_in" : "signed_out" });
         // Its own meter, asked of its own CLI: a reading that cannot be had
         // in time blocks nothing, the switch says so if it fails.
         const quotas = providers.quotas as ProviderService["quotas"] | undefined;
@@ -2570,7 +2665,7 @@ export class AgentTurnReactor {
           ? await withTimeout(quotas.get(owner.id, provider, toRef(row)), ACCOUNT_QUOTA_MS).catch(() => null)
           : null;
         const windows = quota?.status === "ok" ? quota.windows.filter((w) => w.id !== "spend") : null;
-        return { id: row.id, label: row.label, blocker: accountBlocker(view, project?.requiredContext, windows) };
+        return { id: row.id, dirName: row.dirName, label: row.label, blocker: accountBlocker(view, project?.requiredContext, windows) };
       }),
     );
   }
@@ -2811,6 +2906,7 @@ export class AgentTurnReactor {
       );
     };
     const store = (batch: readonly DomainEvent[]) => {
+      if (batch.some((event) => event.type === "agent.turn_completed" && finishedItself(event.stopReason))) report.finished = true;
       const pausedFor = this.#pausing.get(threadId);
       const events = batch.map((event) => {
         if (worktreeId && event.type === "file.changed") return { ...event, worktreeId };
@@ -4120,13 +4216,14 @@ export class AgentTurnReactor {
         ...(event.toProfileId ? { profileId: event.toProfileId } : {}),
       }, principal?.userId);
       if (controller.signal.aborted) throw new Error("Stopped.");
+      const subagents = event.reason === "limit" ? await this.#subagentsToRecreate(threadId, toProvider, principal?.userId) : null;
       switched = {
         type: "thread.harness_switched",
         threadId,
         fromProvider: event.fromProvider,
         toProvider,
         ...(event.model ? { model: event.model } : {}),
-        brief,
+        brief: subagents ? `${brief}\n\n${subagents}` : brief,
         ...(note ? { briefNote: note } : {}),
         ...(event.reason ? { reason: event.reason } : {}),
         ...(event.fromProfileId !== undefined ? { fromProfileId: event.fromProfileId } : {}),
@@ -4159,6 +4256,24 @@ export class AgentTurnReactor {
       ...(event.effort && isEffort(event.effort) ? { effort: event.effort } : {}),
     });
     if (!sent.ok) this.onError(new Error(`the message after switching ${threadId} could not be sent: ${sent.message}`));
+  }
+
+  /** The brief's note on the subagents a limit stopped (`subagentsToRecreate`); null, not a failed switch, when it cannot be made. */
+  async #subagentsToRecreate(threadId: string, provider: ProviderId, userId: string | undefined): Promise<string | null> {
+    try {
+      const history = sinceCleared((await this.store.threadHistory(threadId)).map(({ event }) => event));
+      if (!history.some((event) => event.type === "agent.subagent_started")) return null;
+      const cards = userId && isSubscription(provider) ? await this.options.providers?.cards(userId).catch(() => undefined) : undefined;
+      const card = cards?.[provider];
+      return subagentsToRecreate(history, {
+        provider,
+        models: card?.modelsAuthoritative ? card.models : undefined,
+        running: this.#subagents?.running(threadId) ?? new Set(),
+      });
+    } catch (error) {
+      this.onError(error);
+      return null;
+    }
   }
 
   /**

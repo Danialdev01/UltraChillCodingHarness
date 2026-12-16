@@ -13,6 +13,8 @@ import {
   passesFilters,
   relativeTime,
   sortSessions,
+  describePause,
+  freshLive,
   statusOf,
   type SidebarProject,
   type SidebarSession,
@@ -45,6 +47,25 @@ function session(over: Partial<SidebarSession> = {}): SidebarSession {
     ...over,
   }
 }
+
+describe("freshLive", () => {
+  it("gives the socket a second's grace, but never holds a pause over a newer list", () => {
+    expect(freshLive(undefined, 5_000)).toBeUndefined()
+    expect(freshLive({ state: "done", at: 4_500 }, 5_000)).toBe("done")
+    expect(freshLive({ state: "done", at: 3_000 }, 5_000)).toBeUndefined()
+    expect(freshLive({ state: "paused", at: 4_900 }, 5_000)).toBeUndefined()
+    expect(freshLive({ state: "paused", at: 5_100 }, 5_000)).toBe("paused")
+  })
+})
+
+describe("describePause", () => {
+  it("says why", () => {
+    expect(describePause("memory", true)).toContain("is at its memory limit")
+    expect(describePause("cpu")).toContain("was at its CPU limit")
+    expect(describePause("restart")).toContain("restarted")
+    expect(describePause(null)).toContain("waiting for room")
+  })
+})
 
 describe("statusOf", () => {
   it("stays running while subagents outlive the turn, however it ended", () => {

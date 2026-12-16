@@ -1415,11 +1415,12 @@ function findSeam(text: string, from: number): number | null {
 /**
  * A turn's cooking time and finish, for the line under its answer.
  *
- * "Cooked for 8m 49s · done 6:42 PM". Either half is dropped when the event
+ * "Cooked for 8m 49s · done 6:42 PM", or "paused", "cut off" or "stopped"
+ * for a turn that did not get to finish. Either half is dropped when the event
  * behind it was not seen, and the whole line when neither was.
  */
 export function describeTiming(
-  message: Pick<ChatMessage, "startedAt" | "completedAt">,
+  message: Pick<ChatMessage, "startedAt" | "completedAt" | "stopReason">,
   locale?: string,
 ): string | null {
   const { startedAt, completedAt } = message;
@@ -1432,7 +1433,8 @@ export function describeTiming(
       hour: "numeric",
       minute: "2-digit",
     });
-    parts.push(`done ${time}`);
+    const ended = { paused: "paused", interrupted: "cut off", cancelled: "stopped" }[message.stopReason ?? ""] ?? "done";
+    parts.push(`${ended} ${time}`);
   }
   return parts.length ? parts.join(" · ") : null;
 }

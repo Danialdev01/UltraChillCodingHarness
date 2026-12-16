@@ -26,7 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { harnessTag } from "@/lib/harnesses"
-import { branchChip, branchLine, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
+import { branchChip, branchLine, describePause, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
 import { cn } from "@/lib/utils"
 import { saveData } from "@/components/prefetch"
 import { TransitionLink } from "@/lib/view-transitions"
@@ -217,7 +217,7 @@ export function SessionCard({
                 role="tooltip"
                 className="bg-popover text-popover-foreground ring-foreground/10 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 z-50 flex w-64 flex-col gap-1.5 rounded-lg p-3 text-xs shadow-md ring-1"
               >
-                <SessionDetails session={session} branch={branch} modelLabel={modelLabel} hostName={hostName} />
+                <SessionDetails session={session} status={status} branch={branch} modelLabel={modelLabel} hostName={hostName} />
               </TooltipPrimitive.Popup>
             </TooltipPrimitive.Positioner>
           </TooltipPrimitive.Portal>
@@ -330,7 +330,6 @@ export function StatusBadge({ status }: { status: SessionStatus }) {
         status === "error" && "text-destructive",
       )}
       aria-hidden
-      title={status === "paused" ? "Paused while the server is at its CPU or memory limit; it continues by itself" : undefined}
     >
       {status === "paused" ? <PauseIcon className="size-3" /> : <StatusDot status={status} />}
       {STATUS_TEXT[status]}
@@ -358,12 +357,15 @@ function SessionDetails({
   branch,
   modelLabel,
   hostName,
+  status,
 }: {
   session: SidebarSession
+  status: SessionStatus
   branch: string
   modelLabel: string
   hostName: string | null
 }) {
+  const agentsOut = session.activeAgents ?? 0
   const row = "text-muted-foreground flex min-w-0 items-center gap-2"
   return (
     <>
@@ -387,6 +389,12 @@ function SessionDetails({
         <GitBranchIcon className="size-3.5 shrink-0" aria-hidden />
         <span className="truncate font-mono">{branch}</span>
       </span>
+      {status === "paused" && <span className="text-warning">{describePause(session.pausedFor, session.status === "paused")}</span>}
+      {agentsOut > 0 && (
+        <span className="text-success">
+          {agentsOut} {agentsOut === 1 ? "subagent" : "subagents"} still working
+        </span>
+      )}
       {session.settleState === "failed" && (
         <span className="text-destructive flex flex-col gap-0.5">
           <span>Settle failed{session.settleConflicts?.length ? " – conflicts" : ""}: {session.settleError}</span>

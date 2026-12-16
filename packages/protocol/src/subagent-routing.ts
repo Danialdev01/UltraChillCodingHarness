@@ -88,9 +88,10 @@ export function subagentModel(
   if (effort === "deep") return same && profile.tier === 1 ? base : frontier;
   if (same) return base;
   if (!profile) return null;
-  // Across vendors: as strong as the one it stands in for.
+  // Across vendors: as strong as the one it stands in for. Sonnet and Sol are
+  // each other's, though Sol's family is the frontier's.
+  if (base && modelTokens(base).includes("sol")) return cheap;
   if (profile.tier === 1) return frontier;
-  if (profile.tier === 2) return target === "claude" ? "sonnet" : null;
   return cheap ?? (target === "claude" ? "sonnet" : null);
 }
 

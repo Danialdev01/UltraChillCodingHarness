@@ -40,6 +40,7 @@ import {
   passesFilters,
   relativeTime,
   sortSessions,
+  freshLive,
   statusOf,
   type SessionStatus,
   type SidebarMode,
@@ -123,10 +124,7 @@ export function SessionSidebar({
   /** A session's status: what the socket said since the list was read, else the row. */
   const statusFor = React.useCallback(
     (session: SidebarSession): SessionStatus => {
-      const heard = live.get(session.id)
-      // Heard before this copy of the list was read: the row is newer.
-      const fresh = heard && heard.at > dataUpdatedAt - 1_000 ? heard.state : undefined
-      return statusOf(session, fresh)
+      return statusOf(session, freshLive(live.get(session.id), dataUpdatedAt))
     },
     [live, dataUpdatedAt],
   )

@@ -103,6 +103,28 @@ export function statusOf(session: SidebarSession, live?: LiveTurnState): Session
   return "idle"
 }
 
+/**
+ * What the socket said, if it is newer than the list. A turn's end and the
+ * list read after it cross on the way, so a second's grace goes to the
+ * socket -- but not to a pause: the list is read again for each one and knows
+ * whether it still holds, and a stale one would sit on a finished session.
+ */
+export function freshLive(heard: { state: LiveTurnState; at: number } | undefined, listReadAt: number): LiveTurnState | undefined {
+  if (!heard) return undefined
+  const grace = heard.state === "paused" ? 0 : 1_000
+  return heard.at > listReadAt - grace ? heard.state : undefined
+}
+
+/** Why a session is paused and what happens next, in one line. */
+export function describePause(reason: SidebarSession["pausedFor"], frozen = false): string {
+  if (reason === "restart") return "The server restarted during this turn. Nothing was lost; it continues by itself in a moment."
+  if (!reason) return "Paused: waiting for room on the server. It continues by itself."
+  const limit = reason === "memory" ? "memory" : "CPU"
+  return frozen
+    ? `Paused: the server is at its ${limit} limit. It resumes by itself once there is room.`
+    : `Paused: the server was at its ${limit} limit. It continues on the same session once there is room.`
+}
+
 const time = (iso: string | null | undefined) => {
   const t = iso ? Date.parse(iso) : Number.NaN
   return Number.isNaN(t) ? 0 : t

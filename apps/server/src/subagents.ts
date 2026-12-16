@@ -19,7 +19,7 @@ import {
 } from "@ucch/protocol";
 import type { Principal } from "./auth.js";
 import type { EventBus } from "./bus.js";
-import { harnessLabel, limitOptions, type ChoiceWaiters, type HarnessAvailability } from "./choices.js";
+import { harnessLabel, limitOptions, waitOption, type ChoiceWaiters, type HarnessAvailability } from "./choices.js";
 import type { EngineResult } from "./engine.js";
 import { applyProjection } from "./engine.js";
 import type { EventStore } from "./eventstore.js";
@@ -38,13 +38,20 @@ export interface SubagentCall {
   toolUseId: string | null;
 }
 
+/** A harness a subagent could start on; `profileId` when not on the account its parent runs on, which is spent. */
+export type SubagentHarness = HarnessAvailability & RoutingHarness & { profileId?: string | undefined };
+
 export interface SubagentDeps {
   db: Database;
   store: EventStore;
   bus: Pick<EventBus, "subscribe">;
   dispatch(principal: Principal, command: Command): Promise<EngineResult>;
   /** The harnesses the subject that pays could run a turn on now. */
-  harnesses(subject: string, model?: string): Promise<(HarnessAvailability & RoutingHarness)[]>;
+  harnesses(subject: string, model?: string, parentThreadId?: string): Promise<SubagentHarness[]>;
+  /** Another account of `provider` a limited session of the subject's could move to now. */
+  freeAccount?(threadId: string, subject: string, provider: ProviderId): Promise<{ id: string; label: string } | null>;
+  /** When the limit a session hit resets, when that is known. */
+  limitReset?(threadId: string, subject: string, provider: ProviderId): Promise<string | null>;
   manage?(threadId: string): void;
   release?(threadId: string): void;
   notify?(parentThreadId: string, childThreadId: string, text: string): Promise<void>;
@@ -167,13 +174,15 @@ export interface ManagedAgent {
  * (`resolveHarness`). Its parent's chat shows it as a subagent card under
  * the tool call, with its harness and a link to its transcript.
  *
- * A usage limit on the subagent's harness asks the person, on the parent,
- * how it should carry on; the answer switches the subagent's session to
+ * A usage limit on the subagent's harness moves it by itself: to another of
+ * the person's accounts there, else to their other subscription. With
+ * neither free the person is asked, on the parent, how it should carry on;
+ * the answer switches the subagent's session to
  * another harness (`thread.switch_harness`, with the brief of its work so
  * far), and the parent's tool call waits on through it.
  */
 export class SubagentRunner {
-  private readonly active = new Map<string, { parentThreadId: string; controller: AbortController }>();
+  private readonly active = new Map<string, { parentThreadId: string; controller: AbortController; background: boolean }>();
   /** Tool-call subagents still running, by parent: for joining duplicates. */
   readonly #running = new Map<string, RunningSubagent[]>();
   /** `subject:provider` → until when that harness is passed over, after a usage limit. */
@@ -182,6 +191,11 @@ export class SubagentRunner {
 
   cancel(threadId: string): void {
     for (const [childId, run] of this.active) if (childId === threadId || run.parentThreadId === threadId) run.controller.abort();
+  }
+
+  /** The background subagents of a session still at work: they outlive its turns. */
+  running(parentThreadId: string): Set<string> {
+    return new Set([...this.active].filter(([, run]) => run.parentThreadId === parentThreadId && run.background && !run.controller.signal.aborted).map(([childId]) => childId));
   }
 
   shutdown(): void { for (const run of this.active.values()) run.controller.abort(); }
@@ -289,9 +303,9 @@ export class SubagentRunner {
   }
 
   /** Harnesses a subject could run on now, less any that hit a usage limit a moment ago. */
-  async #harnesses(subject: string, model?: string): Promise<(HarnessAvailability & RoutingHarness)[]> {
+  async #harnesses(subject: string, model?: string, parentThreadId?: string): Promise<SubagentHarness[]> {
     const now = Date.now();
-    return (await this.deps.harnesses(subject, model)).map((h) => {
+    return (await this.deps.harnesses(subject, model, parentThreadId)).map((h) => {
       const until = this.#limited.get(`${subject}:${h.provider}`);
       if (until === undefined) return h;
       if (until <= now) {
@@ -419,7 +433,7 @@ export class SubagentRunner {
           .orderBy(desc(turns.seq))
           .limit(1);
     const requestedModel = request.model?.trim() || lastTurn?.model || undefined;
-    const harnesses = await this.#harnesses(subject, requestedModel);
+    const harnesses = await this.#harnesses(subject, requestedModel, parentThreadId);
     const catalogue = requestedModel ? await this.deps.catalogue().catch(() => []) : [];
     const routing = routeSubagent(request.model?.trim() || undefined, {
       harnesses,
@@ -470,6 +484,7 @@ export class SubagentRunner {
       title: request.description.slice(0, 200),
       parentThreadId,
       ...(request.readOnly ? { readOnly: true } : {}),
+      ...(subscription?.profileId ? { profileId: subscription.profileId } : {}),
     });
     if (!created.ok) return { error: `could not start the subagent's session: ${created.message}` };
     const made = created.events.find((stored) => stored.event.type === "thread.created")?.event;
@@ -480,7 +495,7 @@ export class SubagentRunner {
     if (!request.background) {
       if (!signal.aborted) signal.addEventListener("abort", () => controller.abort(), { once: true, signal: controller.signal });
     }
-    this.active.set(childId, { parentThreadId, controller });
+    this.active.set(childId, { parentThreadId, controller, background: request.background ?? false });
     // A read-only session's questions are refused, not allowed.
     if (!request.readOnly) this.deps.allowAllFor(childId);
     this.deps.manage?.(childId);
@@ -520,6 +535,9 @@ export class SubagentRunner {
     let autoFallback = false;
     /** Harnesses this subagent has failed on: never bounced back to. */
     const tried = new Set<ProviderId>();
+    /** Accounts it was moved to, and the limit it was moved from while that move is under way. */
+    const accounts = new Set<string>();
+    let moving: string | null = null;
     let toolCalls = 0;
     let lastProgress = 0;
     const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
@@ -590,6 +608,30 @@ export class SubagentRunner {
         if (outcome.kind === "cancelled") {
           return { kind: "cancelled", error: "the subagent was stopped" };
         }
+        // The move to another account did not happen: still at the limit.
+        if (moving && outcome.kind === "failed" && /^the subagent could not (?:start|switch)/.test(outcome.error)) {
+          outcome = { kind: "limit", error: moving };
+        }
+        moving = null;
+        const resume = first ? "Continue the assigned task from the handoff brief. Preserve completed work; do not redo it." : text;
+        // First another of the person's accounts there: same harness, same model.
+        if (outcome.kind === "limit" && isSubscription(provider)) {
+          const account = await this.deps.freeAccount?.(childId, subject, provider).catch((error: unknown) => {
+            this.deps.onError(error);
+            return null;
+          });
+          if (childSignal.aborted) return { kind: "cancelled", error: "the subagent was stopped" };
+          if (account && !accounts.has(account.id)) {
+            accounts.add(account.id);
+            moving = outcome.error;
+            const on = provider;
+            await onParent([{ type: "agent.subagent_routed", threadId: parentThreadId, subagentId, provider, model: currentModel,
+              routing: `${currentModel ?? "default model"} on ${harnessLabel(provider)}, account ${account.label}; carried on automatically: ${outcome.error}` }]);
+            start = () => this.deps.dispatch(principal, { type: "thread.switch_harness", threadId: childId, targetProvider: on, targetProfileId: account.id,
+              ...(currentModel ? { model: currentModel } : {}), reason: "limit", auto: true, message: resume });
+            continue;
+          }
+        }
         const recoverable = outcome.kind === "limit" || (outcome.kind === "failed" && /model.*(?:not (?:found|available|supported)|unavailable|access|invalid)|(?:unknown|invalid|unsupported) model|not (?:logged|signed) in|authentication|unauthorized|token.*expired/i.test(outcome.error));
         if (outcome.kind === "limit" && provider !== "native") this.#limited.set(`${subject}:${provider}`, Date.now() + LIMIT_MEMORY_MS);
         if (recoverable) tried.add(provider);
@@ -624,7 +666,7 @@ export class SubagentRunner {
                 provider: target, ...(currentModel ? { model: currentModel } : {}), text });
               return this.deps.dispatch(principal, { type: "thread.switch_harness", threadId: childId,
                 targetProvider: target, ...(currentModel ? { model: currentModel } : {}), reason: "limit",
-                message: first ? "Continue the assigned task from the handoff brief. Preserve completed work; do not redo it." : text });
+                message: resume });
             };
             continue;
           }
@@ -636,6 +678,11 @@ export class SubagentRunner {
         // Its harness hit a usage limit: the person picks how it goes on.
         const requestId = randomUUID();
         const latest = await this.#harnesses(subject, requestedModel).catch(() => harnesses);
+        const on = provider;
+        // Waiting is for one in the background: the CLI gives up on a
+        // foreground call long before a plan resets.
+        const options = [...(request.background && outcome.kind === "limit" ? [waitOption(on)] : []), ...limitOptions(latest, on)];
+        const reset = options[0]?.schedule ? await this.deps.limitReset?.(childId, subject, on).catch(() => null) : null;
         await onParent([
           {
             type: "agent.choice_requested",
@@ -644,7 +691,8 @@ export class SubagentRunner {
             kind: "subagent_limit",
             title: `${harnessLabel(provider)} could not continue the subagent "${request.description}"`,
             detail: `${outcome.error} Carry on with another harness or model; completed work goes over as a brief.`,
-            options: limitOptions(latest, provider),
+            options,
+            ...(reset ? { resetsAt: reset } : {}),
             childThreadId: childId,
             subagentId,
             provider,
@@ -660,10 +708,23 @@ export class SubagentRunner {
             ...(answer.model ? { model: answer.model } : {}),
           },
         ]);
-        const picked = answer.optionId ? limitOptions(latest, provider).find((option) => option.id === answer.optionId) : undefined;
+        const picked = answer.optionId ? options.find((option) => option.id === answer.optionId) : undefined;
         if (!picked?.provider || picked.blocker) {
           const why = childSignal.aborted ? "the subagent was stopped" : `${harnessLabel(provider)} hit its usage limit, and the subagent was not carried on`;
           return { kind: childSignal.aborted ? "cancelled" : "failed", error: why };
+        }
+        if (picked.schedule) {
+          const at = answer.at ?? reset;
+          if (!at) return { kind: "failed", error: "no time was set to carry the subagent on" };
+          await onParent([{ type: "agent.subagent_routed", threadId: parentThreadId, subagentId, provider, model: currentModel, routing: `waiting for ${harnessLabel(provider)} until ${at.slice(0, 16).replace("T", " ")} UTC` }]);
+          if (!(await sleepUntil(Date.parse(at), childSignal))) return { kind: "cancelled", error: "the subagent was stopped" };
+          // Its limit has reset: everything it was kept from is open again.
+          this.#limited.delete(`${subject}:${provider}`);
+          tried.clear();
+          accounts.clear();
+          start = () => this.deps.dispatch(principal, { type: "thread.send", threadId: childId, provider: on, ...(currentModel ? { model: currentModel } : {}),
+            text: "Your usage limit has reset. Carry on with the task from where you left off." });
+          continue;
         }
         if (picked.id === "custom" && !answer.model) {
           return { kind: "failed", error: "no model was picked to carry the subagent on" };
@@ -765,6 +826,23 @@ export class SubagentRunner {
       signal.removeEventListener("abort", onAbort);
     }
   }
+}
+
+/** Resolves true at `at`, or false as soon as `signal` aborts. */
+function sleepUntil(at: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve(false);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, Math.max(0, at - Date.now()));
+    timer.unref?.();
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function knownProvider(value: string | null): ProviderId | null {

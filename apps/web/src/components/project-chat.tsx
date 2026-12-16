@@ -122,7 +122,7 @@ import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";
 import { fetchHarnessSettings, resumeSessionNow } from "@/lib/workspace-api";
 import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults";
 import { cliContextWindow, isShowWidgetTool } from "@ucch/protocol/plain";
-import { TurnProgress } from "@/components/turn-progress";
+import { AgentsProgress, TurnProgress } from "@/components/turn-progress";
 import { PermissionPromptCard } from "@/components/permission-prompt";
 import { subagentConversation, subagentParentRequest } from "@/lib/subagent-chat";
 import { CouncilCard } from "@/components/council-card";
@@ -158,7 +158,7 @@ import {
 import { ProviderSelect, useAccounts, useProviders } from "@/components/provider-picker";
 import { AntigravityQuotaIndicator } from "@/components/antigravity-settings";
 import { ChoicePromptCard } from "@/components/choice-prompt";
-import { PausedCard, ResumeCard } from "@/components/resume-card";
+import { PausedBySidebar, PausedCard, ResumeCard } from "@/components/resume-card";
 import { useProjectSessions } from "@/lib/project-sessions";
 import {
   billingLabel,
@@ -3085,6 +3085,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               stopping={cancelling}
             />
           )}
+          {!active && !running && !sending && !prompts.length && (
+            <AgentsProgress onStop={() => void cancel()} stopping={cancelling} />
+          )}
           {compacting && (
             <p className="text-muted-foreground flex items-center gap-2 px-1 text-xs" data-testid="compacting">
               <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
@@ -3125,6 +3128,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               frozen={false}
               onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})}
               onCancel={() => updateResume(scheduledResume.resumeId, null)}
+            />
+          )}
+          {!frozen && !scheduledResume && threadId && project.workspaceId && !running && !sending && (
+            <PausedBySidebar
+              workspaceId={project.workspaceId}
+              threadId={threadId}
+              onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})}
             />
           )}
           {scheduledResume && (!scheduledResume.reason || scheduledResume.reason === "limit") && !running && !sending && (

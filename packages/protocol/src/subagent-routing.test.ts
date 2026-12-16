@@ -51,6 +51,9 @@ describe("subagentModel", () => {
     expect(subagentModel("claude", "standard", "gpt-6")).toBe("opus");
     expect(subagentModel("codex", "standard", "claude-opus-5-5")).toBeNull();
     expect(subagentModel("claude", "standard", "gpt-6-mini")).toBe("sonnet");
+    // Sonnet and Sol stand in for each other.
+    expect(subagentModel("codex", "standard", "claude-sonnet-5-5", [{ id: "gpt-6" }, { id: "gpt-6-sol" }])).toBe("gpt-6-sol");
+    expect(subagentModel("claude", "standard", "gpt-6-sol")).toBe("sonnet");
   });
 });
 

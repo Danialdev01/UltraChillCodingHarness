@@ -8,20 +8,11 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (1)
+## Planned (0)
 
-### Fix unclear what happend
+_Nothing here._
 
-<!-- task:ffb381e4-1d7d-4037-baa4-99a80e88686b -->
-- stage: planned · status: idle · updated: 2026-12-16T08:46:21.221Z
-
-From the image, it looks like inside the main chat section the ultrabrain is done but at the sidebar it says paused ? make sure to indicate or mention any running processes.
-
-References:
-
-- ![ArcoLinux_2026-12-15_16-42-11.png](references/todo/ffb381e4-1d7d-4037-baa4-99a80e88686b/ArcoLinux_2026-12-15_16-42-11.png)
-
-## In progress (4)
+## In progress (5)
 
 ### fix the chat section says the ai harness reached its limit but it inside the sidebar info chat section says it still have and i checked inside the official claude code web it says it still have.
 
@@ -69,6 +60,17 @@ References:
 References:
 
 - ![ArcoLinux_2026-12-15_16-34-02.png](references/todo/d34cd6df-c0a0-4200-9fbe-4f9ae9b976ce/ArcoLinux_2026-12-15_16-34-02.png)
+
+### Fix unclear what happend
+
+<!-- task:ffb381e4-1d7d-4037-baa4-99a80e88686b -->
+- stage: in_progress · status: idle · updated: 2026-12-16T09:46:05.392Z
+
+From the image, it looks like inside the main chat section the ultrabrain is done but at the sidebar it says paused ? make sure to indicate or mention any running processes.
+
+References:
+
+- ![ArcoLinux_2026-12-15_16-42-11.png](references/todo/ffb381e4-1d7d-4037-baa4-99a80e88686b/ArcoLinux_2026-12-15_16-42-11.png)
 
 ## In review (0)
 

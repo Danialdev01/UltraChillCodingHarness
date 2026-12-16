@@ -254,7 +254,11 @@ export class WorkspaceService {
             and t."parent_thread_id" is null
             and t."archived_at" is null
             and t."settle_state" is distinct from 'settled'
-            and t."status" in ('running', 'queued', 'cancelling')
+            and t."status" is distinct from 'paused'
+            and (
+              t."status" in ('running', 'queued', 'cancelling')
+              or exists (select 1 from "agent_runs" r where r."parent_thread_id" = t."id" and r."status" = 'running')
+            )
             and coalesce(t."scheduled_resume" ->> 'reason', '') not in ('memory', 'cpu', 'restart')
         )`,
       })

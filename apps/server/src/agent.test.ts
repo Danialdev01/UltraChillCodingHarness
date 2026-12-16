@@ -382,7 +382,7 @@ describe("steering a turn", () => {
    * A CLI turn that runs until `finish` is called, against a database that
    * answers the turn's selects in order and every later one with the thread.
    */
-  async function steerable(options: { takesInput: boolean }) {
+  async function steerable(options: { takesInput: boolean; governor?: unknown; finishesAnyway?: boolean }) {
     const root = await mkdtemp(join(tmpdir(), "ucch-agent-"));
     const steered: string[] = [];
     let finish = () => {};
@@ -395,7 +395,7 @@ describe("steering a turn", () => {
           run: (input: { turnId: string }) => ({
             events: (async function* () {
               await done;
-              yield { ...completed(input.turnId), ...(interrupted ? { stopReason: "cancelled" } : {}) };
+              yield { ...completed(input.turnId), ...(interrupted && !options.finishesAnyway ? { stopReason: "cancelled" } : {}) };
             })(),
             ...(options.takesInput ? { steer: (text: string) => (steered.push(text), true) } : {}),
             interrupt: async () => {
@@ -415,7 +415,7 @@ describe("steering a turn", () => {
     const rows: unknown[][] = [[thread], [{ stack: null }], [owner], [person]];
     const appended: DomainEvent[][] = [];
     const chain: Record<string, unknown> = {};
-    const next = () => Promise.resolve(rows.shift() ?? [thread]);
+    const next = () => Promise.resolve(rows.shift() ?? [options.governor ? { ...thread, ...person, provider: "claude" } : thread]);
     for (const step of ["from", "innerJoin", "where", "orderBy"]) chain[step] = () => chain;
     chain.limit = next;
     chain.then = (resolve: (value: unknown) => void, reject: (error: unknown) => void) => next().then(resolve, reject);
@@ -428,7 +428,7 @@ describe("steering a turn", () => {
       threadHistory: async () => [],
     } as unknown as EventStore;
     const errors: unknown[] = [];
-    const agent = new AgentTurnReactor(db, store, { cliEnabled: true, workspaceRoot: root, providers, dispatch } as unknown as AgentOptions, (error) => errors.push(error));
+    const agent = new AgentTurnReactor(db, store, { cliEnabled: true, workspaceRoot: root, providers, dispatch, governor: options.governor } as unknown as AgentOptions, (error) => errors.push(error));
     const until = async (seen: (events: DomainEvent[]) => boolean) => {
       const deadline = Date.now() + 2_000;
       while (!seen(appended.flat()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -436,6 +436,31 @@ describe("steering a turn", () => {
     const delivered = () => appended.flat().filter((event) => event.type === "steer.delivered");
     return { agent, steered, finish, dispatched, appended, until, delivered, errors, cleanup: () => rm(root, { recursive: true, force: true }) };
   }
+
+  it.each([
+    { finishesAnyway: false, stopReason: "paused", continues: 1 },
+    // It was done before the stop reached it: nothing to continue, so nothing waits as "Paused".
+    { finishesAnyway: true, stopReason: "end_turn", continues: 0 },
+  ])("stopped for the server's resources: ends $stopReason, $continues continue scheduled", async ({ finishesAnyway, stopReason, continues }) => {
+    let governed: { checkpointStop: (reason: "cpu") => void } | undefined;
+    const governor = {
+      register: (turn: typeof governed) => ((governed = turn), () => {}),
+      roomToContinue: () => false,
+    };
+    const t = await steerable({ takesInput: false, governor, finishesAnyway });
+    try {
+      t.agent.react(claude, [message]);
+      await t.until((events) => events.some((event) => event.type === "turn.started"));
+      governed!.checkpointStop("cpu");
+      await t.until((events) => events.some((event) => event.type === "agent.turn_completed"));
+      await settle();
+      expect(t.appended.flat().find((event) => event.type === "agent.turn_completed")).toMatchObject({ stopReason });
+      expect(t.appended.flat().filter((event) => event.type === "thread.resume_scheduled")).toHaveLength(continues);
+    } finally {
+      await t.agent.killAll();
+      await t.cleanup();
+    }
+  });
 
   it("hands it to a CLI run that takes input, and records it read", async () => {
     const t = await steerable({ takesInput: true });
@@ -1767,6 +1792,90 @@ describe("automatic switch on a usage limit (OM4.6)", () => {
       { type: "thread.switch_harness", threadId: THREAD, targetProvider: "codex", message: "Add the retry test", reason: "limit", auto: true },
     ]);
     expect(run.errors).toEqual([]);
+  });
+
+  describe("with more than one account", () => {
+    const account = (id: string, label: string, limitResetsAt: Date | null = null) => ({
+      id, subject: USER, provider: "claude", label, context: "personal", dirName: label === "Default" ? "claude" : `claude-${label}`,
+      authStatus: "signed_in", limitResetsAt, limitEstimated: false, lastUsedAt: null, createdAt: new Date(), warmupCron: null,
+    });
+    const FIRST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const SECOND = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const reactor = (settings: unknown, second: ReturnType<typeof account>) => {
+      const run = limitReactor(settings);
+      const agent = run.agent as unknown as { options: Record<string, unknown>; db: unknown };
+      const first = account(FIRST, "Default");
+      agent.options.profiles = {
+        list: async () => [first, second],
+        owned: async () => null,
+        projectDefault: async () => null,
+        defaultFor: async () => first,
+        touch: async () => {},
+        markLimited: async () => new Date(),
+      };
+      Object.assign(agent.options.providers as object, { profileHealth: async () => ({ authenticated: true, authMode: "subscription" }) });
+      // Answered by what is asked: these reads come in no fixed order.
+      const base = agent.db as { select(fields?: Record<string, unknown>): unknown };
+      agent.db = {
+        ...base,
+        select: (fields?: Record<string, unknown>) => {
+          const rows = !fields ? null
+            : "creator" in fields ? [{ creator: USER }]
+            : "openrouterKeyEncrypted" in fields ? [person]
+            : "requiredContext" in fields ? [{ requiredContext: null }]
+            : Object.keys(fields).join() === "profileId" ? [{ profileId: null }]
+            : null;
+          if (!rows) return base.select(fields);
+          const chain: Record<string, unknown> = {};
+          for (const step of ["from", "innerJoin", "where", "orderBy"]) chain[step] = () => chain;
+          chain.limit = () => Promise.resolve(rows);
+          return chain;
+        },
+      };
+      return run;
+    };
+
+    it("moves to the other account by itself, before the workspace's fallback", async () => {
+      const run = reactor(on, account(SECOND, "Second"));
+      run.agent.react({ ...ask, model: "claude-opus-5-5" }, [asked], principal);
+      await settled(run);
+      for (let i = 0; i < 20 && run.dispatched.length === 0; i++) await settle();
+      expect(run.dispatched).toEqual([
+        { type: "thread.switch_harness", threadId: THREAD, targetProvider: "claude", targetProfileId: SECOND, model: "claude-opus-5-5", message: "Add the retry test", reason: "limit", auto: true },
+      ]);
+      expect(run.appended.flat().some((e) => e.type === "agent.choice_requested")).toBe(false);
+    });
+
+    it("asks once, saying why, when the other account is spent too", async () => {
+      const run = reactor({}, account(SECOND, "Second", new Date(Date.now() + 3_600_000)));
+      run.agent.react(ask, [asked], principal);
+      await settled(run);
+      const cards = () => run.appended.flat().filter((e) => e.type === "agent.choice_requested");
+      for (let i = 0; i < 20 && cards().length === 0; i++) await settle();
+      expect(run.dispatched).toEqual([]);
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toMatchObject({ detail: expect.stringContaining("Second: Limited until") });
+      expect(JSON.stringify(cards()[0])).not.toContain("profile:");
+    });
+  });
+
+  it("tells the harness taking over which subagents to start again", async () => {
+    const turnId = "55555555-5555-4555-8555-555555555555";
+    const at = { threadId: THREAD, turnId };
+    const log = [
+      asked,
+      { type: "turn.started", ...at },
+      { type: "agent.tool_use", ...at, toolUseId: "a", name: "Agent", input: { prompt: "Write the parser", model: "sonnet" } },
+      { type: "agent.subagent_started", ...at, subagentId: "a", parentToolUseId: "a", agent: "general-purpose", description: "Parser", model: null },
+      { type: "agent.subagent_finished", ...at, subagentId: "a", status: "aborted", result: null },
+      { type: "agent.turn_failed", ...at, error: "limit", limit: true },
+    ] as DomainEvent[];
+    const run = limitReactor({}, log, [[owner], [person]]);
+    const requested: DomainEvent = { type: "thread.harness_switch_requested", threadId: THREAD, fromProvider: "claude", targetProvider: "codex", message: "Add the retry test", reason: "limit" };
+    run.agent.react({ type: "thread.switch_harness", threadId: THREAD, targetProvider: "codex", reason: "limit" }, [requested], principal);
+    const ended = () => run.appended.flat().find((e) => e.type === "thread.harness_switched" || e.type === "thread.harness_switch_failed");
+    for (let i = 0; i < 50 && !ended(); i++) await settle();
+    expect(ended()).toMatchObject({ type: "thread.harness_switched", toProvider: "codex", brief: expect.stringMatching(/Subagents to start again[\s\S]*"Parser"[\s\S]*Write the parser/) });
   });
 
   it("asks in the chat which harness carries on when nothing is automatic, and switches to the answer", async () => {

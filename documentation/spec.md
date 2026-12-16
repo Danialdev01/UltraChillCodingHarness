@@ -253,7 +253,7 @@ Toggle with **+ → Documentation** or `/documentation`. This mode creates, edit
 ## 9. OMP features
 
 All of these need `OMP_ENABLED`, the pinned `omp` binary (in the image) and an OpenRouter key.
-- **Subagents**: OMP's `task` (and Claude Code's `Agent`/`Task`) show as one card per call, with each subagent's progress and result (`agent.subagent_started/progress/finished`, `subagents` table). Up to `OMP_WORKERS_PER_TURN` (4) at once. They work in an isolated copy of the worktree when the workspace turns on isolated fan-out.
+- **Subagents**: OMP's `task` (and Claude Code's `Agent`/`Task`) show as one card per call, with each subagent's progress and result (`agent.subagent_started/progress/finished`, `subagents` table). Up to `OMP_WORKERS_PER_TURN` (4) at once. They work in an isolated copy of the worktree when the workspace turns on isolated fan-out. Background `ucch_agent` ones outlive the turn that sent them: until they are back the chat says "2 subagents still working" above the composer, with Stop, and the session counts as running in the sidebar and the workspace list (`activeAgents`, read from `agent_runs`). A session the sidebar shows as paused always has its paused card in the chat, with the reason: both read the same row (`usePausedSession`). A turn that finishes before a resource stop reaches it is done, and no continue is scheduled.
 - **Code review** (the "Review" button in the Git view; `review.run` command):
   1. `omp-review.ts` reads the diff (uncommitted, branch or commit) and hands it to OMP's bundled `reviewer`.
   2. The verdict (correct or not, why, and findings with priority P0–P3 and confidence) is stored in `reviews` and shown in a banner (`review.requested/completed/failed`).

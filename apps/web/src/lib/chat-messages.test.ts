@@ -645,6 +645,11 @@ describe("turn timing", () => {
       "Cooked for 8m 49s · done 6:42 PM",
     );
     expect(describeTiming({ startedAt: null, completedAt: done }, "en-US")).toBe("done 6:42 PM");
+    const ended = (stopReason: string) => describeTiming({ startedAt: null, completedAt: done, stopReason }, "en-US");
+    expect(ended("end_turn")).toBe("done 6:42 PM");
+    expect(ended("paused")).toBe("paused 6:42 PM");
+    expect(ended("interrupted")).toBe("cut off 6:42 PM");
+    expect(ended("cancelled")).toBe("stopped 6:42 PM");
     expect(describeTiming({ startedAt: 1, completedAt: null })).toBeNull();
     expect(describeTiming({ startedAt: null, completedAt: null })).toBeNull();
   });
