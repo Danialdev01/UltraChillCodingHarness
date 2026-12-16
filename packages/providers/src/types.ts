@@ -70,9 +70,6 @@ export interface ProviderImage {
 }
 
 export interface ProviderRunInput {
-  /** Server-supplied Stop and PostToolUse bridge command. */
-  doneHook?: { command: string };
-  captureHook?: { command: string };
   /** Continue this native worker through its owning harness session. */
   subagentId?: string;
   /** Claude Code: the agentId that worker is continued by (`SendMessage`). */
@@ -274,7 +271,6 @@ export interface ProviderRateLimits {
 }
 
 export interface AgentProvider {
-  capturesOutput?(ctx: RunContext): Promise<boolean>;
   readonly id: CliProviderId;
   readonly label: string;
   /** Default choices when the provider does not expose a live catalogue. */

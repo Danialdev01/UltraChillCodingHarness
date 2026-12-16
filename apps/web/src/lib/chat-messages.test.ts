@@ -3,7 +3,6 @@ import { isTransient, type DomainEvent } from "@ucch/protocol";
 import {
   describeCompaction,
   describeSent,
-  describeGate,
   describeStop,
   describeTiming,
   estimateTokens,
@@ -266,20 +265,6 @@ describe("toMessages", () => {
     expect(running).toBe(false);
     expect(messages[1]).toMatchObject({ stopReason: "cancelled", streaming: false });
     expect(messages[1]!.error).toBeUndefined();
-  });
-
-  it("carries the done gate's result, and nothing when it did not run", () => {
-    const ended = toolTurn.at(-1) as Extract<DomainEvent, { type: "agent.turn_completed" }>;
-    const gate = { rounds: 2, passed: false, report: "a.ts:1 error" };
-    expect(log(...toolTurn.slice(0, -1), { ...ended, gate }).messages.at(-1)!.gate).toEqual(gate);
-    expect(log(...toolTurn).messages.at(-1)!.gate).toBeUndefined();
-  });
-
-  it("says how the checks went", () => {
-    expect(describeGate({ rounds: 0, passed: true })).toBe("Checks passed");
-    expect(describeGate({ rounds: 1, passed: true })).toBe("Checks fixed after 1 round");
-    expect(describeGate({ rounds: 2, passed: false })).toBe("Checks still failing after 2 rounds");
-    expect(describeGate({ rounds: 0, passed: false })).toBe("Checks failing");
   });
 
   it("closes a message that never became a turn, without an error", () => {

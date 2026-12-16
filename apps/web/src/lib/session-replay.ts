@@ -14,19 +14,10 @@ function subscribe(client: UcchClient, id: string) {
     if (row.seq !== null) store.push(row);
   });
   const offReconnect = client.onReconnect(() => store.reset());
-  // A drop loses what streamed, so the history is asked for again as before;
-  // a hidden session goes on listening and comes back with it.
-  let settled = false;
-  void held.ready.then(() => (settled = true), () => {});
   return {
-    client,
     store,
     ready: held.ready,
-    /** Whether the history has arrived. */
-    get settled() {
-      return settled;
-    },
-    attach(callback: NoteChange | undefined) {
+    attach(callback: NoteChange) {
       noteChanged = callback;
     },
     off() {
@@ -41,8 +32,6 @@ function subscribe(client: UcchClient, id: string) {
 // One unclaimed click per connection. Never subscribe on hover or reuse a
 // previous visit's history. If routing fails, release the server subscription.
 const pending = new WeakMap<UcchClient, { id: string; take: () => ReturnType<typeof subscribe> }>();
-
-export type SessionReplay = ReturnType<typeof subscribe>;
 
 export function startSessionReplay(client: UcchClient, id: string) {
   const previous = pending.get(client);

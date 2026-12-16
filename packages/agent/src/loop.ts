@@ -1,5 +1,5 @@
 import { asksForWidget, cacheHitRatio, isModelImageType, occupancy, WIDGET_TURN_NUDGE, type DomainEvent, type TokenUsage } from "@ucch/protocol";
-import type { BrowserProvider } from "@ucch/browser/tools";
+import { BROWSER_ENTRY, type BrowserProvider } from "@ucch/browser/tools";
 import type { ChatMessage, Complete, TextPart, ToolCall, UserContentPart } from "./completion.js";
 import type { Executor } from "./executor.js";
 import { captureResult, outputTitle } from "./capture.js";
@@ -15,7 +15,7 @@ import {
   type PruneStore,
 } from "./context.js";
 import { buildPrompt, segmentsFor } from "./prompt.js";
-import { deferredGroups, namedToolset, openGroup, schemasFor, toolsFor, unusedGroups, type RegistryOptions, type ToolPreset } from "./registry.js";
+import { browserToolset, namedToolset, schemasFor, toolsFor, type RegistryOptions, type ToolPreset } from "./registry.js";
 import type { DocumentsBackends } from "./documents.js";
 import type { ResearchBackends } from "./research.js";
 import { runTool, turnTool, type ToolOutcome } from "./run-tool.js";
@@ -116,10 +116,6 @@ export interface TurnInput {
    * model would otherwise end the turn, so a late one still gets an answer.
    */
   drainSteers?: () => string[];
-  /** Check the completed work before accepting a final answer. */
-  beforeDone?: () => Promise<string | null>;
-  /** One diagnostics pass per batch of successful edits. */
-  diagnose?: (paths: string[]) => Promise<string>;
   /** Staged attachments, for `attach_upload`. Omitted where there are none. */
   uploads?: UploadStaging;
   /**
@@ -279,11 +275,10 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   // The frozen per-preset array, passed straight through: the same object
   // every request is what keeps the cached prefix byte-identical.
   //
-  // Replaced only when a deferred group opens (`ToolGroup`): at most once per
-  // group in a thread, because a later turn starts with it open.
-  let registry: RegistryOptions = input.toolset
-    ? input.registry
-    : { ...input.registry, deferred: input.registry.deferred ?? unusedGroups(input.history) };
+  // Replaced once at most: a turn offered only `browser_open` gets every
+  // browser tool after that call succeeds. They sit at the end of the
+  // list, so the cached prefix holds up to them.
+  let registry = input.registry;
   let tools = input.toolset ? namedToolset(input.toolset).schemas : schemasFor(input.preset, registry);
 
   const usage: TokenUsage = {
@@ -294,9 +289,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   };
   let costUsd = 0;
   let stopReason: string | null = "max_iterations";
-  const reads = new Map<string, { id: string; step: number; fingerprint: string }>();
   let iterations = 0;
-  let gateRounds = 0;
   let text = "";
 
   /** Failed calls this turn, by tool and verbatim arguments. See below. */
@@ -464,26 +457,6 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
         for (const steer of late) messages.push({ role: "user", content: steer });
         continue;
       }
-      if (input.beforeDone && gateRounds < 2 && i + 1 < input.maxIterations && !signal.aborted && completion.finishReason === "stop") {
-        const report = await input.beforeDone().catch((error: unknown) => {
-          input.onDiagnostic?.(`Completion checks unavailable: ${String(error)}`);
-          return null;
-        });
-        if (signal.aborted) {
-          stopReason = "cancelled";
-          break;
-        }
-        const pending = input.drainSteers?.() ?? [];
-        if (pending.length || report) {
-          if (pending.length) {
-            for (const steer of pending) messages.push({ role: "user", content: steer });
-          } else if (report) {
-            gateRounds++;
-            messages.push({ role: "user", content: report });
-          }
-          continue;
-        }
-      }
       stopReason = completion.finishReason;
       text = completion.text;
       break;
@@ -500,54 +473,9 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       })),
     );
 
-    // A call to a tool its group still holds back opens the group and runs:
-    // the model named it from its instructions, and refusing would only cost
-    // a round trip.
-    if (!input.toolset) {
-      for (const group of deferredGroups(registry)) {
-        const held = calls.some(({ function: { name } }) => group.tools.includes(name) && !group.entries.includes(name));
-        if (held) registry = openGroup(registry, group.name);
-      }
-    }
-
     // `runTool` never rejects, so this cannot reject and no sibling result
     // can be lost to another's failure.
-    const results = await dispatch(calls, { ...input, registry });
-
-    for (const [index, result] of results.entries()) {
-      const name = calls[index]!.function.name;
-      if (name === "bash" || turnTool(input, name)?.permission !== "read") reads.clear();
-      if (name !== "read_file" || !result.fileRead || result.isError || result.images?.length) continue;
-      const { key, fingerprint } = result.fileRead;
-      const prior = reads.get(key);
-      if (prior && prior.fingerprint === fingerprint &&
-          messages.some(m => m.role === "tool" && m.tool_call_id === prior.id && m.content === result.content)) {
-        result.content = `unchanged since your read at step ${prior.step}`;
-        reads.delete(key); // An immediate repeat explicitly asks for the text.
-      } else {
-        reads.set(key, { id: result.toolUseId, step: iterations, fingerprint });
-      }
-    }
-
-    if (input.diagnose && !signal.aborted) {
-      const paths = new Set<string>();
-      let last = -1;
-      for (const [index, call] of calls.entries()) {
-        if (results[index]!.isError || !["write_file", "edit_file"].includes(call.function.name)) continue;
-        const args = parseInput(call.function.arguments) as { path?: unknown } | null;
-        if (typeof args?.path !== "string") continue;
-        paths.add(args.path);
-        last = index;
-      }
-      if (last >= 0) {
-        try {
-          const note = await input.diagnose([...paths]);
-          if (note) results[last]!.content += "\n\n" + note;
-        } catch (error) {
-          input.onDiagnostic?.(`Edit diagnostics unavailable: ${String(error)}`);
-        }
-      }
-    }
+    const results = await dispatch(calls, registry === input.registry ? input : { ...input, registry });
 
     // Large output stored out of the context, before anything else touches
     // the content: what is appended below is the excerpt, so a replay sends
@@ -589,16 +517,17 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       }
     }
 
-    // An entry tool succeeded: the rest of its group from the next request on.
+    // The browser is open: the rest of its tools from the next request on.
     // Before the results are stored, so a replay sends the same bytes.
-    if (!input.toolset) {
-      for (const group of deferredGroups(registry)) {
-        const opened = results.find((result, index) => !result.isError && group.entries.includes(calls[index]!.function.name));
-        if (!opened) continue;
-        registry = openGroup(registry, group.name);
-        opened.content = `${opened.content}\n\nThe other ${group.label} tools are now available.`;
-      }
+    if (
+      !input.toolset &&
+      browserToolset(registry) === "entry" &&
+      results.some((result, index) => !result.isError && calls[index]!.function.name === BROWSER_ENTRY)
+    ) {
+      registry = { ...registry, browser: "full" };
       tools = schemasFor(input.preset, registry);
+      const opened = results.find((result, index) => !result.isError && calls[index]!.function.name === BROWSER_ENTRY)!;
+      opened.content = `${opened.content}\n\nThe other browser tools are now available.`;
     }
 
     for (const result of results) {

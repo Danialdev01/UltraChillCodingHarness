@@ -10,9 +10,3 @@ onlyBuiltDependencies:
 overrides:
   # drizzle-kit's abandoned loader pins an esbuild whose dev server answers any site.
   "@esbuild-kit/core-utils>esbuild": "^0.25.12"
-
-# dependency-cruiser needs the JS compiler API absent from TypeScript 7.0.
-packageExtensions:
-  dependency-cruiser:
-    dependencies:
-      typescript: ^6.0.0

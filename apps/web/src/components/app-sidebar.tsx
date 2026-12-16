@@ -205,8 +205,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             </div>
           </div>
 
-          {/* A workspace's own lists, coming in with its page. */}
-          <SidebarContent key={activeWorkspaceId} className="ucch-view-in">
+          <SidebarContent>
             {resources.open && activeWorkspaceId ? (
               <ResourcesPanel workspaceId={activeWorkspaceId} permissions={activeWorkspace?.permissions ?? []} />
             ) : (

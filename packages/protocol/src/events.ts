@@ -1046,18 +1046,6 @@ const AgentMessage = z.object({
   partial: z.boolean().optional(),
 });
 
-/**
- * How the turn came out of the done gate (plan13 Phase B): `rounds` is how
- * many times its checks sent the agent back to work, `report` what they still
- * said at the end. A run that passes first time has `rounds` 0.
- */
-export const TurnGate = z.object({
-  rounds: z.number().int().nonnegative(),
-  passed: z.boolean(),
-  report: z.string().optional(),
-});
-export type TurnGate = z.infer<typeof TurnGate>;
-
 const AgentTurnCompleted = z.object({
   type: z.literal("agent.turn_completed"),
   threadId: z.string().uuid(),
@@ -1065,8 +1053,6 @@ const AgentTurnCompleted = z.object({
   stopReason: z.string().nullable(),
   usage: TokenUsage,
   costUsd: z.number().nonnegative(),
-  /** Absent when the gate did not run: nothing changed, it is off, or it could not finish. */
-  gate: TurnGate.optional(),
 });
 
 /**

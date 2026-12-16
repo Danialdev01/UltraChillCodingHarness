@@ -24,7 +24,3 @@ apps/web/next-env.d.ts
 .attachments/
 .agent/attachments/
 .agent/browser/
-
-.stryker-tmp/
-reports/mutation/
-reports/stryker-incremental.json

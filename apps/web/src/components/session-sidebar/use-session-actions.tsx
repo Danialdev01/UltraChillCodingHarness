@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { usePathname } from "next/navigation"
 import { ArchiveIcon, ArchiveRestoreIcon, CheckIcon, CopyIcon, PencilIcon, PinIcon, PinOffIcon, Trash2Icon } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
@@ -23,7 +24,7 @@ import type { Project, Workspace } from "@/lib/session"
 import type { SessionStatus, SidebarSession } from "@/lib/session-sidebar"
 import { useInvalidate } from "@/lib/use-invalidate"
 import { useNewSession } from "@/lib/use-new-session"
-import { useShellPathname, useTransitionRouter } from "@/lib/view-transitions"
+import { useTransitionRouter } from "@/lib/view-transitions"
 import { useWorkspaceHash } from "@/lib/workspace-context"
 import { useAccountAccess } from "@/lib/account-access"
 
@@ -46,8 +47,7 @@ export function useSessionActions({
 }) {
   const sessionWorkspace = workspace.kind === "session"
   const ws = useWorkspaceHash()
-  // A click lights its row at once, before the page has answered.
-  const pathname = useShellPathname()
+  const pathname = usePathname()
   const activeSession = projectSessionHashFromPath(pathname)
   const router = useTransitionRouter()
   const toast = useToast()

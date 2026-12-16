@@ -128,11 +128,6 @@ export function prefetchProject(client: QueryClient, hash: string): void {
   for (const query of [projectQueries.sessions(hash), ...projectLists(hash)]) void prefetchData(client, query)
 }
 
-/** A project's sessions, for a click on one of them to open it without asking the server first. */
-export function prefetchSessions(client: QueryClient, hash: string): void {
-  void prefetchData(client, projectQueries.sessions(hash))
-}
-
 function prefetchData(client: QueryClient, query: ProjectQuery<unknown>): Promise<void> {
   return client.prefetchQuery({
     queryKey: query.queryKey,

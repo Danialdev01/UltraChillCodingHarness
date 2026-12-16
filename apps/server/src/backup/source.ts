@@ -116,7 +116,6 @@ export class DrizzleBackupSource implements BackupSource {
         sessionBranches: p.sessionBranches,
         autoPushBase: p.autoPushBase,
         deleteBranchOnSettle: p.deleteBranchOnSettle,
-        doneGate: p.doneGate,
         stack: p.stack,
         previewPort: p.previewPort,
         previewStaticDir: p.previewStaticDir,

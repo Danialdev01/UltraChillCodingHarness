@@ -13,7 +13,7 @@ import { defineConfig } from "oxlint";
  * keep the rule off with the reason beside it.
  */
 /** Rules failing when the preset was adopted (2026-12-09), with how many findings each had. */
-export const failingOnAdoption = {
+const failingOnAdoption = {
   "array-callback-return": "off", // 3
   "curly": "off", // 9917
   "eqeqeq": "off", // 41
@@ -120,8 +120,8 @@ export default defineConfig({
   ".agent/**",
   "apps/web/next-env.d.ts",
   ],
-  rules: process.env.UCCH_LINT_DEBT ? {} : { ...failingOnAdoption },
-  overrides: process.env.UCCH_LINT_DEBT ? [] : [
+  rules: { ...failingOnAdoption },
+  overrides: [
     // The preset's TypeScript override turns these back on; off again until they are taken on.
     {
       files: ["**/*.{ts,tsx,mts,cts}"],

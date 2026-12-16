@@ -4,8 +4,8 @@ import * as React from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 
+import { MAIN_CONTENT_ID } from "@/components/skip-link"
 import { workspaceHashFromPath } from "@/lib/sections"
-import { openOnStage } from "@/lib/session-stage"
 import { markNavigationCommit, markNavigationStart } from "@/lib/vitals"
 
 /** Shared navigation keeps the current page interactive while the route loads. */
@@ -25,7 +25,7 @@ export function workspaceSwitchTarget(pathname: string, currentPathname: string)
 
 const PendingPathContext = React.createContext<string | null>(null)
 
-/** The workspace dashboard or session being switched to, until its route commits. */
+/** The workspace dashboard being switched to, until its route commits. */
 export function usePendingPath(): string | null {
   return React.useContext(PendingPathContext)
 }
@@ -47,20 +47,29 @@ export function ViewTransitionsProvider({ children }: { children: React.ReactNod
   const current = React.useRef(pathname)
   current.current = pathname
 
-  // The shell's pages are marked, and brought in, by `WorkspacePage`, which
-  // knows when one is shown ahead of its URL. This is for the others.
-  React.useLayoutEffect(() => markNavigationCommit(pathname), [pathname])
+  const lastPage = React.useRef(pathname)
+  React.useLayoutEffect(() => {
+    markNavigationCommit(pathname)
+    if (lastPage.current === pathname) return
+    lastPage.current = pathname
+    if (!window.matchMedia("(prefers-reduced-motion: no-preference)").matches) return
+
+    // Fade only the incoming page after commit. Never wait for an exit or
+    // move the scroll container, which can reposition fixed descendants.
+    const fade = document.getElementById(MAIN_CONTENT_ID)?.animate?.(
+      [{ opacity: 0.82 }, { opacity: 1 }],
+      { duration: 90, easing: "ease-out" },
+    )
+    return () => fade?.cancel()
+  }, [pathname])
 
   const value = React.useMemo<Navigator>(
     () => ({
       transition(navigate, href) {
-        const path = href === undefined ? null : new URL(href, location.href).pathname
-        // nav-skeleton and nav-content (lib/vitals.ts) are timed from here.
-        if (href !== undefined) markNavigationStart(href)
-        // Asked outside the transition below, so a session the stage can show
-        // is mounted in the same frame as the click.
         const target =
-          path && (workspaceSwitchTarget(path, current.current) ?? (openOnStage(path) ? path.replace(/\/$/, "") : null))
+          href === undefined
+            ? null
+            : workspaceSwitchTarget(new URL(href, location.href).pathname, current.current)
         // Dispatch in the click task. Snapshotting the old page first delayed
         // the route request and froze input until the server responded.
         React.startTransition(() => {
@@ -146,6 +155,8 @@ export function TransitionLink({
         // object is rare enough here to be left to `next/link` as well.
         if (typeof href !== "string" || href.startsWith("#")) return
         event.preventDefault()
+        // nav-skeleton and nav-content (lib/vitals.ts) are timed from here.
+        markNavigationStart(href)
         transition(() => {
           if (replace) router.replace(href, { scroll })
           else router.push(href, { scroll })

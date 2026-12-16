@@ -37,12 +37,9 @@ interface Row {
   description: string
   icon: string
   cwd: string
-  /** Set in the file, not here; carried through so a save keeps them. */
-  check: Pick<ProjectCommand, "check" | "scope" | "timeoutSeconds">
 }
 
 function toRow(command: ProjectCommand): Row {
-  const { check, scope, timeoutSeconds } = command
   return {
     key: command.id,
     id: command.id,
@@ -51,7 +48,6 @@ function toRow(command: ProjectCommand): Row {
     description: command.description ?? "",
     icon: command.icon ?? "terminal",
     cwd: command.cwd ?? "",
-    check: { check, scope, timeoutSeconds },
   }
 }
 
@@ -83,7 +79,6 @@ function toCommands(rows: Row[]): ProjectCommand[] {
       ...(row.description.trim() ? { description: row.description.trim() } : {}),
       ...(row.icon && row.icon !== "terminal" ? { icon: row.icon } : {}),
       ...(row.cwd.trim() && row.cwd.trim() !== "." ? { cwd: row.cwd.trim() } : {}),
-      ...row.check,
     }
   })
 }
@@ -283,5 +278,5 @@ export function ManageCommandsDialog({
 }
 
 function blank(): Row {
-  return { key: crypto.randomUUID(), id: null, label: "", command: "", description: "", icon: "play", cwd: "", check: {} }
+  return { key: crypto.randomUUID(), id: null, label: "", command: "", description: "", icon: "play", cwd: "" }
 }

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   CAPTURE_HEAD_BYTES,
   CAPTURE_TAIL_BYTES,
-  capturedExcerpt,
   lineCount,
   newOutputHandle,
   OUTPUT_HANDLE_PATTERN,
@@ -52,21 +51,5 @@ describe("tool output helpers", () => {
     const excerpt = outputExcerpt("y".repeat(50_000), HANDLE);
     expect(excerpt.hiddenBytes).toBe(50_000 - CAPTURE_HEAD_BYTES - CAPTURE_TAIL_BYTES);
     expect(excerpt.content).toContain(HANDLE);
-  });
-});
-
-describe("capturedExcerpt", () => {
-  it("reads an excerpt's handle and full size back from its marker", () => {
-    const text = Array.from({ length: 2000 }, (_, i) => `row ${i}`).join("\n");
-    const captured = capturedExcerpt(outputExcerpt(text, HANDLE).content);
-    expect(captured?.outputId).toBe(HANDLE);
-    expect(captured!.rawBytes).toBe(utf8Bytes(text));
-    expect(capturedExcerpt(outputExcerpt("x".repeat(10000), HANDLE).content)?.rawBytes).toBe(10000);
-    expect(capturedExcerpt(outputMarker(HANDLE, 3_000_000_000, 1))).toBeNull();
-  });
-
-  it("ignores plain output, and a long text that only quotes a marker", () => {
-    expect(capturedExcerpt("all tests passed")).toBeNull();
-    expect(capturedExcerpt(`${"x".repeat(9000)}\n${outputMarker(HANDLE, 10, 1)}`)).toBeNull();
   });
 });

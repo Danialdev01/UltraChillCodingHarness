@@ -34,6 +34,7 @@
     "marked": "17.0.6",
     "modern-web-guidance": "1.0.2",
     "mysql2": "^3.11.0",
+    "playwright-core": "1.64.0",
     "postgres": "^3.4.5",
     "ssh2": "^1.17.0",
     "ws": "^8.18.0",

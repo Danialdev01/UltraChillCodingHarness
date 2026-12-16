@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 
-import { SessionPane } from "@/components/workspace-page";
+import { ProjectWorkspace } from "@/components/project-workspace";
 import { ProjectSeed } from "@/lib/queries/project";
 import { HASH } from "@/lib/sections";
 import { listProjectSessions } from "@/lib/session";
@@ -30,12 +30,12 @@ export default async function ProjectSessionPage({
   const session = sessions.find((s) => s.hash === sessionHash);
   if (!session) notFound();
 
-  // Drawn by the shell's stage, where each session has a chat, terminal and
-  // tree of its own and the recent ones stay mounted.
+  // Keyed so moving between sessions starts each one's chat, terminal and
+  // tree afresh rather than carrying the last session's into it.
   return (
     <>
       <ProjectSeed data={project} />
-      <SessionPane project={project} session={session} />
+      <ProjectWorkspace key={session.hash} project={project} session={session} />
     </>
   );
 }

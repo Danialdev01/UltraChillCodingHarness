@@ -1012,13 +1012,7 @@ export async function applyProjection(
       case "agent.turn_completed": {
         await tx
           .update(turns)
-          .set({
-            usage: event.usage,
-            costUsd: event.costUsd,
-            stopReason: event.stopReason,
-            endedAt: sql`now()`,
-            ...(event.gate ? { gateRounds: event.gate.rounds, gatePassed: event.gate.passed } : {}),
-          })
+          .set({ usage: event.usage, costUsd: event.costUsd, stopReason: event.stopReason, endedAt: sql`now()` })
           .where(eq(turns.id, event.turnId));
         await tx
           .update(threads)

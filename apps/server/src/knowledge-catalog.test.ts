@@ -17,14 +17,6 @@ const input: CatalogInput = {
 };
 
 describe("renderCatalog", () => {
-  it("includes SQL guidance only alongside saved connections", () => {
-    expect(KNOWLEDGE_TOOLS_GUIDE).not.toContain("db_query");
-    expect(renderCatalog(input)).not.toContain("db_query");
-    const catalog = renderCatalog({ ...input, databases: ["db:shop"] });
-    expect(catalog).toContain("db_schema");
-    expect(catalog).toContain("A denied query did not run");
-  });
-
   it("is null for a workspace that keeps nothing", () => {
     expect(renderCatalog({ notes: [], resources: [], bases: [] })).toBeNull();
   });

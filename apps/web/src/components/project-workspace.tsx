@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import dynamic from "next/dynamic"
-import { usePathname } from "next/navigation"
 
 import { FrameworkSuggestion } from "@/components/framework-settings"
 import { ChatDock, ChatPortal } from "@/components/chat-dock"
@@ -13,7 +12,6 @@ import { ProjectChat, type BrowserReference } from "@/components/project-chat"
 import { SessionContextCard } from "@/components/session-context-card"
 import { useProject } from "@/lib/queries/project"
 import type { Project, ProjectSession } from "@/lib/session"
-import { stageAddress } from "@/lib/session-stage"
 
 // Loaded on first use rather than with the page. The terminal brings xterm
 // and its addons; git brings the diff view and with it most of CodeMirror's
@@ -57,16 +55,7 @@ const BrowserView = dynamic(() => import("@/components/browser-view").then((m) =
  * because the tree stays open across the switch -- the mode is which half of
  * the same project view you are looking at, not where you are.
  */
-export function ProjectWorkspace({
-  panelKey,
-  project: seed,
-  session,
-}: {
-  /** The session's key on the stage, and of its panel. */
-  panelKey: string
-  project: Project
-  session?: ProjectSession
-}) {
+export function ProjectWorkspace({ project: seed, session }: { project: Project; session?: ProjectSession }) {
   // The live copy, so a rename or a new preview port shows without the page
   // being rendered again (`ProjectSeed` on the page fills it).
   const base = useProject(seed.hash) ?? seed
@@ -76,13 +65,10 @@ export function ProjectWorkspace({
   // session a handoff started works in the old one's worktree, named by
   // that one's hash (`treeHash`), which is what its file events carry.
   const sessionHash = session?.branch ? (session.treeHash ?? session.hash) : null
-  const project = React.useMemo(() => ({ ...base, sessionHash, panelKey }), [base, sessionHash, panelKey])
+  const project = React.useMemo(() => ({ ...base, sessionHash }), [base, sessionHash])
   useCurrentProject(project)
-  const { mode, sidebar, setMode, panelKey: open } = useFilesPanel()
-  // Shown before its URL is: only once the address is this session's, and the
-  // panel too, is the view in it ours to read and write.
-  const here = stageAddress(usePathname())?.key === panelKey && open === panelKey
-  useViewInUrl(mode, setMode, here)
+  const { mode, sidebar, setMode } = useFilesPanel()
+  useViewInUrl(mode, setMode, `${project.id}:${sessionHash ?? ""}`)
 
   // ProjectChat holds its thread's subscription, so it stays mounted and
   // hidden rather than unmounting: switching to files and back would
@@ -112,30 +98,26 @@ export function ProjectWorkspace({
       </ChatPortal>
       {!docked && (
         // Relative, for the details card that floats at its top right.
-        <div className={mode === "chat" ? "ucch-view-in @container/session relative flex min-h-0 flex-1 flex-col" : "hidden"}>
+        <div className={mode === "chat" ? "@container/session relative flex min-h-0 flex-1 flex-col" : "hidden"}>
           {/* "This looks like Laravel": shown only while it has something to offer (plan3 §3.7). */}
           {mode === "chat" && <FrameworkSuggestion project={project} />}
           <ChatDock className="flex min-h-0 flex-1 flex-col" />
           {mode === "chat" && <SessionContextCard project={project} session={session} />}
         </div>
       )}
-      <KeptView shown={mode === "file"}>
-        <CodeEditor />
-      </KeptView>
+      {mode === "file" && <CodeEditor />}
 
       {/* The project's notes, on the session's own URL: moving between
-          pages changes `doc`, not the address. Kept like the editor; the
-          note editor inside it is code-split. */}
-      <KeptView shown={mode === "docs"}>
-        <NotesWorkspace project={base} location={doc} onLocationChange={setDoc} />
-      </KeptView>
+          pages changes `doc`, not the address. Mounted only while shown,
+          like the editor; the note editor inside it is code-split. */}
+      {mode === "docs" && <NotesWorkspace project={base} location={doc} onLocationChange={setDoc} />}
 
       {/* Mounted alongside the chat rather than swapped in: a shell keeps
           running while you read the files, and its scrollback is still there
           when you come back. Nothing is loaded until the view is first
           opened. */}
       {terminalOpened && (
-        <div className={mode === "terminal" ? "ucch-view-in flex min-h-0 flex-1 flex-col" : "hidden"}>
+        <div className={mode === "terminal" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <TerminalView project={project} active={mode === "terminal"} />
         </div>
       )}
@@ -145,7 +127,6 @@ export function ProjectWorkspace({
       {/* Mounted only while shown: its live stream costs the server a
           screencast for as long as it is open. */}
       {mode === "browser" && (
-        <div className={VIEW}>
         <BrowserView
           project={project}
           threadId={session?.id ?? null}
@@ -154,35 +135,15 @@ export function ProjectWorkspace({
             setMode("chat")
           }}
         />
-        </div>
       )}
 
-      {mode === "design" && <div className={VIEW}><DesignView project={project} /></div>}
+      {mode === "design" && <DesignView project={project} />}
 
-      {mode === "git" && <div className={VIEW}><GitView project={project} session={session ?? null} onFixWithAI={(text) => {
+      {mode === "git" && <GitView project={project} session={session ?? null} onFixWithAI={(text) => {
         setGitRepair((previous) => ({ token: (previous?.token ?? 0) + 1, text }))
         setMode("chat")
-      }} /></div>}
+      }} />}
     </>
-  )
-}
-
-/** A view filling the page, fading in as it is opened. */
-const VIEW = "ucch-view-in flex min-h-0 flex-1 flex-col"
-
-/**
- * A view that stays mounted once it has been opened: going to the chat and
- * back finds its tabs and place as they were. Hidden, its connections close
- * (`Activity`); nothing of it is loaded before the first visit.
- */
-function KeptView({ shown, children }: { shown: boolean; children: React.ReactNode }) {
-  const [opened, setOpened] = React.useState(shown)
-  if (shown && !opened) setOpened(true)
-  if (!opened) return null
-  return (
-    <React.Activity mode={shown ? "visible" : "hidden"}>
-      <div className={VIEW}>{children}</div>
-    </React.Activity>
   )
 }
 
@@ -193,22 +154,21 @@ const LINKED_VIEWS: ReadonlySet<ViewMode> = new Set(["docs", "terminal", "git", 
  * Keeps the view in the URL's `?view=` so a reload or a shared link opens
  * on it. Read once when the session's page opens (after `useCurrentProject`
  * has reset it to the chat), and written with `replaceState` as it changes
- * -- a view is not somewhere the back button should step through. A session
- * that comes back keeps the view it was left on, and writes that.
+ * -- a view is not somewhere the back button should step through.
  */
-function useViewInUrl(mode: ViewMode, setMode: (mode: ViewMode) => void, here: boolean) {
-  const restored = React.useRef(false)
+function useViewInUrl(mode: ViewMode, setMode: (mode: ViewMode) => void, identity: string) {
+  const restored = React.useRef<string | null>(null)
   React.useEffect(() => {
-    if (!here || restored.current) return
-    restored.current = true
+    if (restored.current === identity) return
+    restored.current = identity
     const wanted = new URL(window.location.href).searchParams.get("view") as ViewMode | null
     if (wanted && LINKED_VIEWS.has(wanted)) setMode(wanted)
     // Once per session page; `setMode` is stable in what it does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [here])
+  }, [identity])
 
   React.useEffect(() => {
-    if (!here || !restored.current) return
+    if (restored.current !== identity) return
     const url = new URL(window.location.href)
     const current = url.searchParams.get("view")
     const next = LINKED_VIEWS.has(mode) ? mode : null
@@ -216,5 +176,5 @@ function useViewInUrl(mode: ViewMode, setMode: (mode: ViewMode) => void, here: b
     if (next) url.searchParams.set("view", next)
     else url.searchParams.delete("view")
     window.history.replaceState(window.history.state, "", url)
-  }, [mode, here])
+  }, [mode, identity])
 }

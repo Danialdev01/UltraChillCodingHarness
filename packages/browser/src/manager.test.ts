@@ -125,16 +125,6 @@ describe.skipIf(!executable)("BrowserManager", () => {
       expect(shot.images?.[0]?.path).toBe(join(".agent", "session", "shots", "home.png"));
       expect((await stat(join(worktree, ".agent/session/shots/home.png"))).size).toBeGreaterThan(1000);
 
-      const original = await readFile(join(worktree, ".agent/session/shots/home.png"));
-      expect(original.readUInt32BE(16)).toBe(1440);
-      const preview = Buffer.from(shot.images![0]!.data, "base64");
-      expect([preview.readUInt32BE(16), preview.readUInt32BE(20)]).toEqual([1280, 800]);
-      expect(shot.text).toContain("1.1250");
-      const full = await m.call(a(), "browser_screenshot", {
-        session: null, tab: null, full_page: false, ref: null, selector: null, viewport: null, name: "full", detail: "full",
-      });
-      expect(Buffer.from(full.images![0]!.data, "base64").readUInt32BE(16)).toBe(1440);
-
       const design = await m.call(a(), "browser_design", { session: null, tab: null, selector: null, depth: 4, html: true, name: "fixture" });
       expect(design.isError).toBeFalsy();
       expect(design.text).toContain("#3355ff");

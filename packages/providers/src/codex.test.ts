@@ -505,10 +505,3 @@ describe("codexRateLimits", () => {
     expect(host.spawned[0]?.argv).toEqual(["codex", "app-server"]);
   });
 });
-
-it("leaves output capture to the explicit wrapper on Codex", async () => {
-  const host = new FakeProcessHost([]);
-  const provider = new CodexProvider("codex", () => true);
-  expect(await provider.capturesOutput({ host, cwd: WORKSPACE, env: {} })).toBe(false);
-  expect(host.spawned).toHaveLength(0);
-});

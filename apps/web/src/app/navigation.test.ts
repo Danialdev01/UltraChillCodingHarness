@@ -144,17 +144,6 @@ describe("navigation goes through the shared router", () => {
   })
 })
 
-describe("sessions are drawn by the stage", () => {
-  it("renders ProjectWorkspace nowhere else, so a kept session is never drawn twice", () => {
-    const pages = walk(join(SRC, "app"), (name) => /\.tsx$/.test(name)).map((path) => ({
-      path: relative(SRC, path).split(sep).join("/"),
-      text: readFileSync(path, "utf8"),
-    }))
-    const hits = [...pages, ...sources].filter(({ text }) => text.includes("<ProjectWorkspace")).map(({ path }) => path)
-    expect(hits).toEqual(["components/workspace-page.tsx"])
-  })
-})
-
 describe("loading states are skeletons", () => {
   /** Lines allowed to say "Loading", with why. */
   const ALLOWED: Array<[file: string, fragment: string]> = [

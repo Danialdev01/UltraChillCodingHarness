@@ -25,12 +25,7 @@ const definitions: { name: string; description: string; readOnly: boolean; input
     readOnly: true,
     description:
       'Search the workspace\'s knowledge -- shared notes, this project\'s notes, Resources files (PDF and Office text too) and knowledge bases -- for ranked refs with snippets. Words match as prefixes; "phrases", -exclude, tag:#x and path:Folder work on notes.',
-    inputSchema: {
-      response_format: z.enum(["concise", "detailed"]).optional().describe("Default concise. Detailed adds longer snippets."),
-      query: z.string().min(1).max(400),
-      scope: Scope.optional(),
-      limit: z.number().int().min(1).max(30).optional(),
-    },
+    inputSchema: { query: z.string().min(1).max(400), scope: Scope.optional(), limit: z.number().int().min(1).max(30).optional() },
   },
   {
     name: "knowledge_read",

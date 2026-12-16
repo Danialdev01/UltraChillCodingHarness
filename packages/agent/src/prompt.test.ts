@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WEB_GUIDANCE_RULES } from "@ucch/protocol/plain";
 import { HostExecutor } from "./executors/host.js";
 import { DOCUMENTATION_RULES } from "./documents.js";
-import { buildPrompt, HARNESS_RULES, MAX_KNOWLEDGE_ENTRIES, renderKnowledge } from "./prompt.js";
+import { buildPrompt, HARNESS_RULES, renderKnowledge } from "./prompt.js";
 
 let root: string;
 beforeEach(async () => {
@@ -67,53 +67,6 @@ describe("renderKnowledge", () => {
 
   it("says nothing when there is nothing", () => {
     expect(renderKnowledge(null, [])).toBeNull();
-  });
-});
-
-describe("the scratch folders of .agent", () => {
-  it("are one line each, with no count, and never file by file", () => {
-    const files = [".agent/notes/index.md", ".agent/references/todo/t1/shot.png", ...Array.from({ length: 40 }, (_, i) => `.agent/session/shots/${i}.png`), ".agent/cache/notes-sync.json"];
-    const text = renderKnowledge("hello", files)!;
-    expect(text).not.toContain("shots/");
-    expect(text).not.toContain("notes-sync");
-    expect(text).toContain(".agent/session/: screenshots, recordings and attachments");
-    expect(text).toContain(".agent/cache/:");
-    expect(text).toContain(".agent/notes/index.md");
-    expect(text).toContain(".agent/references/todo/t1/shot.png");
-    expect(text).toContain("ls .agent/session");
-    // One more screenshot changes nothing, so the cached prefix holds.
-    expect(renderKnowledge("hello", [...files, ".agent/session/shots/new.png"])).toBe(text);
-  });
-
-  it("do not count against the cap, and a project of scratch alone still says so", () => {
-    const real = Array.from({ length: MAX_KNOWLEDGE_ENTRIES }, (_, i) => `.agent/notes/n${String(i).padStart(3, "0")}.md`);
-    const scratch = Array.from({ length: 300 }, (_, i) => `.agent/session/${i}.png`);
-    const text = renderKnowledge("hello", [...scratch, ...real])!;
-    expect(text).toContain(".agent/notes/n199.md");
-    expect(text).not.toContain("more)");
-    expect(renderKnowledge(null, scratch)).toContain(".agent/session/:");
-  });
-});
-
-describe("the cached prefix", () => {
-  it("is the same in two sessions of one project, up to this session's own progress file", async () => {
-    await mkdir(join(root, ".agent"));
-    await writeFile(join(root, ".agent", "index.md"), "# Shop\n");
-    await writeFile(join(root, "AGENTS.md"), "Use tabs.\n");
-    const signal = new AbortController().signal;
-    const render = async (threadId: string, preview: string) => {
-      const { parts, segments } = await buildPrompt({ executor: new HostExecutor(root), stack: "vite", threadId, preview, webGuidance: "node modern-web.mjs", signal });
-      return { parts, segments };
-    };
-    const a = await render("11111111-1111-4111-8111-111111111111", "preview at :5173 branch main since 10:00");
-    const b = await render("22222222-2222-4222-8222-222222222222", "preview at :5174 branch feature since 11:00");
-    const stable = (r: typeof a) => r.parts.filter((p) => !p.volatile && p.source !== "file_tree");
-    expect(stable(a)).toEqual(stable(b));
-    expect(a.segments.filter((x) => x.cacheable)).toEqual(b.segments.filter((x) => x.cacheable));
-    // What differs is after every cache mark.
-    const last = (r: typeof a) => r.segments.map((x) => x.cacheable === true).lastIndexOf(true);
-    expect(a.parts.slice(last(a) + 1).some((p) => p.content.includes("11111111"))).toBe(true);
-    expect(a.parts.slice(0, last(a) + 1).some((p) => p.content.includes("11111111"))).toBe(false);
   });
 });
 

@@ -23,12 +23,9 @@ function input(over: Partial<SubagentRouteInput> = {}): SubagentRouteInput {
 const limited = (provider: string) => both.map((h) => (h.provider === provider ? { ...h, usedPercent: 100 } : h));
 
 describe("subagentEffort", () => {
-  it("reserves light routing for lookups and summaries", () => {
+  it("sizes searches and mechanical work light, research and debugging deep", () => {
     expect(subagentEffort("Find usages", "Find every caller of fetchUser")).toBe("light");
-    expect(subagentEffort("Follow the plan", "Apply the steps below")).toBe("standard");
-    expect(subagentEffort("Search", "Find usages and edit each file")).toBe("standard");
-    expect(subagentEffort("Read", "Summarize the README")).toBe("light");
-    expect(subagentEffort("Find usages", "Review the implementation")).toBe("standard");
+    expect(subagentEffort("Follow the plan", "Apply the steps below")).toBe("light");
     expect(subagentEffort("Research", "Compare queue libraries")).toBe("deep");
     expect(subagentEffort("Find the bug", "Locate why retry fails")).toBe("deep");
     expect(subagentEffort("Dev", "Build the settings page")).toBe("standard");

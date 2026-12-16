@@ -26,26 +26,8 @@ enforces the mechanical parts.
 - **Link to the final URL, not a redirect stub.** A server `redirect()` costs a
   second round trip. Keep redirect pages for old bookmarks, and give them a
   `loading.tsx` that renders the *destination's* skeleton.
-- **Sessions live on the stage, not in their routes.** `WorkspacePage` draws
-  them and keeps the last 3 mounted (1 on a phone), hidden with `Activity`.
-  A session's route only checks access and hands over through `SessionPane`.
-  Limits and address rules are in `lib/session-stage.ts`.
-  - Coming back to a session runs every effect in it again. An effect that
-    resets state or adds to the draft uses `useEffectOnChange`. A subscription
-    that must keep listening while hidden uses `park`/`unpark`.
-  - What a session has open (view, tabs, edits, tree) is in `PanelStore`, keyed
-    by session. Write through the setters of the session that started the work,
-    so a late reply never lands in another one.
-  - Only visible skeletons and panels count: look elements up inside the view,
-    never by a page-wide selector that could find a hidden session.
-- **Motion is in `lib/motion.ts`** (150 ms pages, 180/140 ms panels, one curve).
-  Opacity and translate only, started after commit, off under reduced motion.
-  Mark a page's content column `data-page-column` and it rises on entry and
-  glides aside for the side panel. Never animate width. Never wait for an exit.
-- **Skeletons wait 120 ms before showing** (`.ucch-skeleton`), so a fast switch
-  never flashes one.
-- **Switching workspace is optimistic.** The shell and dashboard, with the
-  cached projects in its table, switch together while the new workspace loads
+- **Switching workspace is optimistic.** The shell and dashboard skeleton
+  switch together while the new workspace loads
   (`useShellPathname`, `WorkspacePage`). Shell components read the open workspace
   and its lists from `useShell()`, never from layout props.
 - **Client components waiting on their first fetch render a skeleton.** Track

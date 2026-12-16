@@ -68,8 +68,6 @@ export interface BridgeConfig {
   messaging?: boolean;
   /** The workspace's knowledge tools are offered (`UCCH_BRIDGE_KNOWLEDGE=1`): answered by the server. */
   knowledge?: boolean;
-  /** `output_search` and `output_read` are offered (`UCCH_BRIDGE_OUTPUTS=1`): the server stores hidden tool output (plan12). */
-  outputs?: boolean;
   /** The code index's `code_*` tools are offered (`UCCH_BRIDGE_CODE_INDEX=1`): answered by the server. */
   codeIndex?: boolean;
   /** `image_generate` is offered (`UCCH_BRIDGE_IMAGES=1`): answered by the server, which holds the key. */
@@ -138,7 +136,6 @@ export function readBridgeConfig(env: NodeJS.ProcessEnv, cwd: string = process.c
     subagents: env.UCCH_BRIDGE_SUBAGENTS === "1",
     messaging: env.UCCH_BRIDGE_MESSAGING === "1",
     knowledge: env.UCCH_BRIDGE_KNOWLEDGE === "1",
-    outputs: env.UCCH_BRIDGE_OUTPUTS === "1",
     codeIndex: env.UCCH_BRIDGE_CODE_INDEX === "1",
     images: env.UCCH_BRIDGE_IMAGES === "1",
     skills: env.UCCH_BRIDGE_SKILLS === "1",

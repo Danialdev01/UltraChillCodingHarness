@@ -14,8 +14,9 @@ import { canTake, modelTokens, parseModelRequest, resolveHarness, type Catalogue
  *   to a key) only when the request names it, the named model is one no
  *   subscription offers, or no subscription can run it -- and then the
  *   runner asks the person first unless the request named it.
- * - With no model named, the model is sized to the task: read-only lookups can use a
- *   smaller model. Changes, design and reviews keep the parent model.
+ * - With no model named, the model is sized to the task: a search or a
+ *   mechanical edit gets a cheaper model, research and debugging the
+ *   session's own or stronger.
  *
  * Pure, so the server routes with it and tests read it.
  */
@@ -28,15 +29,21 @@ export type Subscription = "claude" | "codex";
 /** Root-cause, research, design and review work: the session's model or stronger. */
 const DEEP =
   /\b(?:research\w*|investigat\w*|debug\w*|root[- ]cause|diagnos\w*|bugs?|crash\w*|regressions?|flak\w*|failing|architect\w*|design\w*|plan(?:s|ning)?|review\w*|audit\w*|security|vulnerab\w*|analy[sz]\w*|optimi[sz]\w*|performance|profil\w*|reason\w*|prove|evaluat\w*|compare|trade-?offs?|why)\b/i;
-const LIGHT = /\b(?:search\w*|read|find|finding|locate|look ?up|list|grep|where (?:is|are)|which files|collect|gather|inventory|count|summari[sz]\w*)\b/i;
-const KEEP_PARENT = /\b(?:design\w*|review\w*|architect\w*|edit\w*|writ\w*|rewrit\w*|fix\w*|patch\w*|chang\w*|updat\w*|add\w*|remov\w*|delet\w*|renam\w*|modif\w*|implement\w*|refactor\w*|creat\w*|build\w*|apply\w*|format\w*|replace\w*|move|commit|follow the plan)\b/i;
+/** Finding things and following instructions to the letter: a cheaper model does it as well. */
+const LIGHT =
+  /\b(?:search\w*|find|finding|locate|look ?up|list|grep|where (?:is|are)|which files|collect|gather|inventory|count|rename\w*|follow(?:ing)? (?:the )?(?:instructions?|steps?|plan|pattern|conventions?)|apply|mechanical\w*|boilerplate|scaffold\w*|format\w*|copy|move|translate|summari[sz]\w*|update (?:the )?imports?|typos?|lint fix\w*)\b/i;
+
+/** Carrying out work already decided: light, whatever the plan is about. */
+const FOLLOW = /\b(?:follow(?:ing)?|apply(?:ing)?|execut(?:e|ing)|implement(?:ing)?) (?:the |this |these |my )?(?:written |given |existing )?(?:instructions?|steps?|plan|checklist|recipe)\b/i;
 
 /** The task's size, from what it is called first and what it says second. */
 export function subagentEffort(description: string, task: string): SubagentEffort {
-  const work = description + "\n" + task;
-  if (KEEP_PARENT.test(work)) return "standard";
-  if (DEEP.test(work)) return "deep";
-  if (LIGHT.test(work)) return "light";
+  const head = task.slice(0, 800);
+  if (FOLLOW.test(description)) return "light";
+  if (DEEP.test(description)) return "deep";
+  if (LIGHT.test(description)) return "light";
+  if (DEEP.test(head)) return "deep";
+  if (LIGHT.test(head)) return "light";
   return "standard";
 }
 

@@ -101,7 +101,7 @@ describe("preload", () => {
 
   it("has nothing to re-warm with: no forgetting, no hot set", async () => {
     const preload = await load()
-    expect(Object.keys(preload).sort()).toEqual(["prefetchProject", "prefetchSessions", "preload"])
+    expect(Object.keys(preload).sort()).toEqual(["prefetchProject", "preload"])
   })
 
   it("loads a hovered project's sessions and lists, once while they are fresh", async () => {

@@ -5,10 +5,8 @@ import { XIcon } from "lucide-react"
 
 import { ChatDock } from "@/components/chat-dock"
 import { Button } from "@/components/ui/button"
-import { useFilesPanel, type Sidebar } from "@/components/files-panel"
+import { useFilesPanel } from "@/components/files-panel"
 import { FilesTree, SearchPanel } from "@/components/on-demand"
-import { MAIN_CONTENT_ID } from "@/components/skip-link"
-import { glideFrom, MOTION, visibleColumns } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 import {
   DEFAULT_FILES_TREE_WIDTH,
@@ -24,11 +22,9 @@ import {
  * Below the header rather than beside it, because the header spans the app and a
  * column starting above it would cut the breadcrumb short.
  *
- * The column takes its final width in one step, so the conversation wraps and
- * the terminal resizes once rather than on every frame. What is seen moving is
- * only drawn: the panel slides in over its place while the page's column
- * glides (`PageGlide`) from where it was to where it now sits. Closing gives
- * the width back at once and the panel leaves over the page.
+ * Reserve the final width immediately. Animating the flex sibling's width
+ * rewraps the entire conversation or resizes the terminal on every frame.
+ * Only the inner panel slides in. Closing releases the space immediately.
  *
  * Kept mounted for the next open. The tree is fetched by the provider
  * against the project rather than by the panel, and the search runs only when
@@ -42,15 +38,11 @@ import {
 export function RightSidebar() {
   const { project, sidebar, mode, closeChatSidebar } = useFilesPanel()
   const shown = Boolean(project) && sidebar !== null
-  // What the panel holds while it slides out: closing it is not a change of contents.
-  const [panel, setPanel] = React.useState<Sidebar>("files")
-  if (sidebar !== null && sidebar !== panel) setPanel(sidebar)
-  const kind = sidebar ?? panel
   // Wider for the conversation than for a tree: a thread of prose and code
   // at eighteen rem is a column of wrapped fragments.
   // The file tree's own width, which the person can drag wider. The chat and
   // the search keep their fixed columns.
-  const resizable = kind === "files"
+  const resizable = sidebar === "files" || sidebar === null
   const [treeWidth, setTreeWidth] = React.useState(DEFAULT_FILES_TREE_WIDTH)
   // Read after mount, so the server and the first paint agree.
   React.useEffect(() => setTreeWidth(readFilesTreeWidth()), [])
@@ -59,11 +51,10 @@ export function RightSidebar() {
     setTreeWidth(width)
     writeFilesTreeWidth(width)
   }
-  const width = kind === "chat" ? "w-[28rem]" : resizable ? "" : "w-72"
+  const width = sidebar === "chat" ? "w-[28rem]" : resizable ? "" : "w-72"
   const widthStyle = resizable ? { width: treeWidth } : undefined
 
   return (
-    <PageGlide layout={shown ? (resizable ? "files" : kind) : "closed"}>
     <aside
       data-slot="right-sidebar"
       data-state={shown ? "open" : "closed"}
@@ -71,8 +62,11 @@ export function RightSidebar() {
       aria-hidden={!shown}
       inert={!shown}
       // min-h-0 so the panel's own scroll container bounds itself against this
-      // column rather than growing it. Over the page while it slides out.
-      className={cn("relative z-10 hidden min-h-0 shrink-0 md:block", shown ? ["overflow-hidden", width] : "w-0")}
+      // column rather than growing it.
+      className={cn(
+        "relative hidden min-h-0 shrink-0 overflow-hidden md:block",
+        shown ? width : "w-0",
+      )}
       style={shown ? widthStyle : undefined}
     >
       {resizable && shown && (
@@ -80,22 +74,19 @@ export function RightSidebar() {
       )}
       <div
         className={cn(
-          "bg-sidebar text-sidebar-foreground absolute inset-y-0 right-0 flex min-h-0 flex-col overflow-hidden border-l ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+          "bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col overflow-hidden border-l transition-[translate,opacity] duration-75 ease-out motion-reduce:transition-none",
           width,
-          // Out of sight, and out of the paint, once it has left.
-          shown
-            ? "visible translate-x-0 transition-[translate] duration-[180ms]"
-            : "pointer-events-none invisible translate-x-full transition-[translate,visibility] duration-[140ms]",
+          shown ? "translate-x-0 opacity-100" : "translate-x-3 opacity-75",
         )}
         style={widthStyle}
       >
         {/* The shut column keeps whichever panel it had, so closing it does not
             animate a change of contents on the way out. */}
-        {kind === "chat" ? (
+        {sidebar === "chat" ? (
           // Only while the page is not already showing the chat: the dock
           // here and the one in the workspace share one element, and the
           // workspace's takes over the moment the view switches.
-          (mode !== "chat" || !shown) && (
+          mode !== "chat" && (
             <>
               <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3 text-sm">
                 <span className="font-medium">Chat</span>
@@ -109,49 +100,17 @@ export function RightSidebar() {
                   <span className="sr-only">Close chat</span>
                 </Button>
               </div>
-              {shown && <ChatDock className="flex min-h-0 flex-1 flex-col" />}
+              <ChatDock className="flex min-h-0 flex-1 flex-col" />
             </>
           )
-        ) : kind === "search" ? (
+        ) : sidebar === "search" ? (
           <SearchPanel />
         ) : (
           <FilesTree />
         )}
       </div>
     </aside>
-    </PageGlide>
   )
-}
-
-/**
- * Glides the page's column when the side panel opens, closes or changes
- * width. A class for `getSnapshotBeforeUpdate`: where the column was can only
- * be read before React changes the document. A drag keeps the same `layout`,
- * so the page follows the pointer without an animation of its own.
- */
-class PageGlide extends React.Component<{ layout: string; children: React.ReactNode }> {
-  override getSnapshotBeforeUpdate(previous: { layout: string }): Map<HTMLElement, number> | null {
-    if (previous.layout === this.props.layout) return null
-    const page = document.getElementById(MAIN_CONTENT_ID)
-    return page && new Map(visibleColumns(page).map((el) => [el, centre(el)]))
-  }
-
-  override componentDidUpdate(_props: unknown, _state: unknown, before: Map<HTMLElement, number> | null) {
-    if (!before) return
-    const duration = this.props.layout === "closed" ? MOTION.panelOut : MOTION.panelIn
-    const moves = [...before].map(([el, x]) => [el, x - centre(el)] as const)
-    for (const [el, dx] of moves) glideFrom(el, dx, duration)
-  }
-
-  override render() {
-    return this.props.children
-  }
-}
-
-/** A column's middle: it stays put in the text when the column also narrows. */
-function centre(el: HTMLElement): number {
-  const { left, width } = el.getBoundingClientRect()
-  return left + width / 2
 }
 
 /**

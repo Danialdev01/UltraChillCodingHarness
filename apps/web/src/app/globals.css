@@ -444,44 +444,6 @@
   --app-font-code: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* A message drawn before, and skipped while off screen; see
-   hooks/use-settled-messages.ts. The margin keeps what hangs over its edge. */
-.ucch-settled-message {
-  content-visibility: auto;
-  contain-intrinsic-height: auto var(--settled-height);
-  overflow-clip-margin: 24px;
-}
-
-/*
- * Page motion. What JavaScript starts is in lib/motion.ts; these are the same
- * 150 ms and curve for what appears by itself. Opacity only, and never filled
- * forwards: a finished fade leaves no stacking context behind.
- */
-@keyframes ucch-content-in {
-  from {
-    opacity: 0;
-  }
-}
-
-/* The page that takes its skeleton's place, and a view opened inside a session.
-   The dashboard's is the same table over again, which must not blink. */
-.ucch-page-content > :not([data-page-steady]),
-.ucch-view-in {
-  animation: ucch-content-in 150ms cubic-bezier(0.2, 0, 0, 1);
-}
-
-/* A skeleton waits before it shows, so a page that is nearly here never
-   flashes one. Where it carries on from another skeleton it does not. */
-.ucch-skeleton {
-  animation:
-    ucch-content-in 120ms ease-out 120ms backwards,
-    pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 240ms infinite;
-}
-
-[data-skeleton-continues] .ucch-skeleton {
-  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
 /* The agent icon on a project row: it shakes while a turn is running, then
    holds green for a few seconds once the work is done. The colour change is
    what carries the meaning, so it survives reduced motion; the shake does not. */
@@ -686,13 +648,6 @@
 
   .ucch-agent-icon[data-status="working"],
   .ucch-status-dot[data-status="working"] {
-    animation: none;
-  }
-
-  .ucch-page-content > :not([data-page-steady]),
-  .ucch-view-in,
-  .ucch-skeleton,
-  [data-skeleton-continues] .ucch-skeleton {
     animation: none;
   }
 }

@@ -123,11 +123,14 @@ export async function buildPrompt(input: PromptInput): Promise<{
       content: `${WEB_GUIDANCE_RULES}\n\n<runtime_info>\n${webGuidanceLine(input.webGuidance)}\n</runtime_info>`,
     });
   }
-  // The rule alone, which is the same text in every session, ahead of the
-  // project's context so the context's cache mark holds. This thread's own
-  // path is in the volatile tail below: in here it would differ per session
-  // and move that mark.
-  if (input.threadId) parts.push({ source: "system_prompt", content: LONG_TASK_RULES });
+  // The rule and this thread's own path, which is the same on every turn of
+  // it, ahead of the project's context so the context's cache mark holds.
+  if (input.threadId) {
+    parts.push({
+      source: "system_prompt",
+      content: `${LONG_TASK_RULES}\n\n<runtime_info>\nProgress file for long tasks: ${progressFileFor(input.threadId)}\n</runtime_info>`,
+    });
+  }
 
   if (input.stack) {
     parts.push({
@@ -144,14 +147,6 @@ export async function buildPrompt(input: PromptInput): Promise<{
 
   const tree = await readTree(input.executor, input.signal);
   if (tree) parts.push({ source: "file_tree", content: tree });
-
-  if (input.threadId) {
-    parts.push({
-      source: "system_prompt",
-      content: `<runtime_info>\nProgress file for long tasks: ${progressFileFor(input.threadId)}\n</runtime_info>`,
-      volatile: true,
-    });
-  }
 
   if (input.preview) parts.push({ source: "project_context", content: `<runtime_info>\n${input.preview}\n</runtime_info>`, volatile: true });
 
@@ -213,20 +208,6 @@ async function readInstructions(executor: Executor): Promise<string | null> {
 }
 
 /**
- * Folders of `.agent/` that are scratch, listed as one line each and never
- * file by file: a screenshot or an attachment is new on nearly every turn,
- * and a listing that changes with it rewrites the cached prefix and fires a
- * `<project-knowledge-update>` diff. No count in the line, deliberately
- * (the plan's example shows one): a number that moves with each screenshot
- * would break the prefix just the same. `references/todo/` is not here: its
- * images are the task board's, and stay listed.
- */
-const FOLDED_FOLDERS: readonly { prefix: string; line: string }[] = [
-  { prefix: ".agent/session/", line: ".agent/session/: screenshots, recordings and attachments of sessions; glob it or `ls .agent/session` when you need one" },
-  { prefix: ".agent/cache/", line: ".agent/cache/: the harness's cache, safe to ignore" },
-];
-
-/**
  * `.agent/` in the words every harness hands its model: `index.md` in full,
  * then the path of everything else in the folder.
  *
@@ -234,19 +215,16 @@ const FOLDED_FOLDERS: readonly { prefix: string; line: string }[] = [
  * one is -- the server gathers the same two inputs from disk and calls this.
  */
 export function renderKnowledge(info: string | null, files: readonly string[]): string | null {
-  const sorted = files.filter((path) => path !== ".agent/index.md").sort();
-  const folded = FOLDED_FOLDERS.filter(({ prefix }) => sorted.some((path) => path.startsWith(prefix))).map(({ line }) => line);
-  // The cap counts after the folding, so scratch files never push a note out of it.
-  const others = sorted.filter((path) => !FOLDED_FOLDERS.some(({ prefix }) => path.startsWith(prefix)));
-  if (!info?.trim() && others.length === 0 && folded.length === 0) return null;
+  const others = files.filter((path) => path !== ".agent/index.md").sort();
+  if (!info?.trim() && others.length === 0) return null;
 
   const shown = others.slice(0, MAX_KNOWLEDGE_ENTRIES);
   const lines = [
-    "This project keeps its knowledge for agents in `.agent/`: what the project is, how it is set up, its planned work (`todo.md`), its notes (`notes/`), its diagrams, its command buttons (`commands.json`), and whatever else has been recorded there. It is your reference for this project: before planning or editing, read the index below and the other files relevant to the task with read_file, follow them, and keep `index.md` current when the project changes. `todo.md` and `references/todo/` are generated from the Tasks board: read them, but do not edit them. Documentation in `notes/` is editable Markdown synchronized with the app: preserve its ucch frontmatter and ucch-node rich blocks. When asked for run buttons, inspect project scripts and edit `.agent/commands.json`, preserving unrelated commands. When asked to run one, read its current command and cwd and use your shell tool. `.agent/` is a hidden folder, so glob, list_dir and the file list do not show it; use the paths below, and list a folder with your shell (`ls .agent/session`).",
+    "This project keeps its knowledge for agents in `.agent/`: what the project is, how it is set up, its planned work (`todo.md`), its notes (`notes/`), its diagrams, its command buttons (`commands.json`), and whatever else has been recorded there. It is your reference for this project: before planning or editing, read the index below and the other files relevant to the task with read_file, follow them, and keep `index.md` current when the project changes. `todo.md` and `references/todo/` are generated from the Tasks board: read them, but do not edit them. Documentation in `notes/` is editable Markdown synchronized with the app: preserve its ucch frontmatter and ucch-node rich blocks. When asked for run buttons, inspect project scripts and edit `.agent/commands.json`, preserving unrelated commands. When asked to run one, read its current command and cwd and use your shell tool. `.agent/` is a hidden folder, so glob, list_dir and the file list do not show it; use the paths below.",
   ];
   if (info?.trim()) lines.push("", `--- .agent/index.md ---\n${info.trim()}`);
-  if (shown.length > 0 || folded.length > 0) {
-    lines.push("", `Other files in .agent/:\n${[...shown, ...folded].join("\n")}`);
+  if (shown.length > 0) {
+    lines.push("", `Other files in .agent/:\n${shown.join("\n")}`);
     if (others.length > shown.length) lines.push(`(${others.length - shown.length} more)`);
   }
   return lines.join("\n");

@@ -238,10 +238,10 @@ describe("health", () => {
     expect(first.codex.models.map((model) => model.id)).toEqual(["gpt-6-sol", "gpt-5.3-codex"]);
     expect(first.codex.models[0]?.efforts).toEqual(["low", "medium", "high", "xhigh"]);
     await svc.health(USER);
-    expect(host.spawned.filter((s) => s.argv[1] === "app-server" && !s.argv.some((arg) => arg.startsWith("hooks.")))).toHaveLength(1);
+    expect(host.spawned.filter((s) => s.argv[1] === "app-server")).toHaveLength(1);
     const other = "22222222-2222-2222-2222-222222222222";
     await svc.health(other);
-    const discoveries = host.spawned.filter((s) => s.argv[1] === "app-server" && !s.argv.some((arg) => arg.startsWith("hooks.")));
+    const discoveries = host.spawned.filter((s) => s.argv[1] === "app-server");
     expect(discoveries).toHaveLength(2);
     expect(discoveries[0]!.env.CODEX_HOME).toBe(join(root, USER, "codex"));
     expect(discoveries[1]!.env.CODEX_HOME).toBe(join(root, other, "codex"));

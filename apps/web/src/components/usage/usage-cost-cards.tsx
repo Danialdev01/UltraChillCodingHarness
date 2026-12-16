@@ -344,30 +344,6 @@ export function AgentHealth({ report }: { report: UsageReport | null }) {
         tone: "neutral",
       },
     )
-    const gate = health.gate ?? { runs: 0, firstTry: 0, fixed: 0 }
-    const firstTry = gate.runs ? gate.firstTry / gate.runs : null
-    // A follow-up turn can pass in this range for a run that began before it.
-    const failing = Math.max(0, gate.runs - gate.firstTry - gate.fixed)
-    tiles.push(
-      {
-        label: "First-try checks",
-        value: firstTry === null ? "—" : formatPercent(firstTry),
-        note: gate.runs ? `${gate.firstTry} of ${gate.runs.toLocaleString("en-US")} checked runs passed` : "no runs checked in this range",
-        tone: firstTry === null ? "neutral" : firstTry >= 0.9 ? "ok" : firstTry >= 0.75 ? "warn" : "danger",
-      },
-      {
-        label: "Fixed by the checks",
-        value: gate.runs ? String(gate.fixed) : "—",
-        note: "runs that passed after another round",
-        tone: "neutral",
-      },
-      {
-        label: "Checks still failing",
-        value: gate.runs ? String(failing) : "—",
-        note: failing ? "open the turn to see the report" : "runs that ended with errors",
-        tone: failing > 0 ? "danger" : "neutral",
-      },
-    )
   }
   return (
     <UsageCard
@@ -378,7 +354,7 @@ export function AgentHealth({ report }: { report: UsageReport | null }) {
     >
       <div className="grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-2 md:grid-cols-3">
         {!health
-          ? [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => <Skeleton key={i} className="h-[76px] rounded-lg" />)
+          ? [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-[76px] rounded-lg" />)
           : tiles.map((tile) => (
               <InsetTile key={tile.label} label={tile.label} value={tile.value} note={tile.note} tone={tile.tone} />
             ))}

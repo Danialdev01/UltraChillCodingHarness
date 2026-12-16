@@ -44,8 +44,6 @@ export interface BridgeServerInput {
   images?: boolean;
   /** `use_skill`, answered by the server the same way, from the turn owner's skills. */
   skills?: boolean;
-  /** `output_search` and `output_read` (plan12), answered by the server the same way. */
-  outputs?: boolean;
   /** The worktree the CLI works in; every call runs there. */
   worktree: string;
   /** The server's scheduler socket and this turn's token for it (`BridgeLeases`). */
@@ -84,7 +82,6 @@ export function bridgeServer(input: BridgeServerInput): BridgeServer {
       ...(input.codeIndex ? { UCCH_BRIDGE_CODE_INDEX: "1" } : {}),
       ...(input.images ? { UCCH_BRIDGE_IMAGES: "1" } : {}),
       ...(input.skills ? { UCCH_BRIDGE_SKILLS: "1" } : {}),
-      ...(input.outputs ? { UCCH_BRIDGE_OUTPUTS: "1" } : {}),
       ...(input.subagents ? { UCCH_BRIDGE_SUBAGENTS: "1" } : {}),
       UCCH_WORKTREE: input.worktree,
       UCCH_SCHEDULER_SOCK: input.schedulerSock,
@@ -145,24 +142,6 @@ export async function writeCodexBridge(
     },
     dispose: () => rm(path, { force: true }),
   };
-}
-
-/**
- * What the capture hook and `ucch-capture` need to reach the output store
- * (plan12 Phase 3): the socket and this turn's token, in a 0600 file. The
- * CLI's environment names the file alone, so the token is in neither an
- * argv nor an environment a command might print.
- */
-export async function writeCaptureEnv(
-  runDir: string,
-  turnId: string,
-  server: BridgeServer,
-): Promise<{ path: string; dispose(): Promise<void> }> {
-  if (!/^[A-Za-z0-9-]+$/.test(turnId)) throw new Error(`not a turn id: ${turnId}`);
-  const path = join(runDir, `${turnId}.capture.json`);
-  const { UCCH_SCHEDULER_SOCK, UCCH_BRIDGE_TOKEN } = server.env;
-  await writeFile(path, `${JSON.stringify({ UCCH_SCHEDULER_SOCK, UCCH_BRIDGE_TOKEN })}\n`, { mode: 0o600 });
-  return { path, dispose: () => rm(path, { force: true }) };
 }
 
 /**

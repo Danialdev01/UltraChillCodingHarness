@@ -70,4 +70,3 @@ cpSync(join(here, "src/shell"), join(out, "shell"), {
   recursive: true,
   filter: (path) => !path.endsWith(".test.ts"),
 });
-cpSync(join(here, "src/starter-skills"), join(out, "starter-skills"), { recursive: true });

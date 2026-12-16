@@ -4,7 +4,7 @@ import { bindDocuments } from "./documents.js";
 import type { TurnInput } from "./loop.js";
 import { namedToolset, toolByName } from "./registry.js";
 import { bindResearch } from "./research.js";
-import type { AnyTool, ToolContext, ToolImage, ToolResult } from "./tool.js";
+import type { AnyTool, ToolContext, ToolImage } from "./tool.js";
 import { clamp, describe } from "./tools/format.js";
 import { openrouterPluginProvider } from "./web.js";
 
@@ -45,7 +45,7 @@ export type ToolRunInput = Pick<
   | "browser"
 >;
 
-export interface ToolOutcome extends Pick<ToolResult, "fileRead"> {
+export interface ToolOutcome {
   toolUseId: string;
   content: string;
   isError: boolean;
@@ -207,9 +207,8 @@ export async function runTool(call: ToolCall, input: ToolRunInput): Promise<Tool
       );
     });
 
-    const result: ToolResult = await Promise.race([tool.run(parsed.value, ctx), deadline]);
+    const result: { content: string; isError?: boolean; images?: ToolImage[]; raw?: string } = await Promise.race([tool.run(parsed.value, ctx), deadline]);
     const outcome = finish(result.content, result.isError ?? false, result.raw);
-    if (result.fileRead) outcome.fileRead = result.fileRead;
     return result.images?.length ? { ...outcome, images: result.images } : outcome;
   } catch (error) {
     if (input.signal.aborted) return finish(`${name} was cancelled.`, true);

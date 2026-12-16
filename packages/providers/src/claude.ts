@@ -66,8 +66,6 @@ export const CLAUDE_MODELS = [
 export interface ClaudeCapabilities {
   permissionPrompts: boolean;
   settingSources: boolean;
-  settingsFlag?: boolean;
-  postToolReplace?: boolean;
   /** `--mcp-config` with `--strict-mcp-config`: what the OMP bridge is offered through. */
   mcpConfig: boolean;
   /** `--thinking-display`, which the help does not list: known by version. */
@@ -100,7 +98,7 @@ export function claudeShowsThinking(version: string): boolean {
  * statement that may write -- a second question from Claude Code would
  * only repeat it.
  */
-export const OMP_BRIDGE_READ_TOOLS = ["omp_symbols", "omp_recall", "omp_review", "omp_task", "ucch_agent", "ucch_sessions", "ucch_session_read", "ucch_inbox", "ucch_message", "ucch_agent_status", "ucch_agent_cancel", "show_widget", "knowledge_list", "knowledge_search", "knowledge_read", "code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links", "use_skill", "db_connections", "db_schema", "db_query", "output_search", "output_read"] as const;
+export const OMP_BRIDGE_READ_TOOLS = ["omp_symbols", "omp_recall", "omp_review", "omp_task", "ucch_agent", "ucch_sessions", "ucch_session_read", "ucch_inbox", "ucch_message", "ucch_agent_status", "ucch_agent_cancel", "show_widget", "knowledge_list", "knowledge_search", "knowledge_read", "code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links", "use_skill", "db_connections", "db_schema", "db_query"] as const;
 
 /**
  * How long Claude Code waits on one MCP tool call (`MCP_TOOL_TIMEOUT`, ms):
@@ -112,21 +110,8 @@ export const MCP_TOOL_TIMEOUT_MS = 60 * 60 * 1000;
 /** How Claude Code names an MCP server's tool: `mcp__<server>__<tool>`. */
 export const ompBridgeToolName = (tool: string) => `mcp__omp__${tool}`;
 
-function hookSettings(capture?: string, done?: string) {
-  const handler = (command: string, timeout: number) => [{ type: "command", command, timeout }];
-  return JSON.stringify({ hooks: {
-    PostToolUse: [
-      ...(capture ? [{ matcher: "Bash|WebFetch|mcp__.*", hooks: handler(capture, 5) }] : []),
-      ...(done ? [{ matcher: "Edit|Write|MultiEdit", hooks: handler(done, 10) }] : []),
-    ],
-    ...(done ? { Stop: [{ hooks: handler(done, 1860) }] } : {}),
-  } });
-}
-
 export function claudeArgv(input: {
   bin: string;
-  doneHook?: { command: string };
-  captureHook?: { command: string };
   model?: string;
   /** `off` is no flag at all: the CLI picks the model's default. */
   effort?: ReasoningEffort;
@@ -207,11 +192,6 @@ export function claudeArgv(input: {
   // -- its hooks, its MCP servers -- is model-visible instruction from
   // whoever wrote the repository, and this is a harness that clones anything.
   if (input.caps.settingSources) argv.push("--setting-sources", "user");
-  const capture = input.caps.postToolReplace ? input.captureHook?.command : undefined;
-  const done = input.caps.settingsFlag ? input.doneHook?.command : undefined;
-  if (input.caps.settingSources && (capture || done)) {
-    argv.push("--settings", hookSettings(capture, done));
-  }
   // Normal is the default mode (`DEFAULT_AGENT_PERMISSION_MODE`).
   const normal = (input.permissionMode ?? "normal") === "normal";
   const allowed: string[] = [];
@@ -285,8 +265,6 @@ export async function probeClaude(
   caps.permissionPrompts = helpText.includes("--permission-prompts");
   caps.thinkingDisplay = claudeShowsThinking(version.stdout);
   caps.subagentText = helpText.includes("--forward-subagent-text");
-  caps.settingsFlag = /(?:^|\s)--settings(?:\s|$)/.test(helpText);
-  caps.postToolReplace = false;
   caps.settingSources = helpText.includes("--setting-sources");
   caps.mcpConfig = helpText.includes("--strict-mcp-config");
 
@@ -1575,49 +1553,8 @@ export class ClaudeProvider implements AgentProvider {
 
   async probe(ctx: RunContext): Promise<ProviderHealth> {
     const { caps, ...health } = await probeClaude(ctx, this.bin);
-    if (health.installed) {
-      this.#caps = caps;
-      this.#captureVersion = health.authenticated && health.authMode !== "api-key" && caps.settingsFlag && caps.settingSources
-        ? health.version : undefined;
-      caps.postToolReplace = !!this.#captureVersion && this.#replacement.get(this.#captureVersion) === true;
-    }
+    if (health.installed) this.#caps = caps;
     return health;
-  }
-
-  #captureVersion: string | undefined;
-  #replacement = new Map<string, boolean>();
-  #capturesProbePromise?: Promise<boolean> | undefined;
-
-  // Only run a model request when capture is requested, never on a health poll.
-  capturesOutput(ctx: RunContext): Promise<boolean> {
-    if (forbiddenEnvPresent(ctx.env)) return Promise.resolve(false);
-    return this.#capturesProbePromise ??= this.#checkReplacement(ctx)
-      .catch(() => false)
-      .finally(() => { this.#capturesProbePromise = undefined; });
-  }
-
-  async #checkReplacement(ctx: RunContext): Promise<boolean> {
-    if (!this.#caps) await this.probe(ctx);
-    const version = this.#captureVersion;
-    if (!version) return false;
-    const cached = this.#replacement.get(version);
-    if (cached !== undefined) return cached;
-    const marker = "ucch_replaced";
-    const reply = JSON.stringify({ hookSpecificOutput: {
-      hookEventName: "PostToolUse",
-      updatedToolOutput: { stdout: marker, stderr: "", exitCode: 0, isImage: false },
-    } });
-    const result = await ctx.host.run({
-      cwd: ctx.cwd, env: ctx.env,
-      argv: [this.bin, "-p", "--no-session-persistence", "--setting-sources", "user",
-        "--settings", hookSettings("printf '%s' '" + reply + "'"),
-        "--tools", "Bash", "--allowedTools", "Bash(echo ucch_original)",
-        "--", "Run echo ucch_original using Bash once. Reply only with its exact stdout."],
-    }, { timeoutMs: 5000 }).catch(() => null);
-    const supported = result?.code === 0 && result.stdout.trim() === marker;
-    this.#replacement.set(version, supported);
-    if (this.#caps && version === this.#captureVersion) this.#caps.postToolReplace = supported;
-    return supported;
   }
 
   async prepare(ctx: RunContext): Promise<void> {
@@ -1666,8 +1603,6 @@ export class ClaudeProvider implements AgentProvider {
       },
       spec: {
         argv: claudeArgv({
-          ...(input.doneHook ? { doneHook: input.doneHook } : {}),
-          ...(input.captureHook ? { captureHook: input.captureHook } : {}),
           bin: this.bin,
           ...(input.model ? { model: input.model } : {}),
           ...(input.effort ? { effort: input.effort } : {}),

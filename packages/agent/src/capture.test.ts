@@ -1,4 +1,4 @@
-import { CAPTURE_SKIP_TOOLS, CAPTURE_THRESHOLD_BYTES, outputExcerpt } from "@ucch/protocol/plain";
+import { CAPTURE_THRESHOLD_BYTES, outputExcerpt } from "@ucch/protocol/plain";
 import { describe, expect, it, vi } from "vitest";
 import { captureResult, outputTitle, shouldCapture, type Capturable } from "./capture.js";
 import type { OutputStore } from "./tool.js";
@@ -101,7 +101,7 @@ describe("captureResult", () => {
 
   it("skips read_file, the output tools and results with pictures", async () => {
     const content = log(20_000);
-    for (const tool of CAPTURE_SKIP_TOOLS) {
+    for (const tool of ["read_file", "output_read", "output_search"]) {
       const { outputs, calls } = store();
       const result = await captureResult<Capturable>({ content }, options(outputs, tool));
       expect(calls).toHaveLength(0);

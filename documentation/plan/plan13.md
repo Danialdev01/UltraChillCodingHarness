@@ -222,81 +222,73 @@ It gives agents version-pinned library docs for things like Next.js and Drizzle.
 
 ### Phase A: repository tooling (Q)
 
-1. \[x\] **Knip.**
+1. \[ \] **Knip.**
    - Add `knip.json` (new) with a `"."` workspace and entries per workspace (Next.js app routes, server `src/index.ts`, package `src/index.ts`, scripts).
    - Run it and record real counts here.
    - Check and remove the dependencies that are actually unused.
    - Add `"knip": "knip"` to the root `package.json`.
    - CI step in [ci.yml](../../.github/workflows/ci.yml): warning only (`--no-exit-code`) until the count reaches zero, then required.
-2. \[x\] **dependency-cruiser.**
+2. \[ \] **dependency-cruiser.**
    - Add `.dependency-cruiser.cjs` (new) with the three rules from pick 6 and `tsPreCompilationDeps: true`.
    - Add a `"deps:check"` script and a required CI step.
-3. \[x\] **jscpd.** Add `.jscpd.json` (new) with the ignores used in the measurement and min 70 tokens. CI step: `jscpd --baseline-from-ref origin/main --fail-on-new-clones`.
-4. \[x\] **ast-grep.**
+3. \[ \] **jscpd.** Add `.jscpd.json` (new) with the ignores used in the measurement and min 70 tokens. CI step: `jscpd --baseline-from-ref origin/main --fail-on-new-clones`.
+4. \[ \] **ast-grep.**
    - Add `sgconfig.yml` and `rules/*.yml` (new), with the three conventions from picks 11–13, each with a `message` that says how to fix it.
    - Add a `"lint:ast"` script and a CI step.
    - Add one line to the Linting section of `.agent/index.md`.
-5. \[x\] **StrykerJS.** Add `stryker.config.mjs` (new) with the Vitest runner, `incremental: true`, and `mutate` limited to the short list. Add a nightly workflow `.github/workflows/mutation.yml` (new) that reports only and never fails the build.
+5. \[ \] **StrykerJS.** Add `stryker.config.mjs` (new) with the Vitest runner, `incremental: true`, and `mutate` limited to the short list. Add a nightly workflow `.github/workflows/mutation.yml` (new) that reports only and never fails the build.
 6. \[ \] **Oxlint burn-down.**
    - Add `scripts/lint-debt.ts` (new), which counts violations per disabled rule.
    - Create one Tasks-board item per rule, cheapest first, by hand from its output.
 
-Local run on 2026-12-15 recorded 475 unused exports, 124 unused types, 7 files, 5 unlisted binaries and 1 duplicate export in Knip. Removed the unused server playwright-core dependency. Dependency-cruiser passed with 27 existing cycles baselined. jscpd reported 552 clones (3.78% duplicated lines), zero new. All three ast-grep rule tests passed with 144 warnings on the repository. Stryker's dry run passed 282 tests and identified 1,953 mutants. The nightly mutation score is pending.
-
-`pnpm lint:debt` counted 26,043 findings across 84 disabled rules. The script sorts by count for manual Tasks-board entry.
-
 ### Phase B: the done gate (A Q)
 
-1. [x] **Configuration.**
+1. \[ \] **Configuration.**
    - In `.agent/commands.json`, a project can mark commands with `"check": true`, along with their scope: `typecheck`, `lint`, or `test-changed` with `{base}` substituted.
    - When none are marked, use defaults per stack. For node: `pnpm typecheck`, `pnpm lint`, `pnpm exec vitest run --changed {base}`.
    - A time limit per check, default 300 s.
    - Files: `packages/protocol/src/` (command schema), `apps/server/src/done-gate.ts` (new).
-2. [x] **Runner.** `done-gate.ts`:
+2. \[ \] **Runner.** `done-gate.ts`:
    - runs the checks in the workspace's executor against the turn's start checkpoint (`turns.checkpoint_before`)
    - ignores failures that already existed at that checkpoint
    - reads the progress file and lists open `- [ ]` items (pick 3)
    - returns a report of at most 4 KB: failing check, first errors, open items
-   - As built: nothing emits `checkpoint.captured`, so `turns.checkpoint_before` is always null. The comparison uses the turn's shadow tree, and `{base}` falls back to `HEAD`, so `--changed {base}` covers all uncommitted work.
-3. \[x\] **Native loop.** At [loop.ts:442](../../packages/agent/src/loop.ts), where the loop already drains late steering messages before ending a turn, call an optional `input.beforeDone()`. A non-empty report is pushed as a user message, and the loop continues. At most 2 gate rounds per turn. Tests go in `loop.test.ts`.
-4. [x] **Claude Code.**
+3. \[ \] **Native loop.** At [loop.ts:442](../../packages/agent/src/loop.ts), where the loop already drains late steering messages before ending a turn, call an optional `input.beforeDone()`. A non-empty report is pushed as a user message, and the loop continues. At most 2 gate rounds per turn. Tests go in `loop.test.ts`.
+4. \[ \] **Claude Code.**
    - Add a `Stop` hook to the `--settings` JSON that plan12 Phase 3 introduces (`claude.ts:113`).
    - The hook script `packages/omp-bridge/src/done-hook.ts` (new) asks the server for the gate report over the scheduler socket. It prints `{"decision":"block","reason":<report>}` when there is something to fix. It exits 0 when `stop_hook_active` is true and the round cap is reached.
    - Gated by a probe in `probeClaude`.
-5. [x] **Codex.** The same script as a Codex `stop` hook via `-c` configuration in `packages/providers/src/codex.ts`, gated by a probe. Codex's `stop.rs` turns `decision:block` into a continuation prompt.
-6. [x] **OMP and Antigravity.**
+5. \[ \] **Codex.** The same script as a Codex `stop` hook via `-c` configuration in `packages/providers/src/codex.ts`, gated by a probe. Codex's `stop.rs` turns `decision:block` into a continuation prompt.
+6. \[ \] **OMP and Antigravity.**
    - Neither has a stop hook UCCH controls, so the server runs the gate when the turn completes, in `apps/server/src/agent.ts`.
    - If the gate fails, it queues one follow-up message to the same session with the report (`session-queue.ts`), marked as automatic in the chat. There are at most 2 follow-ups.
    - A person's own message always takes priority over the queued follow-up.
-7. \[x\] **Interface and metrics.**
+7. \[ \] **Interface and metrics.**
    - A "Checks" chip on the turn shows the gate result: passed, fixed after N rounds, or still failing with the report.
    - Add `turns.gate_rounds` and `turns.gate_passed` columns (migration), shown in Admin → Usage as first-try pass rate.
    - Turn the gate on or off per project in Settings, defaulting to on for runs that edited code.
-   - Stored as `projects.done_gate` (Manage → Preferences). `agent.turn_completed` carries `gate: { rounds, passed, report? }`, absent when the gate did not run. An OMP or Antigravity run and its follow-up turns count as one run in the pass rate.
 
 ### Phase C: diagnostics after each edit (A Q T)
 
-1. \[x\] **Service.**
+1. \[ \] **Service.**
    - `apps/server/src/edit-diagnostics.ts` (new) keeps one warm `tsc --watch`-style language service per workspace through the type checker the project already uses, plus `oxlint <file>`.
    - `diagnose(paths)` returns only diagnostics that are new compared with the previous snapshot, at most 10 entries and 2 KB.
    - Idle services shut down after 10 minutes.
-2. \[x\] **Native loop.** `write_file` and `edit_file` (`packages/agent/src/tools/fs.ts:155`, `:189`) append the diagnostics to their result. Edits batched in the same round share one diagnostics pass.
-3. [x] **Claude Code and Codex.** A PostToolUse hook for `Edit|Write|MultiEdit` (Claude Code) or `apply_patch` (Codex) calls `diagnose` and returns `hookSpecificOutput.additionalContext`. It goes in the same `--settings` and `-c` configuration as Phase B and fails open.
-4. [x] **OMP:** leave it alone; it already has its own LSP. **Antigravity:** none, because ACP exposes no hook; the done gate covers it.
+2. \[ \] **Native loop.** `write_file` and `edit_file` (`packages/agent/src/tools/fs.ts:155`, `:189`) append the diagnostics to their result. Edits batched in the same round share one diagnostics pass.
+3. \[ \] **Claude Code and Codex.** A PostToolUse hook for `Edit|Write|MultiEdit` (Claude Code) or `apply_patch` (Codex) calls `diagnose` and returns `hookSpecificOutput.additionalContext`. It goes in the same `--settings` and `-c` configuration as Phase B and fails open.
+4. \[ \] **OMP:** leave it alone; it already has its own LSP. **Antigravity:** none, because ACP exposes no hook; the done gate covers it.
 
 ### Phase D: skills and tool design (A T)
 
-1. \[x\] **Starter skills.**
+1. \[ \] **Starter skills.**
    - Four `SKILL.md` files in `apps/server/src/starter-skills/` (new), written fresh, with a credit line to obra/superpowers for the ideas.
    - The Skills page ([skills-routes.ts](../../apps/server/src/skills-routes.ts)) offers them with an Add button, using the existing import path.
-2. \[x\] **Tool response design.**
+2. \[ \] **Tool response design.**
    - Add `response_format` to `code_search`, `knowledge_search` and `db_query` in `packages/omp-bridge/src/tools/` and the native tool definitions.
    - Rewrite error strings to name the next step to take.
    - Update `tools-budget.json` and its test.
-3. \[x\] **Deferred tool groups in the native loop.** Generalise the browser's entry-to-full switch in `packages/agent/src/registry.ts` and `loop.ts` to the database, documents, widget and coordination groups. Tests go in `toolset.test.ts`.
-   - Each group starts at its entry tools (`db_schema`; `doc_skill`, `doc_read`; `ucch_agent`, `ucch_sessions`) and opens when one succeeds, when a held-back tool is called by name, or when the thread has used it before. `show_widget` is a group of one, so it stays as it was. With coordination and database bound, the tool schemas fell from 15,178 to 10,953 bytes (standard) and from 23,929 to 11,269 (documentation).
-4. \[x\] **Repo-map trial.** `scripts/repo-map-trial.ts` (new) runs the fixed test prompts with and without a 1k-token ranked map. Record the result here, then adopt or drop.
-   - **Dropped, 2026-12-15.** Offline over ten pinned prompts, the map raised estimated initial input from 506 to 10,501 tokens in total and surfaced one new target file (`fix-web-typecheck`). No paid runs were made, so its effect on pass rate and whole-turn tokens is unmeasured.
+3. \[ \] **Deferred tool groups in the native loop.** Generalise the browser's entry-to-full switch in `packages/agent/src/registry.ts` and `loop.ts` to the database, documents, widget and coordination groups. Tests go in `toolset.test.ts`.
+4. \[ \] **Repo-map trial.** `scripts/repo-map-trial.ts` (new) runs the fixed test prompts with and without a 1k-token ranked map. Record the result here, then adopt or drop.
 
 ### Personal installs (not bundled)
 

@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
 import { ChevronDownIcon, ChevronsUpDownIcon, GaugeIcon } from "lucide-react"
 
 import type { ReasoningEffort } from "@ucch/protocol"
@@ -17,7 +16,6 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { keyedModel, type ModelKeyKind } from "@/lib/model-keys"
-import { qk } from "@/lib/query-keys"
 import { cn } from "@/lib/utils"
 
 /**
@@ -101,8 +99,7 @@ export function composeKeyedModels(body: ModelsBody): { models: ModelChoice[]; d
 }
 
 /**
- * The model catalogue: the last one read at once, so a chat opens with its
- * model named, and read again behind it each time one is shown.
+ * Loads the model catalogue once per mount.
  *
  * The list is the server's, fetched and cached there, so the picker offers
  * models that actually exist rather than a hand-maintained shortlist that
@@ -114,25 +111,29 @@ export function useModels({ keyed = false }: { keyed?: boolean } = {}): {
   models: ModelChoice[]
   defaultModel: string | null
 } {
-  // An unreachable catalogue leaves the picker empty rather than breaking the
-  // composer: the server still has a default model to fall back on.
-  const { data } = useQuery({
-    queryKey: qk.models,
-    queryFn: async () => {
-      const response = await fetch("/api/models", { credentials: "include" })
-      if (!response.ok) throw new Error(`models failed: ${response.status}`)
-      return (await response.json()) as ModelsBody
-    },
-    staleTime: 5_000,
-    retry: false,
-  })
-  return React.useMemo(() => {
-    if (!data) return NO_MODELS
-    return keyed ? composeKeyedModels(data) : { models: data.models, defaultModel: data.defaultModel }
-  }, [data, keyed])
-}
+  const [models, setModels] = React.useState<ModelChoice[]>([])
+  const [defaultModel, setDefaultModel] = React.useState<string | null>(null)
 
-const NO_MODELS = { models: [] as ModelChoice[], defaultModel: null }
+  React.useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const response = await fetch("/api/models", { credentials: "include" })
+      if (!response.ok || cancelled) return
+      const body = (await response.json()) as ModelsBody
+      const composed = keyed ? composeKeyedModels(body) : { models: body.models, defaultModel: body.defaultModel }
+      setModels(composed.models)
+      setDefaultModel(composed.defaultModel)
+    })().catch(() => {
+      // An unreachable catalogue leaves the picker empty rather than breaking
+      // the composer: the server still has a default model to fall back on.
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [keyed])
+
+  return { models, defaultModel }
+}
 
 /** The keys a list spans, in the order they first appear. */
 export function sourcesOf(models: ModelChoice[]): ModelSource[] {

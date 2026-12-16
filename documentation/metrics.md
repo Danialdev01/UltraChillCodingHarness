@@ -80,18 +80,3 @@ Database timings cover every query made through Drizzle (`setQueryObserver` in
 `packages/db`), labelled by SQL text with whitespace collapsed. Statements longer
 than 200 characters are cut, with a short digest added. Only the first 300
 distinct statements get their own label; anything after that is grouped as `other`.
-
-## Navigation timings
-
-`webVitals` includes the app's own marks, in milliseconds from the click:
-
-| Name | Ends when |
-|---|---|
-| `nav-skeleton` | the new page, or its skeleton, is painted |
-| `nav-content` | no skeleton is on screen in the page |
-| `nav-return` | as `nav-content`, only for a session kept from an earlier visit |
-| `panel-open` | the file tree's rows are painted |
-| `editor-open` | the opened file's contents are painted |
-
-Since December 2026 skeletons in hidden sessions are ignored, and navigations
-made by a handler (the workspace switcher) are timed as well as links.

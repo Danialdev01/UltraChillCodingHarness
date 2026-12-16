@@ -23,8 +23,6 @@ jobs:
       NEXT_TELEMETRY_DISABLED: 1
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       # The version comes from package.json's `packageManager`.
       - uses: pnpm/action-setup@v4
@@ -44,11 +42,6 @@ jobs:
 
       # Oxlint with @cloudflare/oxlint-config (oxlint.config.ts), type-aware.
       - run: pnpm lint
-      - run: pnpm knip --no-exit-code
-      - run: pnpm deps:check
-      - run: pnpm exec ast-grep test --skip-snapshot-tests
-      - run: pnpm lint:ast
-      - run: pnpm clones
 
       - run: pnpm test
 

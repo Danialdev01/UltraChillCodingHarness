@@ -20,7 +20,6 @@ import { yCollab, yUndoManagerKeymap } from "y-codemirror.next"
 import * as Y from "yjs"
 import type { Awareness } from "y-protocols/awareness"
 
-import { clampPlace, editorPlace, rememberPlace } from "@/lib/editor-places"
 import { replacement } from "@/lib/doc-sync"
 import { languageFor } from "@/lib/languages"
 import { editorSelection } from "@/lib/editor-selection"
@@ -388,7 +387,6 @@ export function VimEditor({
   readOnly = false,
   collab,
   gitBase = null,
-  placeKey,
   className,
 }: {
   path: string
@@ -434,8 +432,6 @@ export function VimEditor({
    * numbers. Null, or left out, for no bar.
    */
   gitBase?: string | null
-  /** Remembers where this file was read to under this name (`lib/editor-places.ts`). */
-  placeKey?: string
   className?: string
 }) {
   const host = React.useRef<HTMLDivElement>(null)
@@ -481,18 +477,6 @@ export function VimEditor({
     })
     if (undoManager) sharedHistory.set(view, undoManager)
     editor.current = view
-    const before = editorPlace(placeKey)
-    if (before) {
-      const { anchor, head, top } = clampPlace(before, view.state.doc.length)
-      view.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(top, { y: "start", yMargin: 0 }) })
-    }
-    // Noted as it scrolls: by the time this is taken down it may be hidden
-    // already, and read as scrolled to the top.
-    const noteTop = () => {
-      if (view.scrollDOM.clientHeight === 0) return
-      rememberPlace(placeKey, { top: view.lineBlockAtHeight(view.scrollDOM.scrollTop).from })
-    }
-    view.scrollDOM.addEventListener("scroll", noteTop, { passive: true })
     if (autoFocus) view.focus()
 
     // The which-key popup follows the vim layer's own key buffer: after each
@@ -543,9 +527,6 @@ export function VimEditor({
       unwatchLineHeight()
       detach()
       editor.current = null
-      view.scrollDOM.removeEventListener("scroll", noteTop)
-      const { anchor, head } = view.state.selection.main
-      rememberPlace(placeKey, { anchor, head })
       view.destroy()
       undoManager?.destroy()
     }
@@ -583,8 +564,7 @@ export function VimEditor({
    */
   React.useEffect(() => {
     const view = editor.current
-    if (!view || !reveal || editorPlace(placeKey)?.revealed === reveal.token) return
-    rememberPlace(placeKey, { revealed: reveal.token })
+    if (!view || !reveal) return
     jumpToLine(view, reveal.line)
   }, [reveal?.token, reveal?.line])
 

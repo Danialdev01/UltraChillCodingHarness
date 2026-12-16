@@ -378,26 +378,6 @@ const Env = z.object({
     .transform((v) => !(v === "false" || v === "0")),
 
   /**
-   * Tool output over 8 KB is stored, and the model is shown its head, tail
-   * and a handle to search (plan12). `false` cuts results as before, for a
-   * baseline to compare with.
-   */
-  TOOL_OUTPUT_CAPTURE: z
-    .string()
-    .optional()
-    .transform((v) => !(v === "false" || v === "0")),
-
-  /**
-   * Lowers the effort of a turn nobody picked one for, by what it asks
-   * (plan12 Phase 4.8): medium for a plan or research, low for a one-line
-   * edit. Off until the replay set shows it costs no quality.
-   */
-  EFFORT_BY_INTENT: z
-    .string()
-    .optional()
-    .transform((v) => v === "true" || v === "1"),
-
-  /**
    * New "Custom" threads run on OMP instead of the native loop. Off until the
    * OMP provider has been through its load test (OM8.5); threads already
    * bound to a provider keep it either way, because a session cannot move.

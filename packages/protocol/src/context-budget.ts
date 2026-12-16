@@ -243,10 +243,6 @@ export interface SessionPrefix {
     codeIndex?: boolean;
     /** `use_skill`: the owner had skills enabled when the session started. Optional, like `codeIndex`. */
     skills?: boolean;
-    /** `output_search` / `output_read` are on the bridge (plan12). Optional, so a row stored before them hashes as before. */
-    outputs?: boolean;
-    /** The instructions told the model to run noisy commands as `ucch-capture -- <cmd>` (plan12). Optional, like `outputs`. */
-    captureWrapper?: boolean;
   };
   /** The workspace knowledge catalog the session last saw (in `text`, or a later diff), for the next diff. */
   workspaceKnowledge?: string | null;

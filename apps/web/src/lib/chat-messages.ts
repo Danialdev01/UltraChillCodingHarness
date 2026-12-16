@@ -350,8 +350,6 @@ export interface ChatMessage {
   fromReviewer?: { peerReviewId: string; model: string | null };
   /** From `agent.turn_completed`. "cancelled" and "max_iterations" are not failures. */
   stopReason?: string | null;
-  /** What the done gate found when the turn ended; absent when it did not run. */
-  gate?: { rounds: number; passed: boolean; report?: string | undefined };
   error?: string;
   turnId?: string;
   /**
@@ -954,7 +952,6 @@ export function toMessages(
         settle(message);
         message.completedAt = row.receivedAt ?? null;
         message.stopReason = event.stopReason;
-        if (event.gate) message.gate = event.gate;
         running = false;
         frozen = null;
         prompts.clear();
@@ -1219,13 +1216,6 @@ export function overlayLive(
     if (base.active?.turnId === turnId && folded.active) active = folded.active;
   }
   return { ...base, messages, active };
-}
-
-/** The done gate's result in a few words, for the chip under the turn. */
-export function describeGate(gate: { rounds: number; passed: boolean }): string {
-  const rounds = `${gate.rounds} ${gate.rounds === 1 ? "round" : "rounds"}`;
-  if (gate.passed) return gate.rounds === 0 ? "Checks passed" : `Checks fixed after ${rounds}`;
-  return gate.rounds === 0 ? "Checks failing" : `Checks still failing after ${rounds}`;
 }
 
 /**

@@ -6,7 +6,6 @@ import { ompEnv, refuseForeignCredentials, type BridgeConfig } from "./config.js
 import { callGate } from "./lease.js";
 import { coordinationTools } from "./tools/coordination.js";
 import { knowledgeTools } from "./tools/knowledge.js";
-import { outputTools } from "./tools/outputs.js";
 import { databaseTools } from "./tools/database.js";
 import { codeIndexTools } from "./tools/code-index.js";
 import { ucchAgent } from "./tools/agent.js";
@@ -42,7 +41,6 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
     ...(config.knowledge ? knowledgeTools : []),
     // The workspace's databases ride with its knowledge: one catalog lists both.
     ...(config.knowledge ? databaseTools : []),
-    ...(config.outputs ? outputTools : []),
     ...(config.codeIndex ? codeIndexTools : []),
     ...(config.images ? [imageGenerate] : []),
     ...(config.skills ? [useSkill] : []),

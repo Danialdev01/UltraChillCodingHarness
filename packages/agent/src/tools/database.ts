@@ -44,10 +44,8 @@ export const dbQuery = defineTool({
     "Run SQL on a saved connection. Reads (SELECT, SHOW, EXPLAIN, DESCRIBE) run at once in a read-only session. Anything that may change data or structure (INSERT, UPDATE, DELETE, DDL, ...) is shown to the person, who approves or denies it; nothing runs until they do. Results: up to 200 rows per statement, 64 KB in all.",
   permission: "read",
   inputSchema: z.strictObject({
-    response_format: z.enum(["concise", "detailed"]).nullable().describe("Default concise. Detailed adds SQL and timing."),
     connection: Connection,
     database: DatabaseName.nullable(),
-    limit: z.number().int().positive().nullable().describe("Maximum rows to display inline, up to 50."),
     sql: z.string().min(1).max(100_000).describe("One or more statements, separated by semicolons."),
   }),
   run: (args, ctx) => ctx.database!("db_query", args, ctx),

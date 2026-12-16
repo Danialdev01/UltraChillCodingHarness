@@ -1,4 +1,3 @@
-import type { DomainEvent } from "@ucch/protocol";
 import { toJsonSchema, type ToolSchema } from "./schema.js";
 import { coordinationTools } from "./tools/coordination.js";
 import { KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_WRITE_TOOLS, knowledgeTools } from "./tools/knowledge.js";
@@ -183,7 +182,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}:${deferredGroups(options).map((group) => group.name).join()}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -236,81 +235,7 @@ const DOCUMENTATION_ONLY: readonly string[] = [
 /** Everything a documentation turn has beside the read tools and its own. */
 const DOCUMENTATION_WRITES: readonly string[] = ["write_file", "edit_file", "delete_file", "attach_upload", "image_generate"];
 
-export type ToolGroupName = "browser" | "database" | "documents" | "coordination";
-
-/**
- * Tools a turn starts without (plan13 D.3): only the group's entry tools are
- * offered until one of them succeeds, so a turn that never needs the group
- * does not carry its schemas.
- *
- * An entry is whatever the instructions tell the model to reach for first, so
- * a guide never names a first step the model was not given. `show_widget` has
- * no row: it is a group of one, and so already its own entry.
- */
-export interface ToolGroup {
-  name: ToolGroupName;
-  /** How the "now available" note names the tools. */
-  label: string;
-  entries: readonly string[];
-  tools: readonly string[];
-}
-
-const TOOL_GROUPS: readonly ToolGroup[] = [
-  { name: "browser", label: "browser", entries: [BROWSER_ENTRY], tools: BROWSER_TOOL_NAMES },
-  // The catalog already lists the connections, so the schema is the first look.
-  { name: "database", label: "database", entries: ["db_schema"], tools: DB_TOOL_NAMES },
-  // `doc_read` too: a question about a document needs nothing else.
-  { name: "documents", label: "document", entries: ["doc_skill", "doc_read"], tools: DOCUMENTATION_ONLY },
-  // Starting a subagent and finding a session are separate ways in.
-  {
-    name: "coordination",
-    label: "session",
-    entries: ["ucch_agent", "ucch_sessions"],
-    tools: coordinationTools.map((tool) => tool.name),
-  },
-];
-
-/** The groups still at their entry tools. The browser's state is its own option. */
-export function deferredGroups(options: Pick<RegistryOptions, "browser" | "deferred">): readonly ToolGroup[] {
-  return TOOL_GROUPS.filter((group) =>
-    group.name === "browser" ? browserToolset(options) === "entry" : options.deferred?.includes(group.name),
-  );
-}
-
-/** `options` with one group's tools all offered. */
-export function openGroup(options: RegistryOptions, name: ToolGroupName): RegistryOptions {
-  if (name === "browser") return { ...options, browser: "full" };
-  return { ...options, deferred: options.deferred?.filter((group) => group !== name) };
-}
-
-/**
- * The groups a turn starts without: those its thread has not used. Read from
- * the log, so a group once opened stays open and the tool block changes at
- * most once per group in a thread. A message from another session opens
- * coordination, since answering it takes `ucch_message`.
- */
-export function unusedGroups(history: readonly DomainEvent[]): Exclude<ToolGroupName, "browser">[] {
-  const unused: Exclude<ToolGroupName, "browser">[] = [];
-  for (const { name, tools } of TOOL_GROUPS) {
-    if (name === "browser") continue;
-    const used = history.some((event) =>
-      event.type === "agent.tool_use"
-        ? // By suffix: another harness spells it `mcp__omp__db_query`.
-          tools.some((tool) => event.name.endsWith(tool))
-        : name === "coordination" && event.type === "user.message" && Boolean(event.agentMessageIds?.length),
-    );
-    if (!used) unused.push(name);
-  }
-  return unused;
-}
-
 export interface RegistryOptions {
-  /**
-   * Groups offered as their entry tools alone. Absent offers every tool,
-   * which is what OMP's host tools need: nothing would open them there.
-   * `runTurn` fills it in from the thread's history when it is absent.
-   */
-  deferred?: readonly Exclude<ToolGroupName, "browser">[];
   coordination?: ToolContext["coordination"];
   /**
    * The workspace's knowledge, bound by the server. Absent withholds the
@@ -409,10 +334,8 @@ export function selectPreset(
   const allowHostShell = options.allowHostShell ?? true;
   const widgets = options.widgets ?? true;
   const web = options.web ?? true;
-  const deferred = deferredGroups(options);
   return Object.freeze(
     tools.filter((tool) => {
-      if (deferred.some((group) => group.tools.includes(tool.name) && !group.entries.includes(tool.name))) return false;
       if (tool.name.startsWith("ucch_")) {
         if (!options.coordination || (tool.name === "ucch_agent" && !options.subagents)) return false;
         return preset !== "readonly" && preset !== "minimal" || tool.permission === "read";
@@ -434,7 +357,9 @@ export function selectPreset(
       if (!widgets && WIDGET_TOOLS.includes(tool.name)) return false;
       if (!web && WEB_TOOLS.includes(tool.name)) return false;
       if (BROWSER.includes(tool.name)) {
-        if (!browserToolset(options) || preset === "minimal") return false;
+        const browser = browserToolset(options);
+        if (!browser || preset === "minimal") return false;
+        if (browser === "entry" && tool.name !== BROWSER_ENTRY) return false;
         // Research drives pages as well as reading them; nothing else
         // beyond reads, except where the preset already allows it.
         if (preset === "research" && tool.name === "browser_act") return true;
@@ -485,28 +410,9 @@ export function schemasFor(
   const cached = schemaCache.get(key);
   if (cached) return cached;
 
-  const schemas = Object.freeze(toolsFor(preset, options).map((tool) => entrySchema(tool.name, preset, options)));
+  const schemas = Object.freeze(toolsFor(preset, options).map((tool) => SCHEMAS.get(tool.name)!));
   schemaCache.set(key, schemas);
   return schemas;
-}
-
-/** A tool's schema; an entry tool's also names what calling it unlocks. */
-function entrySchema(name: string, preset: ToolPreset, options: RegistryOptions): ToolSchema {
-  const schema = SCHEMAS.get(name)!;
-  const group = deferredGroups(options).find((candidate) => candidate.entries.includes(name));
-  // `browser_open` describes the rest of its group itself.
-  if (!group || group.name === "browser") return schema;
-  const locked = toolsFor(preset, openGroup(options, group.name))
-    .map((tool) => tool.name)
-    .filter((tool) => group.tools.includes(tool) && !group.entries.includes(tool));
-  if (locked.length === 0) return schema;
-  return Object.freeze({
-    ...schema,
-    function: Object.freeze({
-      ...schema.function,
-      description: `${schema.function.description} Once it succeeds you also get: ${locked.join(", ")}.`,
-    }),
-  });
 }
 
 const namedCache = new Map<string, { tools: readonly AnyTool[]; schemas: readonly ToolSchema[] }>();

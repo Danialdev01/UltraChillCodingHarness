@@ -25,20 +25,6 @@ export const OUTPUT_THREAD_MAX_BYTES = 50 * 1024 * 1024;
 
 /** The model's way back to what a marker hid. Both read-only. */
 export const OUTPUT_TOOL_NAMES: readonly string[] = ["output_search", "output_read"];
-/**
- * Tools whose result is never captured, by bare name (no `mcp__omp__`):
- * reads already bounded by a range, and text whose middle is the point --
- * a skill's instructions, another agent's answer.
- */
-export const CAPTURE_SKIP_TOOLS: readonly string[] = [
-  ...OUTPUT_TOOL_NAMES,
-  "read_file",
-  "knowledge_read",
-  "use_skill",
-  "ucch_agent",
-  "ucch_session_read",
-  "ucch_inbox",
-];
 /** The bridge's own request to store an output (the capture hook and wrapper): never a model tool. */
 export const OUTPUT_STORE_REQUEST = "output_store";
 
@@ -80,30 +66,6 @@ export function outputMarker(handle: string, hiddenBytes: number, hiddenLines: n
     `… ${hiddenBytes.toLocaleString("en-US")} bytes (${hiddenLines.toLocaleString("en-US")} lines) hidden: ` +
     `output ${handle} — output_search(query, output_id) or output_read(output_id, from_line) …`
   );
-}
-
-const MARKER = /^… (\d{1,3}(?:,\d{3})*) bytes \((\d{1,3}(?:,\d{3})*) lines\) hidden: output (out_[a-z2-7]{10}) — output_search/m;
-
-/**
- * The handle and full size of a result that is itself an excerpt, as the
- * Claude Code / Codex capture hook leaves it; null for anything else. Text
- * larger than an excerpt only quotes a marker.
- */
-export function capturedExcerpt(content: string): { outputId: string; rawBytes: number } | null {
-  if (content.length > CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES + 1_024) return null;
-  const found = MARKER.exec(content);
-  if (!found) return null;
-  const hidden = Number(found[1]!.replaceAll(",", ""));
-  const lines = Number(found[2]!.replaceAll(",", ""));
-  const outputId = found[3]!;
-  if (!Number.isSafeInteger(hidden) || hidden > 2_147_483_647 - 32_768 || !Number.isSafeInteger(lines)) return null;
-  const marker = outputMarker(outputId, hidden, lines);
-  if (!content.startsWith(marker, found.index)) return null;
-  // A cut in the middle of a very long first line adds one extra newline.
-  const head = content.slice(0, found.index);
-  const padding = utf8Bytes(head) > CAPTURE_HEAD_BYTES + 1 ? 4 : 3;
-  const shown = utf8Bytes(content) - utf8Bytes(marker) - padding;
-  return { outputId, rawBytes: Math.max(0, shown) + hidden };
 }
 
 export interface OutputExcerpt {

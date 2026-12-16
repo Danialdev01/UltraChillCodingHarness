@@ -616,18 +616,6 @@ function GuideLines({ depth }: { depth: number }) {
   return lines
 }
 
-/** The pointer or focus resting on a row, rather than passing over it. */
-function useIntent(act: () => void) {
-  const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  React.useEffect(() => () => clearTimeout(timer.current), [])
-  const start = () => {
-    clearTimeout(timer.current)
-    timer.current = setTimeout(act, 100)
-  }
-  const stop = () => clearTimeout(timer.current)
-  return { onMouseEnter: start, onMouseLeave: stop, onFocus: start, onBlur: stop }
-}
-
 /**
  * A file's row. Memoised on what it shows, so a change elsewhere in the
  * panel -- a keystroke in the editor, another row selected -- leaves it be.
@@ -650,7 +638,6 @@ const FileRow = React.memo(function FileRow({
   panelRef: PanelRef
 }) {
   const edited = mark === "MM"
-  const intent = useIntent(() => panelRef.current.prefetchFile(full))
 
   return (
     <SidebarMenuItem style={depthStyle(depth)}>
@@ -661,7 +648,6 @@ const FileRow = React.memo(function FileRow({
         <SidebarMenuButton
           isActive={active}
           {...dragHandlers(full, panelRef)}
-          {...intent}
           onClick={(e) => {
             const { selectRow, openFile } = panelRef.current
             if (e.shiftKey || e.ctrlKey || e.metaKey) {

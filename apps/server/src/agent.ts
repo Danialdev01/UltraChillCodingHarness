@@ -1,13 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { pullRefsOf } from "./pull-mentions.js";
-import { TurnChecks } from "./turn-checks.js";
-import { followupOf, type FollowupRequest, type FollowupTurn } from "./session-queue.js";
 import { RoutedExecutor } from "./nodes/remote-executor.js";
 import { contextAllowed, isDefaultRow, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
 import type { SessionQuota } from "./quotas.js";
 import type { ProfileRef } from "./profile-ref.js";
 import { mkdir, readdir, stat } from "@ucch/workspace-fs/fs";
-import { delimiter, dirname, join } from "node:path";
+import { join } from "node:path";
 import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { agentDeliberations, agentRuns, events, projects, threads, turns, users, workspaces, type AgentProfile, type Database } from "@ucch/db";
 import {
@@ -92,8 +90,7 @@ import {
   type TokenUsage,
   type WorkspaceAgentSettings,
 } from "@ucch/protocol";
-import { shellQuote } from "./ssh-executor.js";
-import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog } from "@ucch/protocol/plain";
+import { IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, USE_SKILL_TOOL, skillCatalog } from "@ucch/protocol/plain";
 import {
   OMP_BRIDGE_READ_TOOLS,
   ompBridgeToolName,
@@ -105,7 +102,6 @@ import {
   type OmpRunFiles,
   type ProviderImage,
   type ProviderRunInput,
-  type RunContext,
 } from "@ucch/providers";
 import { detectStack } from "./clone.js";
 import { previewContextFor } from "./preview-context.js";
@@ -139,7 +135,7 @@ import { CouncilRunner } from "./council.js";
 import { deliberationSettings, reviewAfterTurn, type DeliberationDeps, type DeliberationParent } from "./deliberations.js";
 import { PeerReviewer } from "./peer-review.js";
 import { DEFAULT_OMP_SETTINGS, writeOmpOverlay, type OmpPreset } from "./omp-overlay.js";
-import { bridgeServer, writeCaptureEnv, writeClaudeMcpConfig, writeCodexBridge } from "./omp-bridge-config.js";
+import { bridgeServer, writeClaudeMcpConfig, writeCodexBridge } from "./omp-bridge-config.js";
 import type { ArgvWrapper } from "./child-priority.js";
 import { registry as metrics } from "./metrics.js";
 import type { EventBus } from "./bus.js";
@@ -151,7 +147,6 @@ import { browserSpec, isBrowserOp, type BrowserProvider, type BrowserResult } fr
 import { ChoiceWaiters, accountBlocker, harnessAvailability, harnessLabel, limitOptions, limitReset, waitOption, type LimitAccount } from "./choices.js";
 import { AgentMessaging, COLLABORATION_GUIDE } from "./agent-messaging.js";
 import type { AgentKnowledge } from "./agent-knowledge.js";
-import type { AgentOutputs } from "./agent-outputs.js";
 import type { AgentDatabase, DbWriteRequest } from "./agent-database.js";
 import { KNOWLEDGE_TOOLS_GUIDE, type KnowledgeCatalog } from "./knowledge-catalog.js";
 import { enabledSkills, loadSkill } from "./skills.js";
@@ -207,28 +202,6 @@ export interface AgentOptions {
    * harness. Absent, no turn is offered them.
    */
   knowledgeTools?: AgentKnowledge;
-  /**
-   * Large tool output kept out of the context (plan12): captured by the
-   * native loop and, through the bridge's hook, by Claude Code; searched
-   * with `output_search` / `output_read`. Absent, results are cut as they
-   * always were and no turn is offered the tools.
-   */
-  outputs?: AgentOutputs;
-  effortByIntent?: boolean;
-  verification?: {
-    run(input: {
-      executor: Executor;
-      stack: string | null;
-      threadId: string;
-      paths: string[];
-      base: string | null;
-      shadow: { dir: string; tree: string };
-      signal: AbortSignal;
-    }): Promise<string | null>;
-    diagnose(workspace: string, paths: string[], shadow: { dir: string; tree: string }): Promise<string>;
-    /** Sends a failed report back as the session's next message, for a harness with no stop hook. */
-    followUp?(request: FollowupRequest): boolean;
-  };
   /** The one-line-per-item index of each workspace's knowledge, handed to every agent beside the tools. */
   knowledgeCatalog?: KnowledgeCatalog;
   /**
@@ -397,8 +370,6 @@ interface TurnOptions {
   knowledge?: MessageKnowledge | undefined;
   /** Nobody is there to answer: a turn a limit stopped, sent at its time. */
   unattended?: boolean | undefined;
-  /** This message is the done gate's own follow-up, and which. */
-  followup?: FollowupTurn | undefined;
   /** The message's `@reviewer` and `@council`, from its event. */
   directives?: Extract<DomainEvent, { type: "user.message" }>["directives"];
   /** The turn's id, when it was named before it opened. */
@@ -698,7 +669,6 @@ export class AgentTurnReactor {
    * they started: a bridge call reaches the server without the CLI's tool
    * call id, so it is matched here by its task (`#claimCall`).
    */
-  readonly #checks = new Map<string, TurnChecks>();
   readonly #spawnCalls = new Map<string, { turnId: string; calls: { toolUseId: string; task: string | null }[] }>();
 
   constructor(
@@ -1048,15 +1018,6 @@ export class AgentTurnReactor {
   }
 
   async collaboration(holder: { threadId: string; turnId?: string; ownerId?: string }, name: string, args: Record<string, unknown>) {
-    if (name === "done_gate" || name === "edit_diagnostics") {
-      const checks = holder.turnId && this.#checks.get(holder.turnId);
-      if (!checks || checks.threadId !== holder.threadId) return { text: "" };
-      if (name === "done_gate") return { text: (await checks.beforeDone()) ?? "" };
-      const paths = Array.isArray(args.paths)
-        ? args.paths.filter((path): path is string => typeof path === "string" && path.length <= 4096).slice(0, 100)
-        : [];
-      return { text: paths.length ? await checks.diagnose(paths) : "" };
-    }
     // A Claude Code or Codex turn's skill, from its bridge: the skills of
     // the person the turn's token was issued for, enabled ones only.
     if (name === USE_SKILL_TOOL) {
@@ -1102,26 +1063,6 @@ export class AgentTurnReactor {
       if (!this.options.knowledgeTools) return { error: "workspace knowledge is unavailable" };
       const outcome = await this.options.knowledgeTools.call(holder.threadId, name, args);
       return outcome.isError ? { error: outcome.content } : { text: outcome.content };
-    }
-    // Hidden tool output (plan12): the capture hook and wrapper store one,
-    // the two tools read it back -- the holder's thread only, every time.
-    if (name === OUTPUT_STORE_REQUEST || OUTPUT_TOOL_NAMES.includes(name)) {
-      const outputs = this.options.outputs;
-      if (!outputs) return { error: "hidden output is unavailable on this server" };
-      if (name !== OUTPUT_STORE_REQUEST) {
-        const outcome = await outputs.call(name, args, { threadId: holder.threadId });
-        return outcome.isError ? { error: outcome.content } : { text: outcome.content };
-      }
-      if (typeof args.text !== "string" || !args.text) return { error: "nothing to store" };
-      const kept = await outputs.store({
-        threadId: holder.threadId,
-        turnId: holder.turnId ?? null,
-        tool: typeof args.tool === "string" ? args.tool : "tool",
-        title: typeof args.title === "string" ? args.title : "",
-        text: args.text,
-        ...(typeof args.raw_bytes === "number" && Number.isFinite(args.raw_bytes) ? { rawBytes: args.raw_bytes } : {}),
-      });
-      return { text: JSON.stringify(kept) };
     }
     if (!this.messaging) return { error: "project messaging is unavailable" };
     return this.messaging.call(holder.threadId, name, args);
@@ -1486,7 +1427,6 @@ export class AgentTurnReactor {
           images: event.images,
           knowledge: sent?.knowledge,
           unattended: principal?.sessionId === RESUME_SESSION,
-          followup: followupOf(principal),
           directives: event.directives,
         },
         principal,
@@ -2654,7 +2594,7 @@ export class AgentTurnReactor {
   async #turn(
     threadId: string,
     text: string,
-    { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, followup, turnId: namedTurnId, moderator }: TurnOptions,
+    { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, turnId: namedTurnId, moderator }: TurnOptions,
     controller: AbortController,
     report: TurnReport = {},
     userId?: string,
@@ -2677,7 +2617,7 @@ export class AgentTurnReactor {
     };
 
     let project:
-      | { stack: string | null; agent?: unknown; ompTrusted?: boolean; doneGate?: boolean; workspaceId?: string; hash?: string; previewPort?: number | null; previewStaticDir?: string | null }
+      | { stack: string | null; agent?: unknown; ompTrusted?: boolean; workspaceId?: string; hash?: string; previewPort?: number | null; previewStaticDir?: string | null }
       | undefined;
     let owner: TurnOwner | null;
     try {
@@ -2688,7 +2628,6 @@ export class AgentTurnReactor {
           stack: projects.stack,
           agent: workspaces.agentSettings,
           ompTrusted: projects.ompTrusted,
-          doneGate: projects.doneGate,
           workspaceId: projects.workspaceId,
           hash: projects.hash,
           previewPort: projects.previewPort,
@@ -2764,7 +2703,6 @@ export class AgentTurnReactor {
         }
       }
       for (const event of batch) {
-        if (event.type === "agent.tool_use" || event.type === "file.changed") checks?.invalidate();
         this.#supervisor?.observe(event);
         if (event.type === "agent.text_delta") inflight += event.text;
         else if (event.type === "agent.message") {
@@ -2821,9 +2759,7 @@ export class AgentTurnReactor {
         // size is the best figure there is -- a lower bound, since the CLI may
         // already have cut it. Whatever set its own figure keeps it.
         if (event.type === "agent.tool_result" && event.rawBytes === undefined && (runsOn === "claude" || runsOn === "codex")) {
-          // An excerpt the capture hook left says what it stands for.
-          const captured = capturedExcerpt(event.content);
-          return captured ? { ...event, ...captured } : { ...event, rawBytes: Buffer.byteLength(event.content, "utf8") };
+          return { ...event, rawBytes: Buffer.byteLength(event.content, "utf8") };
         }
         return event;
       });
@@ -2866,31 +2802,12 @@ export class AgentTurnReactor {
     const coalescer = new DeltaCoalescer((delta) => void write([delta]).catch(this.onError), {
       flushMs: this.options.streamFlushMs ?? 40,
     });
-    let checks: TurnChecks | undefined;
-    /** Where the work the checks cover began: an earlier turn's start, on a follow-up. */
-    let checkedFrom: FollowupTurn["start"] | undefined;
     const append = (events: readonly DomainEvent[]) => {
       if (events.length > 0 && events.every(isDelta)) {
         for (const event of events) coalescer.push(event);
         return Promise.resolve([]);
       }
       coalescer.flush();
-      const end = events.find(event => event.type === "agent.turn_completed");
-      if (checks && end && end.stopReason !== "cancelled" && !controller.signal.aborted) {
-        return checks.finish().then(gate => {
-          // OMP and Antigravity have no stop hook: the report goes back as a
-          // message. Asked for before the turn's end is published, which sends it.
-          if (gate?.report && checkedFrom && !subagentId && (runsOn === "omp" || runsOn === "antigravity")) {
-            this.options.verification?.followUp?.({
-              threadId, turnId, userId: owner.id, report: gate.report,
-              followups: followup?.round ?? 0,
-              start: checkedFrom,
-              agent: { provider: runsOn, ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
-            });
-          }
-          return write(gate ? events.map(event => event === end ? { ...end, gate } : event) : events);
-        });
-      }
       return write(events);
     };
 
@@ -2990,36 +2907,6 @@ export class AgentTurnReactor {
       const [tree, turnKnowledge, turnPulls] = await Promise.all([treeReady, knowledgeReady, pullsReady]);
       const pictures = tree.placed;
       snapshot = tree.captured;
-      const before = tree.captured;
-      const verification = this.options.verification;
-      if (before && verification && !thread.readOnly && plan !== "draft" && mode !== "research") {
-        const executor = new RoutedExecutor(workspace, {
-          heavyJobs: this.options.heavyJobs,
-          wrapArgv: this.options.wrapArgv,
-          pathPrefix: () => this.options.runtimePath?.(workspace) ?? null,
-          extraEnv: () => this.options.runtimeEnv?.(workspace, threadId) ?? null,
-        });
-        const stack = project.stack;
-        // The project's setting. Off, edits are still diagnosed.
-        const gated = project.doneGate !== false;
-        const shadow = { dir: this.#snapshots.shadowDir(thread.projectId, workspace), tree: followup?.start.tree ?? before };
-        checks = new TurnChecks(threadId, controller.signal, async () => {
-          if (!gated) return null;
-          const { files } = await this.#snapshots.changes(thread.projectId, workspace, shadow.tree);
-          const paths = files.map(file => file.path).filter(path => !path.startsWith(".agent/"));
-          if (!paths.length || controller.signal.aborted) return null;
-          if (!checkedFrom) {
-            const [row] = await this.db.select({ base: turns.checkpointBefore }).from(turns)
-              .where(and(eq(turns.id, turnId), eq(turns.threadId, threadId))).limit(1);
-            checkedFrom = followup?.start ?? { tree: before, base: row?.base ?? null };
-          }
-          return verification.run({
-            executor, stack, threadId, paths, base: checkedFrom.base, signal: controller.signal,
-            shadow,
-          });
-        }, paths => verification.diagnose(workspace, paths, shadow), this.onError, followup?.round);
-        this.#checks.set(turnId, checks);
-      }
       const noWeb = turnKnowledge?.scope === "knowledge";
       // One write for both, knowledge first, as before.
       const turnContext = [
@@ -3295,15 +3182,7 @@ export class AgentTurnReactor {
           subagent: Boolean(thread.parentThreadId),
           resumeToken,
           model: cliModel,
-          // Only lower a known default. Other providers choose their own
-          // when omitted and may already be below the suggested level.
-          effort: this.options.effortByIntent && !subagentId
-            ? effortByIntent({
-                explicit: effort, text, mode, planDraft: plan === "draft",
-                supported: provider === "claude" ? ["low", "medium"] : [],
-                modelDefault: effectiveEffort(provider, undefined),
-              })?.effort ?? effort
-            : effort,
+          effort,
           signal: controller.signal,
           append,
           agentSettings: readAgentSettings(project.agent),
@@ -3374,7 +3253,6 @@ export class AgentTurnReactor {
         turnId,
         pauseGate: () => this.#gates.get(threadId)?.() ?? Promise.resolve(),
         drainSteers: () => this.#drainSteers(threadId),
-        ...(checks ? { beforeDone: checks.beforeDone.bind(checks), diagnose: checks.diagnose } : {}),
         apiKey,
         model: route.model,
         // OpenRouter's scale stops at high; Claude Code's levels above it are
@@ -3417,7 +3295,6 @@ export class AgentTurnReactor {
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
           ...(this.#database ? { database: this.#database } : {}),
           ...(code.on && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
-          ...(this.options.outputs ? { outputs: this.options.outputs } : {}),
           ...(this.#images && !thread.readOnly ? { images: this.#images } : {}),
           ...(skills ? { skills: skills.load } : {}),
         },
@@ -3465,7 +3342,6 @@ export class AgentTurnReactor {
         this.onError,
       );
     } finally {
-      this.#checks.delete(turnId);
       if (this.#spawnCalls.get(threadId) === spawnCalls) this.#spawnCalls.delete(threadId);
       ungovern?.();
       clearInterval(inflightTimer);
@@ -4492,7 +4368,7 @@ export class AgentTurnReactor {
     let run: AgentRun | undefined;
     let overlay: { dispose(): Promise<void> } | undefined;
     let recall: OpenedMemory | undefined;
-    let bridge: (Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "captureHook"> & { doneHook?: { command: string }; captureEnv?: Record<string, string>; omp: boolean; dispose(): Promise<void> }) | null = null;
+    let bridge: (Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp"> & { omp: boolean; dispose(): Promise<void> }) | null = null;
     const setupBegan = performance.now();
     try {
       // Started now and awaited with the lookups below: none of them waits
@@ -4585,17 +4461,9 @@ export class AgentTurnReactor {
       // Pictures through the bridge for Claude Code alone: Codex draws with
       // its subscription's own image generation (codex-images.ts).
       const imageTools = provider === "claude" && Boolean(this.#images) && !input.sealed && !input.readOnly;
-      // Hidden output (plan12): the tools on the bridge, with the hook that
-      // fills the store. A session from before them stays without both.
-      const outputTools = bridged && Boolean(this.options.outputs) && !input.sealed && (stored ? stored.tools.outputs === true : true);
-      const checkHooks = bridged && this.#checks.has(input.turnId);
-      if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools)) {
-        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools });
+      if (bridged && (ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools)) {
+        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools });
       }
-      // Where no hook stores the CLI's large output, the model is told of the
-      // wrapper that does. Kept with the session, as its instructions are.
-      const captureWrapper =
-        outputTools && Boolean(bridge) && (stored ? stored.tools.captureWrapper === true : !(await this.#hookCaptures(input.ownerId, provider, input.profile, input.workspace)));
       // UCCH's rules, the guides for the tools this turn really has, and the
       // runtime info (`cli-instructions.ts`). Logged part by part, as the
       // native loop logs its prompt, so the thread says exactly what the
@@ -4625,8 +4493,6 @@ export class AgentTurnReactor {
         // OMP has `use_skill` among its host tools; Claude Code and Codex on the bridge.
         skillTools: provider === "omp" ? skills !== null : skillTools && Boolean(bridge),
         skills: skills?.catalog ?? null,
-        outputTools: outputTools && Boolean(bridge),
-        captureWrapper,
         threadId: input.threadId,
         webGuidance: this.options.webGuidance ?? null,
         // OMP has the browser as host tools; Claude Code and Codex on the bridge.
@@ -4643,7 +4509,7 @@ export class AgentTurnReactor {
           stored: kept?.sessionPrefix ?? null,
           resumeToken: input.resumeToken,
           build: { ...build, provider: session },
-          tools: { omp: ompTools, subagents: offersSubagents, messaging, widgets, ...(browserTools ? { browser: true } : {}), ...(knowledgeTools ? { knowledge: true } : {}), ...(codeIndexTools ? { codeIndex: true } : {}), ...(skillTools ? { skills: true } : {}), ...(outputTools ? { outputs: true } : {}), ...(captureWrapper ? { captureWrapper: true } : {}) },
+          tools: { omp: ompTools, subagents: offersSubagents, messaging, widgets, ...(browserTools ? { browser: true } : {}), ...(knowledgeTools ? { knowledge: true } : {}), ...(codeIndexTools ? { codeIndex: true } : {}), ...(skillTools ? { skills: true } : {}) },
         });
         instructions = plan.instructions;
         injected = input.compaction ? [] : plan.injected;
@@ -4732,7 +4598,7 @@ export class AgentTurnReactor {
       let heard = false;
       let spoke = false;
       run = resolved.provider.run({
-        ctx: withCaptureEnv(resolved.ctx(input.workspace, { threadId: input.threadId }), bridge?.captureEnv),
+        ctx: resolved.ctx(input.workspace, { threadId: input.threadId }),
         ...(input.subagentId ? { subagentId: input.subagentId } : {}),
         ...(input.subagentHandle ? { subagentHandle: input.subagentHandle } : {}),
         prompt: text,
@@ -4752,8 +4618,6 @@ export class AgentTurnReactor {
         ...(omp ? { omp } : {}),
         ...(bridge?.mcpConfigPath ? { mcpConfigPath: bridge.mcpConfigPath } : {}),
         ...(bridge?.codexMcp ? { codexMcp: bridge.codexMcp } : {}),
-        ...(bridge?.captureHook ? { captureHook: bridge.captureHook } : {}),
-        ...(bridge?.doneHook ? { doneHook: bridge.doneHook } : {}),
         ...host,
       });
       this.#cliRuns.add(run);
@@ -4980,26 +4844,6 @@ export class AgentTurnReactor {
   }
 
   /**
-   * Whether this CLI's own hook stores large output (plan12 Phase 3). The
-   * first answer takes a short run of the CLI, which no message waits for:
-   * until it is in, the turn is told of the wrapper, which does no harm
-   * beside a hook.
-   */
-  async #hookCaptures(ownerId: string, provider: Exclude<ProviderId, "native">, profile: ProfileRef | null | undefined, workspace: string): Promise<boolean> {
-    try {
-      const resolved = await this.options.providers?.resolve(ownerId, provider, profile ? { profile } : {});
-      const asked = resolved?.provider.capturesOutput?.(resolved.ctx(workspace));
-      if (!asked) return false;
-      let timer: NodeJS.Timeout | undefined;
-      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), HOOK_PROBE_WAIT_MS); });
-      return await Promise.race([asked.catch(() => false), late]).finally(() => clearTimeout(timer));
-    } catch (error) {
-      this.onError(error);
-      return false;
-    }
-  }
-
-  /**
    * The OMP bridge for one Claude Code or Codex turn (solution §10.3): its
    * overlay, a scheduler token, and the MCP config that hands both to the
    * bridge, with the OpenRouter key its calls are billed to -- Claude
@@ -5025,8 +4869,8 @@ export class AgentTurnReactor {
       trusted?: boolean;
     },
     /** What the bridge carries: OMP's tools (the workspace's bridge), `ucch_agent`, `show_widget`, in any mix. */
-    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean; outputs?: boolean },
-  ): Promise<(Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "captureHook"> & { doneHook?: { command: string }; captureEnv?: Record<string, string>; omp: boolean; dispose(): Promise<void> }) | null> {
+    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean },
+  ): Promise<(Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp"> & { omp: boolean; dispose(): Promise<void> }) | null> {
     const options = this.options.ompBridge;
     const providers = this.options.providers;
     if (!options || !providers) return null;
@@ -5040,8 +4884,7 @@ export class AgentTurnReactor {
         openrouterKey = null;
       }
     }
-    const checkHooks = this.#checks.has(input.turnId);
-    if (!checkHooks && !openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images && !offer.skills && !offer.outputs) return null;
+    if (!openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images && !offer.skills) return null;
     // A bridge for `ucch_agent` alone is offered to every Claude Code and
     // Codex turn, so a server without the bundle must not hand the CLI an
     // MCP server it cannot start.
@@ -5093,7 +4936,6 @@ export class AgentTurnReactor {
         codeIndex: offer.codeIndex === true,
         images: offer.images === true,
         skills: offer.skills === true,
-        outputs: offer.outputs === true,
         widgets: offer.widgets === true,
         browser: offer.browser === true ? "full" : (offer.browser ?? false),
         worktree: input.workspace,
@@ -5104,27 +4946,14 @@ export class AgentTurnReactor {
         memory: Boolean(overlay) && memory.enabled,
       });
       const runDir = providers.cliRunDir(input.ownerId, provider, input.profile);
-      // The capture hook and wrapper (plan12 Phase 3), bundled beside the
-      // bridge. Only with the tools that read an output back.
-      let capture: Pick<ProviderRunInput, "captureHook"> & { captureEnv?: Record<string, string> } = {};
-      if (offer.outputs || checkHooks) {
-        const dist = dirname(options.bin);
-        const env = await writeCaptureEnv(runDir, input.turnId, server);
-        disposers.push(() => env.dispose());
-        capture = {
-          ...(offer.outputs ? { captureHook: { command: [process.execPath, join(dist, "ucch-capture-hook.mjs")].map(shellQuote).join(" ") } } : {}),
-          ...(checkHooks ? { doneHook: { command: [process.execPath, join(dist, "done-hook.mjs")].map(shellQuote).join(" ") } } : {}),
-          captureEnv: { UCCH_BRIDGE_ENV_FILE: env.path, PATH: join(dist, "bin") },
-        };
-      }
       if (provider === "codex") {
         const codex = await writeCodexBridge(runDir, input.turnId, server, options.maxSeconds, offer.subagents);
         disposers.push(() => codex.dispose());
-        return { codexMcp: codex.mcp, ...capture, omp: Boolean(overlay), dispose };
+        return { codexMcp: codex.mcp, omp: Boolean(overlay), dispose };
       }
       const config = await writeClaudeMcpConfig(runDir, input.turnId, server);
       disposers.push(() => config.dispose());
-      return { mcpConfigPath: config.path, ...capture, omp: Boolean(overlay), dispose };
+      return { mcpConfigPath: config.path, omp: Boolean(overlay), dispose };
     } catch (error) {
       await dispose().catch(this.onError);
       throw error;
@@ -5770,16 +5599,6 @@ function ompPromptNeedsPerson(mode: AgentPermissionMode, toolName: string, input
 }
 
 /** The shell line a call runs, when it is one: `bash`'s and `Bash`'s `command`. */
-/** How long a turn's start waits to hear whether the capture hook works. */
-const HOOK_PROBE_WAIT_MS = 250;
-
-/** The CLI's environment with the capture store's: the file naming this turn's token, and `ucch-capture` on the PATH. */
-function withCaptureEnv(ctx: RunContext, extra: Record<string, string> | undefined): RunContext {
-  if (!extra) return ctx;
-  const path = ctx.env.PATH;
-  return { ...ctx, env: { ...ctx.env, ...extra, PATH: path ? `${path}${delimiter}${extra.PATH}` : extra.PATH! } };
-}
-
 function shellCommandOf(input: unknown): string | null {
   if (typeof input !== "object" || input === null) return null;
   const command = (input as Record<string, unknown>).command;

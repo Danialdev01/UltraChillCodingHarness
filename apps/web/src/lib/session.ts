@@ -197,8 +197,6 @@ export interface Project {
   deleteBranchOnSettle?: boolean;
   /** Each session on a `ucch/{hash}` branch of its own; false: they commit to the base. */
   sessionBranches?: boolean;
-  /** Runs that edit files pass the project's checks before they finish; on unless false. */
-  doneGate?: boolean;
   /** ISO strings: JSON has no date, and nothing here needs one. */
   lastActiveAt?: string;
   createdAt?: string;
@@ -223,8 +221,6 @@ export interface Project {
    * project as the API returns it.
    */
   sessionHash?: string | null;
-  /** Which session's page this copy is for; set by the page, never by the API. See `lib/panel-state.ts`. */
-  panelKey?: string;
 }
 
 /** What the account's OpenRouter key has left. Mirrors the server's `KeyQuota`. */

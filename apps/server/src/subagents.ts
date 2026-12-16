@@ -558,8 +558,7 @@ export class SubagentRunner {
         },
       ]);
     };
-    const sources = routing.effort === "light" ? "\nReturn the source paths and line numbers or URLs supporting your findings." : "";
-    const task = (text: string) => `${PREAMBLE}${sources}\n\n<task>\n${text.trim()}\n</task>`;
+    const task = (text: string) => `${PREAMBLE}\n\n<task>\n${text.trim()}\n</task>`;
 
     let turnsRun = 0;
     const run = async (text: string): Promise<RunOutcome> => {

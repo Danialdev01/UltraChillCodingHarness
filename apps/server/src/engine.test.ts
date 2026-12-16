@@ -469,14 +469,6 @@ describe("project_stats", () => {
     expect(failed.sql).toContain(`"t".stop_reason like 'error%'`);
   });
 
-  it("records the done gate's result on the turn, and leaves it null when the gate did not run", async () => {
-    const turnOf = async (event: DomainEvent) => (await apply([event])).find((s) => s.table === "turns")!.values;
-    expect(await turnOf({ ...completed, gate: { rounds: 2, passed: false, report: "a.ts:1 error" } })).toMatchObject({ gateRounds: 2, gatePassed: false });
-    const without = await turnOf(completed);
-    expect(without).not.toHaveProperty("gateRounds");
-    expect(without).not.toHaveProperty("gatePassed");
-  });
-
   it("records and adds what a failed turn spent, when its provider said", async () => {
     const usage = { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 300, cacheCreationInputTokens: 4 };
     const statements = await apply([{ type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "limit", limit: true, usage, costUsd: 1.5 }]);

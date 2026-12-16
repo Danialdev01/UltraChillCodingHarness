@@ -26,7 +26,6 @@ const SymbolName = z.string().min(1).max(500).describe("A qualified or short sym
 
 const shapes: Record<CodeIndexToolName, z.ZodRawShape> = {
   code_search: {
-    response_format: z.enum(["concise", "detailed"]).optional().describe("Default concise. Detailed adds signatures and longer matches."),
     query: z.string().min(1).max(400),
     kind: z.enum(["auto", "symbol", "text"]).optional(),
     path: z.string().min(1).max(400).optional(),

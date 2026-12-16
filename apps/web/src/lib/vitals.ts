@@ -15,11 +15,7 @@
  *
  *   nav-skeleton       a click on a link -> the new page (or its skeleton)
  *                      painted; lib/view-transitions.tsx
- *   nav-content        the same click -> nothing on screen in <main> is a skeleton
- *   nav-return         nav-content again, for a session still kept from an
- *                      earlier visit; components/workspace-page.tsx
- *   panel-open         opening the file tree -> its rows painted
- *   editor-open        opening a file -> its contents painted
+ *   nav-content        the same click -> nothing in <main> is a skeleton
  *   frame-to-paint     a streamed delta's arrival -> the paint of the chat
  *                      that shows it; components/project-chat.tsx
  *   keystroke-to-echo  a key typed into a terminal -> the paint after its
@@ -33,9 +29,6 @@ export type VitalName =
   | "TTFB"
   | "nav-skeleton"
   | "nav-content"
-  | "nav-return"
-  | "panel-open"
-  | "editor-open"
   | "frame-to-paint"
   | "keystroke-to-echo"
 
@@ -116,73 +109,31 @@ export function markNavigationStart(href: string): void {
   navigation = path === location.pathname ? null : { path, at: performance.now() }
 }
 
-/** Whether a skeleton is on screen in `root`; one in a hidden page or kept session is not. */
-function showsSkeleton(root: ParentNode): boolean {
-  for (const el of root.querySelectorAll('[data-slot="skeleton"]')) if (el.getClientRects().length > 0) return true
-  return false
-}
-
 /**
- * Calls `done` with the time of the first of two frames running with no
- * skeleton on screen in `root()` (two, so a skeleton swapped for another does
- * not count as done). Gives up when `stale` says so, or after a while.
+ * The URL now shows `pathname`, in a commit not yet painted. When it is the
+ * page a click asked for, the paint after this commit is nav-skeleton, and
+ * the first of two frames running with no skeleton in <main> is nav-content
+ * (two, so a skeleton swapped for another does not count as done).
  */
-function whenContent(startedAt: number, root: () => ParentNode | null, stale: () => boolean, done: (at: number) => void): void {
-  let quiet = 0
-  let contentAt = 0
-  const check = () => {
-    const now = performance.now()
-    if (now - startedAt > CONTENT_TIMEOUT_MS || stale()) return
-    const element = root()
-    if (!element || showsSkeleton(element)) quiet = 0
-    else if (++quiet === 1) contentAt = now
-    if (quiet >= 2) done(contentAt)
-    else requestAnimationFrame(check)
-  }
-  requestAnimationFrame(check)
-}
-
-/** Bumped by every commit, so one page's wait for content ends when another is shown. */
-let commits = 0
-
-/**
- * The shell now shows `pathname`, in a commit not yet painted -- a session
- * kept or cached is shown before its URL changes. When it is the page a click
- * asked for, the paint after this commit is nav-skeleton, and its content
- * nav-content. `kept` says the page was still mounted from an earlier visit.
- */
-export function markNavigationCommit(pathname: string, kept = false): void {
+export function markNavigationCommit(pathname: string): void {
   const started = navigation
   if (!started || started.path !== pathname) return
   navigation = null
   // A click whose navigation never landed, met again by a later visit.
   if (performance.now() - started.at > CONTENT_TIMEOUT_MS) return
-  const commit = ++commits
   afterNextPaint(() => {
     reportVital("nav-skeleton", performance.now() - started.at, pathname)
-    whenContent(
-      started.at,
-      () => document.querySelector("main") ?? document.body,
-      () => commit !== commits || navigation !== null,
-      (at) => {
-        reportVital("nav-content", at - started.at, pathname)
-        if (kept) reportVital("nav-return", at - started.at, pathname)
-      },
-    )
+    let quiet = 0
+    let contentAt = 0
+    const check = () => {
+      const now = performance.now()
+      if (now - started.at > CONTENT_TIMEOUT_MS || location.pathname !== pathname) return
+      const main = document.querySelector("main") ?? document.body
+      if (main.querySelector('[data-slot="skeleton"]')) quiet = 0
+      else if (++quiet === 1) contentAt = now
+      if (quiet >= 2) reportVital("nav-content", contentAt - started.at, pathname)
+      else requestAnimationFrame(check)
+    }
+    requestAnimationFrame(check)
   })
-}
-
-const opening = new Map<VitalName, number>()
-
-/** Times a click that opens something in place: from now until `selector` is on screen without a skeleton. */
-export function timeOpening(name: "panel-open" | "editor-open", selector: string): void {
-  if (!vitalsEnabled()) return
-  const at = performance.now()
-  opening.set(name, at)
-  const path = location.pathname
-  const root = () => {
-    for (const el of document.querySelectorAll(selector)) if (el.getClientRects().length > 0) return el
-    return null
-  }
-  whenContent(at, root, () => opening.get(name) !== at, (done) => reportVital(name, done - at, path))
 }

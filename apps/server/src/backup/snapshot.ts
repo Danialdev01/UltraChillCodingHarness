@@ -40,8 +40,6 @@ export interface ProjectSnapshot {
   sessionBranches: boolean;
   autoPushBase: boolean;
   deleteBranchOnSettle: boolean;
-  /** Absent in archives from before the setting: on. */
-  doneGate?: boolean;
   stack: string;
   previewPort: number | null;
   previewStaticDir: string | null;

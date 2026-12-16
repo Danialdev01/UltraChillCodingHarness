@@ -133,14 +133,6 @@ export const TOKEN_RULES = [
 ].join("\n");
 
 /**
- * The same, for a subagent's own session: it starts no subagents
- * (`UCCH_SUBAGENT_RULES`), so the bullet that hands work to one is left out.
- */
-export const TOKEN_RULES_SUBAGENT = TOKEN_RULES.split("\n")
-  .filter((line) => !line.includes("hand each part to a subagent"))
-  .join("\n");
-
-/**
  * The project's running dev server, as a turn sees it:
  * `localUrl` is what the agent's own browser opens (loopback, which the
  * browser policy allows and which needs no preview ticket), `publicUrl`

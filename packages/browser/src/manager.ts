@@ -156,8 +156,6 @@ export class BrowserManager {
 
   /** One tool call from one agent: validated, run, and always answered. */
   async call(scope: BrowserScope, op: BrowserOp, args: unknown, signal?: AbortSignal): Promise<BrowserResult> {
-    // Older bridge callers omit detail. Native strict schemas send null.
-    if (op === "browser_screenshot" && args && typeof args === "object" && !Array.isArray(args)) args = { detail: null, ...args };
     const parsed = browserSpec(op).schema.safeParse(args);
     if (!parsed.success) {
       return { text: `Invalid arguments for ${op}: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`, isError: true };

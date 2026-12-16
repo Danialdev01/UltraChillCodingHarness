@@ -107,40 +107,6 @@ describe("the omp bridge", () => {
     expect(big.isError).toBe(true);
   });
 
-  it("routes both output tools through the turn lease", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "ucch-spawn-"));
-    const path = join(dir, "s.sock");
-    const seen: unknown[] = [];
-    const server = createServer((socket) => {
-      socket.setEncoding("utf8");
-      socket.once("data", (line: string) => {
-        seen.push(JSON.parse(line));
-        socket.end(`${JSON.stringify({ type: "result", text: "found it" })}\n`);
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(path, resolve));
-    try {
-      const client = await connect({
-        UCCH_BRIDGE_OMP_TOOLS: "0",
-        UCCH_BRIDGE_OUTPUTS: "1",
-        UCCH_SCHEDULER_SOCK: path,
-        UCCH_BRIDGE_TOKEN: "tok",
-      });
-      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["output_search", "output_read"]);
-      const calls = [
-        { name: "output_search", args: { query: "error", output_id: "out_1", limit: null } },
-        { name: "output_read", args: { output_id: "out_1", from_line: 2 } },
-      ];
-      for (const { name, args } of calls) {
-        expect(await client.callTool({ name, arguments: args })).toEqual({ content: [{ type: "text", text: "found it" }] });
-      }
-      expect(seen).toEqual(calls.map(({ name, args }) => ({ type: "collaboration", token: "tok", name, args })));
-    } finally {
-      server.close();
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it("answers ucch_agent with the server's result over the scheduler socket", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ucch-spawn-"));
     const path = join(dir, "s.sock");
@@ -299,7 +265,7 @@ describe("the shared browser on the bridge", () => {
     await new Promise<void>((resolve) => server.listen(path, resolve));
     try {
       const client = await connect({ UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BROWSER: "1", UCCH_SCHEDULER_SOCK: path, UCCH_BRIDGE_TOKEN: "tok" });
-      const args = { session: "demo", tab: null, full_page: true, detail: null, ref: null, selector: null, viewport: null, name: null };
+      const args = { session: "demo", tab: null, full_page: true, ref: null, selector: null, viewport: null, name: null };
       const result = await client.callTool({ name: "browser_screenshot", arguments: args });
       expect(result).toEqual({ content: [{ type: "text", text: "Saved shot.png" }, { type: "image", data: "AAAA", mimeType: "image/png" }] });
       expect(seen).toEqual([{ type: "browser", token: "tok", op: "browser_screenshot", args }]);

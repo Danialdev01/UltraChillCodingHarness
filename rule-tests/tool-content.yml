@@ -1,6 +1,0 @@
-id: tool-content
-valid:
-  - 'return { content: clamp(lines.join("\n")) + footer };'
-  - 'return { content: "No matches" };'
-invalid:
-  - 'return { content: lines.join("\n"), display };'

@@ -38,13 +38,7 @@ const definitions: { name: string; description: string; readOnly: boolean; input
     readOnly: false,
     description:
       "Run SQL on a saved connection. Reads (SELECT, SHOW, EXPLAIN, DESCRIBE) run at once in a read-only session. Anything that may change data or structure (INSERT, UPDATE, DELETE, DDL, ...) is shown to the person, who approves or denies it in the chat; nothing runs until they do. Results: up to 200 rows per statement, 64 KB in all.",
-    inputSchema: {
-      response_format: z.enum(["concise", "detailed"]).optional().describe("Default concise. Detailed adds SQL and timing."),
-      limit: z.number().int().min(1).max(50).optional(),
-      connection: Connection,
-      database: DatabaseName.optional(),
-      sql: z.string().min(1).max(100_000).describe("One or more statements, separated by semicolons."),
-    },
+    inputSchema: { connection: Connection, database: DatabaseName.optional(), sql: z.string().min(1).max(100_000).describe("One or more statements, separated by semicolons.") },
   },
 ];
 

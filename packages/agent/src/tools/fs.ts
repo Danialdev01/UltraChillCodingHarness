@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
-import { HostExecutor } from "../executors/host.js";
 import { diffFromTexts, type FileDiff } from "@ucch/protocol";
 import { z } from "zod/v4";
 import { defineTool, type ToolContext, type ToolResult } from "../tool.js";
@@ -52,17 +49,8 @@ export const readFile = defineTool({
   }),
   async run(input, ctx): Promise<ToolResult> {
     const content = await ctx.executor.readFile(input.path, { maxBytes: MAX_FILE_BYTES });
-    // Only stat an already successful local read. Remote executor paths
-    // belong to another host and cannot be checked here.
-    const metadata = ctx.executor instanceof HostExecutor && !content.includes("\0") &&
-      !/\.(?:png|jpe?g|webp|gif|avif|bmp|svg|ico|tiff?)$/i.test(input.path)
-      ? await stat(ctx.executor.resolve(input.path)).catch(() => null) : null;
-    const stamp = metadata?.isFile() && metadata.size <= MAX_FILE_BYTES ? { fileRead: {
-      key: JSON.stringify([input.path, input.offset ?? 1, input.limit ?? DEFAULT_LINE_LIMIT]),
-      fingerprint: [metadata.mtimeMs, metadata.size, createHash("sha256").update(content).digest("hex")].join(":"),
-    } } : {};
     if (content === "") {
-      return { ...stamp, content: `${input.path} is empty.`, display: { path: input.path } };
+      return { content: `${input.path} is empty.`, display: { path: input.path } };
     }
 
     // A trailing newline would otherwise show up as a final blank line that
@@ -93,7 +81,6 @@ export const readFile = defineTool({
         : "";
 
     return {
-      ...stamp,
       content: clamp(numberLines(lines, offset)) + footer,
       display: { path: input.path, language: languageOf(input.path) },
     };

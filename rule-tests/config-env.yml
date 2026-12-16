@@ -1,6 +1,0 @@
-id: config-env
-valid:
-  - const port = config.port;
-invalid:
-  - const port = process.env.PORT;
-  - const port = process.env["PORT"];
