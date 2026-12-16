@@ -11,6 +11,8 @@ export const PROJECT_COMMANDS_MAX = 30;
 export const PROJECT_COMMAND_LABEL_MAX = 40;
 export const PROJECT_COMMAND_MAX = 2000;
 export const PROJECT_COMMAND_DESCRIPTION_MAX = 300;
+export const PROJECT_CHECK_TIMEOUT_SECONDS = 300;
+export const PROJECT_CHECK_TIMEOUT_MAX_SECONDS = 1800;
 
 /** Icons the header knows how to draw; anything else falls back to `terminal`. */
 export const PROJECT_COMMAND_ICONS = [

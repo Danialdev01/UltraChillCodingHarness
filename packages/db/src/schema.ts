@@ -471,6 +471,8 @@ export const projects = pgTable(
      * sessions share the project's checkout and commit to the base branch.
      */
     sessionBranches: boolean("session_branches").notNull().default(true),
+    /** Runs that edit files pass the project's checks before they finish (plan13 Phase B). */
+    doneGate: boolean("done_gate").notNull().default(true),
     /** What `@reviewer` and `@council` use when a message names nothing (`DeliberationSettings`). Null: the defaults. */
     deliberation: jsonb("deliberation"),
     /**
@@ -780,6 +782,13 @@ export const turns = pgTable(
     toolRawBytes: integer("tool_raw_bytes").notNull().default(0),
     capturedOutputs: integer("captured_outputs").notNull().default(0),
     capturedBytes: integer("captured_bytes").notNull().default(0),
+    /**
+     * The done gate (plan13 Phase B): how many times its checks sent the
+     * agent back, and whether they passed in the end. Both null when the gate
+     * did not run. A follow-up turn counts on from the turn it follows.
+     */
+    gateRounds: integer("gate_rounds"),
+    gatePassed: boolean("gate_passed"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

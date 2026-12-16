@@ -17,7 +17,8 @@ import { useFilesPanel } from "@/components/files-panel"
  * draft, the scroll position and the composer's refs all survive it.
  *
  * Only one dock is rendered at a time, by construction in the workspace and
- * the sidebar: two would fight over the element.
+ * the sidebar: two would fight over the element. Each session has its own
+ * element, so a session kept off screen keeps its chat where it was.
  */
 export function ChatPortal({ children }: { children: React.ReactNode }) {
   const { chatDock } = useFilesPanel()
@@ -31,15 +32,13 @@ export function ChatDock({ className }: { className?: string }) {
   const { chatDock } = useFilesPanel()
   const host = React.useRef<HTMLDivElement>(null)
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const parent = host.current
-    if (!parent || !chatDock) return
-    parent.appendChild(chatDock)
-    return () => {
-      // Detached rather than removed: the chat inside is still mounted and
-      // the next dock to appear picks it up from here.
-      if (chatDock.parentNode === parent) parent.removeChild(chatDock)
-    }
+    // Already here: putting it in again would lose its scroll position. And
+    // nothing is taken out on the way out, for the same reason: the next dock
+    // to appear takes the element from this one.
+    if (!parent || !chatDock || chatDock.parentNode === parent) return
+    parent.replaceChildren(chatDock)
   }, [chatDock])
 
   return <div ref={host} className={className} />

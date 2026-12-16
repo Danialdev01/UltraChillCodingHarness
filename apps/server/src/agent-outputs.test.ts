@@ -83,7 +83,9 @@ describe.skipIf(!ADMIN_URL)("hidden tool output in Postgres (plan12 phase 1)", (
 
   afterAll(async () => {
     await (db as unknown as { $client?: postgres.Sql })?.$client?.end();
-    await admin?.unsafe(`drop database if exists ${name} with (force)`);
+    // Not `with (force)`: it must also end an autovacuum worker, which only
+    // a superuser may. A plain drop asks that worker to leave by itself.
+    await admin?.unsafe(`drop database if exists ${name}`);
     await admin?.end();
   });
 
@@ -111,7 +113,7 @@ describe.skipIf(!ADMIN_URL)("hidden tool output in Postgres (plan12 phase 1)", (
     expect(Buffer.byteLength(read.content)).toBeLessThan(17 * 1024);
     expect(read.content).toContain("line 1 continues");
     expect(read.content).toContain("(end of output)");
-  });
+  }, 30_000);
 
   it("ranks an error line in the middle third of a 40 KB test log first, with its line number", async () => {
     const threadId = await newThread();

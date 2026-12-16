@@ -1,4 +1,4 @@
-import { ProjectWorkspace } from "@/components/project-workspace";
+import { SessionPane } from "@/components/workspace-page";
 import { requireProject } from "@/lib/workspace-route";
 
 /**
@@ -15,5 +15,5 @@ export default async function SessionPage({
 }) {
   const { workspaceHash, sessionHash } = await params;
   const project = await requireProject(workspaceHash, sessionHash, "session");
-  return <ProjectWorkspace project={project} />;
+  return <SessionPane project={project} />;
 }

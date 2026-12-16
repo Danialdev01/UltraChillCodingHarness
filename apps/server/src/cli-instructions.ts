@@ -10,6 +10,7 @@ import {
   PREVIEW_STOPPED_NOTE,
   progressFileFor,
   TOKEN_RULES,
+  TOKEN_RULES_SUBAGENT,
   limitSection,
   MAX_CLI_KNOWLEDGE_BYTES,
   UCCH_AGENT_GUIDE,
@@ -43,6 +44,21 @@ import { catalogDiff, KNOWLEDGE_TOOLS_GUIDE } from "./knowledge-catalog.js";
  * Fixed blocks first and the one interpolated block (`<runtime_info>`) last,
  * so the cached prefix holds across turns.
  */
+
+/**
+ * The hidden-output section (plan12): what the marker in a tool result means
+ * and how to get the middle back. At most five lines, in the fixed blocks.
+ * The wrapper line only where `ucch-capture` is on the PATH (Claude Code and
+ * Codex, which have no hook that replaces a result).
+ */
+export function outputToolsGuide(captureWrapper: boolean): string {
+  return [
+    "## Hidden tool output",
+    "A tool result that says `… N bytes (N lines) hidden: output out_… …` was cut: the middle is stored, not lost.",
+    "Do not rerun the command to see it: call output_search(query, output_id) to find lines, or output_read(output_id, from_line) to read a range.",
+    ...(captureWrapper ? ["Run noisy commands (tests, builds, installs) as `ucch-capture -- <cmd>`: long output is stored and you get its head, tail and exit code."] : []),
+  ].join("\n");
+}
 
 /** How an OMP turn reaches UCCH's own tools: they are host tools, mounted as devices. */
 const OMP_HOST_TOOLS_NOTE =
@@ -138,6 +154,10 @@ export interface CliInstructionsInput {
   browserTools?: boolean;
   /** `use_skill` is on the turn: on the bridge (Claude Code, Codex), or OMP's host tools. */
   skillTools?: boolean;
+  /** `output_search` / `output_read` are on the turn (plan12): the instructions explain the hidden-output marker. */
+  outputTools?: boolean;
+  /** `ucch-capture` is on the PATH (plan12): the instructions say to run noisy commands through it. Only with `outputTools`. */
+  captureWrapper?: boolean;
   /** The owner's skills catalog (`skillCatalog`, `<skills>`), or null when none is enabled. */
   skills?: string | null;
   /** The workspace's projects (`<workspace_projects>`, `buildWorkspaceMap`), or null for a workspace of one. */
@@ -191,6 +211,9 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   // Only with a file to keep: the rule points at the path in the runtime info.
   const longTask = input.planDraft || !input.threadId ? null : LONG_TASK_RULES;
   const widgetRules = input.widgets && input.fresh ? WIDGET_PROMPT : null;
+  // A subagent starts none: the bullet that hands work to one would contradict its rules.
+  const tokenRules = input.subagent ? TOKEN_RULES_SUBAGENT : TOKEN_RULES;
+  const outputGuide = input.outputTools ? outputToolsGuide(input.captureWrapper === true) : null;
 
   if (input.provider === "omp") {
     // The host tools carry `ucch_agent` and the messaging tools: no bridge.
@@ -204,10 +227,11 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.codeIndexTools ? CODE_INDEX_RULES : null,
       input.codeIndexTools ? (input.codeIndexMap ?? null) : null,
       input.imageTools ? IMAGE_TOOL_GUIDE : null,
+      outputGuide,
       input.skillTools ? (input.skills ?? null) : null,
       webGuidance,
       visualCheck,
-      TOKEN_RULES,
+      tokenRules,
       widgetRules,
       runtime,
     ].filter((part): part is string => Boolean(part));
@@ -227,7 +251,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   }
 
   const knowledge = input.knowledge ? limitSection(input.knowledge.trimEnd(), MAX_CLI_KNOWLEDGE_BYTES) : null;
-  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null, TOKEN_RULES, webGuidance, visualCheck]
+  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null, tokenRules, webGuidance, visualCheck]
     .filter((part): part is string => Boolean(part))
     .join("\n\n");
   const guide = bridge
@@ -238,6 +262,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
         input.knowledgeTools ? KNOWLEDGE_TOOLS_GUIDE : null,
         input.codeIndexTools ? CODE_INDEX_RULES : null,
         input.imageTools ? IMAGE_TOOL_GUIDE : null,
+        outputGuide,
       ]
         .filter((part): part is string => Boolean(part))
         .join("\n\n") || null
@@ -379,9 +404,9 @@ export interface SessionPrefixPlan {
 
 /** The parts of a session's prefix that must hold for its text to be kept. */
 export function sessionTools(tools: SessionPrefix["tools"]): string {
-  // The browser is appended only when on, so a session stored before it
+  // Each flag is appended only when on, so a session stored before it
   // existed keeps its text.
-  return `${tools.omp ? 1 : 0}${tools.subagents ? 1 : 0}${tools.messaging ? 1 : 0}${tools.widgets ? 1 : 0}${tools.browser ? "b" : ""}${tools.knowledge ? "k" : ""}${tools.codeIndex ? "c" : ""}${tools.skills ? "s" : ""}`;
+  return `${tools.omp ? 1 : 0}${tools.subagents ? 1 : 0}${tools.messaging ? 1 : 0}${tools.widgets ? 1 : 0}${tools.browser ? "b" : ""}${tools.knowledge ? "k" : ""}${tools.codeIndex ? "c" : ""}${tools.skills ? "s" : ""}${tools.outputs ? "o" : ""}${tools.captureWrapper ? "w" : ""}`;
 }
 
 /**

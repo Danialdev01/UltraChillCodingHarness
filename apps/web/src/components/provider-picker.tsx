@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
 
 import { HarnessIcon } from "@/components/harness-icon"
 import { KindTile } from "@/components/model-key-settings"
@@ -20,6 +21,7 @@ import {
   type ProviderCard,
   type ProviderId,
 } from "@/lib/providers-api"
+import { qk } from "@/lib/query-keys"
 import { KIND_NAMES } from "@/lib/model-keys"
 import { Loader2Icon, RefreshCwIcon } from "lucide-react"
 
@@ -31,37 +33,27 @@ export interface ProvidersState {
 }
 
 /**
- * The provider cards, fetched on mount and again whenever any page refreshes
+ * The provider cards: the last read at once, read again on mount and whenever any page refreshes
  * them (`PROVIDERS_CHANGED`), so a chat open in another tab hears about a
  * Claude installed since it loaded. Null until they land.
  */
 export function useProviders(): ProvidersState {
-  const [state, setState] = React.useState<Omit<ProvidersState, "refresh">>({ cards: null, defaultProvider: null })
-  const [generation, setGeneration] = React.useState(0)
+  // Unreachable, the picker offers the native loop alone, which is the state
+  // every install starts in anyway.
+  const { data, refetch } = useQuery({ queryKey: qk.providers, queryFn: () => fetchProviders(), staleTime: 5_000, retry: false })
   React.useEffect(() => {
-    const bump = () => setGeneration((g) => g + 1)
-    window.addEventListener(PROVIDERS_CHANGED, bump)
-    return () => window.removeEventListener(PROVIDERS_CHANGED, bump)
-  }, [])
+    const changed = () => void refetch()
+    window.addEventListener(PROVIDERS_CHANGED, changed)
+    return () => window.removeEventListener(PROVIDERS_CHANGED, changed)
+  }, [refetch])
   const refresh = React.useCallback(async () => {
     // The event this fires refetches every picker, this one included.
     await refreshProviders()
   }, [])
-  React.useEffect(() => {
-    let cancelled = false
-    void fetchProviders()
-      .then((data) => {
-        if (!cancelled) setState({ cards: data.providers, defaultProvider: data.defaultProvider })
-      })
-      .catch(() => {
-        // The picker then offers the native loop alone, which is the state
-        // every install starts in anyway.
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [generation])
-  return React.useMemo(() => ({ ...state, refresh }), [state, refresh])
+  return React.useMemo(
+    () => ({ cards: data?.providers ?? null, defaultProvider: data?.defaultProvider ?? null, refresh }),
+    [data, refresh],
+  )
 }
 
 /** The caller's own subscription accounts, fetched once per mount. Null until they land. */

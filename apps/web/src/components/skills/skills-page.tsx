@@ -24,7 +24,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { qk } from "@/lib/query-keys"
-import { deleteSkill, fetchSkills, importSkill, setSkillEnabled, type SkillSummary } from "@/lib/skills-api"
+import { deleteSkill, fetchSkills, importSkill, setSkillEnabled, type SkillSummary, type SkillsData } from "@/lib/skills-api"
 import { relativeTime } from "@/lib/stats-format"
 import { cn } from "@/lib/utils"
 
@@ -33,8 +33,6 @@ const IMPORT_MAX_BYTES = 128 * 1024
 
 type Filter = "all" | "on" | "off"
 type Sort = "used" | "recent" | "name"
-
-type SkillsData = { skills: SkillSummary[]; limit: number }
 
 /**
  * Settings → Skills: the instruction packs the AI uses on its own judgement.
@@ -52,6 +50,7 @@ export function SkillsPage() {
   const query = useQuery({ queryKey: qk.skills.all, queryFn: fetchSkills })
   const skills = query.data?.skills ?? null
   const limit = query.data?.limit ?? null
+  const starters = query.data?.starters?.filter((starter) => !skills?.some((skill) => skill.name === starter.name))
   const loadError = query.error ? (query.error instanceof Error ? query.error.message : String(query.error)) : null
 
   /** The skill being edited, `"new"` for a new one, null when the dialog is shut. */
@@ -238,6 +237,36 @@ export function SkillsPage() {
                 />
               ))}
             </ul>
+          )}
+
+          {starters && starters.length > 0 && (
+            <section aria-labelledby="starter-skills" className="border-t px-4 pt-4">
+              <h3 id="starter-skills" className="text-sm font-semibold">Starter skills</h3>
+              <ul className="divide-y">
+                {starters.map(({ name, description, skillMd }) => (
+                  <li key={name} className="flex items-center justify-between gap-3 py-3">
+                    <div className="min-w-0">
+                      <p className="font-mono text-xs font-medium wrap-anywhere">{name}</p>
+                      <p className="text-muted-foreground mt-1 text-sm">{description}</p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-label={`Add ${name}`}
+                      disabled={busy || full}
+                      onClick={() => void run(async () => {
+                        const created = await importSkill(skillMd, "SKILL.md")
+                        await refresh()
+                        return `Added ${created.name}.`
+                      })}
+                    >
+                      <PlusIcon />
+                      Add
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           {(error || done) && (

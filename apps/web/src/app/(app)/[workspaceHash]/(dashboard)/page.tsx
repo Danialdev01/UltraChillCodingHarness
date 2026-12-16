@@ -29,7 +29,7 @@ export default async function DashboardPage({ params }: { params: Promise<{ work
   const projects = await listProjects(active.id);
 
   return (
-    <div className="flex flex-1 flex-col gap-4 p-4">
+    <div data-page-column="" data-page-steady="" className="flex flex-1 flex-col gap-4 p-4">
       <Suspense fallback={<DashboardStatsSkeleton />}>
         <WorkspaceStats workspaceId={active.id} />
       </Suspense>

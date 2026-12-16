@@ -142,11 +142,14 @@ describe("recordVitals", () => {
           { name: "LCP", value: 1200, path: "/k3j2h1" },
           { name: "nav-skeleton", value: 40, path: "/k3j2h1/p/9x8y7z/tasks" },
           { name: "CLS", value: 0.02, path: "/login" },
+          { name: "nav-return", value: 60, path: "/k3j2h1" },
+          { name: "panel-open", value: 60, path: "/k3j2h1" },
+          { name: "editor-open", value: 60, path: "/k3j2h1" },
         ],
       },
       registry,
     );
-    expect(kept).toBe(3);
+    expect(kept).toBe(6);
     const text = await registry.render();
     expect(text).toContain('web_vital_seconds_sum{name="LCP",route="/[workspace]"} 1.2');
     expect(text).toContain('web_vital_seconds_count{name="nav-skeleton",route="/[workspace]/p/[project]/tasks"} 1');

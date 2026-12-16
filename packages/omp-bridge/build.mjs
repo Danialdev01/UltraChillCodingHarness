@@ -7,7 +7,7 @@
  * no node_modules beside it to resolve from.
  */
 import { build } from "esbuild";
-import { rmSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,3 +33,26 @@ await build({
     js: "import { createRequire as __ucchCreateRequire } from 'node:module'; const require = __ucchCreateRequire(import.meta.url);",
   },
 });
+
+await build({
+  entryPoints: {
+    "ucch-capture": join(here, "src/capture-cli.ts"),
+    "ucch-capture-hook": join(here, "src/capture-hook.ts"),
+    "done-hook": join(here, "src/done-hook.ts"),
+  },
+  outdir: out,
+  outExtension: { ".js": ".mjs" },
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  banner: { js: "#!/usr/bin/env node" },
+});
+chmodSync(join(out, "ucch-capture.mjs"), 0o755);
+
+// Only this directory is added to the CLI's PATH.
+const bin = join(out, "bin");
+mkdirSync(bin, { recursive: true });
+writeFileSync(join(bin, "ucch-capture"), `#!/bin/sh
+exec node "$(dirname "$0")/../ucch-capture.mjs" "$@"
+`, { mode: 0o755 });

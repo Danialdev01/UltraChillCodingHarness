@@ -143,7 +143,11 @@ import {
   toolAnchor,
 } from "@/lib/subagent-lineage";
 import { UcchClient, type ClientEvent } from "@/lib/client";
-import { openSessionReplay } from "@/lib/session-replay";
+import { openSessionReplay, type SessionReplay } from "@/lib/session-replay";
+import { park, unpark } from "@/lib/session-stage";
+import { useMessageWindow } from "@/hooks/use-message-window";
+import { useSettledMessages } from "@/hooks/use-settled-messages";
+import { useEffectOnChange } from "@/hooks/use-effect-on-change";
 import type { ThreadStore, LiveTurn } from "@/lib/thread-store";
 import {
   readLastModel,
@@ -177,6 +181,7 @@ import {
 import {
   describeCompaction,
   describeSent,
+  describeGate,
   describeStop,
   describeTiming,
   formatCookTime,
@@ -266,6 +271,14 @@ type ComposerMenuState =
  * is the deltas that have arrived so far. Reloading mid-turn therefore shows
  * the same thread, because there is no local state to lose.
  */
+/** A thread's shared prompt box, held across a session being hidden. */
+interface ComposerHold {
+  client: UcchClient;
+  threadId: string;
+  sync: ComposerSync;
+  off: () => void;
+}
+
 /** A page marked up in the Browser view: what to add to the draft, and its picture. */
 export type BrowserReference = { token: number; text: string; file: File };
 
@@ -362,12 +375,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const draftRef = useRef<HTMLTextAreaElement>(null);
   // For callbacks declared above `invalidate` (the send path links tasks with it).
   const invalidateRef = useRef<ReturnType<typeof useInvalidate>>(() => {});
-  useEffect(() => {
+  useEffectOnChange(() => {
     if (!gitRepair) return;
     setDraft((current) => current.trim() ? `${current}\n\n${gitRepair.text}` : gitRepair.text);
     setReference(null);
-    const frame = requestAnimationFrame(() => draftRef.current?.focus({ preventScroll: true }));
-    return () => cancelAnimationFrame(frame);
+    requestAnimationFrame(() => draftRef.current?.focus({ preventScroll: true }));
   }, [gitRepair]);
   const fileRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -686,7 +698,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * `onEvent`, ahead of their push, and only logged events are taken from
    * there -- a token would arrive twice.
    */
-  const threadStoreRef = useRef<{ store: ThreadStore; off: () => void } | null>(null);
+  const threadStoreRef = useRef<SessionReplay | null>(null);
   const [threadStore, setThreadStore] = useState<ThreadStore | null>(null);
   const openThread = useCallback((client: UcchClient, id: string): Promise<void> => {
     threadStoreRef.current?.off();
@@ -761,6 +773,25 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     const client = sharedClient;
     if (!client) return;
 
+    const leave = () => {
+      const replay = threadStoreRef.current;
+      threadStoreRef.current = null;
+      if (!replay) return;
+      // Hidden, not gone: the conversation goes on arriving in its store, and
+      // the files it touches are read when the session is next shown.
+      replay.attach(undefined);
+      park(project.panelKey, "replay", replay, replay.off);
+    };
+
+    // Back on screen: everything below was done on the first visit, and what
+    // it set has moved on since -- the harness switched, designer mode on.
+    const held = unpark<SessionReplay>(project.panelKey, "replay", (replay) => replay.client === client && replay.settled);
+    if (held) {
+      held.attach((path, change) => noteChangedRef.current(path, change));
+      threadStoreRef.current = held;
+      return leave;
+    }
+
     let cancelled = false;
     void (async () => {
       // A session's page names its thread. Otherwise -- a session
@@ -810,13 +841,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
 
     return () => {
       cancelled = true;
-      threadStoreRef.current?.off();
-      threadStoreRef.current = null;
+      leave();
     };
     // The session's provider is read once, with its id: it only matters
     // until the thread's own events say otherwise.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sharedClient, project.id, project.hash, sessionId]);
+  }, [sharedClient, project.id, project.hash, project.panelKey, sessionId]);
 
   /**
    * A new thread started in another window (a fork, a handoff): this one
@@ -829,12 +859,15 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   useEffect(() => {
     const client = sharedClient;
     if (!client || !threadId) return;
-    return client.onEvent(({ event }) => {
-      if (event.type === "thread.updated" && event.threadId === threadId && event.design !== undefined) {
-        setDesignOn(event.design);
-      }
-    });
-  }, [sharedClient, threadId]);
+    const off =
+      unpark<{ client: UcchClient; threadId: string; off: () => void }>(project.panelKey, "design", (p) => p.client === client && p.threadId === threadId)?.off ??
+      client.onEvent(({ event }) => {
+        if (event.type === "thread.updated" && event.threadId === threadId && event.design !== undefined) {
+          setDesignOn(event.design);
+        }
+      });
+    return () => park(project.panelKey, "design", { client, threadId, off }, off);
+  }, [sharedClient, threadId, project.panelKey]);
   const toggleDesign = useCallback(() => {
     const client = clientRef.current;
     if (!client || !threadId) return;
@@ -893,6 +926,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   useEffect(() => {
     const client = clientRef.current;
     if (!client || !threadId) return;
+    // A kept session's box goes on following the other windows while hidden.
+    // A new sync would start from revision 0 and be refused for ever.
+    const hold = (held: ComposerHold) => {
+      syncRef.current = held.sync;
+      return () => {
+        if (syncRef.current === held.sync) syncRef.current = null;
+        park(project.panelKey, "composer", held, held.off);
+      };
+    };
+    const held = unpark<ComposerHold>(project.panelKey, "composer", (p) => p.client === client && p.threadId === threadId);
+    if (held) return hold(held);
     const sync = createComposerSync({
       delayMs: 120,
       send: (baseRev, draft) => client.updateComposer(threadId, baseRev, draft),
@@ -910,19 +954,18 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         if (draft.effort !== undefined) setEffort(draft.effort);
       },
     });
-    syncRef.current = sync;
-    const off = client.onEvent(({ event }) => {
+    const offEvents = client.onEvent(({ event }) => {
       if (event.type !== "composer.changed" || event.threadId !== threadId) return;
       const own = isOwnChange(event.origin);
       if (!own && event.origin) setRemoteTypingAt(Date.now());
       sync.remote({ rev: event.rev, draft: event.draft, own, typed: !own && !!event.origin });
     });
-    return () => {
-      off();
+    const off = () => {
+      offEvents();
       sync.dispose();
-      if (syncRef.current === sync) syncRef.current = null;
     };
-  }, [threadId]);
+    return hold({ client, threadId, sync, off });
+  }, [threadId, sharedClient, project.panelKey]);
 
   // Every local change to the box -- typing, a chip, a toggle -- goes out.
   // A change that came in from elsewhere is the synced draft already, and
@@ -982,6 +1025,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     if (followRef.current) pinToEnd();
   }, [durableEvents, liveTurns, pinToEnd]);
 
+  // A session shown again is where it was read to, unless it was following.
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (el && !followRef.current) el.scrollTop = lastTopRef.current;
+  }, []);
+
   // Growth that is not a new event -- highlighting, an image loading, a
   // step opened -- moves the floor too; keep up with it while following.
   useEffect(() => {
@@ -998,7 +1047,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const viewMode = useChatViewMode();
 
   /** Scrolls a message to the top of the view, for the prompt arrows. */
+  const reachRef = useRef<(index: number) => void>(() => {});
   const jumpTo = useCallback((index: number) => {
+    reachRef.current(index);
     // Measured against the list and scrolled there, for the same reason as
     // `scrollToEnd`: `scrollIntoView` would move the page box as well.
     const list = listRef.current;
@@ -1111,7 +1162,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // Plan mode stays on while a plan is being worked out, across reloads:
   // the newest message's stage says where the thread is.
   const lastPlanStage = useMemo(() => messages.findLast((m) => m.role === "user")?.plan ?? null, [messages]);
-  useEffect(() => {
+  useEffectOnChange(() => {
     if (lastPlanStage === "draft") {
       setMode(null);
       setPlanning(true);
@@ -1176,6 +1227,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     if (!same) railTurnsRef.current = next;
     return railTurnsRef.current;
   }, [messages]);
+  // A long conversation is drawn from its end; a jump draws up to its target.
+  const { start: firstDrawn, reach } = useMessageWindow(listRef, messages.length, historyLoaded);
+  reachRef.current = reach;
+  // Not while a reply streams: the last message would be measured half-written.
+  useSettledMessages(blockRefs, historyLoaded && !messages.at(-1)?.streaming, [messages.length, firstDrawn]);
   const railIds = useMemo(() => railTurns.map((t) => t.id), [railTurns]);
   const { activeId: activeTurn, scrollToTurn } = useActiveTurn(listRef, railIds, sessionId);
   const selectTurn = useCallback(
@@ -1183,6 +1239,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // Stop following first: a token landing mid-jump would otherwise pull
       // the thread back to the floor. Reaching the floor turns it back on.
       followRef.current = false;
+      reachRef.current(Number(id.slice(1)));
       scrollToTurn(id);
     },
     [scrollToTurn],
@@ -1190,7 +1247,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   useTurnShortcuts(panelRef, railIds, activeTurn, selectTurn);
   // The view reads from its top: the prompt first, not the chat's floor.
   const detailKey = detail ? lineageKey(detail) : null;
-  useEffect(() => {
+  useEffectOnChange(() => {
     if (detailKey) listRef.current?.scrollTo({ top: 0 });
   }, [detailKey]);
 
@@ -1243,7 +1300,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       );
     });
   }, [sharedClient]);
-  useEffect(() => setAsides([]), [threadId]);
+  useEffectOnChange(() => setAsides([]), [threadId]);
 
   /**
    * `/list`: the project's planned tasks -- on the board, not started yet --
@@ -1260,7 +1317,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       setPlannedList({ error: e instanceof Error ? e.message : String(e) });
     }
   }, [project.workspaceHash, project.hash]);
-  useEffect(() => setPlannedList(null), [project.hash]);
+  useEffectOnChange(() => setPlannedList(null), [project.hash]);
 
   /**
    * `/queue`: planned tasks run one after the other in this session, by the
@@ -1270,7 +1327,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const [queueSetup, setQueueSetup] = useState(false);
   const { queue: sessionQueue, set: setSessionQueue } = useSessionQueue(threadId);
   const [queueDismissed, setQueueDismissed] = useState(false);
-  useEffect(() => {
+  useEffectOnChange(() => {
     setQueueSetup(false);
     setQueueDismissed(false);
   }, [threadId]);
@@ -1655,15 +1712,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * so a half-written question is not lost to a bare `:chat`.
    */
   const { codeChat } = useFilesPanel();
-  useEffect(() => {
+  useEffectOnChange(() => {
     if (!codeChat) return;
     setReference({ path: codeChat.path, from: codeChat.from, to: codeChat.to });
     if (codeChat.initial) setDraft(codeChat.initial);
     // After the sidebar has had a frame to slide in and the dock to take
     // the element: focus on a node that is mid-move does not stick.
-    const id = requestAnimationFrame(() => draftRef.current?.focus({ preventScroll: true }));
-    return () => cancelAnimationFrame(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    requestAnimationFrame(() => draftRef.current?.focus({ preventScroll: true }));
   }, [codeChat?.token]);
 
   /**
@@ -1724,7 +1779,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     void send();
   }, [attachments, send, uploadTick, waitingForUploads]);
   // A queued send belongs to the thread it was queued on.
-  useEffect(() => setWaitingForUploads(false), [threadId]);
+  useEffectOnChange(() => setWaitingForUploads(false), [threadId]);
 
   const sendAfterDraft = useRef(false);
   useEffect(() => {
@@ -2824,13 +2879,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           ref={listRef}
           onScroll={noteScroll}
           className={cn(
-            "h-full overflow-y-auto p-3 @md:p-4",
+            // Clipped sideways: the column glides past its edge as a side panel opens.
+            "h-full overflow-x-hidden overflow-y-auto p-3 @md:p-4",
+            // Older messages are added above by hand (`useMessageWindow`); both would move it twice.
+            firstDrawn > 0 && "[overflow-anchor:none]",
             // Room under the last line for the floating composer.
             !empty && "pb-[calc(var(--composer-h,0px)+0.75rem)] @md:pb-[calc(var(--composer-h,0px)+1rem)]",
             empty && "@2xl:h-auto",
           )}
         >
-          <div className="mx-auto flex max-w-3xl flex-col gap-3 @md:gap-4">
+          <div data-page-column="" className="mx-auto flex max-w-3xl flex-col gap-3 @md:gap-4">
             {continuedFrom && (
               <HandoffRow
                 direction="from"
@@ -2883,7 +2941,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               <DeliberationHost.Provider value={deliberationHost}>
               <ChatImageHostProvider value={{ target: targetOf(project), busy: running || sending || worktreeBlocked || !threadId, send: dispatchMessage }}>
               <PullRefsProvider target={pullTarget} projectHash={project.hash}>
-              {messages.map((message, i) => (
+              {messages.slice(firstDrawn).map((message, drawn) => {
+                const i = firstDrawn + drawn;
+                return (
                 <Message
                   key={i}
                   ref={blockRef(i)}
@@ -2897,7 +2957,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   onJump={jumpTo}
                   viewMode={viewMode}
                 />
-              ))}
+                );
+              })}
               </PullRefsProvider>
               </ChatImageHostProvider>
               </DeliberationHost.Provider>
@@ -3003,7 +3064,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       >
         {/* As wide as the thread above it: one reading column, prose and
             composer on the same edges, so the eye never re-finds the margin. */}
-        <div className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2">
+        <div data-page-column="" className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2">
           {/* Above the box rather than inside it: it is about the turn, not
               about what is being typed, and it must not move the composer
               when it appears and goes. */}
@@ -4277,6 +4338,8 @@ const Message = memo(function Message({
         </p>
       )}
 
+      {!message.streaming && message.gate && <TurnChecksChip gate={message.gate} />}
+
       {/* Under every finished answer: how long it took, and what the reader
           made of it. Not while the turn is still running -- a rating on an
           unfinished answer would be a rating of the wrong thing. */}
@@ -4293,6 +4356,42 @@ const Message = memo(function Message({
     </div>
   );
 });
+
+/**
+ * What the done gate found (plan13 Phase B): a quiet line when the checks
+ * passed, and the report behind a disclosure when they still fail.
+ */
+function TurnChecksChip({ gate }: { gate: NonNullable<ChatMessage["gate"]> }) {
+  const label = describeGate(gate);
+  if (gate.passed || !gate.report) {
+    return (
+      <p
+        className={`flex w-fit items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
+          gate.passed ? "text-muted-foreground" : "border-destructive/40 text-destructive"
+        }`}
+        data-testid="turn-checks"
+      >
+        {gate.passed ? <CheckIcon className="text-ucch-active size-3.5 shrink-0" /> : <AlertCircleIcon className="size-3.5 shrink-0" />}
+        {label}
+      </p>
+    );
+  }
+  return (
+    <details
+      className="group/checks border-destructive/40 w-fit max-w-full rounded-md border text-xs open:w-full"
+      data-testid="turn-checks"
+    >
+      <summary className="text-destructive flex min-h-7 cursor-pointer list-none items-center gap-1.5 px-2 py-1 select-none">
+        <AlertCircleIcon className="size-3.5 shrink-0" />
+        {label}
+        <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open/checks:rotate-90" />
+      </summary>
+      <pre className="text-foreground max-h-80 overflow-auto border-t px-3 py-2 font-mono text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap">
+        {gate.report}
+      </pre>
+    </details>
+  );
+}
 
 /**
  * One end of a handoff (solution §5.4): a rule with a link to the other

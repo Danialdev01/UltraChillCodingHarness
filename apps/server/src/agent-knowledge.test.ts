@@ -53,6 +53,7 @@ describe("AgentKnowledge permissions and resource writes", () => {
 
   function service(role: WorkspaceRole, readOnly = false) {
     const deps = {
+      notes: { search: async () => [{ id: "abc", parentId: "root", title: "Note", snippet: "a".repeat(100) + "tail" }] },
       db: fakeDb({ projectId: "p", readOnly, createdBy: "u", creator: "u", workspaceId: WS }),
       workspaceAllows: async (_ws: string, _u: string, permission: string) => ROLE_PERMISSIONS[role].includes(permission as never),
       stores: {
@@ -64,6 +65,16 @@ describe("AgentKnowledge permissions and resource writes", () => {
     } as unknown as AgentKnowledgeDeps;
     return new AgentKnowledge(deps);
   }
+
+  it("limits snippets by default and explains how to get more hits", async () => {
+    const k = service("member");
+    const args = { scope: "project_notes", query: "note", limit: 1 };
+    const short = await k.call("t", "knowledge_search", args);
+    expect(short.content).toContain("Raise limit");
+    expect(short.content).not.toContain("tail");
+    const full = await k.call("t", "knowledge_search", { ...args, response_format: "detailed" });
+    expect(full.content).toContain("tail");
+  });
 
   it("refuses writes in a read-only session and for a viewer", async () => {
     const args = { op: "write", ref: `res:${WORKSPACE_STORE_ID}/a.md`, content: "x" };

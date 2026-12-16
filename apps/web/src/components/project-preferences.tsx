@@ -2,12 +2,13 @@
 
 import * as React from "react"
 import { isSessionBranch } from "@ucch/protocol/plain"
-import { GitMergeIcon, GlobeIcon, Loader2Icon, MonitorPlayIcon, RulerIcon, SaveIcon, ShieldCheckIcon } from "lucide-react"
+import { GitMergeIcon, GlobeIcon, ListChecksIcon, Loader2Icon, MonitorPlayIcon, RulerIcon, SaveIcon, ShieldCheckIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { DEFAULT_DOC_WIDTH, DOC_WIDTHS, readDocWidth, watchDocWidth, writeDocWidth } from "@/lib/doc-width"
 import { fetchGitBranches } from "@/lib/git-api"
 import { setPreviewPort } from "@/lib/preview-api"
@@ -22,7 +23,8 @@ import { DeliberationSettings } from "@/components/deliberation-settings"
 
 /**
  * The project's own settings, on the manage page's Preferences tab: the
- * base branch sessions fork from and settle into, which
+ * base branch sessions fork from and settle into, whether runs are checked
+ * before they finish, which
  * port the live preview serves, whether the read-only public site is on,
  * whether OMP may run the repository's own tooling config,
  * and how wide the documentation's pages read.
@@ -33,6 +35,7 @@ export function ProjectPreferences({ project }: { project: Project }) {
   return (
     <div className="flex flex-col gap-4">
       {project.workspaceKind !== "session" && <GitSettings project={project} />}
+      <DoneGateSetting project={project} />
       <PreviewPortSetting project={project} />
       <PublicSiteSetting hash={project.hash} />
       <OmpTrustSetting hash={project.hash} />
@@ -48,10 +51,10 @@ const selectClass = cn(
   "dark:bg-input/30",
 )
 
-/** Saves the project's git settings; the server checks the branch exists. */
-async function saveGitSettings(
+/** Saves settings kept on the project itself; the server checks a base branch exists. */
+async function saveProjectSettings(
   hash: string,
-  body: { baseBranch?: string; autoPushBase?: boolean; deleteBranchOnSettle?: boolean },
+  body: { baseBranch?: string; autoPushBase?: boolean; deleteBranchOnSettle?: boolean; doneGate?: boolean },
 ): Promise<void> {
   const response = await fetch(`/api/projects/${hash}`, {
     method: "PATCH",
@@ -61,7 +64,7 @@ async function saveGitSettings(
   })
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { error?: string }
-    throw new Error(error.error ?? "Could not save the git settings.")
+    throw new Error(error.error ?? "Could not save the project's settings.")
   }
 }
 
@@ -110,7 +113,7 @@ function GitSettings({ project }: { project: Project }) {
     setPending(true)
     setError(null)
     try {
-      await saveGitSettings(project.hash, next)
+      await saveProjectSettings(project.hash, next)
       setSaved((s) => ({ ...s, ...next }))
       invalidate(qk.project(project.hash), qk.projects.all, qk.sessions.all, qk.bootstrap())
     } catch (e) {
@@ -195,6 +198,59 @@ function GitSettings({ project }: { project: Project }) {
           </p>
         )}
       </div>
+    </SettingsSection>
+  )
+}
+
+/**
+ * The done gate (plan13 Phase B): before a run that edited files may finish,
+ * the project's checks run on what it changed, and new errors go back to the
+ * agent. Read from the project's live copy, so another member's change shows.
+ */
+function DoneGateSetting({ project }: { project: Project }) {
+  const invalidate = useInvalidate()
+  const live = project.doneGate !== false
+  const [enabled, setEnabled] = React.useState(live)
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+
+  React.useEffect(() => setEnabled(live), [live])
+
+  const change = async (next: boolean) => {
+    setPending(true)
+    setError(null)
+    setEnabled(next)
+    try {
+      await saveProjectSettings(project.hash, { doneGate: next })
+      invalidate(qk.project(project.hash), qk.projects.all, qk.bootstrap())
+    } catch (e) {
+      setEnabled(!next)
+      setError(e instanceof Error ? e.message : "Could not save the project's settings.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <SettingsSection
+      icon={ListChecksIcon}
+      title="Checks before finishing"
+      description="When a run has edited files, the project's type check, lint and related tests run before it ends. New errors go back to the agent, up to twice. Errors that were there before the run are ignored."
+      bare
+    >
+      <label className="mt-4 flex w-fit items-center gap-2 text-sm">
+        <Switch
+          checked={enabled}
+          disabled={pending}
+          onCheckedChange={(next) => void change(next)}
+        />
+        Check runs before they finish
+      </label>
+      {error && (
+        <p role="alert" className="text-destructive mt-2 text-xs">
+          {error}
+        </p>
+      )}
     </SettingsSection>
   )
 }

@@ -15,10 +15,17 @@ A cloud coding harness. Clone a GitHub repository into a container, run it, poin
 - Stack: node
 
 The sidebar icon column shows the usage quota gauge. Server resource readings are available in the session context card.
-The right sidebar reserves its width immediately and gives the inner panel a 75 ms fade and 12 px slide to avoid repeated chat and terminal layouts.
-Page switches use TransitionLink and useTransitionRouter without browser snapshots. The incoming page fades from 82% opacity over 90 ms unless reduced motion is enabled. Session and workspace rows warm routes after 100 ms of intent. Project session history starts on click and transfers to the matching chat on the same connection.
+Page motion is in `apps/web/src/lib/motion.ts`: pages fade in over 150 ms, the right sidebar takes its width at once and slides in while the page's column glides (180 ms in, 140 ms out), all off under reduced motion. No browser view transitions.
+The last 3 sessions (1 on mobile) stay mounted and hidden in `components/workspace-page.tsx`, each with its own open files and tree (`lib/panel-state.ts`); the rules are in `apps/web/CLAUDE.md`.
+Page switches use TransitionLink and useTransitionRouter, which show a kept or cached session before its route answers. Session and workspace rows warm routes after 100 ms of intent. Project session history starts on click and transfers to the matching chat on the same connection.
 
 See [AI integration](../documentation/ref/ai-integration.md) for subscription login, chat routing, OMP and a proposed video rendering workflow.
+[Plan 12](../documentation/plan/plan12.md) tracks tool-output capture and usage measurements. With TOOL_OUTPUT_CAPTURE enabled, native turns store large results in Postgres. Claude uses a verified hook or the ucch-capture wrapper. Codex uses the wrapper. Retrieve hidden lines with output_search and output_read. EFFORT_BY_INTENT stays off pending replay results.
+The done gate runs a project's checks before a run that edited code ends, for up to 2 repair rounds (`apps/server/src/done-gate.ts`, `turn-checks.ts`; off per project in Manage → Preferences). Mark a command with `"check": true` in `.agent/commands.json` (optional `scope`, `timeoutSeconds`) to choose the checks; otherwise pnpm projects get typecheck, lint and changed Vitest tests. It also reports open `- [ ]` items in the session's progress file. Native turns start with deferred tool groups (`packages/agent/src/registry.ts`).
+In this container run tests with a clean environment: `env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 pnpm exec vitest run <files>`. The inherited host settings (`OMP_BIN`, `ALLOW_FILE_REPOS`, `CLAUDE_CONFIG_DIR`) cause false failures.
+[Plan 13](../documentation/plan/plan13.md) ranks tools and skills for code quality, tokens and agent performance: done gate, post-edit diagnostics, Knip/dependency-cruiser/jscpd/ast-grep/Stryker, starter skills.
+`pnpm exec tsx scripts/repo-map-trial.ts` measures pinned replay prompt coverage offline. Pass a saved code_architecture output for comparison or --pairs for replay inputs.
+Settings → Skills offers four optional starter skills from `apps/server/src/starter-skills/` through the existing SKILL.md import.
 
 ## Office files
 
@@ -40,6 +47,7 @@ set as `DATABASE_URL` in the root `.env` (gitignored). Migrations apply on serve
 
 `pnpm lint` runs Oxlint with `@cloudflare/oxlint-config`, type-aware via tsrs ([oxlint.config.ts](../oxlint.config.ts)); CI runs it.
 The rules that failed on adoption are temporarily off in `failingOnAdoption`; take them on one rule at a time.
+`pnpm lint:ast` checks project conventions. Run `pnpm deps:check` for import boundaries, `pnpm clones` for new duplication, `pnpm knip` for unused code and `pnpm lint:debt` for disabled rules by cost.
 Type-aware rules need workspace packages linked: run `pnpm install` first, or imports read as `any`.
 
 ## Live metrics
@@ -93,12 +101,21 @@ date by the harness.
 - `index.md`: this file: what the project is and what is in this folder
 - `notes/`: the Knowledge section as editable Markdown, synchronized with the app; preserve ucch frontmatter and ucch-node rich blocks
 - `progress/11b54798.md`
+- `progress/3712ebca.md`
 - `progress/3a8017f1.md`
+- `progress/3ac9a4e2.md`
 - `progress/3ca18acc.md`
 - `progress/3d21bc6b.md`
 - `progress/50431268.md`
+- `progress/5a823f6a.md`
 - `progress/5aae611f.md`
+- `progress/5d092d7a.md`
+- `progress/5df39397.md`
+- `progress/718f7326.md`
+- `progress/71cfd4de.md`
 - `progress/722ede34.md`
+- `progress/775f97db.md`
+- `progress/86134dd9.md`
 - `progress/86825816.md`
 - `progress/8697e389.md`
 - `progress/90de9b28.md`

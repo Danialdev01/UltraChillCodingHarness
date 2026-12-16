@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -111,6 +111,7 @@ describe("a two-iteration tool conversation", () => {
 
     expect(types(appended)).toEqual([
       // Recorded before it is used, so the log says what the model was shown.
+      "context.injected",
       "context.injected",
       "context.injected",
       "context.injected",
@@ -319,6 +320,7 @@ describe("the prompt", () => {
       "system_prompt",
       "project_context",
       "file_tree",
+      "system_prompt",
     ]);
 
     const system = script.requests[0]!.messages[0]!;
@@ -376,7 +378,7 @@ describe("the prompt", () => {
     await runTurn(input);
     expect(off.requests[0]!.tools!.map((t) => t.function.name)).not.toContain("show_widget");
     expect(JSON.stringify(off.requests[0]!.messages[0])).not.toContain("show_widget");
-    expect(appended.filter((e) => e.type === "context.injected")).toHaveLength(4);
+    expect(appended.filter((e) => e.type === "context.injected")).toHaveLength(5);
   });
 
   it("tells a message asking for a visual, on that message, to answer with a widget", async () => {
@@ -407,7 +409,7 @@ describe("the prompt", () => {
     await runTurn(input);
 
     const injected = appended.filter((e) => e.type === "context.injected");
-    expect(injected).toHaveLength(5);
+    expect(injected).toHaveLength(6);
     expect(JSON.stringify(script.requests[0]!.messages[0])).not.toContain("research_search");
   });
 });
@@ -431,6 +433,7 @@ describe("a research turn", () => {
       "system_prompt",
       "project_context",
       "file_tree",
+      "system_prompt",
     ]);
     const rules = injected[1]!;
     expect(rules.type === "context.injected" ? rules.content : "").toMatch(
@@ -767,10 +770,12 @@ describe("the segmented system prompt", () => {
     const spans = system.content as { text: string; cacheable?: boolean }[];
     expect(Array.isArray(spans)).toBe(true);
 
-    // The rules are first and marked; the tree is last and is not.
+    // The rules are first and marked; the tree and runtime info follow unmarked.
     expect(spans[0]!.cacheable).toBe(true);
     expect(spans[0]!.text).toContain("coding agent inside UCCH");
-    expect(spans.at(-1)!.text).toContain("Files in this project:");
+    expect(spans.at(-2)!.text).toContain("Files in this project:");
+    expect(spans.at(-2)!.cacheable).toBeUndefined();
+    expect(spans.at(-1)!.text).toContain("<runtime_info>");
     expect(spans.at(-1)!.cacheable).toBeUndefined();
   });
 
@@ -1290,3 +1295,98 @@ describe("large tool output (plan12)", () => {
 function fullSeq(): string {
   return `${Array.from({ length: 20_000 }, (_, i) => i + 1).join("\n")}\n\nexit code: 0`;
 }
+
+describe("native repeated reads", () => {
+  it.each(["repeat", "prune", "bash", "write_file", "range", "image", "missing"])("%s", async scenario => {
+    const path = scenario === "missing" ? "missing.ts" : scenario === "image" ? "sample.png" : "index.ts";
+    if (scenario === "image") await writeFile(join(root, path), "image");
+    const read = (id: string, limit: number | null = null) =>
+      call(id, "read_file", JSON.stringify({ path, offset: null, limit }));
+    const calls = [read("first")];
+    if (scenario === "bash") calls.push(call("shell", "bash", '{"command":"true","timeout_ms":null}'));
+    if (scenario === "write_file") calls.push(call("write", "write_file", '{"path":"other.txt","content":"x"}'));
+    calls.push(read("second", scenario === "range" ? 1 : null), read("third"));
+    const script = scripted(...calls.map(c => reply({ toolCalls: [c], finishReason: "tool_calls" })), reply({}));
+    const { input, appended } = harness({ complete: async (req, delta) => {
+      const first = req.messages.find(m => m.role === "tool");
+      if (scenario === "prune" && first?.role === "tool") first.content = "[pruned]";
+      return script.complete(req, delta);
+    } });
+    await runTurn(input);
+    const results = appended.filter(e => e.type === "agent.tool_result");
+    if (scenario === "repeat") {
+      expect(results[1]?.content).toBe("unchanged since your read at step 1");
+      expect(results[2]?.content).toBe(results[0]?.content);
+    } else {
+      expect(results.at(-2)?.content).not.toContain("unchanged since");
+    }
+  });
+});
+
+it("checks the whole file even when the requested lines, timestamp and size match", async () => {
+  const path = join(root, "stamp.txt");
+  const time = new Date(1700000000000);
+  await writeFile(path, "first\nsecond");
+  await utimes(path, time, time);
+  const read = (id: string) => reply({ toolCalls: [call(id, "read_file", '{"path":"stamp.txt","offset":1,"limit":1}')] });
+  const script = scripted(read("1"), read("2"), reply({}));
+  const { input, appended } = harness({ complete: async (request, delta) => {
+    if (script.requests.length === 1) {
+      await writeFile(path, "first\nSECOND");
+      await utimes(path, time, time);
+    }
+    return script.complete(request, delta);
+  } });
+  await runTurn(input);
+  const results = appended.filter(e => e.type === "agent.tool_result");
+  expect(results[1]?.content).toContain("first");
+});
+
+describe("turn verification", () => {
+  it("feeds back at most two failed checks", async () => {
+    const script = scripted(...["first", "second", "last"].map(text => reply({ text, finishReason: "stop" })));
+    let rounds = 0;
+    const { input } = harness({ complete: script.complete, beforeDone: async () => "repair " + ++rounds });
+    expect((await runTurn(input)).text).toBe("last");
+    expect(rounds).toBe(2);
+    expect(script.requests[2]!.messages.at(-1)).toMatchObject({ role: "user", content: "repair 2" });
+  });
+
+  it("keeps a stop during checks cancelled", async () => {
+    const controller = new AbortController();
+    const { input } = harness({ signal: controller.signal, beforeDone: async () => {
+      controller.abort();
+      return "repair";
+    }, complete: scripted(reply({ text: "done", finishReason: "stop" })).complete });
+    expect((await runTurn(input)).stopReason).toBe("cancelled");
+  });
+
+  it("reads a user steer arriving during a check before requesting any repair", async () => {
+    const script = scripted(reply({ text: "done", finishReason: "stop" }), reply({ text: "updated", finishReason: "stop" }));
+    const pending: string[] = [];
+    let first = true;
+    const { input } = harness({ complete: script.complete, drainSteers: () => pending.splice(0), beforeDone: async () => {
+      if (!first) return null;
+      first = false;
+      pending.push("change the title");
+      return "old failure";
+    } });
+    await runTurn(input);
+    expect(script.requests[1]!.messages.at(-1)).toMatchObject({ role: "user", content: "change the title" });
+  });
+
+  it("shares diagnostics across successful edits and appends them once", async () => {
+    const script = scripted(
+      reply({ toolCalls: ["one.ts", "two.ts"].map(path => call(path, "write_file", JSON.stringify({ path, content: "x" }))), finishReason: "tool_calls" }),
+      reply({ text: "Done", finishReason: "stop" }),
+    );
+    const batches: string[][] = [];
+    const { input } = harness({ complete: script.complete, diagnose: async paths => {
+      batches.push(paths);
+      return "TS2304 unknown x";
+    } });
+    await runTurn(input);
+    expect(batches).toEqual([["one.ts", "two.ts"]]);
+    expect(script.requests[1]!.messages.filter(m => String(m.content).includes("TS2304"))).toHaveLength(1);
+  });
+});

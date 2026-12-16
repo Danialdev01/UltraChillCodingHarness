@@ -60,8 +60,10 @@ export const KNOWLEDGE_TOOLS_GUIDE = [
   "<workspace_knowledge> indexes what this workspace keeps: shared notes (wnote:), Resources files (res:) and knowledge bases (kb:), one line each with a description. This project's own notes are pnote: refs, found with knowledge_search. Use the index to decide whether anything bears on the task; only then call knowledge_search (ranked snippets) or knowledge_read (one item), and for a task it shows nothing for, call neither.",
   "Read narrowly: knowledge_read with info_only first for a large file, then just the pages (pages: \"3-5\") or slice (offset, max_chars) you need. Cite the ref you answer from.",
   "note_write changes notes in Markdown ([[Title]] links a page); resource_write writes or edits Resources files in place, or pulls one into the project for other tools. Make the smallest change (op=edit with old_string), passing if_updated_at or if_match from your read so another person's edit is not overwritten.",
-  "Databases (db:) are the workspace's saved connections. You never see their credentials: db_schema lists a connection's databases, tables and columns, and db_query runs SQL through the server. Look at the schema before writing SQL. Reads (SELECT, SHOW, EXPLAIN) run at once, read-only; any statement that may change data or structure waits for the person to approve it in the chat, so send one purposeful batch at a time and say what it will do. A denied query did not run.",
 ].join("\n");
+
+const DATABASE_GUIDE =
+  "Databases (db:) are the workspace's saved connections. You never see their credentials: db_schema lists a connection's databases, tables and columns, and db_query runs SQL through the server. Look at the schema before writing SQL. Reads (SELECT, SHOW, EXPLAIN) run at once, read-only; any statement that may change data or structure waits for the person to approve it in the chat, so send one purposeful batch at a time and say what it will do. A denied query did not run.";
 
 export const CATALOG_HEAD =
   "What this workspace keeps, by ref. It is an index, not the contents: call knowledge_search or knowledge_read (info_only first for a large file) only when the task needs one of these, and not otherwise. Folded lines (+N) open with knowledge_list.";
@@ -93,7 +95,7 @@ export function renderCatalog(input: CatalogInput, maxBytes = CATALOG_MAX_BYTES)
 
 function assemble(noteLines: string[], resourceLines: string[], baseLines: string[], databaseLines: string[]): string {
   const sections = [
-    databaseLines.length ? `## Databases (db_schema, db_query)\n${databaseLines.join("\n")}` : "",
+    databaseLines.length ? `## Databases (db_schema, db_query)\n${DATABASE_GUIDE}\n${databaseLines.join("\n")}` : "",
     noteLines.length ? `## Workspace notes\n${noteLines.join("\n")}` : "",
     resourceLines.length ? `## Resources (files)\n${resourceLines.join("\n")}` : "",
     baseLines.length ? `## Knowledge bases\n${baseLines.join("\n")}` : "",

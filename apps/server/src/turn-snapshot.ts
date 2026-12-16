@@ -31,7 +31,7 @@ export class TurnSnapshots {
   /** The tree as it stands, or null when it is not a git checkout. */
   async capture(projectId: string, tree: string): Promise<string | null> {
     if (!(await exists(join(tree, ".git")))) return null;
-    const dir = this.#shadow(projectId, tree);
+    const dir = this.shadowDir(projectId, tree);
     return this.#queued(dir, async () => {
       await this.#prepare(projectId, dir, tree);
       return this.#write(dir, tree, this.timeouts.before);
@@ -40,7 +40,7 @@ export class TurnSnapshots {
 
   /** What changed since `before`. */
   async changes(projectId: string, tree: string, before: string): Promise<{ files: FileDiff[]; omitted: number }> {
-    const dir = this.#shadow(projectId, tree);
+    const dir = this.shadowDir(projectId, tree);
     return this.#queued(dir, async () => {
       const after = await this.#write(dir, tree, this.timeouts.after);
       if (after === before) return { files: [], omitted: 0 };
@@ -57,7 +57,7 @@ export class TurnSnapshots {
     });
   }
 
-  #shadow(projectId: string, tree: string): string {
+  shadowDir(projectId: string, tree: string): string {
     return join(TurnSnapshots.dirOf(this.workspaceRoot, projectId), createHash("sha256").update(tree).digest("hex").slice(0, 16));
   }
 

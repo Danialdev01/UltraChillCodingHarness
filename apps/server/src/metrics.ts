@@ -489,7 +489,7 @@ export function routeTemplate(path: string): string {
 }
 
 /** Timings the browser reports, in milliseconds; CLS is a unitless score. */
-const TIMED_VITALS = new Set(["LCP", "INP", "TTFB", "nav-skeleton", "nav-content", "frame-to-paint", "keystroke-to-echo"]);
+const TIMED_VITALS = new Set(["LCP", "INP", "TTFB", "nav-skeleton", "nav-content", "nav-return", "panel-open", "editor-open", "frame-to-paint", "keystroke-to-echo"]);
 
 /** From a frame to a slow page load, in seconds. */
 const VITAL_BUCKETS: readonly number[] = [

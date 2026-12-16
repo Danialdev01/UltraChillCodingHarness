@@ -71,7 +71,7 @@ export const CODE_INDEX_MAX_DEPTH = 5;
  */
 export const CODE_INDEX_TOOL_DESCRIPTIONS: Record<CodeIndexToolName, string> = {
   code_search:
-    "Search this project's code index for symbols and text by name or pattern: ranked hits as project:path:line, kind, qualified name, signature. kind=symbol searches names, text searches file contents, auto (default) both. path narrows to a glob, e.g. src/**. Use it to locate code before reading files.",
+    "Search this project's code index for symbols and text by name or pattern: ranked hits as project:path:line, kind, qualified name, optional signature. kind=symbol searches names, text searches file contents, auto (default) both. path narrows to a glob, e.g. src/**. Use it to locate code before reading files.",
   code_symbol:
     "One symbol by qualified or short name: its source, file:line, and its direct callers and callees. Cheaper than reading the whole file.",
   code_outline:
@@ -114,6 +114,7 @@ const RepoPath = z.string().trim().min(1).max(1024);
  */
 export const CodeIndexToolArgs = {
   code_search: z.object({
+    response_format: z.enum(["concise", "detailed"]).nullish(),
     query: z.string().trim().min(1).max(400),
     kind: z.enum(["auto", "symbol", "text"]).nullish(),
     path: z.string().trim().min(1).max(400).nullish(),

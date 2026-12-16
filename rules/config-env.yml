@@ -1,0 +1,8 @@
+id: config-env
+language: TypeScript
+severity: warning
+files: ["apps/*/src/**/*.ts", "packages/*/src/**/*.ts"]
+ignores: ["**/config.ts", "**/*.test.ts"]
+message: Read environment variables in config.ts and pass the configured value to this module.
+rule:
+  pattern: process.env

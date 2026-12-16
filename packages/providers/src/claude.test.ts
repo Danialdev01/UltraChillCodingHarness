@@ -182,7 +182,7 @@ describe("claudeArgv", () => {
       const at = normal.indexOf("--mcp-config");
       expect(normal.slice(at, at + 3)).toEqual(["--mcp-config", "/c/run/t.mcp.json", "--strict-mcp-config"]);
       const allowed = normal.indexOf("--allowedTools");
-      expect(normal.slice(allowed + 1, allowed + 27)).toEqual([
+      expect(normal.slice(allowed + 1, allowed + 1 + OMP_BRIDGE_READ_TOOLS.length)).toEqual([
         "mcp__omp__omp_symbols",
         "mcp__omp__omp_recall",
         "mcp__omp__omp_review",
@@ -209,10 +209,12 @@ describe("claudeArgv", () => {
         "mcp__omp__db_connections",
         "mcp__omp__db_schema",
         "mcp__omp__db_query",
+        "mcp__omp__output_search",
+        "mcp__omp__output_read",
       ]);
       // `--allowedTools` takes every word up to the next flag: whatever follows it is one.
       const resumed = claudeArgv({ bin: "claude", caps, mcpConfigPath: "/x", model: "opus", resumeToken: "s1" });
-      expect(resumed[resumed.indexOf("--allowedTools") + 27]).toMatch(/^--/);
+      expect(resumed[resumed.indexOf("--allowedTools") + 1 + OMP_BRIDGE_READ_TOOLS.length]).toMatch(/^--/);
       expect(claudeArgv({ bin: "claude", caps, mcpConfigPath: "/x", permissionMode: "normal" })).toEqual(
         claudeArgv({ bin: "claude", caps, mcpConfigPath: "/x" }),
       );
@@ -966,7 +968,7 @@ describe("probeClaude", () => {
     ]);
     const health = await probeClaude(ctx(host), "claude");
     expect(health).toMatchObject({ installed: true, authenticated: false, authMode: "none", version: "2.1.270" });
-    expect(health.caps).toEqual({ permissionPrompts: true, settingSources: true, mcpConfig: true, thinkingDisplay: false, subagentText: false });
+    expect(health.caps).toEqual({ permissionPrompts: true, settingSources: true, mcpConfig: true, settingsFlag: false, postToolReplace: false, thinkingDisplay: false, subagentText: false });
     expect(health.account).toBeUndefined();
   });
 
@@ -1245,4 +1247,52 @@ describe("Claude Code's usage outside a turn", () => {
     expect(host.spawned[0]?.argv[0]).toBe("claude");
     expect(JSON.parse(host.spawned[0]!.stdin!.trim())).toMatchObject({ type: "control_request", request: { subtype: "get_usage", skip_behaviors: true } });
   });
+});
+
+describe("Claude output capture", () => {
+  it("requires both a verified replacement and a hook", () => {
+    const captureHook = { command: "node /bridge/hook.mjs" };
+    const enabled = { ...caps, settingsFlag: true, postToolReplace: true };
+    expect(claudeArgv({ bin: "claude", caps, captureHook })).not.toContain("--settings");
+    expect(claudeArgv({ bin: "claude", caps: enabled })).not.toContain("--settings");
+    const argv = claudeArgv({ bin: "claude", caps: enabled, captureHook });
+    expect(JSON.parse(argv[argv.indexOf("--settings") + 1]!)).toEqual({
+      hooks: { PostToolUse: [{ matcher: "Bash|WebFetch|mcp__.*",
+        hooks: [{ type: "command", command: captureHook.command, timeout: 5 }] }] },
+    });
+  });
+
+  it.each(["ucch_replaced", "ucch_original"])("shares and caches the probe returning %s", async reply => {
+    const host = new FakeProcessHost([
+      { match: a => a[1] === "--version", lines: [stdout("2.1.346")] },
+      { match: a => a.includes("--help"), lines: [stdout("--settings --setting-sources")] },
+      { match: a => a[1] === "auth", lines: [stdout('{"loggedIn":true,"authMethod":"oauth"}')] },
+      { match: a => a.includes("--settings"), lines: [stdout(reply)] },
+    ]);
+    const ctx = { host, cwd: WORKSPACE, env: {} };
+    const provider = new ClaudeProvider("claude");
+    const first = provider.capturesOutput(ctx);
+    expect(provider.capturesOutput(ctx)).toBe(first);
+    expect(await first).toBe(reply === "ucch_replaced");
+    await provider.probe(ctx);
+    expect(await provider.capturesOutput(ctx)).toBe(reply === "ucch_replaced");
+    const probes = host.spawned.filter(spec => spec.argv.includes("--settings"));
+    expect(probes).toHaveLength(1);
+    expect(probes[0]!.argv.join(" ")).toContain("--setting-sources user");
+  });
+});
+
+it("adds the done gate and edit diagnostics to Claude's settings, beside capture", () => {
+  const doneHook = { command: "node /bridge/done-hook.mjs" };
+  const hooks = (argv: string[]) => JSON.parse(argv[argv.indexOf("--settings") + 1]!).hooks;
+  const enabled = { ...caps, settingsFlag: true };
+  const edit = { matcher: "Edit|Write|MultiEdit", hooks: [{ type: "command", command: doneHook.command, timeout: 10 }] };
+  expect(claudeArgv({ bin: "claude", caps, doneHook })).not.toContain("--settings");
+  expect(claudeArgv({ bin: "claude", caps: { ...enabled, settingSources: false }, doneHook })).not.toContain("--settings");
+  expect(hooks(claudeArgv({ bin: "claude", caps: enabled, doneHook }))).toEqual({
+    PostToolUse: [edit],
+    Stop: [{ hooks: [{ type: "command", command: doneHook.command, timeout: 1860 }] }],
+  });
+  const both = hooks(claudeArgv({ bin: "claude", caps: { ...enabled, postToolReplace: true }, doneHook, captureHook: { command: "capture" } }));
+  expect(both.PostToolUse).toHaveLength(2);
 });

@@ -1,4 +1,4 @@
-import { CAPTURE_THRESHOLD_BYTES, OUTPUT_TOOL_NAMES, outputExcerpt, utf8Bytes } from "@ucch/protocol/plain";
+import { CAPTURE_THRESHOLD_BYTES, CAPTURE_SKIP_TOOLS, outputExcerpt, utf8Bytes } from "@ucch/protocol/plain";
 import type { OutputStore } from "./tool.js";
 
 /**
@@ -15,15 +15,6 @@ import type { OutputStore } from "./tool.js";
  * the event log records, so a replay sends exactly the bytes the model saw
  * and the prompt cache holds across turns.
  */
-
-/**
- * Tools whose output is never captured.
- *
- * `read_file` takes line ranges already, so the model has a better way back
- * than a handle; the output tools are that way back themselves, and storing
- * their replies would hide a search result behind another search.
- */
-const SKIP: readonly string[] = ["read_file", ...OUTPUT_TOOL_NAMES];
 
 /** Longest title stored with an output: a label for search results, not the call. */
 const TITLE_CHARS = 200;
@@ -54,7 +45,7 @@ export interface CaptureOptions {
 /** Whether a result of this tool, at this size, is stored rather than shown. */
 export function shouldCapture(tool: string, result: Pick<Capturable, "images">, bytes: number): boolean {
   if (bytes <= CAPTURE_THRESHOLD_BYTES) return false;
-  if (SKIP.includes(tool)) return false;
+  if (CAPTURE_SKIP_TOOLS.includes(tool)) return false;
   // A result carrying pictures is described by its text; cutting that text
   // would leave the picture captioned by a marker.
   if (result.images?.length) return false;

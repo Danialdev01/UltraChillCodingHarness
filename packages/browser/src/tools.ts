@@ -131,6 +131,7 @@ export const browserScreenshot = {
   schema: z.strictObject({
     session,
     tab,
+    detail: z.string().regex(/^full$/).nullable().describe("Full image width for the model. Null fits 1280px. Saved PNG stays full size."),
     full_page: z.boolean().nullable().describe("The whole scrollable page (capped at 8000px tall). Default false."),
     ref,
     selector,

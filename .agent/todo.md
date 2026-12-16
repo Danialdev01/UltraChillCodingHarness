@@ -4,9 +4,41 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (0)
+## Inbox (3)
 
-_Nothing here._
+### Fix unclear what happend
+
+<!-- task:ffb381e4-1d7d-4037-baa4-99a80e88686b -->
+- stage: inbox · status: idle · updated: 2026-12-15T08:43:30.847Z
+
+From the image, it looks like inside the main chat section the ultrabrain is done but at the sidebar it says paused ? make sure to indicate or mention any running processes.
+
+References:
+
+- ![ArcoLinux_2026-12-15_16-42-11.png](references/todo/ffb381e4-1d7d-4037-baa4-99a80e88686b/ArcoLinux_2026-12-15_16-42-11.png)
+
+### Fix the main agent is done but the sub agent is still running, but there is no indication that the task is still running.
+
+<!-- task:d34cd6df-c0a0-4200-9fbe-4f9ae9b976ce -->
+- stage: inbox · status: idle · updated: 2026-12-15T08:40:23.610Z
+
+References:
+
+- ![ArcoLinux_2026-12-15_16-34-02.png](references/todo/d34cd6df-c0a0-4200-9fbe-4f9ae9b976ce/ArcoLinux_2026-12-15_16-34-02.png)
+
+### AI Agent limit
+
+<!-- task:12445558-5762-43fb-bf51-11ed4201f6bf -->
+- stage: inbox · status: idle · updated: 2026-12-15T08:39:25.107Z
+
+Fix when the session limit hit it gave me multiple type of select option. I want it so that for example if my claude code hits the session limit, I will have the option to choose to reshedule or continue use codex or use the openrouter. if my other claude code sub is available then it will auto continue using my other claude code sub. For example if my current session is running sub agents then it will ask the new session to recreate the sub agents or for example if codex cannot use sonnet then codex will use sonnet aquavilant like sol.   
+  
+Make it so that if i have multiple account, if the first account hit the limit then it will first it will check is the second account available, if yes then it will continue use the second account.
+
+References:
+
+- ![ArcoLinux_2026-12-15_16-30-36.png](references/todo/12445558-5762-43fb-bf51-11ed4201f6bf/ArcoLinux_2026-12-15_16-30-36.png)
+- ![ArcoLinux_2026-12-15_16-29-49.png](references/todo/12445558-5762-43fb-bf51-11ed4201f6bf/ArcoLinux_2026-12-15_16-29-49.png)
 
 ## Planned (0)
 

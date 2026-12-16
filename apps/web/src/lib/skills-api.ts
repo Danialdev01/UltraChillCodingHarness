@@ -50,10 +50,16 @@ async function fail(response: Response, fallback: string): Promise<never> {
 
 const JSON_HEADERS = { "content-type": "application/json" }
 
-export async function fetchSkills(): Promise<{ skills: SkillSummary[]; limit: number }> {
+export type SkillsData = {
+  skills: SkillSummary[]
+  limit: number
+  starters: { name: string; description: string; skillMd: string }[]
+}
+
+export async function fetchSkills(): Promise<SkillsData> {
   const response = await fetch("/api/account/skills", { credentials: "include" })
   if (!response.ok) await fail(response, "Could not load your skills.")
-  return (await response.json()) as { skills: SkillSummary[]; limit: number }
+  return (await response.json()) as SkillsData
 }
 
 export async function fetchSkill(id: string): Promise<Skill> {

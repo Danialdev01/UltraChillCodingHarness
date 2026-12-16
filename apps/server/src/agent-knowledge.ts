@@ -93,17 +93,17 @@ export class AgentKnowledge {
     try {
       const source = await this.#source(threadId);
       const write = name === "note_write" || name === "resource_write";
-      if (write && source.readOnly) throw new Refusal("This session is read-only: it cannot change notes or files.");
+      if (write && source.readOnly) throw new Refusal("This session is read-only: it cannot change notes or files. Use knowledge_read instead.");
       const permission: WorkspacePermission = write ? "project.write" : "workspace.view";
       if (!(await this.deps.workspaceAllows(source.workspaceId, source.userId, permission))) {
-        throw new Refusal(write ? "This session's person may not change this workspace's knowledge." : "This session's person cannot see this workspace's knowledge.");
+        throw new Refusal(write ? "This session's person may not change this workspace's knowledge. Ask the owner about access." : "This session's person cannot see this workspace's knowledge. Ask the owner about access.");
       }
       const area = name === "resource_write" ? "resources" : "knowledge";
       if (this.deps.accountAllows && !(await this.deps.accountAllows(source.userId, area, write ? "full" : "view"))) {
         throw new Refusal(
           write
-            ? `This session's person may not change the ${area === "resources" ? "resource files" : "knowledge base"}: a server admin limited their account.`
-            : "This session's person has no access to the knowledge base: a server admin limited their account.",
+            ? `This session's person may not change the ${area === "resources" ? "resource files" : "knowledge base"}: a server admin limited their account. Ask the admin about access.`
+            : "This session's person has no access to the knowledge base: a server admin limited their account. Ask the admin about access.",
         );
       }
       const content = await this.#dispatch(source, name, args);
@@ -144,7 +144,7 @@ export class AgentKnowledge {
       .innerJoin(projects, eq(projects.id, threads.projectId))
       .where(eq(threads.id, threadId))
       .limit(1);
-    if (!row) throw new Refusal("This session is gone.");
+    if (!row) throw new Refusal("This session is gone. Open a new session.");
     return {
       threadId,
       projectId: row.projectId,
@@ -172,7 +172,7 @@ export class AgentKnowledge {
         ),
       )
       .limit(2);
-    if (rows.length === 0) throw new Refusal(`No such note: ${ref}`);
+    if (rows.length === 0) throw new Refusal(`No such note: ${ref}. Use knowledge_search to find its current ref.`);
     if (rows.length > 1) throw new Refusal(`${ref} matches more than one note; use more of its id.`);
     return { owner, id: rows[0]!.id, kind };
   }
@@ -201,12 +201,12 @@ export class AgentKnowledge {
     const match = /^kb:([0-9a-f-]{4,36})(?:\/([0-9a-f-]{4,36}))?$/i.exec(ref.trim());
     if (!match) throw new Refusal(`Not a knowledge-base ref: ${ref}. Bases are kb:<base>, documents kb:<base>/<doc>.`);
     const bases = (await this.deps.knowledge.list(source.workspaceId)).filter((b) => b.id.startsWith(match[1]!.toLowerCase()));
-    if (bases.length !== 1) throw new Refusal(bases.length ? `${ref} is ambiguous.` : `No such knowledge base: ${ref}`);
+    if (bases.length !== 1) throw new Refusal(bases.length ? `${ref} is ambiguous.` : `No such knowledge base: ${ref}. Check knowledge_list for available bases.`);
     const base = bases[0]!;
     if (!match[2]) return { baseId: base.id, docId: null, name: base.name };
     const docs = (await this.deps.knowledge.documents(source.workspaceId, base.id)) ?? [];
     const doc = docs.filter((d) => d.id.startsWith(match[2]!.toLowerCase()));
-    if (doc.length !== 1) throw new Refusal(doc.length ? `${ref} is ambiguous.` : `No such document: ${ref}`);
+    if (doc.length !== 1) throw new Refusal(doc.length ? `${ref} is ambiguous.` : `No such document: ${ref}. Use knowledge_list on the base.`);
     return { baseId: base.id, docId: doc[0]!.id, name: doc[0]!.name };
   }
 
@@ -276,16 +276,24 @@ export class AgentKnowledge {
         limit,
       );
     }
-    throw new Refusal(`Unknown scope: ${scope}`);
+    throw new Refusal(`Unknown scope: ${scope}. Choose workspace_notes, project_notes, resources or knowledge_bases.`);
   }
 
   // ---- knowledge_search -------------------------------------------------
 
   async #search(source: Source, args: Args): Promise<string> {
     const query = (str(args.query) ?? "").slice(0, 400).trim();
-    if (!query) throw new Refusal("Search for something.");
+    if (!query) throw new Refusal("Pass a nonempty query to knowledge_search.");
     const scope = str(args.scope) ?? "all";
     const limit = Math.min(num(args.limit) ?? SEARCH_DEFAULT, 30);
+    const snippet = (text: string) => {
+      const value = flat(text);
+      const max = args.response_format === "detailed" ? 240 : 80;
+      return value.length > max ? value.slice(0, max) + "…" : value;
+    };
+    if (!["all", "workspace_notes", "project_notes", "resources", "knowledge_bases"].includes(scope)) {
+      throw new Refusal("Unknown search scope. Use all, workspace_notes, project_notes, resources or knowledge_bases.");
+    }
     const want = (s: string) => scope === "all" || scope === s;
     const parsed = parseNoteQuery(query);
     const plainWords = [...parsed.words, ...parsed.titleWords, ...parsed.phrases.flatMap((p) => p.split(/\s+/))].filter(Boolean);
@@ -293,22 +301,22 @@ export class AgentKnowledge {
     const groups: string[][] = await Promise.all([
       want("workspace_notes")
         ? this.deps.notes.search({ workspaceId: source.workspaceId }, parsed, limit).then((hits) =>
-            hits.filter((h) => h.parentId !== null).map((h) => `${noteRef(h.id)} · ${h.title}${h.snippet ? ` — ${flat(h.snippet)}` : ""}`),
+            hits.filter((h) => h.parentId !== null).map((h) => `${noteRef(h.id)} · ${h.title}${h.snippet ? ` — ${snippet(h.snippet)}` : ""}`),
           )
         : [],
       want("project_notes")
         ? this.deps.notes.search(source.projectId, parsed, limit).then((hits) =>
-            hits.filter((h) => h.parentId !== null).map((h) => `pnote:${h.id.slice(0, SHORT_ID)} · ${h.title}${h.snippet ? ` — ${flat(h.snippet)}` : ""}`),
+            hits.filter((h) => h.parentId !== null).map((h) => `pnote:${h.id.slice(0, SHORT_ID)} · ${h.title}${h.snippet ? ` — ${snippet(h.snippet)}` : ""}`),
           )
         : [],
       want("resources") && plainWords.length
-        ? this.deps.resources.search(source.workspaceId, plainWords, limit).then((hits) => hits.map((h) => `${resourceLine(h)}${h.snippet ? ` | ${flat(h.snippet)}` : ""}`))
+        ? this.deps.resources.search(source.workspaceId, plainWords, limit).then((hits) => hits.map((h) => `${resourceLine(h)}${h.snippet ? ` | ${snippet(h.snippet)}` : ""}`))
         : [],
       want("knowledge_bases") && plainWords.length
         ? this.deps.knowledge.list(source.workspaceId).then(async (bases) =>
             bases.length
               ? (await this.deps.knowledge.search(source.workspaceId, bases.map((b) => b.id), plainWords.join(" "), limit)).map(
-                  (h) => `${baseRef(h.baseId)}/${h.documentId.slice(0, SHORT_ID)} · ${h.baseName} › ${h.documentName} — ${flat(h.text).slice(0, 240)}`,
+                  (h) => `${baseRef(h.baseId)}/${h.documentId.slice(0, SHORT_ID)} · ${h.baseName} › ${h.documentName} — ${snippet(h.text)}`,
                 )
               : [],
           )
@@ -320,7 +328,9 @@ export class AgentKnowledge {
     for (let i = 0; merged.length < limit && groups.some((g) => i < g.length); i++) {
       for (const g of groups) if (i < g.length && merged.length < limit) merged.push(g[i]!);
     }
-    return merged.length ? merged.join("\n") : `Nothing matches "${query}".`;
+    if (!merged.length) return `Nothing matches "${query}". Try fewer words or scope=all.`;
+    if (merged.length === limit) merged.push(`Limit ${limit}. ${limit < 30 ? "Raise limit up to 30 or narrow scope." : "Narrow scope or query."}`);
+    return merged.join("\n");
   }
 
   // ---- knowledge_read ---------------------------------------------------
@@ -382,7 +392,7 @@ export class AgentKnowledge {
       if (!base.docId) return this.#list(source, { scope: "knowledge_bases", parent: ref, limit: LIST_DEFAULT });
       // Through the knowledge service: the text is a blob on the workspace's server (plan10 F1).
       const doc = await this.deps.knowledge.documentText(source.workspaceId, base.docId);
-      if (!doc) throw new Refusal(`No such document: ${ref}`);
+      if (!doc) throw new Refusal(`No such document: ${ref}. Use knowledge_list on the base.`);
       const text = doc.text ?? "";
       const head = [`# ${doc.name}`, `ref: ${baseRef(base.baseId)}/${base.docId.slice(0, SHORT_ID)} · ${doc.mediaType}, ${doc.size} bytes, ${text.length} chars`];
       if (infoOnly) return [...head, `outline: ${outline(text) || "(no headings)"}`].join("\n");
@@ -561,7 +571,7 @@ export class AgentKnowledge {
     for (const f of files) {
       const bytes = await readBytes(backend, f.key);
       total += bytes.length;
-      if (total > FILE_MAX_BYTES * 4) throw new Refusal("That is too much to pull at once.");
+      if (total > FILE_MAX_BYTES * 4) throw new Refusal("That is too much to pull at once. Pull smaller folders separately.");
       await mkdir(dirname(f.path), { recursive: true });
       await writeFile(f.path, bytes, { flag: "wx" });
     }

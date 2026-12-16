@@ -186,6 +186,8 @@ import { TodoMirror } from "./agent-todo.js";
 import { NotesMirror, type MirroredNote } from "./agent-notes.js";
 import { registerTaskRoutes } from "./tasks-routes.js";
 import { SessionQueue } from "./session-queue.js";
+import { runDoneGate } from "./done-gate.js";
+import { diagnose } from "./edit-diagnostics.js";
 import { registerSessionQueueRoutes } from "./session-queue-routes.js";
 import { registerCommandRoutes } from "./commands-routes.js";
 import { registerTranscribeRoutes } from "./transcribe-routes.js";
@@ -206,6 +208,7 @@ import { ResourceStoreService, S3Backend, keyOf, readAll, resourceName } from ".
 import { ResourceIndexer } from "./resource-index.js";
 import { KnowledgeSummaries } from "./knowledge-summaries.js";
 import { AgentKnowledge } from "./agent-knowledge.js";
+import { AgentOutputs } from "./agent-outputs.js";
 import { AgentDatabase } from "./agent-database.js";
 import { KnowledgeCatalog } from "./knowledge-catalog.js";
 import { WorkspaceMemberService } from "./workspace-members.js";
@@ -568,7 +571,9 @@ const codeIndex = new CodeIndexService({
   head: (cwd) => runGit(["rev-parse", "--verify", "-q", "HEAD"], cwd, 10_000, { read: true }).then((out) => out.trim() || null, () => null),
   log: (message, details) => console.warn(JSON.stringify({ msg: message, ...details })),
 });
+const agentOutputs = config.TOOL_OUTPUT_CAPTURE ? new AgentOutputs({ db }) : undefined;
 const codeIndexTools = new CodeIndexTools({
+  ...(agentOutputs ? { outputs: agentOutputs } : {}),
   db,
   call: (name, args, options) => cbm.call(name, args, options),
   workspaceRoot: config.WORKSPACE_ROOT,
@@ -890,6 +895,7 @@ let agentKnowledge: AgentKnowledge | undefined;
 let knowledgeCatalog: KnowledgeCatalog | undefined;
 /** The agents' `db_*` tools over the workspace's saved connections; built with the knowledge tools. */
 let agentDatabase: AgentDatabase | undefined;
+/** Large tool output kept out of the context (plan12), searched by its own thread alone. */
 const agentTurns: AgentTurnReactor = new AgentTurnReactor(
   db,
   store,
@@ -900,6 +906,13 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     get knowledgeCatalog() {
       return knowledgeCatalog;
     },
+    effortByIntent: config.EFFORT_BY_INTENT,
+    verification: {
+      run: (input) => runDoneGate(input),
+      diagnose,
+      followUp: (request) => sessionQueue.followUp(request),
+    },
+    ...(agentOutputs ? { outputs: agentOutputs } : {}),
     get databaseTools(): AgentDatabase | undefined {
       return agentDatabase;
     },
@@ -2982,9 +2995,10 @@ app.get<{ Params: { projectId: string } }>("/api/projects/:projectId/terminals",
  */
 /**
  * Changes a project: its name (a session's title, set from its first
- * message), or its git settings -- the base branch sessions fork from and
+ * message), its git settings -- the base branch sessions fork from and
  * settle into, whether the base is pushed after a settle, and whether a
- * settled session's branch is deleted. A base branch must exist in the
+ * settled session's branch is deleted -- or whether runs are checked before
+ * they finish. A base branch must exist in the
  * project's repository, locally or on origin.
  */
 const ProjectPatch = z
@@ -2994,6 +3008,7 @@ const ProjectPatch = z
     autoPushBase: z.boolean().optional(),
     deleteBranchOnSettle: z.boolean().optional(),
     sessionBranches: z.boolean().optional(),
+    doneGate: z.boolean().optional(),
   })
   .refine((body) => Object.values(body).some((v) => v !== undefined), { message: "nothing to change" });
 
@@ -3003,9 +3018,9 @@ app.patch<{ Params: { hash: string } }>("/api/projects/:hash", async (request, r
 
   const parsed = ProjectPatch.safeParse(request.body);
   if (!parsed.success) {
-    return reply.code(400).send({ error: "a name of 1-100 characters, or a git setting, is required" });
+    return reply.code(400).send({ error: "a name of 1-100 characters, or a project setting, is required" });
   }
-  const { name, baseBranch, autoPushBase, deleteBranchOnSettle, sessionBranches } = parsed.data;
+  const { name, baseBranch, autoPushBase, deleteBranchOnSettle, sessionBranches, doneGate } = parsed.data;
 
   let project = await workspaceService.findByHash(request.params.hash, principal.userId);
   if (!project) return reply.code(404).send({ error: "project not found" });
@@ -3014,7 +3029,8 @@ app.patch<{ Params: { hash: string } }>("/api/projects/:hash", async (request, r
     baseBranch !== undefined ||
     autoPushBase !== undefined ||
     deleteBranchOnSettle !== undefined ||
-    sessionBranches !== undefined
+    sessionBranches !== undefined ||
+    doneGate !== undefined
   ) {
     if (!can(project.membership, "project.write")) {
       return reply.code(403).send({ error: "you cannot change this project" });
@@ -3028,7 +3044,7 @@ app.patch<{ Params: { hash: string } }>("/api/projects/:hash", async (request, r
         return reply.code(400).send({ error: `there is no branch "${baseBranch}" in this project, locally or on origin` });
       }
     }
-    await workspaceService.setGitSettings(project.id, { baseBranch, autoPushBase, deleteBranchOnSettle, sessionBranches });
+    await workspaceService.setProjectSettings(project.id, { baseBranch, autoPushBase, deleteBranchOnSettle, sessionBranches, doneGate });
   }
   if (name !== undefined) {
     project = (await workspaceService.renameProject(request.params.hash, principal.userId, name)) ?? project;
@@ -3041,6 +3057,7 @@ app.patch<{ Params: { hash: string } }>("/api/projects/:hash", async (request, r
     ...(autoPushBase !== undefined ? { autoPushBase } : {}),
     ...(deleteBranchOnSettle !== undefined ? { deleteBranchOnSettle } : {}),
     ...(sessionBranches !== undefined ? { sessionBranches } : {}),
+    ...(doneGate !== undefined ? { doneGate } : {}),
   };
 });
 
@@ -4526,6 +4543,7 @@ knowledgeCatalog = new KnowledgeCatalog(db, resourceIndexer, async (workspaceId)
 );
 knowledgeCatalogListeners.push((workspaceId) => knowledgeCatalog?.invalidate(workspaceId));
 agentDatabase = new AgentDatabase({
+  ...(agentOutputs ? { outputs: agentOutputs } : {}),
   db,
   secretKey: config.SECRET_KEY,
   adapterFor,
@@ -8036,7 +8054,7 @@ void (async () => {
       if (await projectGit.branchExists(row.id, row.baseBranch)) continue;
       const detected = await projectGit.detectBaseBranch(row.id);
       if (!detected || detected === row.baseBranch) continue;
-      await workspaceService.setGitSettings(row.id, { baseBranch: detected });
+      await workspaceService.setProjectSettings(row.id, { baseBranch: detected });
       app.log.info({ projectId: row.id, from: row.baseBranch, to: detected }, "repaired a project's base branch");
     } catch (error) {
       app.log.warn({ err: error, projectId: row.id }, "could not check a project's base branch");

@@ -4,6 +4,7 @@ import {
   PROJECT_COMMAND_DESCRIPTION_MAX,
   PROJECT_COMMAND_LABEL_MAX,
   PROJECT_COMMAND_MAX,
+  PROJECT_CHECK_TIMEOUT_MAX_SECONDS,
   PROJECT_COMMANDS_MAX,
 } from "./plain.js";
 
@@ -23,6 +24,13 @@ export const ProjectCommandId = z
   .max(40)
   .regex(/^[a-z0-9][a-z0-9_-]*$/, "lowercase letters, digits, dashes and underscores");
 
+/**
+ * What a check looks at. `test-changed` runs only the tests a change reaches:
+ * `{base}` in its command is the commit the change is compared with.
+ */
+export const ProjectCheckScope = z.enum(["typecheck", "lint", "test-changed"]);
+export type ProjectCheckScope = z.infer<typeof ProjectCheckScope>;
+
 export const ProjectCommand = z.object({
   id: ProjectCommandId,
   label: z.string().trim().min(1).max(PROJECT_COMMAND_LABEL_MAX),
@@ -31,6 +39,11 @@ export const ProjectCommand = z.object({
   icon: z.string().max(40).optional(),
   /** Relative to the project root; the root when absent. Never outside it. */
   cwd: z.string().trim().max(500).optional(),
+  /** Run before an agent's turn may end. Marking any command replaces the stack's default checks. */
+  check: z.boolean().optional(),
+  scope: ProjectCheckScope.optional(),
+  /** A check's time limit; `PROJECT_CHECK_TIMEOUT_SECONDS` when absent. */
+  timeoutSeconds: z.number().int().min(1).max(PROJECT_CHECK_TIMEOUT_MAX_SECONDS).optional(),
 });
 export type ProjectCommand = z.infer<typeof ProjectCommand>;
 

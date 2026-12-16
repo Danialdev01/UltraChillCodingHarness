@@ -87,7 +87,7 @@ export function StatCardSkeleton() {
 /** Dashboard: the four stat cards, then the table. */
 export function DashboardSkeleton() {
   return (
-    <div className="flex flex-1 flex-col gap-4 p-4">
+    <div data-page-column="" className="flex flex-1 flex-col gap-4 p-4">
       <DashboardStatsSkeleton />
       <ProjectsTableSkeleton />
     </div>

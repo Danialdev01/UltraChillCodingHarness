@@ -2,6 +2,7 @@ import { CodexSubagents, withCodexSubagents } from "./codex-subagents.js";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { CODEX_APP_SERVER_INITIALIZE, CodexAppServerNormaliser, codexAppServerArgv, codexRulesPresent } from "./codex-app-server.js";
+import { CODEX_HOOK_ENV, codexHookArgs, probeCodexHooks } from "./codex-hooks.js";
 import { cacheHitRatio, cliContextWindow, codexCompactThreshold, occupancy, type DomainEvent, type FileDiff, type ReasoningEffort, type TokenUsage } from "@ucch/protocol";
 import { CODEX_IMAGE_INSTRUCTIONS, codexRollout, rolloutImagePaths, withCodexImages } from "./codex-images.js";
 import { codexFileDiffs, fileDiffEvent } from "./file-diff.js";
@@ -207,6 +208,8 @@ export interface CodexCapabilities {
    * namespaces, as in a default Docker container; unknown otherwise.
    */
   sandbox?: boolean;
+  /** The trust table for UCCH's own hooks (`codex-hooks.ts`). Absent: this CLI is given none. */
+  hookTrust?: string;
 }
 
 /** `--sandbox` values the harness passes. Read-only is never one (it looks broken). */
@@ -261,6 +264,8 @@ export function codexArgv(input: {
   images?: readonly string[];
   /** A knowledge-only turn: Codex's web search is switched off. */
   noWeb?: boolean;
+  /** Add UCCH's hooks, where the probe found them supported. */
+  hooks?: boolean;
 }): string[] {
   const argv = [input.bin, "exec"];
   argv.push("--json");
@@ -286,6 +291,7 @@ export function codexArgv(input: {
   // is cheaper; the server compacts between turns before the window fills.
   if (input.noWeb) argv.push("-c", 'web_search="disabled"');
   if (input.mcp) argv.push(...codexMcpArgs("omp", input.mcp));
+  if (input.hooks && input.caps.hookTrust) argv.push(...codexHookArgs(input.caps.hookTrust));
   // Attached pictures, for the prompt on stdin. `--image` takes several
   // values, so each is its own `--image=` argument: in the spaced form the
   // `resume` subcommand after it would be read as one more image.
@@ -952,6 +958,13 @@ export function codexSubagentPrompt(text: string, subagentId: string, parentSess
 }
 
 export class CodexProvider implements AgentProvider {
+  // codex-cli 0.177.3 has no Bash updatedToolOutput field and reports
+  // "PostToolUse hook returned unsupported updatedMCPToolOutput". The
+  // app-server uses the same engine without a result replacement API.
+  capturesOutput(_ctx: RunContext): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+
   readonly id = "codex" as const;
   readonly label = "Codex";
   readonly models = CODEX_MODELS;
@@ -964,6 +977,8 @@ export class CodexProvider implements AgentProvider {
   #caps: CodexCapabilities | null = null;
   /** Whether the sandbox can start here: a property of the host, probed once. */
   #sandbox: Promise<boolean | undefined> | null = null;
+  /** The hooks' trust table by CLI version: null where that version has no such hooks. */
+  #hookTrust = new Map<string, string | null>();
 
   constructor(
     private readonly bin: string,
@@ -983,6 +998,14 @@ export class CodexProvider implements AgentProvider {
       if (sandbox === undefined) this.#sandbox = null; // ask again next probe
       else caps.sandbox = sandbox;
     }
+    const version = health.version ?? "";
+    if (!this.#hookTrust.has(version)) {
+      // No answer is not "no": the next probe asks again.
+      const trust = await probeCodexHooks(ctx, this.bin).catch(() => undefined);
+      if (trust !== undefined) this.#hookTrust.set(version, trust);
+    }
+    const trust = this.#hookTrust.get(version);
+    if (trust) caps.hookTrust = trust;
     this.#caps = caps;
     if (codexSandboxMode(this.sandboxPolicy, caps) === "danger-full-access") {
       health.warnings = [
@@ -995,8 +1018,13 @@ export class CodexProvider implements AgentProvider {
     return health;
   }
 
+  async prepare(ctx: RunContext): Promise<void> {
+    if (!this.#caps) await this.probe(ctx);
+  }
+
   run(input: ProviderRunInput): AgentRun {
-    const caps = this.#caps ?? { ignoreRules: false };
+    const caps: CodexCapabilities = this.#caps ?? { ignoreRules: false };
+    const hook = caps.hookTrust ? input.doneHook?.command : undefined;
     // A plan-mode draft changes nothing, whatever the sandbox would allow.
     const sandbox = input.readOnly ? "read-only" : codexSandboxMode(this.sandboxPolicy, caps);
     const normaliser = new CodexNormaliser({
@@ -1014,6 +1042,7 @@ export class CodexProvider implements AgentProvider {
             bin: this.bin,
             ...(input.noWeb ? { noWeb: true } : {}),
             ...(input.codexMcp ? { mcp: input.codexMcp } : {}),
+            ...(hook && caps.hookTrust ? { hookTrust: caps.hookTrust } : {}),
           }),
           stdin: CODEX_APP_SERVER_INITIALIZE,
           holdStdin: true,
@@ -1032,7 +1061,7 @@ export class CodexProvider implements AgentProvider {
       : normaliser;
     return withCodexImages(input, () => withCodexContext(input, () => withCodexSubagents(input, runCli({
       provider: "codex",
-      ctx: input.ctx,
+      ctx: hook ? { ...input.ctx, env: { ...input.ctx.env, [CODEX_HOOK_ENV]: hook } } : input.ctx,
       spec: spec ?? {
         argv: codexArgv({
           bin: this.bin,
@@ -1042,6 +1071,7 @@ export class CodexProvider implements AgentProvider {
           isRepo: this.isRepo(input.ctx.cwd),
           ...(input.noWeb ? { noWeb: true } : {}),
           caps,
+          hooks: hook !== undefined,
           sandbox,
           ...(input.codexMcp ? { mcp: input.codexMcp } : {}),
           ...(input.images?.length ? { images: input.images.map((image) => image.path) } : {}),

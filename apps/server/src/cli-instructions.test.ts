@@ -17,7 +17,7 @@ import {
 } from "@ucch/protocol";
 import { ompBridgeGuide } from "@ucch/providers";
 import { COLLABORATION_GUIDE } from "./agent-messaging.js";
-import { assembleCliInstructions, sessionTools, type CliInstructionsInput } from "./cli-instructions.js";
+import { assembleCliInstructions, planSessionPrefix, sessionTools, type CliInstructionsInput } from "./cli-instructions.js";
 
 /** A fixed turn: every test varies one thing from here. */
 const BASE: CliInstructionsInput = {
@@ -181,7 +181,7 @@ describe("Modern Web Guidance", () => {
       for (const planDraft of [false, true]) {
         const text = assemble({ provider, planDraft, webGuidance: cli }).instructions ?? "";
         expect(text, provider).toContain(WEB_GUIDANCE_RULES);
-        expect(text.indexOf(`Modern Web Guidance CLI: ${cli}`), provider).toBeGreaterThan(text.indexOf("<runtime_info>"));
+        expect(text.indexOf(`Modern Web Guidance CLI: ${cli}`), provider).toBeGreaterThan(text.lastIndexOf("\n<runtime_info>\n"));
       }
     }
   });
@@ -277,3 +277,69 @@ describe("the skills catalog", () => {
   });
 });
 
+
+describe("the hidden-output section (plan12)", () => {
+  const bridge = { bridge: { omp: false } };
+
+  it("is handed only with the output tools, in at most five lines", () => {
+    expect(assemble(bridge).instructions).not.toContain("output_search");
+    const text = assemble({ ...bridge, outputTools: true }).instructions!;
+    const section = text.slice(text.indexOf("## Hidden tool output"), text.lastIndexOf("\n<runtime_info>\n")).trimEnd();
+    expect(section).toContain("output_search");
+    expect(section).toContain("output_read");
+    expect(section.split("\n").length).toBeLessThanOrEqual(5);
+    // Before the runtime info, so the cached prefix holds it.
+    expect(text.indexOf("## Hidden tool output")).toBeLessThan(text.lastIndexOf("\n<runtime_info>\n"));
+  });
+
+  it("names ucch-capture only when the wrapper is on the PATH", () => {
+    expect(assemble({ ...bridge, outputTools: true }).instructions).not.toContain("ucch-capture");
+    expect(assemble({ ...bridge, outputTools: true, captureWrapper: true }).instructions).toContain("ucch-capture -- <cmd>");
+    // The wrapper alone, without the tools, says nothing.
+    expect(assemble({ ...bridge, captureWrapper: true }).instructions).not.toContain("ucch-capture");
+  });
+
+  it("needs the bridge on Claude Code and Codex, where the tools are", () => {
+    expect(assemble({ outputTools: true }).instructions).not.toContain("output_search");
+  });
+
+  it("marks the session's tools, and leaves a session stored before it as it was", () => {
+    const tools = { omp: false, subagents: false, messaging: false, widgets: false };
+    expect(sessionTools({ ...tools, outputs: true })).not.toBe(sessionTools(tools));
+    expect(sessionTools({ ...tools, outputs: true, captureWrapper: true })).not.toBe(sessionTools({ ...tools, outputs: true }));
+    expect(sessionTools({ ...tools, outputs: false })).toBe(sessionTools(tools));
+  });
+
+  it("keeps a resumed session's text, with or without the section", () => {
+    const tools = { omp: false, subagents: false, messaging: false, widgets: false };
+    const build = { ...BASE, ...bridge, provider: "claude" as const };
+    const old = planSessionPrefix({ stored: null, resumeToken: "s1", build, tools });
+    const resumed = planSessionPrefix({ stored: old.prefix, resumeToken: "s1", build: { ...build, outputTools: true }, tools });
+    // The tools the session began with differ from the turn's: a new prefix, never a silent edit.
+    const again = planSessionPrefix({ stored: old.prefix, resumeToken: "s1", build: { ...build, outputTools: true }, tools: { ...tools, outputs: true } });
+    expect(old.prefix.tools).toEqual(tools);
+    expect(resumed.reused).toBe(true);
+    expect(resumed.instructions).toBe(old.instructions);
+    expect(again.reused).toBe(false);
+    expect(again.instructions).toContain("output_search");
+  });
+
+  it("is left out of a subagent's token rules' hand-off bullet", () => {
+    expect(assemble({ subagent: true }).instructions).not.toContain("hand each part to a subagent");
+    expect(assemble().instructions).toContain("hand each part to a subagent");
+  });
+});
+
+describe("the cached prefix", () => {
+  const everything = { bridge: { omp: true }, offersSubagents: true, messaging: true, widgets: true, knowledgeTools: true, codeIndexTools: true, imageTools: true, outputTools: true, webGuidance: "node modern-web.mjs", browserTools: true };
+
+  it("is the same in two sessions of one project, up to the runtime info", () => {
+    for (const provider of ["claude", "codex", "omp"] as const) {
+      const a = assemble({ provider, ...everything, threadId: "11111111-1111-4111-8111-111111111111", workspace: "/srv/ucch/worktrees/a", preview: "preview :5173 branch main at 10:00" }).instructions!;
+      const b = assemble({ provider, ...everything, threadId: "22222222-2222-4222-8222-222222222222", workspace: "/srv/ucch/worktrees/b", preview: "preview :5174 branch feature at 11:00" }).instructions!;
+      const head = (text: string) => text.slice(0, text.lastIndexOf("\n<runtime_info>\n"));
+      expect(head(a), provider).toBe(head(b));
+      expect(a, provider).not.toBe(b);
+    }
+  });
+});

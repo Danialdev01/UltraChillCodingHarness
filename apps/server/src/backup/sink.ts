@@ -130,6 +130,7 @@ export class DrizzleImportSink implements ImportSink {
       .set({
         autoPushBase: p.autoPushBase,
         deleteBranchOnSettle: p.deleteBranchOnSettle,
+        doneGate: p.doneGate ?? true,
         previewPort: p.previewPort,
         previewStaticDir: p.previewStaticDir,
         // A public address is global: it comes back off, and a new one is minted when it is turned on.

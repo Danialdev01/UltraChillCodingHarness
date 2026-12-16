@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@ucch/db";
-import { DEFAULT_MODE_RULES, DomainEvent, LONG_TASK_RULES, HANDOFF_CAP_TOKENS, UCCH_SUBAGENT_RULES, UCCH_WORKING_RULES, WIDGET_PROMPT, WIDGET_TURN_NUDGE, UCCH_AGENT_GUIDE, UCCH_AGENT_UNAVAILABLE_NOTE, type Command } from "@ucch/protocol";
+import { DEFAULT_MODE_RULES, DESIGN_QUALITY_RULES, TOKEN_RULES, DomainEvent, LONG_TASK_RULES, HANDOFF_CAP_TOKENS, UCCH_SUBAGENT_RULES, UCCH_WORKING_RULES, WIDGET_PROMPT, WIDGET_TURN_NUDGE, UCCH_AGENT_GUIDE, UCCH_AGENT_UNAVAILABLE_NOTE, type Command } from "@ucch/protocol";
 import {
   ClaudeNormaliser,
   createProviders,
@@ -32,6 +32,8 @@ import {
   turnKindOf,
   type AgentOptions,
 } from "./agent.js";
+import type { Principal } from "./auth.js";
+import { SessionQueue, type FollowupRequest } from "./session-queue.js";
 import type { Config } from "./config.js";
 import { encryptSecret } from "./crypto.js";
 import { RETAIN_PROMPT } from "./omp-memory.js";
@@ -896,7 +898,7 @@ describe("an OMP turn", () => {
     expect(injected).toHaveLength(1);
     const [prompt] = injected as Extract<DomainEvent, { type: "context.injected" }>[];
     expect(prompt!.source).toBe("system_prompt");
-    expect(prompt!.content.startsWith(`${ompInstructions(await readProjectKnowledge(workspace)).trimEnd()}\n\n${LONG_TASK_RULES}\n\n${WIDGET_PROMPT}\n\n<runtime_info>\n`)).toBe(true);
+    expect(prompt!.content.startsWith(`${ompInstructions(await readProjectKnowledge(workspace)).trimEnd()}\n\n${LONG_TASK_RULES}\n\n${DESIGN_QUALITY_RULES}\n\n${TOKEN_RULES}\n\n${WIDGET_PROMPT}\n\n<runtime_info>\n`)).toBe(true);
     expect(prompt!.content).toContain(`Working directory: ${workspace}\n`);
     expect(prompt!.content.endsWith("</runtime_info>\n")).toBe(true);
     expect(prompt!.content).toContain("Uses pnpm.");
@@ -1986,14 +1988,17 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     personRow: Record<string, unknown>,
     agentSettings: unknown,
     withBridge = true,
-    id: "claude" | "codex" = "claude",
+    id: "claude" | "codex" | "omp" = "claude",
     threadRow: Record<string, unknown> = thread,
     extra: {
       omp?: AgentProvider;
       messages?: unknown[][];
       trusted?: boolean;
+      doneGate?: boolean;
       subagents?: boolean;
-      bridgeBin?: string;
+      verification?: AgentOptions["verification"];
+      duringTurn?: (input: ProviderRunInput) => Promise<void>;
+      bridgeBin?: string; outputs?: unknown; capturesOutput?: boolean;
       /** Answers to the selects after the person's, in order. */
       rows?: unknown[][];
       /** Codex's between-turns compaction (`thread/compact/start`). */
@@ -2003,6 +2008,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     const seen: Seen[] = [];
     const claude: AgentProvider & { compact?: (input: { threadId: string; resumeToken: string }) => Promise<DomainEvent[]> } = {
       ...(extra.compact ? { compact: extra.compact } : {}),
+      capturesOutput: async () => extra.capturesOutput ?? false,
       id,
       label: id,
       models: [],
@@ -2025,6 +2031,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
         });
         return {
           events: (async function* () {
+            await extra.duringTurn?.(input);
             for (const content of extra.messages ?? []) {
               yield { type: "agent.message", threadId: input.threadId, turnId: input.turnId, content } satisfies DomainEvent;
             }
@@ -2065,12 +2072,14 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
         defaultModel: "anthropic/claude-sonnet-4.5",
         cliEnabled: true,
         providers,
-        ...(withBridge ? { ompBridge: { bin: extra.bridgeBin ?? "/opt/ucch/omp-bridge.mjs", ompBin: "/usr/bin/omp", socket: "/c/omp-scheduler.sock", maxSeconds: 240, leases } } : {}),
+        ...(withBridge ? { ompBridge: { bin: extra.bridgeBin ?? join(root, "uninstalled", "omp-bridge.mjs"), ompBin: "/usr/bin/omp", socket: "/c/omp-scheduler.sock", maxSeconds: 240, leases } } : {}),
+        ...(extra.verification ? { verification: extra.verification } : {}),
+        ...(extra.outputs ? { outputs: extra.outputs as never } : {}),
         // `ucch_agent` is offered only with a bus to follow its sessions on.
         ...(extra.subagents ? { bus: { subscribe: () => () => {} }, dispatch: async () => ({ ok: true, events: [] }) } : {}),
       },
       [threadRow],
-      [{ stack: null, agent: agentSettings, ...(extra.trusted ? { ompTrusted: true } : {}) }],
+      [{ stack: null, agent: agentSettings, ...(extra.trusted ? { ompTrusted: true } : {}), ...(extra.doneGate === false ? { doneGate: false } : {}) }],
       [owner],
       [personRow],
       ...(extra.rows ?? []),
@@ -2115,6 +2124,129 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     expect(run.seen[0]?.input).toMatchObject({ resumeToken: "parent-session", subagentId: "toolu_agent", subagentHandle: "a454c450ac8feab62" });
   });
 
+  it("scopes verification to the live lease and records a repair with capture disabled", async () => {
+    const workspace = join(root, "workspaces", PROJECT);
+    await mkdir(workspace, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    const bridgeBin = join(root, "omp-bridge.mjs");
+    await writeFile(bridgeBin, "");
+    const check = vi.fn().mockResolvedValueOnce("fix index.ts").mockResolvedValue("");
+    const diagnostics = vi.fn(async () => "unknown name");
+    const invoke = async (input: ProviderRunInput) => {
+      const holder = { threadId: THREAD, turnId: input.turnId };
+      await writeFile(join(workspace, "index.ts"), "bad");
+      expect(await run.agent.collaboration({ ...holder, threadId: "another" }, "done_gate", {})).toEqual({ text: "" });
+      expect(await run.agent.collaboration(holder, "edit_diagnostics", { paths: ["index.ts"] })).toEqual({ text: "unknown name" });
+      expect(await run.agent.collaboration(holder, "done_gate", {})).toEqual({ text: "fix index.ts" });
+      await writeFile(join(workspace, "index.ts"), "export {}");
+    };
+    const run = bridgeReactor(keyed, { widgets: { enabled: false } }, true, "claude", thread, {
+      bridgeBin, duringTurn: invoke, verification: { run: check, diagnose: diagnostics },
+    });
+    await turn(run);
+    expect(run.seen[0]?.input).toMatchObject({ doneHook: { command: expect.stringContaining("done-hook.mjs") } });
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(diagnostics).toHaveBeenCalledWith(workspace, ["index.ts"], check.mock.calls[0]![0].shadow);
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ paths: ["index.ts"], threadId: THREAD }));
+    expect(run.appended.flat()).toContainEqual(expect.objectContaining({ type: "agent.turn_completed", gate: { rounds: 1, passed: true } }));
+    expect(await run.agent.collaboration({ threadId: THREAD, turnId: run.seen[0]!.input.turnId }, "done_gate", {})).toEqual({ text: "" });
+  });
+
+  it("sends a failed report back where no stop hook runs, and checks the follow-up from the first turn's start", async () => {
+    const workspace = join(root, "workspaces", PROJECT);
+    await mkdir(workspace, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    let heard!: (message: { event: DomainEvent }) => void;
+    const sent: { principal: Principal; command: Command }[] = [];
+    const queue = new SessionQueue({
+      bus: { subscribe: (_channel: unknown, listener: never) => ((heard = listener), () => {}) } as never,
+      dispatch: async (principal, command) => (sent.push({ principal, command }), { ok: true, events: [] }) as never,
+      startTask: async () => null,
+      onError: (error) => { throw error; },
+      sleep: async () => {},
+    });
+    const followUp = vi.fn((request: FollowupRequest) => queue.followUp(request));
+    const check = vi.fn<NonNullable<AgentOptions["verification"]>["run"]>(async () => "fix index.ts");
+    const first = bridgeReactor(keyed, {}, false, "omp", thread, {
+      duringTurn: () => writeFile(join(workspace, "index.ts"), "broken"),
+      verification: { run: check, diagnose: async () => "", followUp },
+    });
+    await turn(first, { ...ask, provider: "omp" });
+    expect(followUp).toHaveBeenCalledWith(expect.objectContaining({ threadId: THREAD, followups: 0, report: "fix index.ts" }));
+    const end = first.appended.flat().find((e) => e.type === "agent.turn_completed")!;
+    expect(end).toMatchObject({ gate: { rounds: 0, passed: false } });
+    heard({ event: end });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const { principal, command } = sent[0]!;
+    expect(command).toMatchObject({ type: "thread.send", provider: "omp", text: expect.stringContaining("fix index.ts") });
+
+    // This turn opens on the broken file and leaves it: still its work to fix.
+    const again = bridgeReactor(keyed, {}, false, "omp", thread, { verification: { run: check, diagnose: async () => "", followUp } });
+    again.agent.react(command, [message], principal);
+    await vi.waitFor(() => expect(again.appended.flat()).toContainEqual(expect.objectContaining({ gate: expect.objectContaining({ rounds: 1, passed: false }) })));
+    const [before, after] = check.mock.calls.map(([input]) => input);
+    expect(after).toMatchObject({ paths: ["index.ts"], shadow: before!.shadow, base: before!.base });
+    expect(followUp).toHaveBeenLastCalledWith(expect.objectContaining({ followups: 1, start: { tree: before!.shadow.tree, base: before!.base } }));
+  });
+
+  it("leaves a project with the done gate off unchecked, and still diagnoses its edits", async () => {
+    const workspace = join(root, "workspaces", PROJECT);
+    await mkdir(workspace, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    const bridgeBin = join(root, "omp-bridge.mjs");
+    await writeFile(bridgeBin, "");
+    const check = vi.fn(async () => "fix index.ts");
+    const run = bridgeReactor(keyed, {}, true, "claude", thread, {
+      bridgeBin, doneGate: false, verification: { run: check, diagnose: async () => "unknown name" },
+      duringTurn: async (input) => {
+        await writeFile(join(workspace, "index.ts"), "broken");
+        const holder = { threadId: THREAD, turnId: input.turnId };
+        expect(await run.agent.collaboration(holder, "edit_diagnostics", { paths: ["index.ts"] })).toEqual({ text: "unknown name" });
+        expect(await run.agent.collaboration(holder, "done_gate", {})).toEqual({ text: "" });
+      },
+    });
+    await turn(run);
+    expect(check).not.toHaveBeenCalled();
+    expect(run.appended.flat().find((e) => e.type === "agent.turn_completed")).not.toHaveProperty("gate");
+  });
+
+  it("hands a CLI turn the output store: the tools, the hook, and the wrapper where no hook works", async () => {
+    const bin = join(root, "omp-bridge.mjs");
+    writeFileSync(bin, "");
+    const calls: unknown[] = [];
+    const outputs = {
+      store: async (input: unknown) => (calls.push(input), { id: "out_abcdefghij", bytes: 9000, lines: 3 }),
+      call: async (name: string, args: unknown, context: unknown) => (calls.push({ name, args, context }), { content: "a hit", isError: false }),
+    };
+    const run = bridgeReactor(keyed, { widgets: { enabled: false } }, true, "claude", thread, { outputs, bridgeBin: bin, capturesOutput: false });
+    await turn(run);
+    const [{ input, config }] = run.seen as [Seen];
+    expect(config!.mcpServers.omp.env.UCCH_BRIDGE_OUTPUTS).toBe("1");
+    expect(input.captureHook?.command).toContain(join(root, "ucch-capture-hook.mjs"));
+    expect(input.ctx.env.UCCH_BRIDGE_ENV_FILE).toMatch(/\.capture\.json$/);
+    expect(input.ctx.env.PATH?.split(":").at(-1)).toBe(join(root, "bin"));
+    // The token is in the file, not in the environment a command could print.
+    expect(JSON.stringify(input.ctx.env)).not.toContain("tok-0");
+    expect(input.instructions).toContain("ucch-capture --");
+
+    const hooked = bridgeReactor(keyed, { widgets: { enabled: false } }, true, "claude", thread, { outputs, bridgeBin: bin, capturesOutput: true });
+    await turn(hooked);
+    expect(hooked.seen[0]!.input.instructions).toContain("output_search");
+    expect(hooked.seen[0]!.input.instructions).not.toContain("ucch-capture --");
+
+    // The bridge's requests are answered for the holder's thread alone.
+    const holder = { threadId: THREAD, turnId: "33333333-3333-4333-8333-333333333333" };
+    calls.length = 0;
+    expect(await run.agent.collaboration(holder, "output_store", { tool: "Bash", title: "pnpm test", text: "log", raw_bytes: 9000, threadId: "other" })).toEqual({
+      text: JSON.stringify({ id: "out_abcdefghij", bytes: 9000, lines: 3 }),
+    });
+    expect(await run.agent.collaboration(holder, "output_search", { query: "x" })).toEqual({ text: "a hit" });
+    expect(calls).toEqual([
+      { ...holder, tool: "Bash", title: "pnpm test", text: "log", rawBytes: 9000 },
+      { name: "output_search", args: { query: "x" }, context: { threadId: THREAD } },
+    ]);
+  });
+
   it("hands Claude Code an MCP config with the bridge's environment, and keeps the key out of the CLI's own", async () => {
     const run = bridgeReactor(keyed, { ompBridge: { enabled: true } });
     await turn(run);
@@ -2123,7 +2255,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     expect(mode).toBe(0o600);
     const server = config!.mcpServers.omp;
     expect(server.command).toBe(process.execPath);
-    expect(server.args).toEqual(["/opt/ucch/omp-bridge.mjs"]);
+    expect(server.args).toEqual([join(root, "uninstalled", "omp-bridge.mjs")]);
     expect(server.env).toEqual({
       UCCH_OMP_BIN: "/usr/bin/omp",
       UCCH_OMP_AGENT_DIR: join(root, "creds", USER, "omp", "agent"),
@@ -2257,7 +2389,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     // What Codex's argv carries (`codexMcpArgs`): paths, and a timeout past the bridge's own.
     expect(input.codexMcp).toEqual({
       command: process.execPath,
-      args: ["/opt/ucch/omp-bridge.mjs"],
+      args: [join(root, "uninstalled", "omp-bridge.mjs")],
       env: { UCCH_BRIDGE_ENV_FILE: file },
       toolTimeoutSec: 240 + 70,
       toolsApproval: "approve",
@@ -2452,7 +2584,7 @@ describe("threadQuota", () => {
   const MAIN = "55555555-5555-4555-8555-555555555555";
   const WORK = "66666666-6666-4666-8666-666666666666";
   const account = (id: string, label: string, dirName: string) => ({ id, label, dirName, provider: "claude", context: "personal", subject: USER });
-  const accounts = { [MAIN]: account(MAIN, "Main", "claude"), [WORK]: account(WORK, "Work", "claude-work") };
+  const accounts: Record<string, ReturnType<typeof account>> = { [MAIN]: account(MAIN, "Main", "claude"), [WORK]: account(WORK, "Work", "claude-work") };
 
   /** A session bound to `bound`, and the meter's reading asked of whichever account it resolves to. */
   function withAccounts(bound: string | null) {
