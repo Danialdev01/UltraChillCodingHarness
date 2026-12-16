@@ -8,6 +8,9 @@
  * tasks however it was filtered.
  */
 export const qk = {
+  /** The model catalogue and the harness cards, as every picker reads them. */
+  models: ["models"] as const,
+  providers: ["providers"] as const,
   bootstrap: (ws?: string | null) => ["bootstrap", ws ?? null] as const,
   workspaces: { all: ["workspaces"] as const },
   /** The server's integrations (Admin → Integrations): the draw.io server. */
@@ -99,6 +102,8 @@ export const qk = {
   files: {
     all: ["files"] as const,
     tree: (projectHash: string, session?: string | null) => ["files", "tree", projectHash, session ?? null] as const,
+    /** A file read ahead of its click; only ever a first look, never the copy edited. */
+    ahead: (target: unknown, path: string) => ["files", "ahead", target, path] as const,
   },
   /** How loaded the server holding a workspace is (`/api/workspaces/{id}/host`), for the rail's gauge. */
   hostLoad: { all: ["host-load"] as const, workspace: (workspaceId: string) => ["host-load", workspaceId] as const },

@@ -143,6 +143,40 @@ describe("ProjectActivityPublisher", () => {
     expect(heard.filter((h) => h.topic === "workspace")).toHaveLength(1);
   });
 
+  it("says a subagent with its own session starting or finishing changes the session list", async () => {
+    const { heard, publish } = setup(async () => WORKSPACE);
+    const start = (subagentId: string, childThreadId?: string): DomainEvent => ({
+      type: "agent.subagent_started",
+      threadId: THREAD,
+      turnId: TURN,
+      subagentId,
+      parentToolUseId: null,
+      agent: "task",
+      description: null,
+      model: null,
+      ...(childThreadId ? { childThreadId } : {}),
+    });
+    const finish = (subagentId: string): DomainEvent => ({
+      type: "agent.subagent_finished",
+      threadId: THREAD,
+      turnId: TURN,
+      subagentId,
+      status: "completed",
+      result: null,
+    });
+    // A CLI's built-in one is over with its turn: no row changes for it.
+    publish(start("built-in"));
+    publish(finish("built-in"));
+    await flush();
+    expect(heard.filter((h) => h.topic === "workspace")).toEqual([]);
+
+    publish(start("child", "88888888-8888-4888-8888-888888888888"));
+    publish(finish("child"));
+    await flush();
+    const changed = { type: "resource.changed", projectId: PROJECT, resource: "sessions" };
+    expect(heard.filter((h) => h.topic === "workspace").map((h) => h.event)).toEqual([changed, changed]);
+  });
+
   it("stops listening when told", async () => {
     const { heard, publish, stop } = setup(async () => WORKSPACE);
     stop();

@@ -14,7 +14,10 @@ import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useRealtime } from "@/lib/realtime"
+import { useQueryClient } from "@tanstack/react-query"
+import { prefetchSessions } from "@/lib/preload"
 import { startSessionReplay } from "@/lib/session-replay"
+import { isKeptSession, stageKey } from "@/lib/session-stage"
 import { sessionModelLabel } from "@/lib/harnesses"
 import {
   useCollapsedProjects,
@@ -98,6 +101,7 @@ export function SessionSidebar({
 
   const { data, dataUpdatedAt, isPending } = useWorkspaceSessions(workspace.id, true)
   const { client } = useRealtime()
+  const queryClient = useQueryClient()
   const live = useLiveTurns()
 
   const permissions = workspace.permissions
@@ -227,10 +231,13 @@ export function SessionSidebar({
             onNavigate?.()
             if (
               client && !sessionWorkspace && !isActive(session) &&
+              // A session still mounted has its conversation already.
+              !isKeptSession(stageKey(session.project.hash, session.hash)) &&
               event.button === 0 && !event.defaultPrevented &&
               !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
             ) startSessionReplay(client, session.id)
           }}
+          onIntent={sessionWorkspace ? undefined : () => prefetchSessions(queryClient, session.project.hash)}
           rovingTabIndex={session.id === tabStop ? 0 : -1}
           onFocusCard={() => setFocusedId(session.id)}
         />

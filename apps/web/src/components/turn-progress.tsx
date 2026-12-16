@@ -13,7 +13,10 @@ import {
   WORD_INTERVAL_MS,
   workingWord,
 } from "@/lib/turn-status"
-import { useLineage } from "@/lib/subagent-lineage"
+import { agentsStillOut, useLineage, type LineageEntry } from "@/lib/subagent-lineage"
+
+const STRIP =
+  "text-muted-foreground bg-card/70 mx-3 -mb-2 flex min-w-0 items-center gap-2 rounded-t-xl border border-b-0 px-3 py-1.5 text-xs backdrop-blur"
 
 /**
  * "Percolating… (3m 43s · ↓ 16.9k tokens)", above the composer.
@@ -73,7 +76,7 @@ export function TurnProgress({
     // the turn the composer is waiting on, and it comes and goes without
     // moving the box itself.
     <div
-      className="text-muted-foreground bg-card/70 mx-3 -mb-2 flex min-w-0 items-center gap-2 rounded-t-xl border border-b-0 px-3 py-1.5 text-xs backdrop-blur"
+      className={STRIP}
       role="status"
       aria-live="polite"
       // The clock and the count change every second: announced, they would
@@ -82,15 +85,7 @@ export function TurnProgress({
       data-testid="turn-progress"
     >
       {out.length > 0 ? (
-        <>
-          <span className="bg-ucch-active size-1.5 shrink-0 animate-pulse rounded-full" aria-hidden />
-          <span className="text-foreground shrink-0 font-medium">
-            Waiting on {out.length} {out.length === 1 ? "subagent" : "subagents"}
-          </span>
-          <span className="truncate">
-            {out.map((entry) => entry.run.description ?? entry.run.agent).join(", ")}
-          </span>
-        </>
+        <AgentsOut entries={out}>Waiting on {subagentCount(out.length)}</AgentsOut>
       ) : (
         <>
           <Loader2Icon className="size-3 shrink-0 animate-spin" aria-hidden />
@@ -160,6 +155,44 @@ export function TurnProgress({
         <span className={`text-text-subtle ${tally.length > 0 ? "lg:ml-1" : ""} ml-auto hidden shrink-0 sm:inline`}>esc to stop</span>
       )}
     </div>
+  )
+}
+
+/**
+ * "2 subagents still working", in the strip's place once the main agent's
+ * turn has ended with background subagents still out. Without it the chat
+ * reads as finished -- the answer is marked done and the composer is back to
+ * Send -- while the work goes on. Nothing when none are out.
+ */
+export function AgentsProgress({ onStop, stopping }: { onStop: () => void; stopping: boolean }) {
+  const out = agentsStillOut(useLineage())
+  if (out.length === 0) return null
+  return (
+    <div className={STRIP} role="status" data-testid="agents-progress">
+      <AgentsOut entries={out}>{subagentCount(out.length)} still working</AgentsOut>
+      <button
+        type="button"
+        onClick={onStop}
+        disabled={stopping}
+        title="Stop the subagents"
+        className="text-foreground hover:bg-muted ml-auto shrink-0 rounded-md px-1.5 py-0.5 font-medium disabled:opacity-50"
+      >
+        {stopping ? "Stopping…" : "Stop"}
+      </button>
+    </div>
+  )
+}
+
+const subagentCount = (n: number) => `${n} ${n === 1 ? "subagent" : "subagents"}`
+
+/** The strip's line about subagents: a live dot, how many, and what they are on. */
+function AgentsOut({ entries, children }: { entries: readonly LineageEntry[]; children: React.ReactNode }) {
+  return (
+    <>
+      <span className="bg-ucch-active size-1.5 shrink-0 rounded-full motion-safe:animate-pulse" aria-hidden />
+      <span className="text-foreground shrink-0 font-medium">{children}</span>
+      <span className="truncate">{entries.map((entry) => entry.run.description ?? entry.run.agent).join(", ")}</span>
+    </>
   )
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ChatMessage, ToolPart } from "./chat-messages.js";
 import {
+  agentsStillOut,
   followUpHarness,
   lineageKey,
   lineageOf,
@@ -152,3 +153,14 @@ describe("followUpHarness", () => {
     expect(followUpHarness(on("codex", { provider: "claude", resumeHandle: "x" }))).toBeNull()
   })
 })
+
+describe("agentsStillOut", () => {
+  it("keeps only running subagents with a session of their own", () => {
+    const child = (id: string, status: LineageEntry["run"]["status"]) => {
+      const made = entry(id, status);
+      return { ...made, run: { ...made.run, childHash: `hash${id}` } };
+    };
+    const out = agentsStillOut([child("a", "running"), child("b", "completed"), entry("builtin", "running"), child("c", "running")]);
+    expect(out.map((e) => e.run.id)).toEqual(["a", "c"]);
+  });
+});

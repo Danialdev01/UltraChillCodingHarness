@@ -8,11 +8,20 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (0)
+## Planned (1)
 
-_Nothing here._
+### Fix unclear what happend
 
-## In progress (2)
+<!-- task:ffb381e4-1d7d-4037-baa4-99a80e88686b -->
+- stage: planned · status: idle · updated: 2026-12-16T08:46:21.221Z
+
+From the image, it looks like inside the main chat section the ultrabrain is done but at the sidebar it says paused ? make sure to indicate or mention any running processes.
+
+References:
+
+- ![ArcoLinux_2026-12-15_16-42-11.png](references/todo/ffb381e4-1d7d-4037-baa4-99a80e88686b/ArcoLinux_2026-12-15_16-42-11.png)
+
+## In progress (4)
 
 ### fix the chat section says the ai harness reached its limit but it inside the sidebar info chat section says it still have and i checked inside the official claude code web it says it still have.
 
@@ -35,6 +44,31 @@ References:
 References:
 
 - ![ArcoLinux_2026-12-14_11-00-46.png](references/todo/86a761c7-f20d-4e64-a08a-28ca1fa155f8/ArcoLinux_2026-12-14_11-00-46.png)
+
+### AI Agent limit
+
+<!-- task:12445558-5762-43fb-bf51-11ed4201f6bf -->
+- stage: in_progress · status: idle · updated: 2026-12-16T08:46:50.455Z
+
+Fix when the session limit hit it gave me multiple type of select option. I want it so that for example if my claude code hits the session limit, I will have the option to choose to reshedule or continue use codex or use the openrouter. if my other claude code sub is available then it will auto continue using my other claude code sub. For example if my current session is running sub agents then it will ask the new session to recreate the sub agents or for example if codex cannot use sonnet then codex will use sonnet aquavilant like sol.   
+
+Make it so that if i have multiple account, if the first account hit the limit then it will first it will check is the second account available, if yes then it will continue use the second account.
+
+References:
+
+- ![ArcoLinux_2026-12-15_16-30-36.png](references/todo/12445558-5762-43fb-bf51-11ed4201f6bf/ArcoLinux_2026-12-15_16-30-36.png)
+- ![ArcoLinux_2026-12-15_16-29-49.png](references/todo/12445558-5762-43fb-bf51-11ed4201f6bf/ArcoLinux_2026-12-15_16-29-49.png)
+
+### Fix the main agent is done but the sub agent is still running, but there is no indication that the task is still running.
+
+<!-- task:d34cd6df-c0a0-4200-9fbe-4f9ae9b976ce -->
+- stage: in_progress · status: idle · updated: 2026-12-16T08:57:49.477Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-15_16-34-02.png](references/todo/d34cd6df-c0a0-4200-9fbe-4f9ae9b976ce/ArcoLinux_2026-12-15_16-34-02.png)
 
 ## In review (0)
 

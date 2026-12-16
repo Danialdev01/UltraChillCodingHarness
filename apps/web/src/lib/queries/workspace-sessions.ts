@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query"
 
 import { qk } from "../query-keys"
 import { useRealtime } from "../realtime"
-import { statusOf, type LiveTurnState, type SidebarMode, type WorkspaceSessions } from "../session-sidebar"
+import { freshLive, statusOf, type LiveTurnState, type SidebarMode, type SidebarSession, type WorkspaceSessions } from "../session-sidebar"
 
 /** Every session in a workspace, with its projects, as the sidebar lists them. */
 export async function fetchWorkspaceSessions(workspaceId: string, archived = false): Promise<WorkspaceSessions> {
@@ -79,14 +79,24 @@ export function useWorkspaceSessionStats(workspaceId: string): { running: number
     for (const session of data?.sessions ?? []) {
       if (session.archivedAt || session.settleState === "settled") continue
       sessions++
-      const heard = live.get(session.id)
-      const fresh = heard && heard.at > dataUpdatedAt - 1_000 ? heard.state : undefined
-      const status = statusOf(session, fresh)
+      const status = statusOf(session, freshLive(live.get(session.id), dataUpdatedAt))
       if (status === "running") running++
       else if (status === "paused") paused++
     }
     return { running, paused, sessions }
   }, [data, dataUpdatedAt, live])
+}
+
+/**
+ * A session's row when the sidebar shows it as paused, else null: the same
+ * list and the same rule as its card, so the chat cannot say otherwise.
+ */
+export function usePausedSession(workspaceId: string, threadId: string): SidebarSession | null {
+  const { data, dataUpdatedAt } = useWorkspaceSessions(workspaceId, true)
+  const live = useLiveTurns()
+  const session = data?.sessions.find((s) => s.id === threadId)
+  if (!session) return null
+  return statusOf(session, freshLive(live.get(threadId), dataUpdatedAt)) === "paused" ? session : null
 }
 
 // -- Preferences --------------------------------------------------------------

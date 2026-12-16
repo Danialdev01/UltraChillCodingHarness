@@ -67,6 +67,8 @@ const SESSION_ROWS: ReadonlySet<DomainEvent["type"]> = new Set([
 ]);
 
 export class ProjectActivityPublisher {
+  /** Subagents with a session of their own that are out now; see `#agentsChanged`. */
+  #agents = new Set<string>();
   #workspaces = new Map<string, Promise<string | null>>();
 
   constructor(
@@ -89,7 +91,9 @@ export class ProjectActivityPublisher {
     // engine titles a placeholder-named thread on its first message): the
     // sidebars read the new title now rather than when the turn ends.
     const sessions =
-      SESSION_ROWS.has(event.type) || (event.type === "user.message" && titleFromPrompt(event.text) !== null);
+      SESSION_ROWS.has(event.type) ||
+      this.#agentsChanged(event) ||
+      (event.type === "user.message" && titleFromPrompt(event.text) !== null);
     if (!activity && !stack && !sessions) return;
 
     void this.#workspace(projectId).then((workspaceId) => {
@@ -103,6 +107,19 @@ export class ProjectActivityPublisher {
         this.bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId, resource: "projects" });
       }
     });
+  }
+
+  /**
+   * Whether a session's count of running subagents just changed: its row
+   * says it is working while any is out, even after its own turn ended. A
+   * CLI's built-in subagent ends with its turn and is not counted.
+   */
+  #agentsChanged(event: DomainEvent): boolean {
+    if (event.type === "agent.subagent_started" && event.childThreadId) {
+      this.#agents.add(event.subagentId);
+      return true;
+    }
+    return event.type === "agent.subagent_finished" && this.#agents.delete(event.subagentId);
   }
 
   #workspace(projectId: string): Promise<string | null> {

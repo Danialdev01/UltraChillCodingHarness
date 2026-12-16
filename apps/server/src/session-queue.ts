@@ -1,4 +1,4 @@
-import type { Command, MessageImage, ProviderId, ReasoningEffort } from "@ucch/protocol";
+import type { Command, DomainEvent, MessageImage, ProviderId, ReasoningEffort } from "@ucch/protocol";
 import type { Principal } from "./auth.js";
 import type { EventBus } from "./bus.js";
 import type { EngineResult } from "./engine.js";
@@ -9,6 +9,11 @@ export const SESSION_QUEUE_MAX = 50;
 export const BUSY_RETRY_MS = 3_000;
 /** How long a task waits for a busy session before the queue gives up. */
 export const BUSY_GIVE_UP_MS = 15 * 60_000;
+
+/** The most automatic follow-ups one message leads to. */
+export const FOLLOWUP_MAX = 2;
+/** What a person sent as the turn ended goes first: how long a follow-up leaves them. */
+export const FOLLOWUP_GRACE_MS = 1_000;
 
 /** A conflict that says to start a new session or thread: it will not clear by waiting. */
 const PERMANENT_CONFLICT = /start a new (session|thread)/i;
@@ -61,6 +66,45 @@ export interface SessionQueueDeps {
   now?: () => number;
 }
 
+/** What a follow-up's turn carries on from the turn it follows. */
+export interface FollowupTurn {
+  /** Which follow-up this is: 1 to `FOLLOWUP_MAX`. */
+  round: number;
+  /**
+   * Where the work being checked began, before the first of these turns. The
+   * follow-up opens on a tree that already fails, and compared with that one
+   * every failure would look like an old one.
+   */
+  start: { tree: string; base: string | null };
+}
+
+export interface FollowupRequest {
+  threadId: string;
+  /** The turn that failed its checks, still to end. */
+  turnId: string;
+  /** Who that turn ran for. */
+  userId: string;
+  report: string;
+  /** How many follow-ups led to that turn: `followupOf(principal)?.round ?? 0`. */
+  followups: number;
+  start: FollowupTurn["start"];
+  agent: QueueAgent;
+}
+
+// By the principal itself: no client can claim to be a follow-up, and
+// nothing is left behind once its turn is gone.
+const followupTurns = new WeakMap<Principal, FollowupTurn>();
+
+/** The follow-up a turn's principal was made for; undefined for every other message. */
+export function followupOf(principal: Principal | undefined): FollowupTurn | undefined {
+  return principal && followupTurns.get(principal);
+}
+
+/** Settles with the follow-up: dropped, or its turn ended. Rejects as that turn's end would. */
+interface Followup {
+  settled: Promise<void>;
+}
+
 interface Queue {
   view: SessionQueueView;
   texts: Map<string, string>;
@@ -74,6 +118,16 @@ class Stopped extends Error {}
 /** Stopped before its message went: the task was never started. */
 class NotStarted extends Error {}
 
+/** How a turn ended, when `event` is its end: with an error unless it finished. */
+function turnEnd(event: DomainEvent): { error?: Error } | null {
+  if (event.type === "agent.turn_completed") return event.stopReason === "cancelled" ? { error: new Stopped("cancelled") } : {};
+  if (event.type === "agent.turn_failed") return { error: new Error(event.error) };
+  if (event.type === "turn.dequeued") {
+    return { error: event.reason === "cancelled" ? new Stopped("cancelled") : new Error("the agent could not start this turn") };
+  }
+  return null;
+}
+
 /**
  * Planned tasks run one after the other in one session (`/queue`, and the
  * Planned board's "run one after another"). Each task is linked to the
@@ -86,6 +140,7 @@ class NotStarted extends Error {}
  */
 export class SessionQueue {
   #queues = new Map<string, Queue>();
+  #followups = new Map<string, Followup>();
 
   constructor(private readonly deps: SessionQueueDeps) {}
 
@@ -172,6 +227,78 @@ export class SessionQueue {
     return status === "running" || status === "stopping";
   }
 
+  /**
+   * Sends a failed check's report back to its session once the turn has ended,
+   * for a harness with no stop hook. Call it before the turn's end is
+   * published: that event is what sends it, and what keeps a queue's next task
+   * waiting for it. False when there is nothing to send, or no round left.
+   *
+   * Sent once, never retried: a message that reaches the session first, or
+   * whatever else has it busy, drops the follow-up.
+   */
+  followUp(request: FollowupRequest): boolean {
+    const { threadId, turnId } = request;
+    if (!request.report.trim() || request.followups >= FOLLOWUP_MAX) return false;
+
+    let state: "armed" | "waiting" | "sending" | "settled" = "armed";
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const followup: Followup = {
+      settled: new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      }),
+    };
+    followup.settled.catch(() => {});
+    const settle = (error?: Error) => {
+      if (state === "settled") return;
+      state = "settled";
+      unsubscribe();
+      if (this.#followups.get(threadId) === followup) this.#followups.delete(threadId);
+      if (error) reject(error);
+      else resolve();
+    };
+    const send = async () => {
+      await this.#sleep(FOLLOWUP_GRACE_MS);
+      if (state !== "waiting") return;
+      state = "sending";
+      const round = request.followups + 1;
+      // Internal: a report that quotes an `@mention` is not asking for a review.
+      const principal: Principal = { userId: request.userId, sessionId: "session-followup", scopes: ["exec"], internal: true };
+      followupTurns.set(principal, { round, start: request.start });
+      const result = await this.deps.dispatch(principal, {
+        type: "thread.send",
+        threadId,
+        text: `Automatic follow-up ${round} of ${FOLLOWUP_MAX}: the checks run after your last turn.\n\n${request.report}`,
+        provider: request.agent.provider,
+        ...(request.agent.model ? { model: request.agent.model } : {}),
+        ...(request.agent.effort ? { effort: request.agent.effort } : {}),
+      });
+      if (result.ok) return;
+      if (result.code !== "conflict") this.deps.onError(new Error(result.message), "session follow-up");
+      settle();
+    };
+    const unsubscribe = this.deps.bus.subscribe({ name: "thread", threadId }, ({ event }) => {
+      if (event.type === "user.message") {
+        // While sending it is this one, or the one that gets it refused.
+        if (state !== "sending") settle();
+        return;
+      }
+      const end = turnEnd(event);
+      if (!end) return;
+      if (state === "sending") return settle(end.error);
+      const finished = event.type === "agent.turn_completed" && event.turnId === turnId && event.stopReason !== "paused";
+      if (state !== "armed" || end.error || !finished) return settle();
+      state = "waiting";
+      void send().catch((error: unknown) => {
+        this.deps.onError(error, "session follow-up");
+        settle();
+      });
+    });
+    this.#followups.set(threadId, followup);
+    return true;
+  }
+
   async #run(queue: Queue): Promise<void> {
     for (;;) {
       if (this.#queues.get(queue.view.threadId) !== queue) return;
@@ -220,13 +347,9 @@ export class SessionQueue {
       });
       done.catch(() => {});
       const unsubscribe = this.deps.bus.subscribe({ name: "thread", threadId }, ({ event }) => {
-        if (event.type === "agent.turn_completed") {
-          if (event.stopReason === "cancelled") settle.reject(new Stopped("cancelled"));
-          else settle.resolve();
-        } else if (event.type === "agent.turn_failed") settle.reject(new Error(event.error));
-        else if (event.type === "turn.dequeued") {
-          settle.reject(event.reason === "cancelled" ? new Stopped("cancelled") : new Error("the agent could not start this turn"));
-        }
+        const end = turnEnd(event);
+        if (end?.error) settle.reject(end.error);
+        else if (end) settle.resolve();
       });
       try {
         const result = await this.deps.dispatch(queue.principal, {
@@ -245,6 +368,9 @@ export class SessionQueue {
           );
           if (refused) this.deps.onError(new Error(refused), `session queue: linking task ${item.taskId}`);
           await done;
+          // The task is not done while its checks are still being fixed. A
+          // follow-up's turn may lead to another, set before it ends.
+          for (let next; (next = this.#followups.get(threadId)); ) await next.settled;
           return;
         }
         // A turn or a compaction in the session: wait for it, then try again.

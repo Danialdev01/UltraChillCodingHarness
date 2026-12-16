@@ -67,6 +67,7 @@ export function SessionCard({
   hostName,
   actions,
   onNavigate,
+  onIntent,
   rovingTabIndex,
   onFocusCard,
 }: {
@@ -84,6 +85,8 @@ export function SessionCard({
   hostName: string | null
   actions: readonly (SessionAction | "separator")[]
   onNavigate?: React.MouseEventHandler<HTMLAnchorElement>
+  /** The pointer or focus has rested here: a click likely follows. */
+  onIntent?: () => void
   /** 0 for the one card in the list that takes the Tab stop, -1 for the rest. */
   rovingTabIndex?: number
   onFocusCard?: () => void
@@ -95,8 +98,13 @@ export function SessionCard({
   const [warmHref, setWarmHref] = React.useState<string | null>(null)
   React.useEffect(() => {
     if (!intent || isActive || warmHref === href || saveData()) return
-    const timer = setTimeout(() => setWarmHref(href), 100)
+    const timer = setTimeout(() => {
+      setWarmHref(href)
+      onIntent?.()
+    }, 100)
     return () => clearTimeout(timer)
+    // `onIntent` is new on every render of the list, and only reads a cache.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent, isActive, href, warmHref])
   const branch = branchLine(session).text
   const chip = branchChip(session)

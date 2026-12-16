@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codeIndexProjectName, ROLE_PERMISSIONS, type WorkspaceRole } from "@ucch/protocol";
 import type { CbmToolResult } from "./cbm-client.js";
 import { CodeIndexError } from "./cbm-client.js";
@@ -104,8 +104,9 @@ describe("the code_* tools", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  function tools() {
+  function tools(outputs?: CodeIndexToolsDeps["outputs"]) {
     return new CodeIndexTools({
+      ...(outputs ? { outputs } : {}),
       db: fakeDb(world),
       call: async (name, args) => {
         calls.push({ name, args });
@@ -142,6 +143,9 @@ describe("the code_* tools", () => {
     expect(calls[0]!.args.project).toBe(codeIndexProjectName(API));
     expect(calls[0]!.args).not.toHaveProperty("repo_path");
     expect(calls[0]!.args).not.toHaveProperty("cbm_project");
+    expect(result.content).not.toContain("getUser(): User");
+    const detailed = await tools().call(THREAD, "code_search", { query: "getUser", kind: "symbol", response_format: "detailed" });
+    expect(detailed.content).toContain("getUser(): User");
   });
 
   it("finds another project of the workspace by name, and none from another workspace", async () => {
@@ -327,6 +331,23 @@ describe("the code_* tools", () => {
     expect(result.content).toBe("GET /users/{id}\n  mobile src/api/users.ts:42 fetchUser → api (this session) app/Http/UserController.php:18 show");
     expect((await t.call(THREAD, "code_links", { contract: "/orders" })).content).toMatch(/No links match/);
     expect((await t.call(THREAD, "code_links", { project: "secret" })).content).toMatch(/No such project/);
+  });
+
+  it("pages the full search in the caller's thread", async () => {
+    answers.search_graph = () => ({
+      text: search(Array.from({ length: 30 }, (_, i) => [`fn${i}`, "Function", String(i + 1), 0, 0, "fn()"])),
+      isError: false,
+    });
+    const store = vi.fn(async () => ({ id: "out_1234567890", bytes: 2000, lines: 30 }));
+    const t = tools({ store, call: vi.fn() });
+    const out = await t.call(THREAD, "code_search", { query: "fn", kind: "symbol" });
+    expect(out.content).toContain("10 more hits");
+    expect(out.content).toContain("out_1234567890");
+    expect(Buffer.byteLength(out.content)).toBeLessThan(8192);
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ threadId: THREAD, text: expect.stringContaining("fn29") }));
+    const small = await t.call(THREAD, "code_search", { query: "fn", kind: "symbol", limit: 2 });
+    expect(small.content).not.toContain("fn2");
+    expect(store).toHaveBeenCalledTimes(1);
   });
 
   it("caps every answer at max_tokens", async () => {

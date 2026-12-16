@@ -6,6 +6,8 @@ import { ClockIcon, Loader2Icon, PauseIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { ScheduledResume } from "@ucch/protocol"
+import { usePausedSession } from "@/lib/queries/workspace-sessions"
+import { describePause } from "@/lib/session-sidebar"
 import { formatResume, fromLocalInput, toLocalInput } from "@/lib/resume-time"
 
 /** A time to carry on at, with the button that sets it. */
@@ -117,7 +119,8 @@ export function PausedCard({
   onResumeNow,
   onCancel,
 }: {
-  reason: "cpu" | "memory" | "restart"
+  /** Null when only the session list says it is paused, and not why. */
+  reason: "cpu" | "memory" | "restart" | null
   /** The turn is still open, frozen; otherwise it waits to continue. */
   frozen: boolean
   onResumeNow: () => Promise<void>
@@ -138,12 +141,7 @@ export function PausedCard({
       setBusy(false)
     }
   }
-  const text =
-    reason === "restart"
-      ? "The server restarted during this turn. Nothing was lost; it continues by itself in a moment."
-      : frozen
-        ? `Paused: the server is at its ${reason === "memory" ? "memory" : "CPU"} limit. It resumes by itself once there is room.`
-        : `Paused: the server was at its ${reason === "memory" ? "memory" : "CPU"} limit. It continues on the same session once there is room.`
+  const text = describePause(reason, frozen)
   return (
     <div
       role="status"
@@ -168,4 +166,22 @@ export function PausedCard({
       {error && <p className="text-destructive">{error}</p>}
     </div>
   )
+}
+
+/**
+ * The paused card for a session its sidebar card calls paused while the
+ * chat's own events say nothing of it. Nothing when the sidebar does not.
+ */
+export function PausedBySidebar({
+  workspaceId,
+  threadId,
+  onResumeNow,
+}: {
+  workspaceId: string
+  threadId: string
+  onResumeNow: () => Promise<void>
+}) {
+  const session = usePausedSession(workspaceId, threadId)
+  if (!session) return null
+  return <PausedCard reason={session.pausedFor ?? null} frozen={session.status === "paused"} onResumeNow={onResumeNow} />
 }

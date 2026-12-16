@@ -1,0 +1,16 @@
+{
+  "ignore": ["**/fixtures/**"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/**/*.{js,mjs,cjs,ts}", "tests/**/*.ts", "vitest.*.config.ts"],
+      "ignoreDependencies": ["tsc-rs", "ws", "@playwright/test"]
+    },
+    "apps/headless": { "entry": ["src/main.ts", "build.mjs"] },
+    "apps/server": { "entry": ["src/index.ts", "src/docker-gateway-main.ts", "scripts/*.ts"], "ignoreDependencies": ["modern-web-guidance", "playwright-core"] },
+    "apps/web": {
+      "entry": ["src/app/**/{page,layout,route,loading,error,not-found,template,default,global-error}.{ts,tsx}", "src/app/sw.ts", "scripts/*.{ts,mjs}"],
+      "ignoreDependencies": ["material-icon-theme"]
+    },
+    "packages/*": { "entry": ["src/index.ts", "build.mjs", "src/capture-cli.ts", "src/capture-hook.ts"] }
+  }
+}

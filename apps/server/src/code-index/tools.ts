@@ -3,7 +3,8 @@ import { stat } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { projects, threads, workspaces, type Database } from "@ucch/db";
-import type { ToolResult } from "@ucch/agent";
+import { pageOutput } from "../agent-database-output.js";
+import type { OutputStore, ToolResult } from "@ucch/agent";
 import {
   CODE_INDEX_DEFAULT_HITS,
   CODE_INDEX_DEFAULT_TOKENS,
@@ -51,6 +52,7 @@ export interface IndexRow {
 }
 
 export interface CodeIndexToolsDeps {
+  outputs?: OutputStore;
   db: Database;
   call(name: string, args: Record<string, unknown>, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<CbmToolResult>;
   workspaceRoot: string;
@@ -142,13 +144,13 @@ export class CodeIndexTools {
       const parsed = CodeIndexToolArgs[name].safeParse(args ?? {});
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
-        throw new Refusal(`${name}: ${issue ? `${issue.path.join(".") || "arguments"}: ${issue.message}` : "invalid arguments"}`);
+        throw new Refusal(`${name}: ${issue ? `${issue.path.join(".") || "arguments"}: ${issue.message}` : "invalid arguments"}. Check the tool schema and correct the arguments.`);
       }
       const unavailable = this.deps.unavailable();
       if (unavailable) throw new Refusal(`The code index is unavailable (${unavailable}); use grep and read.`);
       const source = await this.#source(threadId);
       if (!(await this.deps.workspaceAllows(source.workspaceId, source.userId, "workspace.view"))) {
-        throw new Refusal("This session's person can no longer see this workspace.");
+        throw new Refusal("This session's person can no longer see this workspace. Ask the owner about access.");
       }
       if (!source.enabled) throw new Refusal("The code index is off in this workspace; use grep and read.");
       const content = await this.#dispatch(source, name, parsed.data as Record<string, unknown>, signal);
@@ -188,7 +190,7 @@ export class CodeIndexTools {
       .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
       .where(eq(threads.id, threadId))
       .limit(1);
-    if (!row) throw new Refusal("This session is gone.");
+    if (!row) throw new Refusal("This session is gone. Open a new session.");
     const settings = readAgentSettings(row.agentSettings).codeIndex;
     return {
       threadId,
@@ -236,7 +238,7 @@ export class CodeIndexTools {
       }
       project = matches[0];
     }
-    if (!project) throw new Refusal("This session's project is gone.");
+    if (!project) throw new Refusal("This session's project is gone. Open a session in an existing project.");
     const row = rows.get(project.id);
     if (!row || !codeIndexServes({ state: row.state, indexedAt: row.indexedAt })) {
       const why = row?.state === "error" ? "has no index: its last index failed" : "is still building";
@@ -256,7 +258,7 @@ export class CodeIndexTools {
       source,
       target,
       changed: self ? await this.#changedFiles(source, row.indexedSha) : new Set(),
-      limit: Math.min(num(args.limit) ?? CODE_INDEX_DEFAULT_HITS, 30),
+      limit: Math.min(num(args.limit) ?? (name === "code_search" ? 30 : CODE_INDEX_DEFAULT_HITS), 30),
       maxBytes: (num(args.max_tokens) ?? CODE_INDEX_DEFAULT_TOKENS) * 4,
       signal,
     };
@@ -283,7 +285,7 @@ export class CodeIndexTools {
     const result = await this.deps.call(tool, { ...args, project: ctx.target.cbm }, { timeoutMs: CBM_TIMEOUT_MS, ...(ctx.signal ? { signal: ctx.signal } : {}) });
     if (result.isError) {
       const error = cbmError(result.text);
-      throw new Refusal(`${tool.replace(/_/g, " ")}: ${error.message}`);
+      throw new Refusal(`${tool.replace(/_/g, " ")}: ${error.message}. Narrow the request or use grep and read.`);
     }
     return parseJson(result.text) ?? { text: result.text };
   }
@@ -325,6 +327,7 @@ export class CodeIndexTools {
 
   async #search(ctx: Context, args: Record<string, unknown>): Promise<string> {
     const query = String(args.query);
+    const detailed = args.response_format === "detailed";
     const kind = str(args.kind) ?? "auto";
     const path = str(args.path);
     const tokens = Math.max(128, Math.floor(ctx.maxBytes / 4));
@@ -334,7 +337,7 @@ export class CodeIndexTools {
       const key = `${file}:${line ?? ""}`;
       if (seen.has(key)) return;
       seen.add(key);
-      hits.push({ file, line, text });
+      hits.push({ file, line, text: !detailed && text.length > 160 ? text.slice(0, 160) + "…" : text });
     };
 
     if (kind === "auto" || kind === "symbol") {
@@ -350,7 +353,7 @@ export class CodeIndexTools {
       for (const row of rowsOf(json)) {
         const file = ctx.target.guard.relative(str(row.file) ?? str(row.file_path));
         if (!file) continue;
-        const signature = oneLine(str(row.signature));
+        const signature = detailed ? oneLine(str(row.signature)) : null;
         push(file, startLine(row), [str(row.label), str(row.qn) ?? str(row.name), signature].filter(Boolean).join("  "));
       }
     }
@@ -377,14 +380,22 @@ export class CodeIndexTools {
     }
 
     const lines = [this.#header(ctx)].filter(Boolean);
-    for (const hit of hits.slice(0, ctx.limit)) lines.push(`${this.#loc(ctx, hit.file, hit.line)}  ${hit.text}${this.#mark(ctx, hit.file)}`);
+    const entries = new Set<number>();
+    for (const hit of hits.slice(0, ctx.limit)) {
+      entries.add(lines.length);
+      lines.push(`${this.#loc(ctx, hit.file, hit.line)}  ${hit.text}${this.#mark(ctx, hit.file)}`);
+    }
     const fresh = await this.#searchChanged(ctx, query, path);
     if (fresh.length) {
       lines.push("", "In files changed in this session (searched directly, not from the index):");
-      lines.push(...fresh);
+      for (const line of fresh) {
+        entries.add(lines.length);
+        lines.push(line);
+      }
     }
     if (hits.length === 0 && fresh.length === 0) lines.push(`No hits for ${JSON.stringify(query)} in ${ctx.target.name}'s index. Try other words, kind=text, or grep.`);
-    return cap(lines, ctx.maxBytes);
+    if (hits.length >= ctx.limit) lines.push(`Index limit ${ctx.limit}. ${ctx.limit < 30 ? "Raise limit up to 30 or narrow path." : "Narrow path or query."}`);
+    return pageOutput(this.deps.outputs, ctx.source.threadId, "code_search", lines, entries, Math.min(ctx.limit, 20), ctx.maxBytes);
   }
 
   /** `rg` over this session's changed files only, so a fresh edit is found too. */
@@ -436,7 +447,7 @@ export class CodeIndexTools {
     });
     const root = isObject(snippet) ? snippet : {};
     const file = ctx.target.guard.relative(str(root.file_path) ?? str(root.file));
-    if (!file) throw new Refusal(`code symbol: ${name} is not in ${ctx.target.name}'s checkout.`);
+    if (!file) throw new Refusal(`code symbol: ${name} is not in ${ctx.target.name}'s checkout. Use code_search to locate it.`);
     const qn = str(root.qualified_name) ?? name;
     const start = num(root.start_line);
     const end = num(root.end_line);
@@ -466,7 +477,7 @@ export class CodeIndexTools {
 
   async #outline(ctx: Context, args: Record<string, unknown>): Promise<string> {
     const path = ctx.target.guard.input(String(args.path));
-    if (!path) throw new Refusal(`code outline: ${JSON.stringify(args.path)} is not inside ${ctx.target.name}.`);
+    if (!path) throw new Refusal(`code outline: ${JSON.stringify(args.path)} is not inside ${ctx.target.name}. Pass a repository-relative path.`);
     const directory = await stat(join(ctx.target.guard.root, path)).then((s) => s.isDirectory(), () => false);
     const lines = [this.#header(ctx)].filter(Boolean);
     if (!directory) {
@@ -528,7 +539,7 @@ export class CodeIndexTools {
 
   async #architecture(ctx: Context, args: Record<string, unknown>): Promise<string> {
     const path = str(args.path) ? ctx.target.guard.input(String(args.path)) : null;
-    if (str(args.path) && !path) throw new Refusal(`code architecture: ${JSON.stringify(args.path)} is not inside ${ctx.target.name}.`);
+    if (str(args.path) && !path) throw new Refusal(`code architecture: ${JSON.stringify(args.path)} is not inside ${ctx.target.name}. Pass a repository-relative path.`);
     const json = await this.#cbm(ctx, "get_architecture", {
       aspects: ["languages", "packages", "entry_points", "routes", "clusters"],
       format: "json",

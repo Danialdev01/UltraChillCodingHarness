@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -84,13 +85,20 @@ function fromSkillMd(input: z.infer<typeof Import>): z.infer<typeof Fields> | { 
   return checked.success ? checked.data : { error: firstIssue(checked.error) };
 }
 
+const starters = ["verify-before-done", "systematic-debugging", "write-plan", "execute-plan"].map((name) => {
+  const skillMd = readFileSync(new URL(`./starter-skills/${name}/SKILL.md`, import.meta.url), "utf8");
+  const fields = fromSkillMd({ skillMd });
+  if ("error" in fields || fields.name !== name) throw new Error(`Invalid starter skill: ${name}`);
+  return { name, description: fields.description, skillMd };
+});
+
 export function registerSkillRoutes(app: FastifyInstance, deps: SkillRouteDeps): void {
   const { db } = deps;
 
   app.get("/api/account/skills", async (request, reply) => {
     const principal = await deps.principal(request);
     if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    return { skills: await listSkills(db, principal.userId), limit: MAX_SKILLS };
+    return { skills: await listSkills(db, principal.userId), limit: MAX_SKILLS, starters };
   });
 
   app.get("/api/account/skills/:id", async (request, reply) => {

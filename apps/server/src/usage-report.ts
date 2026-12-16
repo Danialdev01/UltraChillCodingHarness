@@ -241,6 +241,11 @@ export async function usageReport(
         toolErrors: sql<number>`coalesce(sum(${turns.toolErrors}), 0)::int`,
         sessions: sql<number>`count(distinct ${turns.threadId})::int`,
         outputTokens: tokenSum("outputTokens"),
+        // OMP and Antigravity are sent back by a follow-up turn, which counts
+        // its rounds on from the first: the same run, so not another one.
+        gateRuns: sql<number>`count(*) filter (where ${turns.gatePassed} is not null and (${turns.gateRounds} = 0 or coalesce(${threads.provider}, 'native') not in ('omp', 'antigravity')))::int`,
+        gateFirstTry: sql<number>`count(*) filter (where ${turns.gatePassed} and ${turns.gateRounds} = 0)::int`,
+        gateFixed: sql<number>`count(*) filter (where ${turns.gatePassed} and ${turns.gateRounds} > 0)::int`,
       })
       .from(turns)
       .innerJoin(threads, eq(turns.threadId, threads.id))
@@ -373,6 +378,11 @@ export async function usageReport(
       toolErrors: Number(health?.toolErrors ?? 0),
       sessions: Number(health?.sessions ?? 0),
       outputTokens: Number(health?.outputTokens ?? 0),
+      gate: {
+        runs: Number(health?.gateRuns ?? 0),
+        firstTry: Number(health?.gateFirstTry ?? 0),
+        fixed: Number(health?.gateFixed ?? 0),
+      },
     },
     codeIndex: cohortRows
       .map((row) => ({

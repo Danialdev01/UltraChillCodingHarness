@@ -140,6 +140,8 @@ export type ImageGenerator = (
 export type ToolImage = BrowserImage;
 
 export interface ToolResult {
+  /** Native loop only. Never serialized into tool events. */
+  fileRead?: { key: string; fingerprint: string };
   /** Exactly what the model sees. Never empty -- several providers reject that. */
   content: string;
   isError?: boolean;

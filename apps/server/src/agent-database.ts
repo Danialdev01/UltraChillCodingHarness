@@ -1,6 +1,7 @@
 import { and, asc, eq, like } from "drizzle-orm";
 import { databaseConnections, projects, threads, type Database, type DatabaseConnection } from "@ucch/db";
-import type { ToolResult } from "@ucch/agent";
+import { pageOutput } from "./agent-database-output.js";
+import type { OutputStore, ToolResult } from "@ucch/agent";
 import type { AccountArea, Cell, DatabaseEngine, StatementResult, WorkspacePermission } from "@ucch/protocol";
 import { decryptSecret } from "./crypto.js";
 import type { DbAdapter, DbTarget } from "./db-manager/index.js";
@@ -40,6 +41,7 @@ export interface DbWriteRequest {
 export type DbApproval = (request: DbWriteRequest) => Promise<{ behavior: "allow" | "deny"; message?: string }>;
 
 export interface AgentDatabaseDeps {
+  outputs?: OutputStore;
   db: Database;
   secretKey: string | undefined;
   adapterFor(target: DbTarget, db: string | null): DbAdapter;
@@ -48,6 +50,7 @@ export interface AgentDatabaseDeps {
 }
 
 interface Source {
+  threadId: string;
   workspaceId: string;
   userId: string;
   readOnly: boolean;
@@ -68,16 +71,16 @@ export class AgentDatabase {
       // Any role that may work in the project: the same as a live query in
       // the Database section, which viewers do not get.
       if (!(await this.deps.workspaceAllows(source.workspaceId, source.userId, "project.write"))) {
-        throw new Refusal("This session's person may not use this workspace's databases: viewers cannot run queries.");
+        throw new Refusal("This session's person may not use this workspace's databases: viewers cannot run queries. Ask a workspace owner for access.");
       }
       if (!(await this.deps.accountAllows(source.userId, "database", "view"))) {
-        throw new Refusal("This session's person has no access to database connections: a server admin limited their account.");
+        throw new Refusal("This session's person has no access to database connections: a server admin limited their account. Ask the admin about access.");
       }
       const content = await this.#dispatch(source, name, args, approve);
       return { content, isError: false };
     } catch (error) {
       if (error instanceof Refusal) return { content: error.message, isError: true };
-      if (error instanceof Error) return { content: error.message, isError: true };
+      if (error instanceof Error) return { content: `${error.message}. Check the connection and db_schema. Verify any writes before retrying.`, isError: true };
       throw error;
     }
   }
@@ -102,8 +105,8 @@ export class AgentDatabase {
       .innerJoin(projects, eq(projects.id, threads.projectId))
       .where(eq(threads.id, threadId))
       .limit(1);
-    if (!row) throw new Refusal("This session is gone.");
-    return { workspaceId: row.workspaceId, userId: row.createdBy ?? row.creator, readOnly: row.readOnly };
+    if (!row) throw new Refusal("This session is gone. Open a new session.");
+    return { threadId, workspaceId: row.workspaceId, userId: row.createdBy ?? row.creator, readOnly: row.readOnly };
   }
 
   async #connections(source: Source): Promise<string> {
@@ -137,7 +140,7 @@ export class AgentDatabase {
   }
 
   #open(row: DatabaseConnection, database: string | null): DbAdapter {
-    if (!this.deps.secretKey) throw new Refusal("The server has no SECRET_KEY, so stored database passwords cannot be read.");
+    if (!this.deps.secretKey) throw new Refusal("The server has no SECRET_KEY, so stored database passwords cannot be read. Ask the admin to restore the key.");
     let password: string;
     try {
       password = decryptSecret(row.passwordEncrypted, this.deps.secretKey);
@@ -153,7 +156,7 @@ export class AgentDatabase {
   /** The database asked for, else the connection's default, else none (MySQL) or `postgres`. */
   #database(row: DatabaseConnection, args: Args): string | null {
     const asked = str(args.database);
-    if (asked && !DB_NAME.test(asked)) throw new Refusal(`not a database name: ${asked}`);
+    if (asked && !DB_NAME.test(asked)) throw new Refusal(`not a database name: ${asked}. Choose a name from db_schema.`);
     return asked ?? row.database ?? (row.engine === "postgresql" ? "postgres" : null);
   }
 
@@ -197,16 +200,16 @@ export class AgentDatabase {
 
   async #query(source: Source, args: Args, approve: DbApproval): Promise<string> {
     const sql = typeof args.sql === "string" ? args.sql : "";
-    if (!sql.trim()) throw new Refusal("sql is empty");
-    if (sql.length > 100_000) throw new Refusal("sql is over 100,000 characters");
+    if (!sql.trim()) throw new Refusal("sql is empty. Supply a statement using names from db_schema.");
+    if (sql.length > 100_000) throw new Refusal("sql is over 100,000 characters. Split it into smaller requests.");
     const row = await this.#connection(source, args);
     const database = this.#database(row, args);
     const engine = row.engine as DatabaseEngine;
     const { statements, write } = classifySql(sql, engine);
     if (write) {
-      if (source.readOnly) throw new Refusal("This session is read-only (plan mode): it may read the database but not change it.");
+      if (source.readOnly) throw new Refusal("This session is read-only (plan mode): it may read the database but not change it. Use a read-only query.");
       if (!(await this.deps.accountAllows(source.userId, "database", "full"))) {
-        throw new Refusal("This session's person may only read databases: a server admin limited their account.");
+        throw new Refusal("This session's person may only read databases: a server admin limited their account. Ask the admin about access.");
       }
       const decision = await approve({
         connection: row.name,
@@ -217,7 +220,7 @@ export class AgentDatabase {
         statements: statements.length,
       });
       if (decision.behavior !== "allow") {
-        throw new Refusal(`The person denied this SQL; nothing ran.${decision.message ? ` Their note: ${decision.message}` : ""}`);
+        throw new Refusal(`The person denied this SQL; nothing ran. Stop and follow their feedback.${decision.message ? ` Their note: ${decision.message}` : ""}`);
       }
     }
     const results = await this.#open(row, database).runSql(sql, {
@@ -226,7 +229,10 @@ export class AgentDatabase {
       timeoutMs: STATEMENT_MS,
       ...(write ? {} : { readOnly: true }),
     });
-    return cap(formatResults(results, statements.length, write));
+    const entries = new Set<number>();
+    const lines = resultLines(results, statements.length, write, entries, args.response_format === "detailed");
+    const limit = typeof args.limit === "number" && Number.isSafeInteger(args.limit) && args.limit > 0 ? Math.min(args.limit, 50) : 50;
+    return pageOutput(this.deps.outputs, source.threadId, "db_query", lines, entries, limit);
   }
 }
 
@@ -235,31 +241,39 @@ export function connectionLine(row: Pick<DatabaseConnection, "id" | "name" | "en
 }
 
 export function formatResults(results: StatementResult[], total: number, write: boolean): string {
+  return resultLines(results, total, write).join("\n");
+}
+
+function resultLines(results: StatementResult[], total: number, write: boolean, entries?: Set<number>, detailed = true): string[] {
   const out: string[] = [];
   results.forEach((r, i) => {
-    out.push(`-- [${i + 1}/${total}] ${r.statement} (${r.durationMs} ms)`);
+    if (detailed) out.push(`-- [${i + 1}/${total}] ${r.statement} (${r.durationMs} ms)`);
+    else if (total > 1) out.push(`-- [${i + 1}/${total}]`);
     if (r.error) {
-      out.push(`ERROR: ${r.error}`);
+      out.push(`ERROR: ${r.error}. Check db_schema and the SQL before proceeding.`);
       return;
     }
     if (r.columns) {
       out.push(r.columns.join("\t"));
-      for (const row of r.rows ?? []) out.push(row.map(cell).join("\t"));
-      out.push(`(${r.rows?.length ?? 0} rows${r.truncated ? `, cut to the first ${DB_MAX_ROWS}` : ""})`);
+      for (const row of r.rows ?? []) {
+        entries?.add(out.length);
+        out.push(row.map(value => cell(value, entries !== undefined)).join("\t"));
+      }
+      out.push(`(${r.rows?.length ?? 0} rows${r.truncated ? `, cut to the first ${DB_MAX_ROWS}. Page reads with ORDER BY and LIMIT/OFFSET` : ""})`);
     } else {
       out.push(`${r.affectedRows ?? 0} rows affected${r.insertId ? `, insert id ${r.insertId}` : ""}`);
     }
   });
   if (results.length < total) out.push(`Stopped after statement ${results.length}: the rest did not run.`);
   if (!write) out.push("(ran read-only)");
-  return out.join("\n");
+  return out;
 }
 
-function cell(value: Cell): string {
+function cell(value: Cell, full: boolean): string {
   if (value === null || value === undefined) return "NULL";
   const text = typeof value === "string" ? value : JSON.stringify(value);
   const flat = text.replace(/[\t\n\r]/g, " ");
-  return flat.length > CELL_MAX ? `${flat.slice(0, CELL_MAX)}…` : flat;
+  return !full && flat.length > CELL_MAX ? `${flat.slice(0, CELL_MAX)}…` : flat;
 }
 
 function cap(text: string): string {

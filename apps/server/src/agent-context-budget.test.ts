@@ -65,7 +65,7 @@ const WORKSPACE_MAP = buildWorkspaceMap([
   { name: "mobile", stack: "expo", repo: "github.com/acme/mobile", self: false },
 ]);
 const codeIndex: Partial<CliInstructionsInput> = { codeIndexTools: true, codeIndexMap: WORKSPACE_MAP };
-const everyTool: Partial<CliInstructionsInput> = { bridge: { omp: true }, offersSubagents: true, messaging: true, widgets: true, ...codeIndex };
+const everyTool: Partial<CliInstructionsInput> = { outputTools: true, captureWrapper: true, bridge: { omp: true }, offersSubagents: true, messaging: true, widgets: true, ...codeIndex };
 
 const CLI_CASES: Record<string, Partial<CliInstructionsInput>> = {
   "claude.default": {},

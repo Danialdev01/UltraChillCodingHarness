@@ -43,6 +43,7 @@ describe("readBridgeConfig", () => {
       widgets: true,
       browser: false,
       knowledge: false,
+      outputs: false,
       codeIndex: false,
       images: false,
       skills: false,
@@ -69,10 +70,16 @@ describe("readBridgeConfig", () => {
       widgets: false,
       browser: false,
       knowledge: false,
+      outputs: false,
       codeIndex: false,
       images: false,
       skills: false,
     });
+  });
+
+  it("reads UCCH_BRIDGE_OUTPUTS=1 as the output tools offered", () => {
+    expect(readBridgeConfig({ UCCH_BRIDGE_OUTPUTS: "1" }, "/here").outputs).toBe(true);
+    expect(readBridgeConfig({}, "/here").outputs).toBe(false);
   });
 
   it("reads UCCH_BROWSER as all the browser tools, or browser_open first", () => {

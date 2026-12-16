@@ -21,6 +21,8 @@ export interface SidebarSession {
   provider: string | null
   model: string | null
   lastTurn: "done" | "failed" | "stopped" | null
+  /** Its subagents still running; background ones outlive its turn. */
+  activeAgents?: number
   branch: string | null
   baseBranch: string | null
   worktreeState: string | null
@@ -71,9 +73,12 @@ export type LiveTurnState = "queued" | "running" | "waiting" | "paused" | "done"
 /**
  * The status to draw. What the socket said wins over the row, which is only
  * as fresh as the last fetch; the row decides until there is something live.
+ * A turn that ended with subagents still out leaves the session running: how
+ * the turn ended shows once the last of them is back.
  */
 export function statusOf(session: SidebarSession, live?: LiveTurnState): SessionStatus {
   if (session.archivedAt) return "archived"
+  const agentsOut = (session.activeAgents ?? 0) > 0
   switch (live) {
     case "queued":
     case "running":
@@ -83,15 +88,16 @@ export function statusOf(session: SidebarSession, live?: LiveTurnState): Session
     case "paused":
       return "paused"
     case "failed":
-      return "error"
+      return agentsOut ? "running" : "error"
     case "done":
-      return "settled"
+      return agentsOut ? "running" : "settled"
     case "idle":
-      return "idle"
+      return agentsOut ? "running" : "idle"
   }
   // Frozen for the server's limits, or waiting to continue after them or a restart.
   if (session.status === "paused" || session.pausedFor) return "paused"
   if (session.status === "running" || session.status === "queued" || session.status === "cancelling") return "running"
+  if (agentsOut) return "running"
   if (session.status === "error" || session.lastTurn === "failed") return "error"
   if (session.lastTurn === "done") return "settled"
   return "idle"

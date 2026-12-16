@@ -84,6 +84,21 @@ export interface UsageHealth {
   /** Sessions with a turn in the range. */
   sessions: number;
   outputTokens: number;
+  /**
+   * How runs came out of the done gate (plan13 Phase B); absent in older
+   * reports. A run OMP or Antigravity continues in follow-up turns counts
+   * once. Runs the gate did not check are not in here.
+   */
+  gate?: UsageGate;
+}
+
+export interface UsageGate {
+  /** Runs the gate checked. */
+  runs: number;
+  /** Passed without being sent back. */
+  firstTry: number;
+  /** Passed after one or more rounds. */
+  fixed: number;
 }
 
 /**

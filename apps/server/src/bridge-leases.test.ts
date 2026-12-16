@@ -105,6 +105,24 @@ describe("BridgeLeases", () => {
     expect(scheduler.stats().running.omp).toBe(0);
   });
 
+  it("takes a large output to store from a live turn, and only from one", async () => {
+    const { path, leases } = await serve(1);
+    const calls: { name: string; size: number; threadId: string }[] = [];
+    leases.setCollaborator(async (holder, name, args) => {
+      calls.push({ name, size: String(args.text).length, threadId: holder.threadId });
+      return { text: "kept" };
+    });
+    const { token } = leases.register({ ownerId: "u1", threadId: "t1" });
+    const text = "line\n".repeat(400_000);
+    const line = (name: string, as = token) => JSON.stringify({ type: "collaboration", token: as, name, args: { text } });
+    expect(await ask(path, line("output_store")).answer).toEqual({ type: "result", text: "kept" });
+    expect(calls).toEqual([{ name: "output_store", size: text.length, threadId: "t1" }]);
+    // Any other request, or a token no turn holds, keeps the small limit.
+    await ask(path, line("note_write")).answer;
+    await ask(path, line("output_store", "nobody")).answer;
+    expect(calls).toHaveLength(1);
+  });
+
   it("replaces a socket file left by an earlier run", async () => {
     const { path, leases } = await serve(1);
     await leases.close();

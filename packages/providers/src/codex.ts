@@ -2,6 +2,8 @@ import { CodexSubagents, withCodexSubagents } from "./codex-subagents.js";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { CODEX_APP_SERVER_INITIALIZE, CodexAppServerNormaliser, codexAppServerArgv, codexRulesPresent } from "./codex-app-server.js";
+import { openCodexServer, queryCodexServer } from "./codex-server.js";
+import { CODEX_HOOK_ENV, codexHookArgs, probeCodexHooks } from "./codex-hooks.js";
 import { cacheHitRatio, cliContextWindow, codexCompactThreshold, occupancy, type DomainEvent, type FileDiff, type ReasoningEffort, type TokenUsage } from "@ucch/protocol";
 import { CODEX_IMAGE_INSTRUCTIONS, codexRollout, rolloutImagePaths, withCodexImages } from "./codex-images.js";
 import { codexFileDiffs, fileDiffEvent } from "./file-diff.js";
@@ -53,31 +55,22 @@ export const CODEX_MODELS = [
 
 /** Read the CLI's catalogue without starting an inference turn or reading credentials. */
 export async function listCodexModels(ctx: RunContext, bin: string): Promise<ProviderModel[]> {
-  const child = ctx.host.spawn({
-    argv: [bin, "app-server"], cwd: ctx.cwd, env: ctx.env, holdStdin: true,
-    stdin: JSON.stringify({ id: 1, method: "initialize", params: {
-      clientInfo: { name: "ucch", version: "1.0.0" },
-    } }) + "\n",
-  });
+  const server = openCodexServer(ctx, bin);
   const models = new Map<string, ProviderModel>();
   const cursors = new Set<string>();
   let requestId = 1;
-  const send = (message: object) => child.write(JSON.stringify(message) + "\n");
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Codex model discovery timed out")), 15_000);
   });
   try {
     return await Promise.race([timeout, (async () => {
-      for await (const { stream, line } of child.lines) {
-        if (stream !== "stdout") continue;
-        let message;
-        try { message = JSON.parse(line); } catch { continue; }
+      for await (const message of server.messages()) {
         if (message.id !== requestId) continue;
         if (message.error) throw new Error("Codex model discovery failed");
         if (requestId === 1) {
-          send({ method: "initialized", params: {} });
-          send({ id: ++requestId, method: "model/list", params: { limit: 100 } });
+          server.send({ method: "initialized", params: {} });
+          server.send({ id: ++requestId, method: "model/list", params: { limit: 100 } });
           continue;
         }
         if (!Array.isArray(message.result?.data)) throw new Error("Invalid Codex model catalogue");
@@ -100,7 +93,7 @@ export async function listCodexModels(ctx: RunContext, bin: string): Promise<Pro
         if (typeof cursor === "string" && cursor) {
           if (cursors.has(cursor)) throw new Error("Repeated Codex model cursor");
           cursors.add(cursor);
-          send({ id: ++requestId, method: "model/list", params: { limit: 100, cursor } });
+          server.send({ id: ++requestId, method: "model/list", params: { limit: 100, cursor } });
           continue;
         }
         if (!models.size) throw new Error("Empty Codex model catalogue");
@@ -110,9 +103,7 @@ export async function listCodexModels(ctx: RunContext, bin: string): Promise<Pro
     })()]);
   } finally {
     clearTimeout(timer!);
-    child.endStdin();
-    child.signal("SIGKILL");
-    await child.exited;
+    await server.close();
   }
 }
 
@@ -148,44 +139,17 @@ export function codexRateLimits(result: unknown): ProviderRateLimits {
  * the CLI reads its login and asks OpenAI, the harness never sees the token.
  */
 export async function readCodexRateLimits(ctx: RunContext, bin: string): Promise<ProviderRateLimits> {
-  const child = ctx.host.spawn({
-    argv: [bin, "app-server"], cwd: ctx.cwd, env: ctx.env, holdStdin: true,
-    stdin: JSON.stringify({ id: 1, method: "initialize", params: { clientInfo: { name: "ucch", version: "1.0.0" } } }) + "\n",
+  const { result, error, refused } = await queryCodexServer(ctx, bin, {
+    method: "account/rateLimits/read", params: {}, timeoutMs: 15_000, what: "usage lookup",
   });
-  const send = (message: object) => child.write(JSON.stringify(message) + "\n");
-  let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Codex usage lookup timed out")), 15_000);
-  });
-  try {
-    return await Promise.race([timeout, (async () => {
-      for await (const { stream, line } of child.lines) {
-        if (stream !== "stdout") continue;
-        let message;
-        try { message = JSON.parse(line); } catch { continue; }
-        if (message.id === 1) {
-          if (message.error) throw new Error("Codex app server refused to start");
-          send({ method: "initialized", params: {} });
-          send({ id: 2, method: "account/rateLimits/read", params: {} });
-          continue;
-        }
-        if (message.id !== 2) continue;
-        if (message.error) {
-          const reason = typeof message.error.message === "string" ? message.error.message : "";
-          // 0.166 answers a signed-out home with -32600 "codex account authentication required to read rate limits".
-          if (/authentication required|not (logged|signed) in|login required/i.test(reason)) throw new RateLimitsAuthError(reason);
-          throw new Error(reason ? `Codex could not read its usage: ${reason}` : "Codex could not read its usage");
-        }
-        return codexRateLimits(message.result);
-      }
-      throw new Error("Codex exited before reporting its usage");
-    })()]);
-  } finally {
-    clearTimeout(timer!);
-    child.endStdin();
-    child.signal("SIGKILL");
-    await child.exited;
+  if (refused) throw new Error("Codex app server refused to start");
+  if (error) {
+    const reason = typeof error.message === "string" ? error.message : "";
+    // 0.166 answers a signed-out home with -32600 "codex account authentication required to read rate limits".
+    if (/authentication required|not (logged|signed) in|login required/i.test(reason)) throw new RateLimitsAuthError(reason);
+    throw new Error(reason ? `Codex could not read its usage: ${reason}` : "Codex could not read its usage");
   }
+  return codexRateLimits(result);
 }
 
 /**
@@ -207,6 +171,8 @@ export interface CodexCapabilities {
    * namespaces, as in a default Docker container; unknown otherwise.
    */
   sandbox?: boolean;
+  /** The trust table for UCCH's own hooks (`codex-hooks.ts`). Absent: this CLI is given none. */
+  hookTrust?: string;
 }
 
 /** `--sandbox` values the harness passes. Read-only is never one (it looks broken). */
@@ -261,6 +227,8 @@ export function codexArgv(input: {
   images?: readonly string[];
   /** A knowledge-only turn: Codex's web search is switched off. */
   noWeb?: boolean;
+  /** Add UCCH's hooks, where the probe found them supported. */
+  hooks?: boolean;
 }): string[] {
   const argv = [input.bin, "exec"];
   argv.push("--json");
@@ -286,6 +254,7 @@ export function codexArgv(input: {
   // is cheaper; the server compacts between turns before the window fills.
   if (input.noWeb) argv.push("-c", 'web_search="disabled"');
   if (input.mcp) argv.push(...codexMcpArgs("omp", input.mcp));
+  if (input.hooks && input.caps.hookTrust) argv.push(...codexHookArgs(input.caps.hookTrust));
   // Attached pictures, for the prompt on stdin. `--image` takes several
   // values, so each is its own `--image=` argument: in the spaced form the
   // `resume` subcommand after it would be read as one more image.
@@ -952,6 +921,13 @@ export function codexSubagentPrompt(text: string, subagentId: string, parentSess
 }
 
 export class CodexProvider implements AgentProvider {
+  // codex-cli 0.177.3 has no Bash updatedToolOutput field and reports
+  // "PostToolUse hook returned unsupported updatedMCPToolOutput". The
+  // app-server uses the same engine without a result replacement API.
+  capturesOutput(_ctx: RunContext): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+
   readonly id = "codex" as const;
   readonly label = "Codex";
   readonly models = CODEX_MODELS;
@@ -964,6 +940,8 @@ export class CodexProvider implements AgentProvider {
   #caps: CodexCapabilities | null = null;
   /** Whether the sandbox can start here: a property of the host, probed once. */
   #sandbox: Promise<boolean | undefined> | null = null;
+  /** The hooks' trust table by CLI version: null where that version has no such hooks. */
+  #hookTrust = new Map<string, string | null>();
 
   constructor(
     private readonly bin: string,
@@ -983,6 +961,14 @@ export class CodexProvider implements AgentProvider {
       if (sandbox === undefined) this.#sandbox = null; // ask again next probe
       else caps.sandbox = sandbox;
     }
+    const version = health.version ?? "";
+    if (!this.#hookTrust.has(version)) {
+      // No answer is not "no": the next probe asks again.
+      const trust = await probeCodexHooks(ctx, this.bin).catch(() => undefined);
+      if (trust !== undefined) this.#hookTrust.set(version, trust);
+    }
+    const trust = this.#hookTrust.get(version);
+    if (trust) caps.hookTrust = trust;
     this.#caps = caps;
     if (codexSandboxMode(this.sandboxPolicy, caps) === "danger-full-access") {
       health.warnings = [
@@ -995,8 +981,13 @@ export class CodexProvider implements AgentProvider {
     return health;
   }
 
+  async prepare(ctx: RunContext): Promise<void> {
+    if (!this.#caps) await this.probe(ctx);
+  }
+
   run(input: ProviderRunInput): AgentRun {
-    const caps = this.#caps ?? { ignoreRules: false };
+    const caps: CodexCapabilities = this.#caps ?? { ignoreRules: false };
+    const hook = caps.hookTrust ? input.doneHook?.command : undefined;
     // A plan-mode draft changes nothing, whatever the sandbox would allow.
     const sandbox = input.readOnly ? "read-only" : codexSandboxMode(this.sandboxPolicy, caps);
     const normaliser = new CodexNormaliser({
@@ -1014,6 +1005,7 @@ export class CodexProvider implements AgentProvider {
             bin: this.bin,
             ...(input.noWeb ? { noWeb: true } : {}),
             ...(input.codexMcp ? { mcp: input.codexMcp } : {}),
+            ...(hook && caps.hookTrust ? { hookTrust: caps.hookTrust } : {}),
           }),
           stdin: CODEX_APP_SERVER_INITIALIZE,
           holdStdin: true,
@@ -1032,7 +1024,7 @@ export class CodexProvider implements AgentProvider {
       : normaliser;
     return withCodexImages(input, () => withCodexContext(input, () => withCodexSubagents(input, runCli({
       provider: "codex",
-      ctx: input.ctx,
+      ctx: hook ? { ...input.ctx, env: { ...input.ctx.env, [CODEX_HOOK_ENV]: hook } } : input.ctx,
       spec: spec ?? {
         argv: codexArgv({
           bin: this.bin,
@@ -1042,6 +1034,7 @@ export class CodexProvider implements AgentProvider {
           isRepo: this.isRepo(input.ctx.cwd),
           ...(input.noWeb ? { noWeb: true } : {}),
           caps,
+          hooks: hook !== undefined,
           sandbox,
           ...(input.codexMcp ? { mcp: input.codexMcp } : {}),
           ...(input.images?.length ? { images: input.images.map((image) => image.path) } : {}),
@@ -1075,11 +1068,7 @@ const CODEX_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export async function compactCodexThread(input: ProviderCompactInput, bin: string): Promise<DomainEvent[]> {
   if (!/^[a-zA-Z0-9-]+$/.test(input.resumeToken)) throw new Error("not a Codex session id");
   const ctx = input.ctx;
-  const child = ctx.host.spawn({
-    argv: [bin, "app-server"], cwd: ctx.cwd, env: ctx.env, holdStdin: true,
-    stdin: JSON.stringify({ id: 1, method: "initialize", params: { clientInfo: { name: "ucch", version: "1.0.0" } } }) + "\n",
-  });
-  const send = (message: object) => child.write(JSON.stringify(message) + "\n");
+  const server = openCodexServer(ctx, bin);
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Codex took too long to compact the session")), input.timeoutMs ?? CODEX_COMPACT_TIMEOUT_MS);
@@ -1096,20 +1085,17 @@ export async function compactCodexThread(input: ProviderCompactInput, bin: strin
   let compacted = false;
   try {
     await Promise.race([timeout, stopped, (async () => {
-      for await (const { stream, line } of child.lines) {
-        if (stream !== "stdout") continue;
-        let message: { id?: number; error?: { message?: string }; method?: string; params?: Record<string, unknown> };
-        try { message = JSON.parse(line); } catch { continue; }
+      for await (const message of server.messages()) {
         if (message.id === 1) {
           if (message.error) throw new Error("Codex's app server refused to start");
-          send({ method: "initialized", params: {} });
-          send({ id: 2, method: "thread/resume", params: { threadId: input.resumeToken, excludeTurns: true } });
+          server.send({ method: "initialized", params: {} });
+          server.send({ id: 2, method: "thread/resume", params: { threadId: input.resumeToken, excludeTurns: true } });
           continue;
         }
         if (message.id === 2) {
           if (message.error) throw new Error(`Codex could not open the session: ${message.error.message ?? "unknown error"}`);
           compacting = true;
-          send({ id: 3, method: "thread/compact/start", params: { threadId: input.resumeToken } });
+          server.send({ id: 3, method: "thread/compact/start", params: { threadId: input.resumeToken } });
           continue;
         }
         if (message.id === 3 && message.error) throw new Error(`Codex refused to compact: ${message.error.message ?? "unknown error"}`);
@@ -1144,9 +1130,7 @@ export async function compactCodexThread(input: ProviderCompactInput, bin: strin
     })()]);
   } finally {
     clearTimeout(timer!);
-    child.endStdin();
-    child.signal("SIGKILL");
-    await child.exited;
+    await server.close();
   }
   const window = windowTokens ?? cliContextWindow("codex", input.model ?? null);
   return [

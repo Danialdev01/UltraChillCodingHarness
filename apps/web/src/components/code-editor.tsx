@@ -203,7 +203,7 @@ export function CodeEditor() {
 
   if (tabs.length === 0) {
     return (
-      <div className="font-code flex flex-1 items-center justify-center p-8">
+      <div data-editor-view="" className="font-code flex flex-1 items-center justify-center p-8">
         <p className="text-muted-foreground text-sm">Choose a file from the tree to open it.</p>
       </div>
     )
@@ -212,7 +212,7 @@ export function CodeEditor() {
   return (
     // JetBrains Mono, not the UI's faces: the whole editor section -- tabs,
     // path bar and buffer -- reads as one surface with the code in it.
-    <div className="font-code flex min-h-0 flex-1 flex-col">
+    <div data-editor-view="" className="font-code flex min-h-0 flex-1 flex-col">
       {/* The tab strip scrolls rather than wrapping: a second row would shift
           the contents below it every time a file is opened. */}
       {/* Scrolls sideways rather than shrinking the tabs or wrapping onto a
@@ -511,7 +511,9 @@ function LiveFile({
   path,
   ...props
 }: React.ComponentProps<typeof VimEditorType>) {
-  const { project, setLive } = useFilesPanel()
+  const { project, setLive, panelKey } = useFilesPanel()
+  // Each session has its own place in a file.
+  const placeKey = `${panelKey}:${path}`
   // A resource file is not in the project's workspace, so there is no shared
   // document for it: it is edited the old way, saved with `:w`.
   const resource = isResourceTab(path)
@@ -530,12 +532,13 @@ function LiveFile({
     shown?.provider.setAwarenessField("user", user)
   }, [shown?.provider, user])
 
-  if (resource) return <VimEditor key="resource" path={path} {...props} />
-  if (!shown) return <VimEditor key="read" path={path} {...props} gitBase={gitBase} readOnly={!failed} />
+  if (resource) return <VimEditor key="resource" path={path} placeKey={placeKey} {...props} />
+  if (!shown) return <VimEditor key="read" path={path} placeKey={placeKey} {...props} gitBase={gitBase} readOnly={!failed} />
   return (
     <VimEditor
       key={shown.generation}
       path={path}
+      placeKey={placeKey}
       {...props}
       gitBase={gitBase}
       collab={{ ytext: shown.provider.document.getText(FILE_FIELD), awareness: shown.provider.awareness }}

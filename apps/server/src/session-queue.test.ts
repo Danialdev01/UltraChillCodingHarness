@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { Command, DomainEvent } from "@ucch/protocol";
+import type { Principal } from "./auth.js";
 import { EventBus } from "./bus.js";
 import type { EngineResult } from "./engine.js";
-import { SessionQueue, type SessionQueueView } from "./session-queue.js";
+import { followupOf, SessionQueue, type FollowupRequest, type SessionQueueView } from "./session-queue.js";
 
 const PROJECT = randomUUID();
 const THREAD = randomUUID();
@@ -138,5 +139,141 @@ describe("SessionQueue", () => {
     const { queue } = harness([]);
     expect(queue.start(THREAD, USER, [], { provider: "claude" })).toBe("pick at least one task");
     expect(queue.start(THREAD, USER, [task(1), task(1)], { provider: "claude" })).toBe("a task is in the queue twice");
+  });
+});
+
+describe("SessionQueue.followUp", () => {
+  /** A session whose turns the test opens and ends by hand. */
+  function session() {
+    const bus = new EventBus();
+    const sends: { principal: Principal; command: Extract<Command, { type: "thread.send" }> }[] = [];
+    const errors: string[] = [];
+    let refuse: EngineResult | null = null;
+    const emit = (event: Record<string, unknown>) =>
+      bus.publish({ seq: null, projectId: PROJECT, threadId: THREAD, event: { threadId: THREAD, ...event } as unknown as DomainEvent });
+    let wake = () => {};
+    const queue = new SessionQueue({
+      dispatch: async (principal, command) => {
+        if (refuse) return refuse;
+        if (command.type === "thread.send") sends.push({ principal, command });
+        emit({ type: "user.message", text: "" });
+        return { ok: true, events: [] };
+      },
+      bus,
+      startTask: async () => null,
+      onError: (error) => void errors.push(String(error)),
+      sleep: () => new Promise<void>((resolve) => { wake = resolve; }),
+    });
+    return {
+      queue, sends, errors, emit,
+      end: (turnId: string, stopReason = "end_turn") => emit({ type: "agent.turn_completed", turnId, stopReason, usage: {}, costUsd: 0 }),
+      refuse: (result: EngineResult) => { refuse = result; },
+      /** Lets the grace period pass. */
+      grace: async () => { wake(); await tick(); },
+    };
+  }
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const start = { tree: "abc1234", base: null };
+  const request = (turnId: string, more: Partial<FollowupRequest> = {}): FollowupRequest => ({
+    threadId: THREAD, turnId, userId: USER, report: "lint failed, says @reviewer", followups: 0, start,
+    agent: { provider: "omp", model: "m", effort: "high" }, ...more,
+  });
+
+  it("sends the report once the turn has ended, and tells its turn which follow-up it is", async () => {
+    const s = session();
+    expect(s.queue.followUp(request("a"))).toBe(true);
+    await s.grace();
+    expect(s.sends).toEqual([]);
+    s.end("a");
+    expect(s.sends).toEqual([]);
+    await s.grace();
+    expect(s.sends).toHaveLength(1);
+    const { principal, command } = s.sends[0]!;
+    expect(command).toMatchObject({ threadId: THREAD, provider: "omp", model: "m", effort: "high" });
+    expect(command.text).toMatch(/^Automatic follow-up 1 of 2: [^]*lint failed/);
+    expect(principal).toMatchObject({ userId: USER, internal: true });
+    expect(followupOf(principal)).toEqual({ round: 1, start });
+    // Only that very principal: not one that looks like it.
+    expect(followupOf({ ...principal })).toBeUndefined();
+    expect(followupOf(undefined)).toBeUndefined();
+  });
+
+  it("stops after two, and sends no empty report", () => {
+    const { queue } = session();
+    expect(queue.followUp(request("a", { followups: 1 }))).toBe(true);
+    expect(queue.followUp(request("a", { followups: 2 }))).toBe(false);
+    expect(queue.followUp(request("a", { report: " " }))).toBe(false);
+  });
+
+  it("gives way to a message sent before it, and to a busy session", async () => {
+    const before = session();
+    before.queue.followUp(request("a"));
+    before.end("a");
+    before.emit({ type: "user.message", text: "mine" });
+    await before.grace();
+    // Not kept for later either.
+    before.end("b");
+    await before.grace();
+    expect(before.sends).toEqual([]);
+
+    const busy = session();
+    busy.refuse({ ok: false, code: "conflict", message: "this thread already has a turn in progress" });
+    busy.queue.followUp(request("a"));
+    busy.end("a");
+    await busy.grace();
+    expect(busy.errors).toEqual([]);
+
+    const refused = session();
+    refused.refuse({ ok: false, code: "forbidden", message: "no access" });
+    refused.queue.followUp(request("a"));
+    refused.end("a");
+    await refused.grace();
+    expect(refused.errors).toEqual(["Error: no access"]);
+  });
+
+  it.each(["cancelled", "paused", "failed", "another turn"])("drops it when the turn did not finish: %s", async (how) => {
+    const s = session();
+    s.queue.followUp(request("a"));
+    if (how === "failed") s.emit({ type: "agent.turn_failed", turnId: "a", error: "boom" });
+    else if (how === "another turn") s.end("b");
+    else s.end("a", how);
+    s.end("a");
+    await s.grace();
+    expect(s.sends).toEqual([]);
+  });
+
+  it("holds a queue's next task until the follow-ups have ended", async () => {
+    const s = session();
+    s.queue.start(THREAD, USER, [task(1), task(2)], { provider: "omp" });
+    await tick();
+    const texts = () => s.sends.map(({ command }) => command.text.split(":")[0]);
+    s.queue.followUp(request("a"));
+    s.end("a");
+    await tick();
+    expect(texts()).toEqual(["Plan 1"]);
+    await s.grace();
+    s.queue.followUp(request("b", { followups: 1 }));
+    s.end("b");
+    await tick();
+    await s.grace();
+    expect(texts()).toEqual(["Plan 1", "Automatic follow-up 1 of 2", "Automatic follow-up 2 of 2"]);
+    expect(s.queue.get(THREAD)!.items[0]!.state).toBe("running");
+    s.end("c");
+    await tick();
+    expect(texts().at(-1)).toBe("Plan 2");
+    s.end("d");
+    expect((await settled(s.queue)).status).toBe("done");
+  });
+
+  it("stops the queue when a follow-up is stopped", async () => {
+    const s = session();
+    s.queue.start(THREAD, USER, [task(1), task(2)], { provider: "omp" });
+    await tick();
+    s.queue.followUp(request("a"));
+    s.end("a");
+    await s.grace();
+    s.end("b", "cancelled");
+    const view = await settled(s.queue);
+    expect(view.items.map((i) => i.state)).toEqual(["cancelled", "skipped"]);
   });
 });

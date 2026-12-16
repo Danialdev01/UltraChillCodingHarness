@@ -19,10 +19,22 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      # For the packaged server's start below; the tests bring their own.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: smoke
+          POSTGRES_DB: smoke
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       NEXT_TELEMETRY_DISABLED: 1
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # The version comes from package.json's `packageManager`.
       - uses: pnpm/action-setup@v4
@@ -42,6 +54,16 @@ jobs:
 
       # Oxlint with @cloudflare/oxlint-config (oxlint.config.ts), type-aware.
       - run: pnpm lint
+      - run: pnpm knip --no-exit-code
+      - run: pnpm deps:check
+      - run: pnpm exec ast-grep test --skip-snapshot-tests
+      - run: pnpm lint:ast
+      - run: pnpm clones
+
+      # What the image runs, with only its production dependencies.
+      - run: pnpm smoke:server
+        env:
+          SMOKE_DATABASE_URL: postgres://postgres:smoke@127.0.0.1:5432/smoke
 
       - run: pnpm test
 

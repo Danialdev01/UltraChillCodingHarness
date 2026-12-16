@@ -29,12 +29,13 @@ function fakeDb(results: unknown[][]) {
   return chain;
 }
 
-function setup(opts: { readOnly?: boolean; member?: boolean; access?: "none" | "view" | "full"; results?: StatementResult[] } = {}) {
+function setup(opts: { outputs?: AgentDatabaseDeps["outputs"]; readOnly?: boolean; member?: boolean; access?: "none" | "view" | "full"; results?: StatementResult[] } = {}) {
   const session = { readOnly: opts.readOnly ?? false, createdBy: "u1", creator: "u1", workspaceId: WS };
-  const runSql = vi.fn(async (): Promise<StatementResult[]> => opts.results ?? [{ statement: "x", durationMs: 1, columns: ["id"], rows: [[1]] }]);
+  const runSql = vi.fn<DbAdapter["runSql"]>(async (): Promise<StatementResult[]> => opts.results ?? [{ statement: "x", durationMs: 1, columns: ["id"], rows: [[1]] }]);
   const targets: DbTarget[] = [];
   const access = opts.access ?? "full";
   const deps: AgentDatabaseDeps = {
+    ...(opts.outputs ? { outputs: opts.outputs } : {}),
     db: fakeDb([[session], [CONN]]) as unknown as AgentDatabaseDeps["db"],
     secretKey: KEY,
     adapterFor: (target) => {
@@ -59,6 +60,9 @@ describe("AgentDatabase", () => {
     expect(runSql).toHaveBeenCalledWith("SELECT id FROM orders", expect.objectContaining({ readOnly: true, maxRows: 200 }));
     expect(targets[0]!.password).toBe("s3cret-pw");
     expect(out.content).toContain("(ran read-only)");
+    expect(out.content).not.toContain("(1 ms)");
+    const detailed = await setup().service.call("t", "db_query", { connection: "Shop", sql: "SELECT id FROM orders", response_format: "detailed" }, approve);
+    expect(detailed.content).toContain("x (1 ms)");
   });
 
   it("asks before a write and runs it once allowed", async () => {
@@ -126,4 +130,37 @@ describe("formatResults", () => {
     expect(text).toContain("ERROR: syntax error");
     expect(text).toContain("Stopped after statement 1");
   });
+});
+
+it.each(["store", "failure", "absent"])("pages database results with %s", async mode => {
+  const store = vi.fn(async () => {
+    if (mode === "failure") throw new Error("offline");
+    return { id: "out_1234567890", bytes: 100, lines: 60 };
+  });
+  const rows = Array.from({ length: 55 }, (_, i) => [`row-${i}`]);
+  const { service } = setup({
+    ...(mode === "absent" ? {} : { outputs: { store, call: vi.fn() } }),
+    results: [{ statement: "select", durationMs: 1, columns: ["name"], rows }],
+  });
+  const out = await service.call("t", "db_query", { connection: "Shop", sql: "SELECT name FROM orders" }, allow);
+  expect(out.content).toContain("5 more rows");
+  expect(out.content).not.toContain("row-50");
+  expect(Buffer.byteLength(out.content)).toBeLessThan(8192);
+  if (mode === "store") {
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ threadId: "t", text: expect.stringContaining("row-54") }));
+    expect(out.content).toContain("out_1234567890");
+  } else expect(out.content).toContain("LIMIT/OFFSET");
+});
+
+it("stores an oversized multibyte row without clipping its cells", async () => {
+  const store = vi.fn(async () => ({ id: "out_abcdefghij", bytes: 12000, lines: 5 }));
+  const data = "猫".repeat(4000);
+  const { service } = setup({
+    outputs: { store, call: vi.fn() },
+    results: [{ statement: "select", durationMs: 1, columns: ["name"], rows: [[data]] }],
+  });
+  const out = await service.call("t", "db_query", { connection: "Shop", sql: "SELECT name FROM orders" }, allow);
+  expect(Buffer.byteLength(out.content)).toBeLessThan(8192);
+  expect(out.content).toContain("output_read");
+  expect(store).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining(data) }));
 });

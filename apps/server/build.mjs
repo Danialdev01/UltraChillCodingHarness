@@ -14,50 +14,20 @@
  * and the document kit are found through MIGRATIONS_DIR and DOC_KIT_DIR.
  */
 import { build } from "esbuild";
-import { cpSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { cpSync } from "node:fs";
+import { join } from "node:path";
+import { nodeBundle } from "../../scripts/bundle-node.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
+const here = import.meta.dirname;
 const out = join(here, "dist");
 
-rmSync(out, { recursive: true, force: true });
-
-await build({
+await build(nodeBundle(here, "package.json", {
   // The API, and the collab service: its own process (deploy/s6/s6-rc.d/collab).
-  entryPoints: {
-    server: join(here, "src/index.ts"),
-    collab: join(here, "src/collab.ts"),
-    // The Docker gateway sidecar (docker-compose.yml, `docker-gateway`).
-    "docker-gateway": join(here, "src/docker-gateway-main.ts"),
-  },
-  outdir: out,
-  outExtension: { ".js": ".mjs" },
-  bundle: true,
-  platform: "node",
-  target: "node22",
-  format: "esm",
-  sourcemap: "linked",
-  logLevel: "info",
-  // The workspace's own TypeScript imports its siblings with `.js` specifiers.
-  resolveExtensions: [".ts", ".tsx", ".js", ".mjs", ".json"],
-  plugins: [
-    {
-      name: "external-npm",
-      setup(b) {
-        // Bare specifiers other than the workspace's own packages stay imports.
-        b.onResolve({ filter: /^[^./]/ }, (args) => {
-          if (args.path.startsWith("@ucch/") || args.path.startsWith("node:")) return undefined;
-          return { path: args.path, external: true };
-        });
-      },
-    },
-  ],
-  // For the odd CommonJS module an ESM bundle still has to `require`.
-  banner: {
-    js: "import { createRequire as __ucchCreateRequire } from 'node:module'; const require = __ucchCreateRequire(import.meta.url);",
-  },
-});
+  server: "src/index.ts",
+  collab: "src/collab.ts",
+  // The Docker gateway sidecar (docker-compose.yml, `docker-gateway`).
+  "docker-gateway": "src/docker-gateway-main.ts",
+}));
 
 cpSync(join(here, "../../packages/providers/assets/omp-hooks"), join(out, "omp-hooks"), {
   recursive: true,
@@ -70,3 +40,4 @@ cpSync(join(here, "src/shell"), join(out, "shell"), {
   recursive: true,
   filter: (path) => !path.endsWith(".test.ts"),
 });
+cpSync(join(here, "src/starter-skills"), join(out, "starter-skills"), { recursive: true });

@@ -1,10 +1,14 @@
 {
-  "bridge.subagents": 1643,
-  "bridge.subagents.always_loaded": 1643,
-  "bridge.coordinated": 4945,
-  "bridge.coordinated.always_loaded": 2651,
-  "bridge.every_tool": 11778,
-  "bridge.every_tool.always_loaded": 2651,
-  "bridge.code_index": 5274,
-  "bridge.code_index.always_loaded": 0
+  "bridge.subagents": 2226,
+  "bridge.subagents.always_loaded": 2226,
+  "bridge.coordinated": 5528,
+  "bridge.coordinated.always_loaded": 3234,
+  "bridge.every_tool": 12361,
+  "bridge.every_tool.always_loaded": 3234,
+  "bridge.code_index": 5427,
+  "bridge.code_index.always_loaded": 0,
+  "bridge.search_and_query": 11621,
+  "bridge.search_and_query.always_loaded": 0,
+  "bridge.outputs": 1102,
+  "bridge.outputs.always_loaded": 0
 }

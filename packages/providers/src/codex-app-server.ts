@@ -5,6 +5,7 @@ import type { CodexMcpServer } from "./types.js";
 import type { ExitStatus } from "./process.js";
 import type { Normaliser } from "./run.js";
 import { codexMcpArgs, type CodexNormaliser, type CodexSandboxMode } from "./codex.js";
+import { codexHookArgs } from "./codex-hooks.js";
 
 /**
  * A Codex chat turn through `codex app-server` (JSON-RPC on stdio) rather
@@ -28,12 +29,13 @@ import { codexMcpArgs, type CodexNormaliser, type CodexSandboxMode } from "./cod
  */
 
 /** The app server's argv: the same `-c` overrides `codexArgv` gives `exec`. */
-export function codexAppServerArgv(input: { bin: string; mcp?: CodexMcpServer; noWeb?: boolean }): string[] {
+export function codexAppServerArgv(input: { bin: string; mcp?: CodexMcpServer; noWeb?: boolean; hookTrust?: string }): string[] {
   const argv = [input.bin, "app-server"];
   argv.push("-c", "features.image_generation=true");
   argv.push("-c", 'model_reasoning_summary="detailed"');
   if (input.noWeb) argv.push("-c", 'web_search="disabled"');
   if (input.mcp) argv.push(...codexMcpArgs("omp", input.mcp));
+  if (input.hookTrust) argv.push(...codexHookArgs(input.hookTrust));
   return argv;
 }
 

@@ -292,9 +292,11 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         const parent = requireThread(state, ctx, "session.create");
         if ("error" in parent) return parent.decision;
         if (parent.value.parentThreadId) return fail("invalid", "a subagent cannot start subagents of its own");
-        const refused = worktreeRefusal(parent.value);
+        const refused = worktreeRefusal(parent.value) ?? (command.profileId ? profileRefusal(state, command.profileId, ctx.userId) : null);
         if (refused) return refused;
         const tree = parent.value.branch && parent.value.worktreeState === "ready";
+        // It bills the account its parent runs on, unless that one is spent.
+        const profileId = command.profileId ?? parent.value.profileId;
         return ok([
           {
             type: "thread.created",
@@ -307,8 +309,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
             worktreeOf: parent.value.id,
             parentThreadId: parent.value.id,
             ...(command.readOnly ? { readOnly: true as const } : {}),
-            // A subagent bills the account its parent runs on.
-            ...(parent.value.profileId ? { profileId: parent.value.profileId } : {}),
+            ...(profileId ? { profileId } : {}),
             ...(tree
               ? {
                   ...(parent.value.baseBranch ? { baseBranch: parent.value.baseBranch } : {}),
@@ -804,11 +805,14 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       const custom = (p: ProviderId) => (p === "native" ? "omp" : p);
       const sameProvider = custom(command.targetProvider) === custom(from);
       if (sameProvider) {
-        // Another account of the same provider: a person's choice only.
-        // Plan limits assume one person's use of one account, so the server
-        // never rotates between two of them by itself (Claude Code legal and
-        // compliance) -- this is the one place that holds.
-        if (command.auto) return fail("forbidden", "an automatic switch never moves to another account of the same provider");
+        // Another account of the same provider. The server moves there by
+        // itself only when a usage limit stopped the session, and only to an
+        // account of the person's own (`profileRefusal`, below). Plan limits
+        // assume one person's use of one account: it never does so to spread
+        // the load, before a limit is hit.
+        if (command.auto && command.reason !== "limit") {
+          return fail("forbidden", "an automatic switch moves to another account of the same provider only at a usage limit");
+        }
         if (!command.targetProfileId) return fail("conflict", `this thread already runs on ${from}`);
         const bound = thread.value.profileId ?? null;
         const onIt = state.profile?.current ?? (bound ? bound === command.targetProfileId : state.profile?.isDefault);

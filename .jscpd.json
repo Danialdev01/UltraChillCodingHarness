@@ -1,0 +1,6 @@
+{
+  "minTokens": 70,
+  "mode": "weak",
+  "ignore": [".dependency-cruiser-known-violations.json", "**/.stryker-tmp/**", "**/reports/**", "**/*.test.*", "**/*.spec.*", "**/tests/**", "**/migrations/**", "**/node_modules/**", "**/dist/**", "**/.next*/**", "**/.agent/**", "**/.dev-data/**", "**/coverage/**", "**/pnpm-lock.yaml"],
+  "reporters": ["console"]
+}

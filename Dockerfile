@@ -107,6 +107,7 @@ COPY packages/node-link ./packages/node-link
 COPY packages/workspace-fs ./packages/workspace-fs
 COPY packages/omp-bridge ./packages/omp-bridge
 COPY apps/server ./apps/server
+COPY scripts/bundle-node.mjs ./scripts/
 RUN cd apps/server && node build.mjs
 # The MCP bridge Claude Code and Codex turns get `ucch_agent`, the browser,
 # widgets, knowledge and images through. One self-contained file; without it
@@ -114,7 +115,10 @@ RUN cd apps/server && node build.mjs
 RUN pnpm --filter @ucch/omp-bridge build \
   && test -f packages/omp-bridge/dist/omp-bridge.mjs \
   && mkdir -p /out/bridge \
-  && cp packages/omp-bridge/dist/omp-bridge.mjs* /out/bridge/
+  && test -f packages/omp-bridge/dist/ucch-capture-hook.mjs \
+  && test -f packages/omp-bridge/dist/done-hook.mjs \
+  && test -x packages/omp-bridge/dist/bin/ucch-capture \
+  && cp -r packages/omp-bridge/dist/. /out/bridge/
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm --filter @ucch/server --prod deploy --legacy --store-dir /pnpm/store /out/server \
   && rm -rf /out/server/src /out/server/dist \
@@ -135,6 +139,7 @@ COPY packages/providers ./packages/providers
 COPY packages/node-link ./packages/node-link
 COPY packages/workspace-fs ./packages/workspace-fs
 COPY apps/headless ./apps/headless
+COPY scripts/bundle-node.mjs ./scripts/
 RUN cd apps/headless && node build.mjs
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm --filter @ucch/headless --prod deploy --legacy --store-dir /pnpm/store /out/headless \
@@ -212,12 +217,15 @@ RUN set -eux; \
 ARG OMP_LSP_TS_SERVER_VERSION=6.0.2
 ARG OMP_LSP_TYPESCRIPT_VERSION=5.9.3
 ARG OMP_LSP_PYRIGHT_VERSION=1.1.414
+ARG EDIT_OXLINT_VERSION=1.97.0
 RUN npm install -g \
     "typescript-language-server@${OMP_LSP_TS_SERVER_VERSION}" \
     "typescript@${OMP_LSP_TYPESCRIPT_VERSION}" \
+    "oxlint@${EDIT_OXLINT_VERSION}" \
     "pyright@${OMP_LSP_PYRIGHT_VERSION}" \
   && npm cache clean --force \
   && test "$(typescript-language-server --version)" = "${OMP_LSP_TS_SERVER_VERSION}" \
+  && oxlint --version \
   && command -v pyright-langserver \
   && pyright --version
 # Debug adapters for OMP's `debug` tool (solution §8.3, OM7.5), trusted

@@ -84,7 +84,7 @@ describe.skipIf(!ADMIN_URL)("workspace backup round trip in Postgres (plan10 H)"
       { workspaceId: ws, userId: owner, role: "owner" },
       { workspaceId: ws, userId: dev!.id, role: "member", canCreateProject: false },
     ]);
-    const [p] = await db.insert(projects).values({ hash: "hsite0000001", workspaceId: ws, userId: owner, name: "site", repoUrl: "https://github.com/acme/site.git", defaultBranch: "trunk" }).returning();
+    const [p] = await db.insert(projects).values({ hash: "hsite0000001", workspaceId: ws, userId: owner, name: "site", repoUrl: "https://github.com/acme/site.git", defaultBranch: "trunk", doneGate: false }).returning();
     project = p!.id;
     await db.insert(secrets).values({ projectId: project, key: "DATABASE_URL", valueEncrypted: encryptSecret("postgres://x", KEY) });
     await db.insert(sshHosts).values({ workspaceId: ws, name: "prod", host: "1.2.3.4", port: 22, username: "deploy", authMethod: "password", secretEncrypted: encryptSecret("hunter2", KEY) });
@@ -164,7 +164,7 @@ describe.skipIf(!ADMIN_URL)("workspace backup round trip in Postgres (plan10 H)"
     expect(members.map((m) => m.role).sort()).toEqual(["member", "owner"]);
 
     const [newProject] = await db.select().from(projects).where(eq(projects.workspaceId, report.workspaceId));
-    expect(newProject).toMatchObject({ name: "site", repoUrl: "https://github.com/acme/site.git", publicEnabled: false });
+    expect(newProject).toMatchObject({ name: "site", repoUrl: "https://github.com/acme/site.git", publicEnabled: false, doneGate: false });
     const [secret] = await db.select().from(secrets).where(eq(secrets.projectId, newProject!.id));
     expect(decryptSecret(secret!.valueEncrypted, KEY)).toBe("postgres://x");
     const [host] = await db.select().from(sshHosts).where(eq(sshHosts.workspaceId, report.workspaceId));

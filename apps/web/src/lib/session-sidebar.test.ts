@@ -47,6 +47,15 @@ function session(over: Partial<SidebarSession> = {}): SidebarSession {
 }
 
 describe("statusOf", () => {
+  it("stays running while subagents outlive the turn, however it ended", () => {
+    const out = session({ lastTurn: "done", activeAgents: 2 })
+    expect(statusOf(out)).toBe("running")
+    for (const live of ["done", "failed", "idle"] as const) expect(statusOf(out, live)).toBe("running")
+    expect(statusOf(out, "waiting")).toBe("waiting_input")
+    expect(statusOf(session({ status: "paused", activeAgents: 1 }))).toBe("paused")
+    expect(statusOf(session({ lastTurn: "done", activeAgents: 0 }), "done")).toBe("settled")
+  })
+
   it("reads the row until the socket says otherwise", () => {
     expect(statusOf(session())).toBe("idle")
     expect(statusOf(session({ lastTurn: "done" }))).toBe("settled")

@@ -18,6 +18,8 @@ export interface WorkspaceSessionRow {
    * limit), `stopped` (cancelled); null before its first turn.
    */
   lastTurn: "done" | "failed" | "stopped" | null;
+  /** Its subagents still running, which may outlive its turn. */
+  activeAgents: number;
   branch: string | null;
   baseBranch: string | null;
   worktreeState: string | null;
@@ -74,6 +76,13 @@ export async function listWorkspaceSessions(
       profileId: threads.profileId,
       model: latestModel,
       lastTurn,
+      // Background subagents outlive the turn that sent them: while any is
+      // out, an idle session is still working. Qualified by hand, as in
+      // `runningCount` (workspaces.ts).
+      activeAgents: sql<number>`(
+        select count(*)::int from "agent_runs" r
+        where r."parent_thread_id" = "threads"."id" and r."status" = 'running'
+      )`,
       branch: threads.branch,
       baseBranch: threads.baseBranch,
       worktreeState: threads.worktreeState,

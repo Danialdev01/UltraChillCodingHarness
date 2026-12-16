@@ -8,16 +8,15 @@ const harnesses: HarnessAvailability[] = [
 ];
 
 describe("limitOptions", () => {
-  it("offers every other harness, then the limited provider's other accounts, each as a person's choice", () => {
+  it("offers every other harness, then the limited provider's accounts that could take over, and no spent one", () => {
     const options = limitOptions(harnesses, "claude", [
-      { id: "11111111-1111-1111-1111-111111111111", label: "Personal" },
-      { id: "22222222-2222-2222-2222-222222222222", label: "Spare", blocker: "Limited until 14:00 UTC" },
+      { id: "11111111-1111-1111-1111-111111111111", dirName: "claude-a", label: "Personal" },
+      { id: "22222222-2222-2222-2222-222222222222", dirName: "claude-b", label: "Spare", blocker: "Limited until 14:00 UTC" },
     ]);
     expect(options.map((o) => o.id)).toEqual([
       "codex",
       "custom",
       "profile:11111111-1111-1111-1111-111111111111",
-      "profile:22222222-2222-2222-2222-222222222222",
     ]);
     expect(options[2]).toMatchObject({
       label: "Continue on another Claude Code account: Personal",
@@ -25,8 +24,6 @@ describe("limitOptions", () => {
       profileId: "11111111-1111-1111-1111-111111111111",
       detail: "Plan limits assume individual use",
     });
-    expect(options[2]).not.toHaveProperty("blocker");
-    expect(options[3]).toMatchObject({ blocker: "Limited until 14:00 UTC" });
   });
 
   it("offers no accounts when there are none", () => {

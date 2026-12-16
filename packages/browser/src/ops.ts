@@ -321,6 +321,26 @@ async function act(manager: BrowserManager, scope: BrowserScope, args: BrowserIn
   });
 }
 
+// Resize the saved frame in an isolated page so site scripts cannot
+// observe it. PNG IHDR stores width and height at offsets 16 and 20.
+async function previewInPage({ data, width, height, inlineBytes }: {
+  data: string; width: number; height: number; inlineBytes: number;
+}) {
+  const img = new Image();
+  img.src = "data:image/png;base64," + data;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d")!;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(img, 0, 0, width, height);
+  const png = canvas.toDataURL("image/png").split(",")[1]!;
+  return png.length * 0.75 <= inlineBytes
+    ? { mediaType: "image/png" as const, data: png }
+    : { mediaType: "image/jpeg" as const, data: canvas.toDataURL("image/jpeg", 0.8).split(",")[1]! };
+}
+
 async function screenshot(manager: BrowserManager, scope: BrowserScope, args: BrowserInput<"browser_screenshot">): Promise<BrowserResult> {
   return withCurrent(manager, scope, args, false, async (session, tab) => {
     const sized = await applyViewport(tab, args.viewport);
@@ -328,10 +348,22 @@ async function screenshot(manager: BrowserManager, scope: BrowserScope, args: Br
     const png = await capture(tab, { fullPage: args.full_page ?? false, locator: el });
     const file = await artifact(scope, "shots", `${args.name ?? stamp()}.png`);
     await writeFile(file.full, png);
+    const width = png.readUInt32BE(16);
+    const height = png.readUInt32BE(20);
+    const scaled = args.detail !== "full" && width > 1280;
+    const previewHeight = Math.max(1, Math.round(height * 1280 / width));
+    const preview = scaled
+      ? { path: file.rel, ...await manager.scratch(page => inPage(page, previewInPage, {
+          data: png.toString("base64"), width: 1280, height: previewHeight, inlineBytes: INLINE_PNG_BYTES,
+        })) }
+      : await image(tab, png, file.rel, args.full_page ?? false, el);
+    const mapping = scaled
+      ? ` Preview 1280x${previewHeight} represents ${width}x${height} pixels. Multiply preview coordinates by ${(width / 1280).toFixed(4)} relative to the capture origin. Use detail="full" for original pixels.`
+      : "";
     const size = tab.page.viewportSize();
     return {
-      text: `${header(session, tab)}\nSaved ${file.rel}${sized}${size ? `, viewport ${size.width}x${size.height}` : ""}${args.full_page ? ", full page" : ""}. To show the person, embed it in your reply: ![screenshot](${file.rel})`,
-      images: [await image(tab, png, file.rel, args.full_page ?? false, el)],
+      text: `${header(session, tab)}\nSaved ${file.rel}${sized}${size ? `, viewport ${size.width}x${size.height}` : ""}${args.full_page ? ", full page" : ""}.${mapping} To show the person, embed it in your reply: ![screenshot](${file.rel})`,
+      images: [preview],
     };
   });
 }

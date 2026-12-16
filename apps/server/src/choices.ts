@@ -89,7 +89,8 @@ export function harnessAvailability(
 /**
  * The options of a limit card: every harness but the one that hit its
  * limit, each with why it cannot be picked when it cannot. Each asks for
- * the model to carry on with.
+ * the model to carry on with. Another account is listed only when it could
+ * take over: the server has tried those first, so one is rarely left.
  */
 export function limitOptions(
   harnesses: readonly HarnessAvailability[],
@@ -107,17 +108,13 @@ export function limitOptions(
       ...(harness.custom ? { detail: "Billed to the OpenRouter key" } : {}),
       ...(harness.blocker ? { blocker: harness.blocker } : {}),
     }));
-  // The person's other accounts of the limited provider: offered, never
-  // taken by themselves (`thread.switch_harness` refuses an automatic move
-  // between two accounts of one provider).
-  const sameProvider = accounts.map((account) => ({
+  const sameProvider = accounts.filter((account) => !account.blocker).map((account) => ({
     id: `profile:${account.id}`,
     label: `Continue on another ${harnessLabel(limited)} account: ${account.label}`,
     provider: limited,
     profileId: account.id,
     pickModel: true,
     detail: "Plan limits assume individual use",
-    ...(account.blocker ? { blocker: account.blocker } : {}),
   }));
   return [...others, ...sameProvider];
 }
@@ -145,6 +142,8 @@ export function limitReset(windows: readonly { usedPercent: number; resetsAt: st
 /** Another account of the limited provider, for its limit card. */
 export interface LimitAccount {
   id: string;
+  /** Its credentials folder (`ProfileRef`). */
+  dirName: string;
   label: string;
   /** Why it cannot be picked: limited too, signed out, the wrong context. */
   blocker?: string | null;

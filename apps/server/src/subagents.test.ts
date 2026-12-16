@@ -264,6 +264,42 @@ describe("subscription-first fallback", () => {
     expect(onParent).toEqual(expect.arrayContaining([expect.objectContaining({ type: "agent.subagent_routed", provider: "codex" })]));
     expect(onParent.some((e) => e.type === "agent.choice_requested")).toBe(false);
   });
+  const SECOND = { id: "88888888-8888-4888-8888-888888888888", label: "Second" };
+  it("moves to the person's other account first, on the same harness and model", async () => {
+    const { run, commands, onParent } = runner([limited, reply("continued")], { catalogue, freeAccount: async () => SECOND });
+    expect(await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal)).toEqual({ text: "continued" });
+    const sent = commands.find((c) => c.type === "thread.send");
+    expect(commands.at(-1)).toMatchObject({ type: "thread.switch_harness", targetProvider: "claude", targetProfileId: SECOND.id, model: (sent as { model: string }).model, reason: "limit", auto: true });
+    expect(onParent).toContainEqual(expect.objectContaining({ type: "agent.subagent_routed", provider: "claude", routing: expect.stringContaining("account Second") }));
+    expect(onParent.some((e) => e.type === "agent.choice_requested")).toBe(false);
+  });
+  it("goes on to Codex when the other account is spent too, or cannot be moved to", async () => {
+    const failed: DomainEvent[] = [{ type: "thread.harness_switch_failed", threadId: CHILD, error: "no login" }];
+    for (const second of [limited, failed]) {
+      const { run, commands } = runner([limited, second, reply("continued")], { catalogue, freeAccount: async () => SECOND }, [[{ provider: "claude" }]]);
+      expect(await run.spawn(PARENT, USER, { description: "Review", task: "Inspect", model: "opus 5.5" }, new AbortController().signal)).toEqual({ text: "continued" });
+      expect(commands.filter((c) => c.type === "thread.switch_harness").map((c) => (c as { targetProvider: string }).targetProvider)).toEqual(["claude", "codex"]);
+    }
+  });
+  it("starts a new one on the free account when the parent's is spent", async () => {
+    const { run, commands } = runner([reply("done")], { harnesses: async () => harnesses.map((h) => (h.provider === "claude" ? { ...h, profileId: SECOND.id } : h)) });
+    await run.spawn(PARENT, USER, { description: "Dev", task: "Build it" }, new AbortController().signal);
+    expect(commands[0]).toMatchObject({ type: "thread.create", profileId: SECOND.id });
+  });
+  it("lets a background one wait for the reset, then carry on in its own session", async () => {
+    const at = new Date(Date.now() + 30).toISOString();
+    const { run, commands, onParent, choices } = runner([limited, reply("after the reset")], { harnesses: signedOut("codex"), limitReset: async () => at });
+    await run.spawn(PARENT, USER, { description: "Dev", task: "Build it", background: true }, new AbortController().signal);
+    const asked = await card(onParent);
+    expect(asked.options.map((o) => o.id)).toEqual(["wait", "codex", "custom"]);
+    expect(asked.resetsAt).toBe(at);
+    expect(run.running(PARENT)).toEqual(new Set([CHILD]));
+    choices.answer(asked.requestId, { optionId: "wait", at });
+    const deadline = Date.now() + 2_000;
+    while (!onParent.some((e) => e.type === "agent.subagent_finished") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    expect(commands.at(-1)).toMatchObject({ type: "thread.send", threadId: CHILD, provider: "claude", text: expect.stringContaining("has reset") });
+    expect(onParent.at(-1)).toMatchObject({ type: "agent.subagent_finished", status: "completed", result: "after the reset" });
+  });
   it("carries a Codex child on to Claude Code after a Codex limit", async () => {
     const { run, commands } = runner([limited, reply("continued")], {}, [[{ provider: "codex" }]]);
     expect(await run.spawn(PARENT, USER, { description: "Research", task: "Compare queue libraries", model: "gpt6 sol" }, new AbortController().signal)).toEqual({ text: "continued" });

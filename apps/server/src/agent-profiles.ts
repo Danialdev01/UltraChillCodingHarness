@@ -10,9 +10,9 @@ import { isWarmupProvider, nextRun, parseCronList } from "./session-warmup.js";
  * the subject's (`ProviderService.credsDir`).
  *
  * The rows hold labels and what the harness observed, never anything the
- * CLI's sign-in wrote. Moving a session between two accounts of one
- * provider is only ever a person's choice (`decide.ts`); nothing here picks
- * one by itself.
+ * CLI's sign-in wrote. A session moves between two accounts of one provider
+ * when its person says so, or when a usage limit stops it (`decide.ts`,
+ * `AgentTurnReactor.#freeAccount`).
  */
 
 export type ProfileProvider = "claude" | "codex" | "antigravity";

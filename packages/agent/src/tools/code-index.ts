@@ -32,6 +32,7 @@ export const codeSearch = defineTool({
   description: CODE_INDEX_TOOL_DESCRIPTIONS.code_search,
   permission: "read",
   inputSchema: z.strictObject({
+    response_format: z.enum(["concise", "detailed"]).nullable().describe("Default concise. Detailed adds signatures and longer matches."),
     query: z.string().min(1).max(400),
     kind: z.enum(["auto", "symbol", "text"]).nullable(),
     path: z.string().min(1).max(400).nullable(),

@@ -1,0 +1,10 @@
+id: agent-fetch
+language: TypeScript
+severity: warning
+files: ["packages/agent/src/**/*.ts"]
+ignores: ["**/*.test.ts"]
+message: Use the injected network client so the caller controls access and cancellation.
+rule:
+  any:
+    - pattern: fetch($$$ARGS)
+    - pattern: globalThis.fetch($$$ARGS)

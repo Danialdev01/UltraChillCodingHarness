@@ -1,0 +1,6 @@
+id: agent-fetch
+valid:
+  - await client.fetch(url);
+invalid:
+  - await fetch(url);
+  - globalThis.fetch(url, options);

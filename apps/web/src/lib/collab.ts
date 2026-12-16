@@ -146,6 +146,9 @@ export function useCollabDocument(name: string | null, options: CollabOptions = 
       gone = true
       window.clearTimeout(giveUp)
       for (const provider of open) provider.destroy()
+      // A hidden view keeps its state: shown again, it must not find the
+      // closed document in it.
+      setState(NOTHING)
     }
   }, [name, fresh, giveUpAfterMs])
 

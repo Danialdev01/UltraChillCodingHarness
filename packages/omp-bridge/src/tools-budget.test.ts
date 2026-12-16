@@ -26,6 +26,9 @@ const FIXTURES: Record<string, NodeJS.ProcessEnv> = {
   every_tool: { UCCH_OMP_BIN: FAKE_OMP, UCCH_BRIDGE_SUBAGENTS: "1", UCCH_BRIDGE_MESSAGING: "1", UCCH_WIDGETS: "1" },
   // The code index's seven tools alone (plan7 §5), deferred behind ToolSearch on Claude Code.
   code_index: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_CODE_INDEX: "1" },
+  search_and_query: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_CODE_INDEX: "1", UCCH_BRIDGE_KNOWLEDGE: "1" },
+  // The two output tools alone (plan12): they must stay under 400 tokens.
+  outputs: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_OUTPUTS: "1" },
 };
 
 const clients: Client[] = [];
@@ -43,6 +46,13 @@ async function measure(): Promise<Record<string, number>> {
     await client.connect(clientSide);
     clients.push(client);
     const { tools } = await client.listTools();
+    if (name === "search_and_query") {
+      for (const tool of ["code_search", "knowledge_search", "db_query"]) {
+        const schema = tools.find(t => t.name === tool)?.inputSchema;
+        expect(schema?.properties?.response_format).toMatchObject({ enum: ["concise", "detailed"] });
+        expect(schema?.required ?? []).not.toContain("response_format");
+      }
+    }
     const size = (list: typeof tools) =>
       list.reduce(
         (sum, tool) => sum + Buffer.byteLength(JSON.stringify({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }), "utf8"),

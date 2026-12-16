@@ -37,7 +37,9 @@ import {
   type FileNode,
 } from "@/lib/files-api"
 import { targetOf, type ProjectTarget } from "@/lib/project-target"
+import { saveData } from "@/components/prefetch"
 import { projectQueries, treeKey } from "@/lib/queries/project-data"
+import { qk } from "@/lib/query-keys"
 import { movableInto } from "@/lib/file-drop"
 import { isPreviewable } from "@ucch/protocol/plain"
 import { isOfficeFile } from "@/lib/office"
@@ -45,6 +47,8 @@ import { isCollaboraFile } from "@/lib/collabora"
 import type { Project } from "@/lib/session"
 import { isOwnChange, useProjectEvents, useToast } from "@/lib/realtime"
 import { codeReference, type CodeReference } from "@/lib/code-chat"
+import { panelKeyOf, PanelStore, unsavedPaths, type Sidebar, type ViewMode } from "@/lib/panel-state"
+import { timeOpening } from "@/lib/vitals"
 
 
 export type { FileNode as Node }
@@ -52,13 +56,11 @@ export type { FileNode as Node }
 /** The transfer type a row drag carries, so a folder ignores anything else dropped on it. */
 export const DRAG_TYPE = "application/x-ucch-file"
 
-/** What the project page is showing: the conversation, the files, or a shell. */
-export type ViewMode = "chat" | "file" | "docs" | "terminal" | "git" | "browser" | "design"
-
-/** Which panel the right-hand column is showing, or none. */
-export type Sidebar = "files" | "search" | "chat"
+export type { Sidebar, ViewMode }
 
 export interface FilesPanelContextValue {
+  /** Whose panel this is (`panelKeyOf`); null while no project is open. */
+  panelKey: string | null
   project: Project | null
 
   /**
@@ -87,6 +89,8 @@ export interface FilesPanelContextValue {
   closeChatSidebar: () => void
   /** Names the project a page is showing, without opening the tree for it. */
   setCurrentProject: (project: Project) => void
+  /** The page of that panel has gone: nothing is open until another names itself. */
+  leaveProject: (panelKey: string) => void
   /** A newer copy of the project already named (a rename, a preview port), changing nothing else. */
   updateCurrentProject: (project: Project) => void
   /**
@@ -102,6 +106,8 @@ export interface FilesPanelContextValue {
   tabs: readonly string[]
   activeTab: string | null
   openFile: (path: string) => void
+  /** Reads a text file the pointer rests on, so a click finds it here. One at a time. */
+  prefetchFile: (path: string) => void
   selectTab: (path: string) => void
   closeTab: (path: string) => void
   /** Drops every tab. Buffers stay, so unsaved work survives the sweep. */
@@ -265,6 +271,9 @@ export interface FilesPanelContextValue {
   setDragging: (paths: readonly string[] | null) => void
 }
 
+/** How long a burst of changed files is gathered before the tree is read again. */
+const TREE_BURST_MS = 500
+
 const FilesPanelContext = React.createContext<FilesPanelContextValue | null>(null)
 
 /**
@@ -314,27 +323,76 @@ export function useFilesPanel() {
  * means an empty workspace.
  */
 export function FilesPanelProvider({ children }: { children: React.ReactNode }) {
-  const [project, setProject] = React.useState<Project | null>(null)
+  // Every session's panel, and which is on screen. The store is written
+  // outside React's state so that what was started in one session -- a read,
+  // a save -- finishes there whichever is showing by then.
+  const [, redraw] = React.useReducer((n: number) => n + 1, 0)
+  const [store] = React.useState(() => new PanelStore(redraw))
+  const [key, setKey] = React.useState<string | null>(null)
+  const set = store.setters(key)
+  const {
+    project,
+    chatDock,
+    sidebar,
+    mode,
+    reveal,
+    tabs,
+    activeTab,
+    buffers,
+    saved,
+    live,
+    loadingFiles,
+    savingFiles,
+    fileErrors,
+    selected,
+    selectedPaths,
+    expanded,
+    tree,
+    treeLoading,
+    treeLoaded,
+    treeError,
+    treeTruncated,
+    changed,
+    creating,
+    clipboard,
+    terminals,
+    codeChat,
+    commandRun,
+  } = store.get(key)
+  const {
+    setSidebar,
+    setMode,
+    setReveal,
+    setTabs,
+    setActiveTab,
+    setBuffers,
+    setSaved,
+    setVersions,
+    setLoadingFiles,
+    setSavingFiles,
+    setFileErrors,
+    setSelected,
+    setSelectedPaths,
+    setExpanded: setExpandedSet,
+    setTree,
+    setTreeLoading,
+    setTreeLoaded,
+    setTreeError,
+    setTreeTruncated,
+    setChanged,
+    setCreating,
+    setClipboard,
+    setTerminals,
+    setCodeChat,
+    setCommandRun,
+  } = set
   const [onProjectPage, setOnProjectPage] = React.useState(false)
-  const [sidebar, setSidebar] = React.useState<Sidebar | null>(null)
-  const [reveal, setReveal] = React.useState<FilesPanelContextValue["reveal"]>(null)
-  const [mode, setMode] = React.useState<ViewMode>("chat")
-  const [tabs, setTabs] = React.useState<readonly string[]>([])
-  const [activeTab, setActiveTab] = React.useState<string | null>(null)
-  const [buffers, setBuffers] = React.useState<Record<string, string>>({})
-  const [saved, setSaved] = React.useState<Record<string, string>>({})
-  // Read by the context's functions, which must not depend on `buffers`
-  // itself or the whole value would change on every keystroke.
-  const buffersRef = React.useRef(buffers)
-  buffersRef.current = buffers
-  const [live, setLiveSet] = React.useState<ReadonlySet<string>>(new Set())
-  const liveRef = React.useRef(live)
-  liveRef.current = live
   const setLive = React.useCallback((path: string, on: boolean) => {
     // What a live buffer holds is on disk, or about to be: it was never
     // "modified", and stops being live in step with what was written.
-    if (!on && buffersRef.current[path] !== undefined) {
-      const text = buffersRef.current[path]!
+    const { setLive: setLiveSet, setSaved } = set
+    const text = store.get(key).buffers[path]
+    if (!on && text !== undefined) {
       setSaved((current) => (current[path] === text ? current : { ...current, [path]: text }))
     }
     setLiveSet((current) => {
@@ -344,53 +402,18 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       else next.delete(path)
       return next
     })
-  }, [])
+  }, [key, set, store])
   const dirty = useStableSet(
     React.useMemo(
-      () => Object.keys(buffers).filter((path) => buffers[path] !== saved[path] && !live.has(path)),
+      () => unsavedPaths({ buffers, saved, live }),
       [buffers, saved, live],
     ),
   )
-  /**
-   * The version of each open file as it was read, so a save goes over that
-   * version or not at all -- never over a change made elsewhere since.
-   */
-  const versions = React.useRef<Record<string, string | null>>({})
   const toast = useToast()
-  const [loadingFiles, setLoadingFiles] = React.useState<ReadonlySet<string>>(new Set())
-  const [savingFiles, setSavingFiles] = React.useState<ReadonlySet<string>>(new Set())
-  const [fileErrors, setFileErrors] = React.useState<Record<string, string>>({})
-  const [selected, setSelected] = React.useState<string | null>(null)
-  const [selectedPaths, setSelectedPaths] = React.useState<ReadonlySet<string>>(new Set())
-  const [expanded, setExpandedSet] = React.useState<ReadonlySet<string>>(new Set())
-  const [tree, setTree] = React.useState<readonly FileNode[]>([])
-  const [treeLoading, setTreeLoading] = React.useState(false)
-  // The project whose tree has answered at least once. Until it matches, an
-  // empty `tree` means "not here yet" and the panel draws skeleton rows.
-  const [treeLoadedFor, setTreeLoadedFor] = React.useState<ProjectTarget | null>(null)
-  const [treeError, setTreeError] = React.useState<string | null>(null)
-  const [treeTruncated, setTreeTruncated] = React.useState(false)
-  const [changed, setChanged] = React.useState<ReadonlySet<string>>(new Set())
-  const [creating, setCreating] = React.useState<"file" | "folder" | null>(null)
+  const readingAhead = React.useRef(false)
   const [deleting, setDeleting] = React.useState<readonly string[] | null>(null)
-  /** What Copy put aside for Paste: project paths, kept across folders until replaced. */
-  const [clipboard, setClipboard] = React.useState<readonly string[]>([])
   const [dropTarget, setDropTarget] = React.useState<string | null>(null)
   const [dragging, setDragging] = React.useState<readonly string[] | null>(null)
-  const [terminals, setTerminals] = React.useState<FilesPanelContextValue["terminals"]>({
-    count: 0,
-    closeAll: () => {},
-  })
-  const [codeChat, setCodeChat] = React.useState<FilesPanelContextValue["codeChat"]>(null)
-  const [commandRun, setCommandRun] = React.useState<FilesPanelContextValue["commandRun"]>(null)
-  // In an effect rather than a state initialiser: there is no `document` on
-  // the server, and the first client render has to match what it produced.
-  const [chatDock, setChatDock] = React.useState<HTMLDivElement | null>(null)
-  React.useEffect(() => {
-    const element = document.createElement("div")
-    element.className = "flex min-h-0 flex-1 flex-col"
-    setChatDock(element)
-  }, [])
 
   // New nodes land inside the selected folder, or beside the selected file --
   // the same place a file manager would put them. Nothing selected is the
@@ -411,14 +434,15 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
   /**
    * Rereads the tree.
    *
-   * A ref holds the last request's project so a reply for the project you
-   * just navigated away from cannot overwrite the one you are looking at.
+   * Each session counts its own requests, so a reply overtaken by a newer one
+   * is dropped, and one for a session you just left still lands in it.
    */
-  const treeRequest = React.useRef(0)
-  const treeLoadFailed = React.useRef(false)
+  const treeRequests = React.useRef(new Map<string, { ticket: number; failed: boolean }>())
   const refreshTree = React.useCallback(() => {
-    if (!target) return
-    const ticket = ++treeRequest.current
+    if (!target || key === null) return
+    const request = treeRequests.current.get(key) ?? { ticket: 0, failed: false }
+    treeRequests.current.set(key, request)
+    const ticket = ++request.ticket
     setTreeLoading(true)
     // Through the client cache, which keeps (and persists) the last tree of
     // every project, so opening one again starts from it -- see below.
@@ -442,49 +466,72 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
         return result
       })
       .then((result) => {
-        if (ticket !== treeRequest.current) return
+        if (ticket !== request.ticket) return
         setTree(result.tree)
         setTreeTruncated(result.truncated)
         // A load that works clears the last load that did not -- and only
         // that. A move or delete that failed reports here too, and it
         // refreshes the tree right after, so clearing every time would
         // wipe its message before anyone read it.
-        if (treeLoadFailed.current) {
-          treeLoadFailed.current = false
+        if (request.failed) {
+          request.failed = false
           setTreeError(null)
         }
       })
       .catch((error: unknown) => {
-        if (ticket !== treeRequest.current) return
+        if (ticket !== request.ticket) return
         setTree([])
-        treeLoadFailed.current = true
+        request.failed = true
         setTreeError(error instanceof Error ? error.message : String(error))
       })
       .finally(() => {
-        if (ticket !== treeRequest.current) return
+        if (ticket !== request.ticket) return
         setTreeLoading(false)
-        setTreeLoadedFor(target)
+        setTreeLoaded(true)
       })
-  }, [target, queryClient])
+    // `set` stands for every setter read from it, here and below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target, queryClient, key, set])
 
   // The tree belongs to the project, so it is refetched when that changes --
   // including on first sight of one. A tree seen before is shown at once
   // while the fresh one loads, rather than a skeleton.
   React.useEffect(() => {
+    if (!target) return
     setTreeError(null)
-    treeLoadFailed.current = false
-    if (!target) {
-      setTree([])
-      return
-    }
     const cached = queryClient.getQueryData<Awaited<ReturnType<typeof fetchTree>>>(treeKey(target))
     if (cached) {
       setTree(cached.tree)
       setTreeTruncated(cached.truncated)
-      setTreeLoadedFor(target)
+      setTreeLoaded(true)
     }
     refreshTree()
-  }, [target, refreshTree, queryClient])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target, refreshTree, queryClient, set])
+
+  /**
+   * The same, for a change someone else made: an agent or a build writes many
+   * files at once, and each event would list the whole project again. The
+   * first of a burst waits with the rest, at most half a second.
+   */
+  const refreshSoon = React.useRef<{ timer: ReturnType<typeof setTimeout> } | null>(null)
+  const latestRefresh = React.useRef(refreshTree)
+  latestRefresh.current = refreshTree
+  const refreshTreeSoon = React.useCallback(() => {
+    refreshSoon.current ??= {
+      timer: setTimeout(() => {
+        refreshSoon.current = null
+        latestRefresh.current()
+      }, TREE_BURST_MS),
+    }
+  }, [])
+  React.useEffect(
+    () => () => {
+      if (refreshSoon.current) clearTimeout(refreshSoon.current.timer)
+      refreshSoon.current = null
+    },
+    [],
+  )
 
   const readFile = React.useCallback(
     (path: string) => {
@@ -501,7 +548,10 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
         : fetchFileVersion(target!, path)
       void read
         .then(({ content, version }) => {
-          versions.current[path] = version
+          // Typed into while this was on its way: the edit wins.
+          const now = store.get(key)
+          if (now.buffers[path] !== undefined && unsavedPaths(now).includes(path)) return
+          setVersions((current) => ({ ...current, [path]: version }))
           setBuffers((current) => ({ ...current, [path]: content }))
           setSaved((current) => ({ ...current, [path]: content }))
           setFileErrors((current) => {
@@ -523,7 +573,8 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
           })
         })
     },
-    [target],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [target, key, set, store],
   )
 
   const value = React.useMemo<FilesPanelContextValue>(() => {
@@ -571,24 +622,18 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       refreshTree()
     }
 
-    function show(next: Project) {
-      // Tabs and buffers belong to a project, so they do not survive a move
-      // to another one -- carrying them over would show one project's paths
-      // above another's contents.
-      if (project?.id !== next.id) {
-        setTabs([])
-        setActiveTab(null)
-        setBuffers({})
-        setSaved({})
-        setFileErrors({})
-        setSelected(null)
-        setSelectedPaths(new Set())
-        setExpandedSet(new Set())
-        setTree([])
-        setChanged(new Set())
-        setCreating(null)
+    /** Puts a session's panel on screen, as it was left. */
+    function show(next: Project, withDock = false) {
+      const nextKey = panelKeyOf(next)
+      store.open(nextKey, next)
+      // Made here rather than in render: there is no `document` on the server.
+      if (withDock && !store.get(nextKey).chatDock) {
+        const element = document.createElement("div")
+        element.className = "flex min-h-0 flex-1 flex-col"
+        store.setters(nextKey).setChatDock(element)
       }
-      setProject(next)
+      setKey(nextKey)
+      return store.setters(nextKey)
     }
 
     /**
@@ -603,6 +648,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     }
 
     function openFile(path: string) {
+      timeOpening("editor-open", "[data-editor-view]")
       setTabs((current) => (current.includes(path) ? current : [...current, path]))
       setActiveTab(path)
       setSelected(path)
@@ -621,45 +667,59 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       // Always reread: the agent may have rewritten the file since it was
       // last opened, and the version on disk is the one being edited.
       // A buffer with unsaved edits is left alone.
-      const current = buffersRef.current
-      const isDirty = current[path] !== undefined && current[path] !== saved[path]
-      if (!isDirty) readFile(path)
+      const now = store.get(key)
+      if (unsavedPaths(now).includes(path)) return
+      // Read while the pointer was on its row: shown at once, and checked
+      // against the disk behind it.
+      const ahead =
+        target && now.buffers[path] === undefined
+          ? queryClient.getQueryData<{ content: string; version: string | null }>(qk.files.ahead(target, path))
+          : undefined
+      if (ahead) {
+        setBuffers((current) => ({ ...current, [path]: ahead.content }))
+        setSaved((current) => ({ ...current, [path]: ahead.content }))
+        setVersions((current) => ({ ...current, [path]: ahead.version }))
+      }
+      readFile(path)
     }
 
-    // Shuts the tree or the search, whichever is up; the chat column is not
-    // theirs to close.
-    function closeFileSidebar() {
-      setSidebar((current) => (current === "files" || current === "search" ? null : current))
+    function prefetchFile(path: string) {
+      if (!target || saveData() || readingAhead.current || parseResourceTab(path)) return
+      if (isPreviewable(path) || isOfficeFile(path) || isCollaboraFile(path)) return
+      if (store.get(key).buffers[path] !== undefined) return
+      readingAhead.current = true
+      void queryClient
+        .prefetchQuery({
+          queryKey: qk.files.ahead(target, path),
+          queryFn: () => fetchFileVersion(target, path),
+          staleTime: 30_000,
+          gcTime: 60_000,
+          retry: false,
+        })
+        .finally(() => {
+          readingAhead.current = false
+        })
     }
 
     return {
+      panelKey: key,
       project,
       sidebar,
       filesOpen: sidebar === "files",
       searchOpen: sidebar === "search",
       openFiles: (next) => {
-        show(next)
-        setSidebar("files")
+        timeOpening("panel-open", '[data-slot="right-sidebar"][data-state="open"]')
+        show(next).setSidebar("files")
       },
       closeFiles: () => setSidebar((current) => (current === "files" ? null : current)),
       openSearch: () => setSidebar("search"),
       closeSearch: () => setSidebar((current) => (current === "search" ? null : current)),
-      setCurrentProject: (next) => {
-        // The tree and the search belong to the project they were opened
-        // for; a page showing another one folds them away rather than
-        // leaving one project's files beside another's conversation.
-        if (project?.id !== next.id) closeFileSidebar()
-        show(next)
-        // Every view of a project starts as the conversation; a file view
-        // left over from the last project would open on nothing.
-        setMode("chat")
-      },
+      setCurrentProject: (next) => void show(next, true),
+      leaveProject: (left) => setKey((current) => (current === left ? null : current)),
       onProjectPage,
       setOnProjectPage,
       updateCurrentProject: (next) =>
-        setProject((current) =>
-          current?.id === next.id && current.sessionHash === next.sessionHash ? next : current,
-        ),
+        store.setters(panelKeyOf(next)).setProject(next),
 
       mode,
       setMode: (next) => {
@@ -681,6 +741,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       tabs,
       activeTab,
       openFile,
+      prefetchFile,
       reveal,
       revealInFile: (path, line) => {
         openFile(path)
@@ -739,10 +800,9 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       saving: savingFiles,
       save: async (path, given) => {
         if (given !== undefined) {
-          buffersRef.current = { ...buffersRef.current, [path]: given }
           setBuffers((current) => ({ ...current, [path]: given }))
         }
-        const text = buffersRef.current[path]
+        const text = store.get(key).buffers[path]
         const resource = parseResourceTab(path)
         if (resource) {
           if (text === undefined) return
@@ -767,10 +827,11 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
           return
         }
         // A live file is written back by the collab service as it is typed.
-        if (!target || text === undefined || liveRef.current.has(path)) return
+        if (!target || text === undefined || store.get(key).live.has(path)) return
         setSavingFiles((current) => new Set(current).add(path))
         try {
-          versions.current[path] = await saveFile(target, path, text, versions.current[path])
+          const version = await saveFile(target, path, text, store.get(key).versions[path])
+          setVersions((current) => ({ ...current, [path]: version }))
           // What is on disk is now what is in the buffer, so the tab stops
           // reading as modified.
           setSaved((current) => ({ ...current, [path]: text }))
@@ -791,7 +852,8 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
             })
             if (error.content !== null) {
               const content = error.content
-              versions.current[path] = error.version
+              const version = error.version
+              setVersions((current) => ({ ...current, [path]: version }))
               setBuffers((current) => ({ ...current, [path]: content }))
               setSaved((current) => ({ ...current, [path]: content }))
             } else {
@@ -858,7 +920,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
 
       tree,
       treeLoading,
-      treeLoaded: treeLoadedFor === target,
+      treeLoaded,
       treeError,
       treeTruncated,
       refreshTree,
@@ -867,17 +929,13 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       changed,
       noteChanged: (path, change) => {
         setChanged((current) => new Set(current).add(path))
-        refreshTree()
+        refreshTreeSoon()
         // An open file the agent rewrote is reread, so the editor is not
         // showing a version that no longer exists on disk. An unsaved edit of
         // your own wins: it is yours, and it is not on disk anywhere else.
-        // Read from the closure rather than inside a state updater: an
-        // updater is meant to be pure, and React runs it twice in
-        // development, which fetched the file twice per change.
-        const current = buffersRef.current
-        const open = current[path] !== undefined
-        const isDirty = open && current[path] !== saved[path]
-        if (change !== "deleted" && open && !isDirty && !liveRef.current.has(path)) readFile(path)
+        const now = store.get(key)
+        const open = now.buffers[path] !== undefined
+        if (change !== "deleted" && open && !now.live.has(path) && !unsavedPaths(now).includes(path)) readFile(path)
       },
 
       creating,
@@ -1023,7 +1081,12 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       dragging,
       setDragging,
     }
+    // `set` stands for the session's setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    key,
+    set,
+    store,
     project,
     onProjectPage,
     sidebar,
@@ -1041,7 +1104,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     expanded,
     tree,
     treeLoading,
-    treeLoadedFor,
+    treeLoaded,
     treeError,
     treeTruncated,
     live,
@@ -1059,6 +1122,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     target,
     readFile,
     refreshTree,
+    refreshTreeSoon,
     toast,
     queryClient,
   ])
@@ -1074,14 +1138,12 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
   const showsFiles = project !== null && (sidebar === "files" || tabs.length > 0)
   // Every tree of the project shares its topic: a change in another session's
   // worktree, or in the checkout while a session is shown, is not this one.
-  const refreshTreeRef = React.useRef(refreshTree)
-  refreshTreeRef.current = refreshTree
   useProjectEvents(
     project?.id,
     (event) => {
       // Too many to name -- an install, a build: read the tree again.
       if (event.type === "resource.changed" && event.resource === "files") {
-        if ((event.id ?? null) === sessionHash) refreshTreeRef.current()
+        if ((event.id ?? null) === sessionHash) refreshTreeSoon()
         return
       }
       // Any writer but this tab: another person, the agent, a git checkout.
@@ -1091,18 +1153,31 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     },
     { files: showsFiles, tree: sessionHash },
   )
-  const showedFiles = React.useRef(showsFiles)
+  const showed = React.useRef({ key, showsFiles })
   React.useEffect(() => {
-    if (showsFiles && !showedFiles.current) refreshTree()
-    showedFiles.current = showsFiles
-  }, [showsFiles, refreshTree])
+    // Opening a session reads its tree already (above); this is for the panel.
+    if (showsFiles && !showed.current.showsFiles && showed.current.key === key) refreshTree()
+    showed.current = { key, showsFiles }
+  }, [showsFiles, refreshTree, key])
+
+  // A session coming back missed what changed on disk while it was away: its
+  // open files are read again behind the text they already show.
+  const rereadRef = React.useRef<() => void>(() => {})
+  rereadRef.current = () => {
+    const now = store.get(key)
+    const unsaved = new Set(unsavedPaths(now))
+    for (const path of now.tabs) {
+      if (now.buffers[path] !== undefined && !unsaved.has(path) && !now.live.has(path)) readFile(path)
+    }
+  }
+  React.useEffect(() => rereadRef.current(), [key])
 
   const buffersValue = React.useMemo<FileBuffersContextValue>(
     () => ({
       buffers,
       setBuffer: (path, text) => setBuffers((current) => ({ ...current, [path]: text })),
     }),
-    [buffers],
+    [buffers, setBuffers],
   )
 
   return (
@@ -1128,28 +1203,63 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
  * it writes state a parent owns.
  */
 export function useCurrentProject(project: Project) {
-  const { setCurrentProject, updateCurrentProject, setOnProjectPage, closeFiles, closeSearch } = useFilesPanel()
+  const { setCurrentProject, updateCurrentProject, setOnProjectPage, leaveProject } = useFilesPanel()
+  const key = panelKeyOf(project)
   // The same project, read again: the header's menus name it as it is now.
   React.useEffect(() => updateCurrentProject(project), [project, updateCurrentProject])
-  React.useEffect(() => {
+  // Before paint: a session that comes back is drawn with its own view and
+  // tree from its first frame. Leaving the page puts them away with it.
+  React.useLayoutEffect(() => {
     setCurrentProject(project)
     setOnProjectPage(true)
-    // Leaving the project's page -- for another project, its notes, the
-    // dashboard -- folds the tree away: it was opened for this page, and a
-    // column of files beside a page that cannot open them is only lost width.
-    // "Open Files" from the project list is untouched, since it never
-    // mounts this page.
     return () => {
       setOnProjectPage(false)
-      closeFiles()
-      closeSearch()
+      leaveProject(key)
     }
-    // Identity is the project and the session's tree, not the object: the
-    // page re-renders with a new object on every navigation within the same
-    // project.
+    // Identity is the session, not the object: the page re-renders with a new
+    // object on every navigation within the same project.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id, project.sessionHash])
+  }, [key, project.sessionHash])
 }
+
+/**
+ * One session's own panel, for the views inside it. While another session is
+ * on screen this one keeps the last it had: its views must not turn into the
+ * other's, and what it does late -- a save, a read -- is still its own.
+ */
+export function PanelScope({ panelKey, children }: { panelKey: string; children: React.ReactNode }) {
+  const panel = useFilesPanel()
+  const files = useFileBuffers()
+  const [own, setOwn] = React.useState<{ panel: FilesPanelContextValue; files: FileBuffersContextValue } | null>(null)
+  const current = panel.panelKey === panelKey
+  if (current && (own?.panel !== panel || own.files !== files)) setOwn({ panel, files })
+  const shown = current ? { panel, files } : own
+  // Not opened yet: an empty panel, with no dock, so the chat waits for its own.
+  const blank = React.useMemo(
+    () => ({ ...panel, ...BLANK_PANEL }),
+    // Only until the session is first on screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  return (
+    <FilesPanelContext.Provider value={shown?.panel ?? blank}>
+      <FileBuffersContext.Provider value={shown?.files ?? NO_BUFFERS}>{children}</FileBuffersContext.Provider>
+    </FilesPanelContext.Provider>
+  )
+}
+
+const BLANK_PANEL = {
+  panelKey: null,
+  project: null,
+  chatDock: null,
+  sidebar: null,
+  mode: "chat",
+  tabs: [],
+  activeTab: null,
+  codeChat: null,
+  commandRun: null,
+} satisfies Partial<FilesPanelContextValue>
+const NO_BUFFERS: FileBuffersContextValue = { buffers: {}, setBuffer: () => {} }
 
 /**
  * The folder a new node belongs in: the selection itself when it is a folder,

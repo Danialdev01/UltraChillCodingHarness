@@ -137,6 +137,15 @@ export function lineageOf(messages: readonly ChatMessage[]): LineageEntry[] {
 }
 
 /**
+ * The subagents that go on working after the turn that sent them ended:
+ * those with a session of their own. A CLI's built-in one ends with its
+ * turn, and a call cut off before it spawned anything never started.
+ */
+export function agentsStillOut(entries: readonly LineageEntry[]): LineageEntry[] {
+  return entries.filter((entry) => entry.run.status === "running" && Boolean(entry.run.childHash))
+}
+
+/**
  * How long a subagent that has finished stays among the running ones before
  * it folds into Done: long enough to see it come back, and click it.
  */

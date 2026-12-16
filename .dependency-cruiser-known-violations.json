@@ -1,0 +1,1140 @@
+[
+  {
+    "type": "cycle",
+    "from": "packages/agent/src/loop.ts",
+    "to": "packages/agent/src/run-tool.ts",
+    "unresolvedTo": "./run-tool.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-agent"
+    },
+    "cycle": [
+      {
+        "name": "packages/agent/src/run-tool.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/agent/src/loop.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/commands.ts",
+    "to": "packages/protocol/src/database.ts",
+    "unresolvedTo": "./database.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/effort-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/commands.ts",
+    "to": "packages/protocol/src/events.ts",
+    "unresolvedTo": "./events.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/effort-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/commands.ts",
+    "to": "packages/protocol/src/framework-file.ts",
+    "unresolvedTo": "./framework-file.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/framework-file.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/effort-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/commands.ts",
+    "to": "packages/protocol/src/plain.ts",
+    "unresolvedTo": "./plain.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/effort-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/context-budget.ts",
+    "to": "packages/protocol/src/events.ts",
+    "unresolvedTo": "./events.js",
+    "dependencyTypes": [
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/context-budget.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/database.ts",
+    "to": "packages/protocol/src/plain.ts",
+    "unresolvedTo": "./plain.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/effort.ts",
+    "to": "packages/protocol/src/commands.ts",
+    "unresolvedTo": "./commands.js",
+    "dependencyTypes": [
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/effort.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/events.ts",
+    "to": "packages/protocol/src/database.ts",
+    "unresolvedTo": "./database.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/events.ts",
+    "to": "packages/protocol/src/framework-file.ts",
+    "unresolvedTo": "./framework-file.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/framework-file.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/events.ts",
+    "to": "packages/protocol/src/plain.ts",
+    "unresolvedTo": "./plain.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/framework-file.ts",
+    "to": "packages/protocol/src/plain.ts",
+    "unresolvedTo": "./plain.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/context-budget.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/framework-file.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/harness-instructions.ts",
+    "to": "packages/protocol/src/commands.ts",
+    "unresolvedTo": "./commands.js",
+    "dependencyTypes": [
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/harness-instructions.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/harness-instructions.ts",
+    "to": "packages/protocol/src/events.ts",
+    "unresolvedTo": "./events.js",
+    "dependencyTypes": [
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/harness-instructions.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/model-profiles.ts",
+    "to": "packages/protocol/src/model-routing.ts",
+    "unresolvedTo": "./model-routing.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/model-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/model-profiles.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/model-routing.ts",
+    "to": "packages/protocol/src/events.ts",
+    "unresolvedTo": "./events.js",
+    "dependencyTypes": [
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/model-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/plain.ts",
+    "to": "packages/protocol/src/context-budget.ts",
+    "unresolvedTo": "./context-budget.js",
+    "dependencyTypes": [
+      "local",
+      "export"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/context-budget.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/plain.ts",
+    "to": "packages/protocol/src/effort.ts",
+    "unresolvedTo": "./effort.js",
+    "dependencyTypes": [
+      "local",
+      "export"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/effort.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/plain.ts",
+    "to": "packages/protocol/src/harness-instructions.ts",
+    "unresolvedTo": "./harness-instructions.js",
+    "dependencyTypes": [
+      "local",
+      "export"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/harness-instructions.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/plain.ts",
+    "to": "packages/protocol/src/model-profiles.ts",
+    "unresolvedTo": "./model-profiles.js",
+    "dependencyTypes": [
+      "local",
+      "export"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/model-profiles.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/model-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/plain.ts",
+    "to": "packages/protocol/src/model-routing.ts",
+    "unresolvedTo": "./model-routing.js",
+    "dependencyTypes": [
+      "local",
+      "export"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/model-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/plain.ts",
+    "to": "packages/protocol/src/project-command-limits.ts",
+    "unresolvedTo": "./project-command-limits.js",
+    "dependencyTypes": [
+      "local",
+      "export"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/project-command-limits.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/project-commands.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/plain.ts",
+    "to": "packages/protocol/src/subagent-routing.ts",
+    "unresolvedTo": "./subagent-routing.js",
+    "dependencyTypes": [
+      "local",
+      "export"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/subagent-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/plain.ts",
+    "to": "packages/protocol/src/workspace-roles.ts",
+    "unresolvedTo": "./workspace-roles.js",
+    "dependencyTypes": [
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/workspace-roles.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/subagent-routing.ts",
+    "to": "packages/protocol/src/events.ts",
+    "unresolvedTo": "./events.js",
+    "dependencyTypes": [
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/subagent-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/subagent-routing.ts",
+    "to": "packages/protocol/src/model-profiles.ts",
+    "unresolvedTo": "./model-profiles.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/model-profiles.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/model-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/subagent-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "packages/protocol/src/subagent-routing.ts",
+    "to": "packages/protocol/src/model-routing.ts",
+    "unresolvedTo": "./model-routing.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-cycles-in-protocol"
+    },
+    "cycle": [
+      {
+        "name": "packages/protocol/src/model-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/events.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/database.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/plain.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "packages/protocol/src/subagent-routing.ts",
+        "dependencyTypes": [
+          "local",
+          "export"
+        ]
+      }
+    ]
+  }
+]

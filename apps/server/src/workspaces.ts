@@ -59,6 +59,8 @@ export interface ProjectSummary {
   deleteBranchOnSettle?: boolean;
   /** Each session on `ucch/{hash}` in a worktree; false: they share the checkout. */
   sessionBranches?: boolean;
+  /** Runs that edit files pass the project's checks before they finish. */
+  doneGate?: boolean;
 }
 
 /**
@@ -76,6 +78,7 @@ export interface ProjectRow extends ProjectSummary {
   autoPushBase: boolean;
   deleteBranchOnSettle: boolean;
   sessionBranches: boolean;
+  doneGate: boolean;
   lastActiveAt: Date;
   createdAt: Date;
   /** Whether a turn is in flight in any of this project's threads. */
@@ -364,16 +367,17 @@ export class WorkspaceService {
   }
 
   /** Renames a project, through `findByHash` so only a member can. */
-  /** The base branch and settle options, as Project Settings sets them. */
-  async setGitSettings(
+  /** The base branch, settle options and done gate, as Project Settings sets them. */
+  async setProjectSettings(
     projectId: string,
-    settings: { baseBranch?: string; autoPushBase?: boolean; deleteBranchOnSettle?: boolean; sessionBranches?: boolean },
+    settings: { baseBranch?: string; autoPushBase?: boolean; deleteBranchOnSettle?: boolean; sessionBranches?: boolean; doneGate?: boolean },
   ): Promise<void> {
     const set: Partial<typeof projects.$inferInsert> = {};
     if (settings.baseBranch !== undefined) set.defaultBranch = settings.baseBranch;
     if (settings.autoPushBase !== undefined) set.autoPushBase = settings.autoPushBase;
     if (settings.deleteBranchOnSettle !== undefined) set.deleteBranchOnSettle = settings.deleteBranchOnSettle;
     if (settings.sessionBranches !== undefined) set.sessionBranches = settings.sessionBranches;
+    if (settings.doneGate !== undefined) set.doneGate = settings.doneGate;
     if (Object.keys(set).length === 0) return;
     await this.db.update(projects).set(set).where(eq(projects.id, projectId));
   }
@@ -415,6 +419,7 @@ export class WorkspaceService {
         autoPushBase: projects.autoPushBase,
         deleteBranchOnSettle: projects.deleteBranchOnSettle,
         sessionBranches: projects.sessionBranches,
+        doneGate: projects.doneGate,
       })
       .from(projects)
       .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
@@ -474,6 +479,7 @@ export class WorkspaceService {
         autoPushBase: projects.autoPushBase,
         deleteBranchOnSettle: projects.deleteBranchOnSettle,
         sessionBranches: projects.sessionBranches,
+        doneGate: projects.doneGate,
         lastActiveAt: projects.lastActiveAt,
         createdAt: projects.createdAt,
         running: sql<boolean>`exists (

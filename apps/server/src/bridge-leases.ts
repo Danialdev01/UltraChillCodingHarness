@@ -52,6 +52,14 @@ export const LEASE_WAIT_MS = 30_000;
 /** A lease line is a token and a type; a spawn line carries a task, held to this. */
 const MAX_REQUEST_BYTES = 128 * 1024;
 
+/**
+ * An output to store (plan12): up to `OUTPUT_MAX_STORED_BYTES` of text, and
+ * what JSON escaping adds. Only for a connection whose line already opens
+ * with a live turn's token; anything else keeps the small limit.
+ */
+const MAX_STORE_REQUEST_BYTES = 12 * 1024 * 1024;
+const STORE_REQUEST_HEAD = /^\{"type":"collaboration","token":"([A-Za-z0-9_-]+)","name":"output_store",/;
+
 export interface Holder {
   ownerId: string;
   threadId: string;
@@ -148,6 +156,7 @@ export class BridgeLeases {
     let release: (() => void) | null = null;
     let asked = false;
     let buffer = "";
+    let limit = MAX_REQUEST_BYTES;
 
     const reply = (frame: Record<string, unknown>) => {
       if (!socket.destroyed) socket.write(`${JSON.stringify(frame)}\n`);
@@ -161,8 +170,15 @@ export class BridgeLeases {
     socket.on("data", (chunk: string) => {
       if (asked) return;
       buffer += chunk;
-      if (buffer.length > MAX_REQUEST_BYTES) return refuse("request too long");
-      const end = buffer.indexOf("\n");
+      if (buffer.length > limit && limit === MAX_REQUEST_BYTES) {
+        const head = STORE_REQUEST_HEAD.exec(buffer.slice(0, 300));
+        if (head && this.#tokens.has(head[1]!)) limit = MAX_STORE_REQUEST_BYTES;
+      }
+      if (buffer.length > limit) return refuse("request too long");
+      // Only the new piece can hold the line's end: an output arrives in
+      // many pieces, and searching it all again for each is quadratic.
+      const at = chunk.indexOf("\n");
+      const end = at < 0 ? -1 : buffer.length - chunk.length + at;
       if (end < 0) return;
       asked = true;
       let request: { type?: unknown; token?: unknown; description?: unknown; task?: unknown; model?: unknown; background?: unknown; name?: unknown; args?: unknown; op?: unknown };

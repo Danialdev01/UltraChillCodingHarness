@@ -1163,8 +1163,17 @@ describe("subscription accounts", () => {
   });
   const bound = thread({ provider: "claude", createdByUserId: USER });
 
-  it("never lets an automatic switch move to another account of the same provider", () => {
-    expect(run({ project: project(), thread: bound, profile: profile() }, switching({ auto: true }))).toMatchObject({
+  it("lets an automatic switch move to another account of the same provider only at a usage limit", () => {
+    const state = { project: project(), thread: bound, profile: profile() };
+    for (const reason of [undefined, "manual"] as const) {
+      expect(run(state, switching({ auto: true, ...(reason ? { reason } : {}) }))).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    }
+    expect(run(state, switching({ auto: true, reason: "limit" }))).toMatchObject({
+      ok: true,
+      events: [{ type: "thread.harness_switch_requested", targetProvider: "claude", toProfileId: WORK, auto: true }],
+    });
+    // Never to somebody else's.
+    expect(run({ ...state, profile: profile({ subject: OTHER_USER }) }, switching({ auto: true, reason: "limit" }))).toMatchObject({
       ok: false,
       error: { code: "forbidden" },
     });

@@ -44,6 +44,7 @@ export const knowledgeSearch = defineTool({
     'Search the workspace\'s knowledge -- shared notes, this project\'s notes, Resources files (text read out of PDFs and Office files too) and knowledge bases -- and get ranked refs with a short snippet each. Words match as prefixes; "quoted phrases", -exclude, tag:#x and path:Folder work on notes. Read a hit with knowledge_read.',
   permission: "read",
   inputSchema: z.strictObject({
+    response_format: z.enum(["concise", "detailed"]).nullable().describe("Default concise. Detailed adds longer snippets."),
     query: z.string().min(1).max(400),
     scope: Scope.nullable(),
     limit: z.number().int().min(1).max(30).nullable(),
