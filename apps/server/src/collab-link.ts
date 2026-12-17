@@ -1,4 +1,4 @@
-import { connect } from "node:net";
+import { forwardUpgrade } from "./forward-upgrade.js";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { NoteDoc } from "@ucch/protocol";
@@ -46,26 +46,7 @@ export class CollabLink {
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
     const pathname = (request.url ?? "/").split("?")[0]!;
     if (pathname !== "/collab" && !pathname.startsWith("/collab/")) return false;
-    const upstream = connect(Number(this.#upstream.port || 80), this.#upstream.hostname, () => {
-      let lines = `${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`;
-      for (let i = 0; i < request.rawHeaders.length; i += 2) {
-        lines += `${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}\r\n`;
-      }
-      upstream.write(`${lines}\r\n`);
-      if (head.length > 0) upstream.write(head);
-      upstream.pipe(socket).pipe(upstream);
-    });
-    const close = () => {
-      upstream.destroy();
-      socket.destroy();
-    };
-    upstream.on("error", (error) => {
-      this.#log?.error({ err: error }, "collab service unreachable");
-      if (socket.writable) socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
-      close();
-    });
-    socket.on("error", close);
-    socket.on("close", () => upstream.destroy());
+    forwardUpgrade(this.#upstream, request, socket, head, (error) => this.#log?.error({ err: error }, "collab service unreachable"));
     return true;
   }
 

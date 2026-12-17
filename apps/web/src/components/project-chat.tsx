@@ -146,6 +146,7 @@ import { UcchClient, type ClientEvent } from "@/lib/client";
 import { openSessionReplay, type SessionReplay } from "@/lib/session-replay";
 import { park, unpark } from "@/lib/session-stage";
 import { useMessageWindow } from "@/hooks/use-message-window";
+import { messageShift } from "@/lib/message-window";
 import { useSettledMessages } from "@/hooks/use-settled-messages";
 import { useEffectOnChange } from "@/hooks/use-effect-on-change";
 import type { ThreadStore, LiveTurn } from "@/lib/thread-store";
@@ -296,7 +297,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const clientRef = useRef<UcchClient | null>(sharedClient);
   clientRef.current = sharedClient;
   const [threadId, setThreadId] = useState<string | null>(null);
-  // Until the opening thread's history has replayed, an empty `events` means
+  // Until the opening thread's newest turns have replayed, an empty `events` means
   // "not here yet" rather than "nothing said", and the list is a skeleton.
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [draft, setDraft] = useState("");
@@ -692,7 +693,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * apart from the client's capped history of everything.
    *
    * Holds the thread's subscription for as long as it is on screen, and
-   * resolves once its history has replayed. The subscription's own events
+   * resolves once its newest turns have replayed; a long thread's older ones
+   * come in above them after that. The subscription's own events
    * fill the store, the replay included even when another view had the
    * thread open first; the acks to this tab's commands come through
    * `onEvent`, ahead of their push, and only logged events are taken from
@@ -726,6 +728,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     threadStore?.subscribe ?? subscribeToNothing,
     () => threadStore?.live ?? NO_TURNS,
     () => NO_TURNS,
+  );
+  // Older history still coming in, above what is on screen.
+  const backfilling = useSyncExternalStore(
+    threadStore?.subscribe ?? subscribeToNothing,
+    () => threadStore?.backfilling ?? false,
+    () => false,
   );
   // The sent message's turn waiting for the server to have a slot: how many
   // are ahead of it, or null.
@@ -1047,13 +1055,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const viewMode = useChatViewMode();
 
   /** Scrolls a message to the top of the view, for the prompt arrows. */
-  const reachRef = useRef<(index: number) => void>(() => {});
-  const jumpTo = useCallback((index: number) => {
-    reachRef.current(index);
+  const reachRef = useRef<(position: number) => void>(() => {});
+  const jumpTo = useCallback((position: number) => {
+    reachRef.current(position);
     // Measured against the list and scrolled there, for the same reason as
     // `scrollToEnd`: `scrollIntoView` would move the page box as well.
     const list = listRef.current;
-    const block = blockRefs.current.get(index);
+    const block = blockRefs.current.get(position);
     if (!list || !block) return;
     const top = block.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
     list.scrollTo({ top: top - Number.parseFloat(getComputedStyle(list).paddingTop), behavior: "smooth" });
@@ -1125,6 +1133,19 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // -- and the streaming turn is laid over it on every update: only that
   // turn's message is new, so only it draws again.
   const settled = useMemo(() => toMessages(durableEvents), [durableEvents]);
+  // Older messages come in above the ones drawn, so a message is known by
+  // its position, not its index (`message-window.ts`): its key, its ref and
+  // its tick on the rail stay its own.
+  const placedRef = useRef({ store: threadStore, messages: settled.messages, origin: 0 });
+  if (placedRef.current.messages !== settled.messages) {
+    const placed = placedRef.current;
+    placedRef.current = {
+      store: threadStore,
+      messages: settled.messages,
+      origin: placed.store === threadStore ? placed.origin + messageShift(placed.messages, settled.messages) : 0,
+    };
+  }
+  const origin = placedRef.current.origin;
   const {
     messages,
     running: turnRunning,
@@ -1212,7 +1233,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   /**
    * The conversation rail: a tick per turn, a turn being a prompt and all the
    * agent did for it. Keyed by the prompt's position (`m3`), which survives
-   * the optimistic message turning into the stored one. Rebuilt on every
+   * the optimistic message turning into the stored one, and older turns
+   * coming in above it. Rebuilt on every
    * render while a reply streams, but cheap, and handed on as the same array
    * when no prompt changed, so the rail does not draw again per token.
    */
@@ -1220,16 +1242,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const railTurns = useMemo(() => {
     const next: RailTurn[] = [];
     messages.forEach((m, i) => {
-      if (m.role === "user" && !m.agentMessage && !m.switched && !m.cleared) next.push({ id: turnAnchor(i), preview: turnPreview(m.text, m.attachments) });
+      if (m.role === "user" && !m.agentMessage && !m.switched && !m.cleared) next.push({ id: turnAnchor(i - origin), preview: turnPreview(m.text, m.attachments) });
     });
     const prev = railTurnsRef.current;
     const same = prev.length === next.length && prev.every((t, i) => t.id === next[i]?.id && t.preview === next[i]?.preview);
     if (!same) railTurnsRef.current = next;
     return railTurnsRef.current;
-  }, [messages]);
+  }, [messages, origin]);
   // A long conversation is drawn from its end; a jump draws up to its target.
-  const { start: firstDrawn, reach } = useMessageWindow(listRef, messages.length, historyLoaded);
-  reachRef.current = reach;
+  const { start: firstDrawn, reach } = useMessageWindow(listRef, messages.length, historyLoaded, origin);
+  reachRef.current = (position) => reach(position + origin);
   // Not while a reply streams: the last message would be measured half-written.
   useSettledMessages(blockRefs, historyLoaded && !messages.at(-1)?.streaming, [messages.length, firstDrawn]);
   const railIds = useMemo(() => railTurns.map((t) => t.id), [railTurns]);
@@ -1461,7 +1483,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     () => settled.messages.filter((m) => m.role === "user" && !m.agentMessage && m.text.trim()).map((m) => m.text),
     [settled],
   );
-  const neighbours = useMemo(() => promptNeighbours(settled.messages), [settled]);
+  // Older prompts arriving move the entries down: a walk stays on its own.
+  const walkedRef = useRef(promptHistory);
+  useLayoutEffect(() => {
+    const before = walkedRef.current;
+    walkedRef.current = promptHistory;
+    const { index } = history.current;
+    const added = promptHistory.length - before.length;
+    if (index === null || added <= 0 || promptHistory[added] !== before[0] || promptHistory.at(-1) !== before.at(-1)) return;
+    history.current = { ...history.current, index: index + added };
+  }, [promptHistory]);
+  const neighbours = useMemo(() => promptNeighbours(settled.messages, origin), [settled, origin]);
 
   const recall = useCallback(
     (direction: "back" | "forward") => {
@@ -2767,7 +2799,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   })();
 
   /** A conversation with nothing in it yet: the opening screen. */
-  const empty = historyLoaded && messages.length === 0 && !active && prompts.length === 0;
+  const empty = historyLoaded && !backfilling && messages.length === 0 && !active && prompts.length === 0;
 
   /**
    * The composer floats over the thread; its height, as `--composer-h` on the
@@ -2889,7 +2921,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           )}
         >
           <div data-page-column="" className="mx-auto flex max-w-3xl flex-col gap-3 @md:gap-4">
-            {continuedFrom && (
+            {/* With the first message, so it does not push down what is being read. */}
+            {continuedFrom && firstDrawn === 0 && (
               <HandoffRow
                 direction="from"
                 href={threadHref(continuedFrom.hash)}
@@ -2903,7 +2936,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   href={parentSession ? threadHref(parentSession.hash) : null}
                   label="A subagent's session: its final answer went back to the session that started it"
                 />
-                {subagentTask && (
+                {subagentTask && firstDrawn === 0 && (
                   <div className="flex justify-center" data-testid="subagent-session-actions">
                     <Button
                       type="button"
@@ -2923,7 +2956,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             {detail ? (
               <SubagentDetail entry={detail} onBack={closeDetail} renderWork={renderSubagentWork} parentRequest={detailParentRequest}
                 conversation={detailMessages.map((message, i) => <Message key={i} ref={null} message={message} hash={project.hash} onPreview={setPreviewing} rating={null} onRate={rate} neighbours={undefined} onJump={() => {}} viewMode={viewMode} />)} />
-            ) : !historyLoaded && messages.length === 0 ? (
+            ) : (!historyLoaded || backfilling) && messages.length === 0 ? (
               <ConversationSkeleton />
             ) : messages.length === 0 ? (
               <>
@@ -2942,7 +2975,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               <ChatImageHostProvider value={{ target: targetOf(project), busy: running || sending || worktreeBlocked || !threadId, send: dispatchMessage }}>
               <PullRefsProvider target={pullTarget} projectHash={project.hash}>
               {messages.slice(firstDrawn).map((message, drawn) => {
-                const i = firstDrawn + drawn;
+                const i = firstDrawn + drawn - origin;
                 return (
                 <Message
                   key={i}
@@ -2990,6 +3023,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             turns={railTurns}
             activeId={activeTurn}
             onSelect={selectTurn}
+            loading={backfilling || firstDrawn > 0}
             className="absolute top-1/2 left-0 z-10 hidden -translate-y-1/2 @min-[54rem]:flex"
           />
         )}
@@ -3064,7 +3098,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       >
         {/* As wide as the thread above it: one reading column, prose and
             composer on the same edges, so the eye never re-finds the margin. */}
-        <div data-page-column="" className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2">
+        <div data-page-column="" style={composerGlassStyle(composerGlass)} className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2">
           {/* Above the box rather than inside it: it is about the turn, not
               about what is being typed, and it must not move the composer
               when it appears and goes. */}
@@ -3243,7 +3277,6 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               "light:border-border-strong light:shadow-raised light:rounded-[14px] light:focus-within:border-ring light:focus-within:ring-ring light:focus-within:ring-1",
               empty && "@2xl:shadow-md light:@2xl:shadow-raised",
             )}
-            style={composerGlassStyle(composerGlass)}
             onSubmit={(e) => {
               e.preventDefault();
               submit();
@@ -4015,9 +4048,9 @@ async function createThread(client: UcchClient, project: Project): Promise<strin
  * One message. Memoised: while an answer streams only its own message is a
  * new object (`overlayLive`), so every other one is skipped.
  */
-/** The rail's id for the prompt at `index`, and its anchor in the DOM (`data-turn-id`). */
-function turnAnchor(index: number): string {
-  return `m${index}`;
+/** The rail's id for the prompt at `position`, and its anchor in the DOM (`data-turn-id`). */
+function turnAnchor(position: number): string {
+  return `m${position}`;
 }
 
 /**
@@ -4625,7 +4658,7 @@ function PlannedTasksCard({
 }) {
   const pending = list.tasks === undefined && list.error === undefined;
   return (
-    <div className="bg-muted relative rounded-xl border px-3 py-2 text-sm" data-testid="planned-card" data-pending={pending || undefined}>
+    <div className="composer-glass relative rounded-xl border px-3 py-2 text-sm" data-testid="planned-card" data-pending={pending || undefined}>
       <div className="text-muted-foreground flex items-center gap-1.5 pr-6 text-xs">
         <ListTodoIcon className="size-3.5 shrink-0" />
         <span className="font-medium">Planned</span>

@@ -53,6 +53,8 @@ export type StaticFile =
   | { kind: "directory" }
   | { kind: "missing" };
 
+type PreviewTarget = { hosts: string[]; port: number };
+
 export interface PreviewGatewayOptions {
   rootDomain: string;
   scheme: "http" | "https";
@@ -61,13 +63,8 @@ export interface PreviewGatewayOptions {
   /** Signs the cookie. Absent, a per-process key: previews survive as long as the server. */
   secret?: string;
   resolve: (hash: string) => Promise<PreviewProject | null>;
-  /**
-   * Where the project's dev server actually is. Several hosts because a
-   * loopback server may be on either family: Vite binds `::1` unless told
-   * otherwise, `php artisan serve` binds `127.0.0.1`. The first one that
-   * accepts a connection is used. Loopback until containers arrive.
-   */
-  target: (project: PreviewProject, port: number) => { hosts: string[]; port: number };
+  /** Only addresses belonging to this project. Empty when it has no listener. */
+  target: (project: PreviewProject, port: number) => PreviewTarget | Promise<PreviewTarget>;
   /**
    * Reads a static preview's file from the project's working tree. It is the
    * workspace's path rules that keep this inside the tree (and away from
@@ -91,7 +88,7 @@ export const PREVIEW_COOKIE = "ucch_preview";
 const AUTH_PATH = "/__ucch/auth";
 const TICKET_TTL_MS = 60_000;
 const COOKIE_TTL_MS = 12 * 60 * 60 * 1000;
-/** How long a hash -> project lookup, or a host choice, is trusted before asking again. */
+/** How long a hash -> project lookup is trusted before asking again. */
 const RESOLVE_TTL_MS = 5_000;
 const RESOLVE_CACHE_MAX = 1_000;
 const PROBE_TIMEOUT_MS = 500;
@@ -114,8 +111,6 @@ const HOP_BY_HOP = new Set([
 export class PreviewGateway {
   readonly #tickets = new Map<string, { grant: PreviewGrant; expiresAt: number }>();
   readonly #resolved = new Map<string, { project: PreviewProject | null; expiresAt: number }>();
-  /** Which of a target's hosts answered last, by port. */
-  readonly #reachable = new Map<number, { host: string; expiresAt: number }>();
   readonly #secret: Buffer;
   readonly #now: () => number;
 
@@ -177,24 +172,15 @@ export class PreviewGateway {
   }
 
   /** Whether the project's dev server is up, wherever it bound. */
-  listening(project: PreviewProject, port: number): Promise<boolean> {
-    return PreviewGateway.reachable(this.options.target(project, port).hosts, port).then(Boolean);
+  async listening(project: PreviewProject, port: number): Promise<boolean> {
+    const target = await this.options.target(project, port);
+    return Boolean(await PreviewGateway.reachable(target.hosts, target.port));
   }
 
-  /**
-   * Picks the host to proxy to. The choice is remembered briefly so a page
-   * of fifty asset requests does not probe fifty times; when nothing
-   * answers, the first host is used so the request fails with an honest
-   * connection error rather than a guess.
-   */
-  async #connectTarget(project: PreviewProject, port: number): Promise<{ host: string; port: number }> {
-    const target = this.options.target(project, port);
-    const cached = this.#reachable.get(target.port);
-    if (cached && cached.expiresAt > this.#now()) return { host: cached.host, port: target.port };
-
-    const host = await PreviewGateway.reachable(target.hosts, target.port);
-    if (host) this.#reachable.set(target.port, { host, expiresAt: this.#now() + RESOLVE_TTL_MS });
-    return { host: host ?? target.hosts[0]!, port: target.port };
+  async #connectTarget(project: PreviewProject, port: number): Promise<{ host: string; port: number } | null> {
+    const target = await this.options.target(project, port);
+    const host = target.hosts.length > 1 ? await PreviewGateway.reachable(target.hosts, target.port) : target.hosts[0];
+    return host ? { host, port: target.port } : null;
   }
 
   // -- Cookie --------------------------------------------------------------
@@ -389,6 +375,7 @@ export class PreviewGateway {
     }
 
     const target = await this.#connectTarget(project, port);
+    if (!target) return sendHtml(res, 502, `Nothing on port ${port}`, notListening(port));
     const upstream = httpRequest({
       host: target.host,
       port: target.port,
@@ -544,6 +531,7 @@ export class PreviewGateway {
       if (socket.destroyed) this.#sockets.delete(socket);
     }
     const target = await this.#connectTarget(project, port);
+    if (!target) return rejectSocket(socket, "502 Bad Gateway");
     const upstream = httpRequest({
       host: target.host,
       port: target.port,
@@ -642,12 +630,12 @@ export function safeNext(next: string | null): string {
   return next;
 }
 
-function notListening(port: number, err: NodeJS.ErrnoException): string {
+function notListening(port: number, err?: NodeJS.ErrnoException): string {
   const why =
-    err.code === "ECONNREFUSED"
-      ? `Nothing is listening on port ${port} on this machine's loopback (127.0.0.1 or ::1).`
+    !err || err.code === "ECONNREFUSED"
+      ? `Nothing is listening on port ${port} for this project.`
       : `The dev server on port ${port} could not be reached (${err.code ?? err.message}).`;
-  return `${why} Start it in the project terminal, for example:<pre>php artisan serve --port=${port}\nnpm run dev -- --port ${port}\npython3 -m http.server ${port}</pre>Vite 6 and later also need <code>server.allowedHosts: true</code> so it accepts the preview hostname.`;
+  return `${why} Start it in the project terminal, for example:<pre>php artisan serve --host="$UCCH_PREVIEW_HOST" --port=${port}\nnpm run dev -- --host "$UCCH_PREVIEW_HOST" --port ${port}\npython3 -m http.server ${port} --bind "$UCCH_PREVIEW_HOST"</pre>Vite 6 and later also need <code>server.allowedHosts: true</code> so it accepts the preview hostname.`;
 }
 
 /** What a static site's files are served as, by extension; anything else is a download. */

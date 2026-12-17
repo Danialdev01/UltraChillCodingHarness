@@ -82,7 +82,7 @@ export function ResumeCard({
     <div
       role="status"
       data-testid="resume-card"
-      className="border-border bg-muted/40 flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs"
+      className="border-border composer-glass flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs"
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <ClockIcon className="text-muted-foreground size-3.5 shrink-0" />
@@ -146,7 +146,7 @@ export function PausedCard({
     <div
       role="status"
       data-testid="paused-card"
-      className="border-warning/40 bg-warning/10 flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs"
+      className="border-warning/40 composer-glass flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs"
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <PauseIcon className="text-warning size-3.5 shrink-0" />

@@ -1,3 +1,5 @@
+import type { Duplex } from "node:stream";
+import { forwardUpgrade } from "./forward-upgrade.js";
 import { createReadStream } from "node:fs";
 import { stat } from "@ucch/workspace-fs/fs";
 import { Agent, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
@@ -115,6 +117,13 @@ export class WebProxy {
     this.#upstream = new URL(options.upstream);
     this.#staticDir = options.staticDir ? normalize(options.staticDir) : undefined;
     this.#log = options.log;
+  }
+
+  /** Only called in development. Leave other sockets to the API. */
+  handleDevUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
+    if (request.url?.split("?")[0] !== "/_next/hmr") return false;
+    forwardUpgrade(this.#upstream, request, socket, head, (error) => this.#log?.error({ err: error }, "Next dev server unreachable"));
+    return true;
   }
 
   /** True when this handled the request; false leaves it to Fastify. */

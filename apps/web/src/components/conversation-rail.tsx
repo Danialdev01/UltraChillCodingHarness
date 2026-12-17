@@ -28,16 +28,22 @@ const FADE_PX = 16
  * than fit, and handles the keyboard (one Tab stop, arrows inside).
  * Absolutely placed by its parent, which must be `relative` around the
  * scroll box (not inside it) so the rail stays put while the thread moves.
+ *
+ * A long conversation comes in from its newest turn back, so the rail grows
+ * upwards; `loading` draws a few faint ticks above it until the first is in.
  */
 export const ConversationRail = React.memo(function ConversationRail({
   turns,
   activeId,
   onSelect,
+  loading = false,
   className,
 }: {
   turns: readonly RailTurn[]
   activeId: string | null
   onSelect: (id: string) => void
+  /** Older turns are still on their way. */
+  loading?: boolean
   className?: string
 }) {
   const scrollerRef = React.useRef<HTMLDivElement>(null)
@@ -109,7 +115,7 @@ export const ConversationRail = React.memo(function ConversationRail({
     move(to)
   }
 
-  if (total < 2) return null
+  if (total < 2 && !loading) return null
 
   const mask =
     fade.top || fade.bottom
@@ -121,12 +127,29 @@ export const ConversationRail = React.memo(function ConversationRail({
   return (
     <nav
       aria-label="Conversation messages"
+      aria-busy={loading}
       className={cn("flex max-h-[calc(100%-2rem)] flex-col", className)}
       onKeyDown={onKeyDown}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusIndex(null)
       }}
     >
+      {/* Outside the flow, so the ticks do not move when it goes. */}
+      {loading && (
+        <div
+          role="status"
+          title="Loading earlier messages"
+          className="absolute bottom-full left-0 [mask-image:linear-gradient(to_top,black,transparent)]"
+          data-testid="rail-loading"
+        >
+          <span className="sr-only">Loading earlier messages</span>
+          {[0, 1, 2].map((i) => (
+            <span key={i} aria-hidden className="flex items-center px-1.5" style={{ height: ROW_PX }}>
+              <span className="bg-border-strong h-0.5 w-3 rounded-full motion-safe:animate-pulse" style={{ animationDelay: `${(2 - i) * 150}ms` }} />
+            </span>
+          ))}
+        </div>
+      )}
       <div
         ref={scrollerRef}
         onScroll={updateFade}
@@ -192,7 +215,7 @@ const Tick = React.memo(function Tick({
         <span
           aria-hidden
           className={cn(
-            "h-0.5 rounded-full transition-[width,background-color] duration-150 ease-out motion-reduce:transition-none",
+            "h-0.5 rounded-full motion-safe:animate-[ucch-content-in_200ms_ease-out_backwards] transition-[width,background-color] duration-150 ease-out motion-reduce:transition-none",
             active
               ? "bg-foreground w-5"
               : "bg-border-strong group-hover/tick:bg-muted-foreground group-focus-visible/tick:bg-muted-foreground w-3 group-hover/tick:w-4 group-focus-visible/tick:w-4",

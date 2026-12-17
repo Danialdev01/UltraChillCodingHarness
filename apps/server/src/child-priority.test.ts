@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { HostExecutor } from "@ucch/agent";
@@ -50,7 +50,7 @@ describe("child priority", () => {
     const before = execFileSync("cat", [`/proc/${process.pid}/oom_score_adj`], { encoding: "utf8" }).trim();
     const wrap = wrapperFor(probed.tools!, children);
     const script = "cat /proc/self/oom_score_adj; nice; ionice";
-    const expected = "800\n10\nbest-effort: prio 7";
+    const expected = `800\n${Math.min(19, getPriority() + children.nice)}\nbest-effort: prio 7`;
 
     // As a provider CLI.
     const cli = await new HostProcessHost({ wrapArgv: wrap }).run({

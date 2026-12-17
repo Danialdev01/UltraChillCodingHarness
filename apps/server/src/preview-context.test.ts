@@ -7,7 +7,12 @@ const url = (hash: string, port: number) => `https://p${port}-${hash}.example.te
 describe("previewContextFor", () => {
   it("gives the agent loopback and the person the public address when the port answers", async () => {
     const ctx = await previewContextFor({ hash: "abc", previewPort: 5173 }, url, async () => "::1");
-    expect(ctx).toEqual({ localUrl: "http://localhost:5173", publicUrl: "https://p5173-abc.example.test" });
+    expect(ctx).toEqual({ localUrl: "http://[::1]:5173", publicUrl: "https://p5173-abc.example.test" });
+  });
+
+  it("keeps the project address when another server also uses its port", async () => {
+    const ctx = await previewContextFor({ hash: "abc", previewPort: 8000 }, url, async () => "127.32.1.5");
+    expect(ctx?.localUrl).toBe("http://127.32.1.5:8000");
   });
 
   it("is null when nothing listens, no port is set, or the site is static", async () => {

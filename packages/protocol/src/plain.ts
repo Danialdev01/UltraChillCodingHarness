@@ -79,6 +79,15 @@ export const THREAD_WINDOW = 1000;
 /** In the socket URL's `caps`: this client reads `replay` frames. */
 export const REPLAY_CAP = "replay1";
 
+/**
+ * In `caps`, with `REPLAY_CAP`: this client takes a long thread's newest
+ * turns first, and the rest after the subscription is answered.
+ */
+export const REPLAY_TAIL_CAP = "replaytail1";
+
+/** How many of a thread's newest turns come before the subscription is answered. */
+export const REPLAY_TAIL_TURNS = 3;
+
 // --- Databases ---------------------------------------------------------------
 
 /** The servers a connection can be to; `DatabaseEngine` is the schema. */

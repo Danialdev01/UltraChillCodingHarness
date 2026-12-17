@@ -118,7 +118,7 @@ it("streams captured rollout starts before exec finishes, discovers only this pa
     await writeFile(join(sessions, `rollout-${child[0].payload.id}.jsonl`), child.map(row => JSON.stringify(row)).join("\n") + "\n");
   }
   const host = new FakeProcessHost([{ match: () => true, waitForSignal: "SIGINT", lines: [stdout(JSON.stringify({ type: "thread.started", thread_id: parentId }))] }]);
-  const run = new CodexProvider("codex").run({ ...ids, ctx: { cwd: home, env: { CODEX_HOME: home }, host }, prompt: "probe" });
+  const run = new CodexProvider("codex", undefined, "auto", "exec").run({ ...ids, ctx: { cwd: home, env: { CODEX_HOME: home }, host }, prompt: "probe" });
   const events: Event[] = [];
   for await (const event of run.events) {
     events.push(event);
@@ -204,7 +204,7 @@ it("does not starve rollout polling while exec continuously streams other activi
     heartbeat = setInterval(() => child.emit(JSON.stringify({ type: "item.completed", item: { type: "reasoning", id: `heartbeat-${sequence++}`, text: "Parent is working" } })), 10);
     child.onSignal = () => { clearInterval(heartbeat); child.exit(); };
   });
-  const run = new CodexProvider("codex").run({ ...ids, ctx: { cwd: home, env: { CODEX_HOME: home }, host }, prompt: "probe" });
+  const run = new CodexProvider("codex", undefined, "auto", "exec").run({ ...ids, ctx: { cwd: home, env: { CODEX_HOME: home }, host }, prompt: "probe" });
   const timeout = setTimeout(() => { expired = true; void run.interrupt(); }, 1500);
   let visibleWhileBusy = false;
   try {

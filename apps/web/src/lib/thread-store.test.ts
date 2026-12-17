@@ -164,6 +164,29 @@ describe("ThreadStore", () => {
     }
   })
 
+  it("puts older history before what is here, and says until when more is coming", () => {
+    const store = new ThreadStore(THREAD)
+    store.push(user(8, "new"))
+    store.backfill([], false)
+    expect(store.backfilling).toBe(true)
+    store.backfill([user(4, "c"), user(5, "d")], false)
+    store.push(user(9, "newer"))
+    // 4 again, as after a drop midway.
+    store.backfill([user(0, "a"), user(2, "b"), user(4, "c")], true)
+    expect(store.backfilling).toBe(false)
+    expect(store.durable.map((row) => row.seq)).toEqual([0, 2, 4, 5, 8, 9])
+  })
+
+  it("never lets older history push out newer, or end the wait of a turn queued now", () => {
+    const store = new ThreadStore(THREAD, { window: 3 })
+    store.push(user(8, "new"))
+    store.push(user(9, "newer"))
+    store.push(live({ type: "agent.queued", threadId: THREAD, ahead: 2 }))
+    store.backfill([started(5), completed(6)], true)
+    expect(store.durable.map((row) => row.seq)).toEqual([6, 8, 9])
+    expect(store.queued).toBe(2)
+  })
+
   it("says which layer changed", () => {
     const store = new ThreadStore(THREAD)
     store.push(started(1))

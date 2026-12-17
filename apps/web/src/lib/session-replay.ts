@@ -6,10 +6,14 @@ type NoteChange = (path: string, change: "added" | "modified" | "deleted") => vo
 function subscribe(client: UcchClient, id: string) {
   const store = new ThreadStore(id);
   let noteChanged: NoteChange | undefined;
-  const held = client.hold({ name: "thread", threadId: id }, (row) => {
-    store.push(row);
-    if (row.event.type === "file.changed") noteChanged?.(row.event.path, row.event.change);
-  });
+  const held = client.hold(
+    { name: "thread", threadId: id },
+    (row) => {
+      store.push(row);
+      if (row.event.type === "file.changed") noteChanged?.(row.event.path, row.event.change);
+    },
+    (older, done) => store.backfill(older, done),
+  );
   const offEvent = client.onEvent((row) => {
     if (row.seq !== null) store.push(row);
   });
@@ -22,7 +26,7 @@ function subscribe(client: UcchClient, id: string) {
     client,
     store,
     ready: held.ready,
-    /** Whether the history has arrived. */
+    /** Whether the newest turns have arrived; older ones may still be on their way (`store.backfilling`). */
     get settled() {
       return settled;
     },

@@ -6,6 +6,7 @@ import * as pty from "@lydell/node-pty";
 import type { Command, DomainEvent } from "@ucch/protocol";
 import type { ProfileRef } from "./profile-ref.js";
 import type { ArgvWrapper } from "./child-priority.js";
+import { previewCommand } from "./preview-bindings.js";
 import { commandCwd, findCommand } from "./project-commands.js";
 import { sessionTree } from "./trees.js";
 
@@ -823,7 +824,10 @@ export class TerminalReactor {
     // not found" happens in a terminal where node is plainly installed.
     const env: Record<string, string> = {};
     for (const [name, value] of Object.entries(terminalEnv())) if (value !== undefined) env[name] = value;
-    for (const [name, value] of Object.entries(this.options.runtimeEnv?.(cwd) ?? {})) env[name] ??= value;
+    for (const [name, value] of Object.entries(this.options.runtimeEnv?.(cwd) ?? {})) {
+      if (name === "UCCH_PREVIEW_HOST" || name === "SERVER_HOST" || name === "ASPNETCORE_URLS") env[name] = value;
+      else env[name] ??= value;
+    }
     env.UCCH_ROOT = cwd;
     const runtimes = this.options.runtimePath?.(cwd);
     if (runtimes) {
@@ -840,7 +844,7 @@ export class TerminalReactor {
       // option; single quotes, escaped as every shell here reads them.
       const sub = relative(remote ? cwd : realpathSync(cwd), at);
       const cd = sub ? `cd '${`./${sub}`.replace(/'/g, "'\\''")}' && ` : "";
-      return { argv: shellArgv(loginShell()), cwd: at, env, input: `${cd}${command.command}\r` };
+      return { argv: shellArgv(loginShell()), cwd: at, env, input: `${cd}${previewCommand(command.command, env.UCCH_PREVIEW_HOST)}\r` };
     }
     return { argv: shellArgv(loginShell()), cwd, env };
   }

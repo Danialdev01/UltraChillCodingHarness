@@ -5,6 +5,8 @@ import {
   ClientFrame,
   hasScope,
   REPLAY_CAP,
+  REPLAY_TAIL_CAP,
+  REPLAY_TAIL_TURNS,
   REQUIRED_SCOPE,
   TERMINAL_INPUT_MAX,
   THREAD_WINDOW,
@@ -19,7 +21,7 @@ import type { ProjectAccess } from "./access.js";
 import type { AuthService, Principal } from "./auth.js";
 import type { EventBus, Topic } from "./bus.js";
 import type { ComposerState, ComposerStore } from "./composer.js";
-import type { EventStore } from "./eventstore.js";
+import type { EventStore, RawStoredEvent } from "./eventstore.js";
 import { usageEventOf, type OrchestrationEngine, type EngineResult } from "./engine.js";
 import { registry } from "./metrics.js";
 import type { PresenceStore } from "./presence.js";
@@ -34,6 +36,12 @@ const REPLAY_LIMIT = THREAD_WINDOW;
  * of its frames' worth of work.
  */
 const REPLAY_FRAME_BYTES = 256 * 1024;
+
+/**
+ * An `older` frame ends at the first prompt past this many bytes: small
+ * enough that the page adds each between two keystrokes, and whole turns.
+ */
+const OLDER_FRAME_BYTES = 48 * 1024;
 
 /**
  * A batched replay waits between frames while the socket holds more than
@@ -66,7 +74,7 @@ interface Connection {
   principal: Principal;
   /** The tab's own id, from the upgrade URL; stamped on what it changes. */
   clientId: string;
-  /** What the client said it reads, from the upgrade URL's `caps`: `replay1`. */
+  /** What the client said it reads, from the upgrade URL's `caps`: `replay1`, `replaytail1`. */
   caps: ReadonlySet<string>;
   subscriptions: Map<string, () => void>;
   /** Each subscription's topic kind, for the subscription gauge. */
@@ -412,13 +420,17 @@ export class WebSocketGateway {
           this.options.onProjectWatch?.(frame.topic.projectId, 1, tree);
         }
 
+        let older: OlderHistory | null = null;
         if (frame.topic.name === "thread") {
           // Bounded: the browser keeps the newest THREAD_WINDOW events of a
           // thread, so replaying the whole of a long one is frames it would
           // discard.
-          const seen = conn.caps.has(REPLAY_CAP)
-            ? await this.#replayBatched(conn, subscriptionId, frame.topic.threadId, frame.sinceSeq ?? -1)
-            : await this.#replayEach(conn, subscriptionId, frame.topic.threadId, frame.sinceSeq ?? -1);
+          let seen: Set<number>;
+          if (conn.caps.has(REPLAY_CAP)) {
+            ({ seen, older } = await this.#replayBatched(conn, subscriptionId, frame.topic.threadId, frame.sinceSeq ?? -1));
+          } else {
+            seen = await this.#replayEach(conn, subscriptionId, frame.topic.threadId, frame.sinceSeq ?? -1);
+          }
           for (const stored of buffered) {
             if (stored.seq >= 0 && seen.has(stored.seq)) continue;
             send(conn.socket, {
@@ -501,6 +513,13 @@ export class WebSocketGateway {
         }
 
         send(conn.socket, { kind: "ack", id: frame.id, events: [] });
+        // Not awaited: the page has what it opens on, and its next frames
+        // are answered while the rest goes out.
+        if (older) {
+          void this.#replayOlder(conn, subscriptionId, older).catch((error: unknown) => {
+            console.error("[ws] replaying older history failed", error);
+          });
+        }
         return;
       }
 
@@ -649,36 +668,82 @@ export class WebSocketGateway {
    * put together from the payloads as the database prints them: no event is
    * parsed or serialized on the way. Stops early if the subscription or the
    * socket goes while it waits for the socket to drain. Returns the
-   * sequence numbers it sent.
+   * sequence numbers it sent and, for a client that takes a long thread's
+   * newest turns first, what is left for `#replayOlder`.
    */
-  async #replayBatched(conn: Connection, subscriptionId: string, threadId: string, sinceSeq: number): Promise<Set<number>> {
-    const history = await this.store.readThreadRaw(threadId, sinceSeq, REPLAY_LIMIT);
+  async #replayBatched(
+    conn: Connection,
+    subscriptionId: string,
+    threadId: string,
+    sinceSeq: number,
+  ): Promise<{ seen: Set<number>; older: OlderHistory | null }> {
+    const tail =
+      sinceSeq < 0 && conn.caps.has(REPLAY_TAIL_CAP) ? await this.store.threadTailStart(threadId, REPLAY_TAIL_TURNS) : null;
+    const history = await this.store.readThreadRaw(threadId, tail === null ? sinceSeq : tail - 1, REPLAY_LIMIT);
+    const older = tail === null ? null : { threadId, before: tail, limit: REPLAY_LIMIT - history.length };
     const seen = new Set<number>();
-    const head = `{"kind":"replay","subscriptionId":${JSON.stringify(subscriptionId)},"events":[`;
-    // What a frame holds besides its events: the head, and `],"done":false}`.
-    const room = REPLAY_FRAME_BYTES - Buffer.byteLength(head) - 16;
+    const room = replayRoom(subscriptionId);
     let entries: string[] = [];
     let bytes = 0;
     const flush = (done: boolean) => {
-      const data = `${head}${entries.join(",")}],"done":${done}}`;
+      sendReplay(conn.socket, subscriptionId, entries, done);
       entries = [];
       bytes = 0;
-      if (sendRaw(conn.socket, data)) countOut("replay", "", data);
     };
     for (const row of history) {
-      // The fields in the order of `ServerFrame`'s replay entries.
-      const entry = `{"seq":${row.seq},"at":"${row.createdAt}","projectId":"${row.projectId}","event":${row.payload}}`;
+      const entry = replayEntry(row);
       const size = Buffer.byteLength(entry) + 1;
       if (entries.length > 0 && bytes + size > room) {
         flush(false);
-        if (!(await drained(conn.socket)) || !conn.subscriptions.has(subscriptionId)) return seen;
+        if (!(await drained(conn.socket)) || !conn.subscriptions.has(subscriptionId)) return { seen, older: null };
       }
       entries.push(entry);
       bytes += size;
       seen.add(row.seq);
     }
-    if (entries.length > 0) flush(true);
-    return seen;
+    if (entries.length > 0) flush(older === null);
+    return { seen, older };
+  }
+
+  /**
+   * What came before the turns `#replayBatched` sent, newest first, so the
+   * conversation fills in upwards. A frame ends at a prompt where it can:
+   * only a turn too big for one frame arrives in parts. The last says `done`,
+   * empty if it must be, which is how the page knows it has everything.
+   */
+  async #replayOlder(conn: Connection, subscriptionId: string, { threadId, before, limit }: OlderHistory): Promise<void> {
+    const history = limit > 0 ? await this.store.readThreadRaw(threadId, -1, limit, before) : [];
+    const room = replayRoom(subscriptionId);
+    let entries: string[] = [];
+    let bytes = 0;
+    let turns = 0;
+    const flush = (done: boolean) => {
+      turns = 0;
+      sendReplay(conn.socket, subscriptionId, entries.reverse(), done, true);
+      entries = [];
+      bytes = 0;
+    };
+    const open = async () => (await drained(conn.socket)) && conn.subscriptions.has(subscriptionId);
+    if (!(await open())) return;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const row = history[i]!;
+      const entry = replayEntry(row);
+      const size = Buffer.byteLength(entry) + 1;
+      if (entries.length > 0 && bytes + size > room) {
+        flush(false);
+        if (!(await open())) return;
+      }
+      entries.push(entry);
+      bytes += size;
+      if (row.type === "user.message") turns++;
+      // Small text-only turns should also fill the rail progressively.
+      if (i > 0 && row.type === "user.message" && (bytes >= OLDER_FRAME_BYTES || turns >= 8)) {
+        flush(false);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (!(await open())) return;
+      }
+    }
+    flush(true);
   }
 
   /** The replay for a client without `replay1`: one push per event. */
@@ -874,6 +939,33 @@ function sendRaw(socket: WebSocket, data: string): boolean {
   }
   socket.send(data);
   return true;
+}
+
+/** The part of a thread's history left to send once its newest turns have gone. */
+interface OlderHistory {
+  threadId: string;
+  /** Only events before this sequence number. */
+  before: number;
+  limit: number;
+}
+
+/** One event of a `replay` frame, its fields in the order of `ServerFrame`'s replay entries. */
+function replayEntry(row: RawStoredEvent): string {
+  return `{"seq":${row.seq},"at":"${row.createdAt}","projectId":"${row.projectId}","event":${row.payload}}`;
+}
+
+function replayHead(subscriptionId: string): string {
+  return `{"kind":"replay","subscriptionId":${JSON.stringify(subscriptionId)},"events":[`;
+}
+
+/** What a `replay` frame can hold besides its head and its tail, `],"done":false,"older":true}`. */
+function replayRoom(subscriptionId: string): number {
+  return REPLAY_FRAME_BYTES - Buffer.byteLength(replayHead(subscriptionId)) - 32;
+}
+
+function sendReplay(socket: WebSocket, subscriptionId: string, entries: readonly string[], done: boolean, older = false): void {
+  const data = `${replayHead(subscriptionId)}${entries.join(",")}],"done":${done}${older ? ',"older":true' : ""}}`;
+  if (sendRaw(socket, data)) countOut("replay", "", data);
 }
 
 /** Waits for the socket to hold at most `REPLAY_DRAIN_BYTES` unsent; false once it has closed. */

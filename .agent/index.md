@@ -15,8 +15,11 @@ A cloud coding harness. Clone a GitHub repository into a container, run it, poin
 - Stack: node
 
 The sidebar icon column shows the usage quota gauge. Server resource readings are available in the session context card.
+Appearance → Composer glass controls the input and the planning, pause, progress and decision cards above it through the shared composer column.
 Page motion is in `apps/web/src/lib/motion.ts`: pages fade in over 150 ms, the right sidebar takes its width at once and slides in while the page's column glides (180 ms in, 140 ms out), all off under reduced motion. No browser view transitions.
 The last 3 sessions (1 on mobile) stay mounted and hidden in `components/workspace-page.tsx`, each with its own open files and tree (`lib/panel-state.ts`); the rules are in `apps/web/CLAUDE.md`.
+A long session opens on its newest 3 turns (`REPLAY_TAIL_TURNS`); the server answers the subscription, then sends the older ones newest first as `older` replay frames (`#replayOlder` in `ws.ts`, `ThreadStore.backfill`). Messages are keyed by position, not index (`lib/message-window.ts`), so arriving history never remounts or moves what is on screen.
+In development, :4001 forwards Next's `/_next/hmr` socket to the web upstream. Older replay frames target 48 KiB or eight turns, whichever comes first at a prompt boundary.
 Page switches use TransitionLink and useTransitionRouter, which show a kept or cached session before its route answers. Session and workspace rows warm routes after 100 ms of intent. Project session history starts on click and transfers to the matching chat on the same connection.
 
 See [AI integration](../documentation/ref/ai-integration.md) for subscription login, chat routing, OMP and a proposed video rendering workflow.
@@ -27,6 +30,10 @@ In this container run tests with a clean environment: `env -i PATH="$PATH" HOME=
 [Plan 13](../documentation/plan/plan13.md) ranks tools and skills for code quality, tokens and agent performance: done gate, post-edit diagnostics, Knip/dependency-cruiser/jscpd/ast-grep/Stryker, starter skills.
 `pnpm exec tsx scripts/repo-map-trial.ts` measures pinned replay prompt coverage offline. Pass a saved code_architecture output for comparison or --pairs for replay inputs.
 Settings → Skills offers four optional starter skills from `apps/server/src/starter-skills/` through the existing SKILL.md import.
+
+## Project previews
+
+On Linux each project has a stable loopback address (`apps/server/src/preview-bindings.ts`). HTTP, WebSocket, preview status and agent browser routing use the project and port together. The share URL and app origin already include the unique project hash. Projects can use the same port by binding to `$UCCH_PREVIEW_HOST` in their own terminals, for example `php artisan serve --host="$UCCH_PREVIEW_HOST" --port=8000`. Restart old wildcard servers in fresh terminals. See [the preview spec](../documentation/spec.md#14-live-preview).
 
 ## Office files
 

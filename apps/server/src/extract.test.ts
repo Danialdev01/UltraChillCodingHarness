@@ -202,7 +202,7 @@ describe("extractDocument", () => {
 
   it.skipIf(!hasPdftotext)("reads a PDF page by page", async () => {
     // A one-page PDF with a text layer, written by hand.
-    const stream = "BT /F1 18 Tf 72 720 Td (Hello from a PDF) Tj ET";
+    const stream = "BT /F1 18 Tf 72 720 Td (Hello from a PDF with a text layer) Tj ET";
     const objects = [
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",

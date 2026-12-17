@@ -37,6 +37,7 @@ export function atBottom(box: ScrollBox): boolean {
  * are skipped, because the arrows walk questions, not turns. The first has no
  * previous and the last no next; the arrows are drawn disabled rather than
  * hidden, so a thread with one prompt still shows where they will be.
+ * `origin` makes them positions rather than indexes (`message-window.ts`).
  */
 export interface PromptNeighbours {
   previous: number | null;
@@ -45,10 +46,11 @@ export interface PromptNeighbours {
 
 export function promptNeighbours(
   messages: readonly { role: string }[],
+  origin = 0,
 ): ReadonlyMap<number, PromptNeighbours> {
   const prompts: number[] = [];
   messages.forEach((m, i) => {
-    if (m.role === "user") prompts.push(i);
+    if (m.role === "user") prompts.push(i - origin);
   });
   const out = new Map<number, PromptNeighbours>();
   prompts.forEach((index, n) => {

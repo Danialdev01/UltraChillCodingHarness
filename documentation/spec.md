@@ -344,8 +344,12 @@ The dialog shows "Listening" / "Nothing on port" live.
 1. `PUT /api/projects/:hash/preview` stores the port or folder.
 2. `GET /api/projects/:hash/preview/open[/*]` checks membership, mints a single-use ticket and redirects to the preview host.
 3. The preview host swaps the ticket for its own cookie, which holds only while the session it came from and the membership do.
-4. `preview.ts` proxies HTTP and WebSocket upgrades to `127.0.0.1:{port}`, only for that project's stored port.
+4. `preview.ts` proxies HTTP and WebSocket upgrades to the project's loopback address, only on its saved port.
 5. `port-watcher.ts` probes the port while someone has the project open and pushes `port.opened` / `port.closed`.
+
+**Sharing a port.** On the Linux server, each project gets a stable address in `127.0.0.0/8`. A project's sessions and worktrees share that address. Open a new project terminal after upgrading. Set the same preview port in both projects and start each app in its own terminal. For Laravel, both can use `php artisan serve --host="$UCCH_PREVIEW_HOST" --port=8000`. The existing Laravel Dev button picks up the address automatically. For other servers, pass `$UCCH_PREVIEW_HOST` to their bind option. Stop any previous server bound to all interfaces on that port first.
+
+`preview-bindings.ts` reserves addresses under `RUNTIMES_ROOT/preview-hosts`. The gateway, status checks and agent browser use the same target. Linux checks shared localhost and wildcard listeners against the process's checkout or session worktree through `/proc`. An unmatched listener stays unavailable. Simultaneous use of the same port requires separate bind addresses and a server running on the gateway machine. Other operating systems retain the original localhost routing.
 
 **Rules.** Any member of the project's workspace may open it. Vite 6+ needs `server.allowedHosts: true`. In production, previews need the wildcard DNS record and certificate. Locally, `*.ucch.localhost:3001` works with `PUBLIC_PREVIEW_PORT=3001`.
 

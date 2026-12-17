@@ -60,7 +60,7 @@ export function PlanQuestionsCard({
     <form
       aria-label="The agent's questions"
       data-testid="plan-questions"
-      className="border-ucch-active/50 bg-ucch-active/5 flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs accent-ucch-active"
+      className="border-ucch-active/50 composer-glass flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs accent-ucch-active"
       onSubmit={(e) => {
         e.preventDefault()
         if (last) void submit()

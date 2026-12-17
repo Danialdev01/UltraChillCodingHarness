@@ -47,16 +47,16 @@ saved in the project's checkout, and every session worktree holds a live copy
 agent see the same commands and variables as the header:
 
 - A save in the project reaches every worktree straight away. A new worktree
-  starts from the project's copies, not from what its branch committed.
+starts from the project's copies, not from what its branch committed.
 - An edit made in a worktree (by hand, or by the agent) becomes the project's
-  and every other session's. The project's file being deleted removes the
-  copies; a copy going (the worktree being removed) never touches the project's.
+and every other session's. The project's file being deleted removes the
+copies; a copy going (the worktree being removed) never touches the project's.
 - Opening a tree catches up on edits made while nobody was watching it; the
-  newer copy wins.
+newer copy wins.
 - Settling a session never commits its copies. Settle, pull and branch switch
-  move the checkout's uncommitted copies aside and put them back afterwards,
-  so git never refuses to overwrite them. A merge conflict in only these files
-  is settled with the base's version, and the live copy is put back on top.
+move the checkout's uncommitted copies aside and put them back afterwards,
+so git never refuses to overwrite them. A merge conflict in only these files
+is settled with the base's version, and the live copy is put back on top.
 
 ## Documentation
 

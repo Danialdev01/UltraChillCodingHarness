@@ -247,24 +247,24 @@ Local run on 2026-12-15 recorded 475 unused exports, 124 unused types, 7 files, 
 
 ### Phase B: the done gate (A Q)
 
-1. [x] **Configuration.**
+1. \[x\] **Configuration.**
    - In `.agent/commands.json`, a project can mark commands with `"check": true`, along with their scope: `typecheck`, `lint`, or `test-changed` with `{base}` substituted.
    - When none are marked, use defaults per stack. For node: `pnpm typecheck`, `pnpm lint`, `pnpm exec vitest run --changed {base}`.
    - A time limit per check, default 300 s.
    - Files: `packages/protocol/src/` (command schema), `apps/server/src/done-gate.ts` (new).
-2. [x] **Runner.** `done-gate.ts`:
+2. \[x\] **Runner.** `done-gate.ts`:
    - runs the checks in the workspace's executor against the turn's start checkpoint (`turns.checkpoint_before`)
    - ignores failures that already existed at that checkpoint
    - reads the progress file and lists open `- [ ]` items (pick 3)
    - returns a report of at most 4 KB: failing check, first errors, open items
    - As built: nothing emits `checkpoint.captured`, so `turns.checkpoint_before` is always null. The comparison uses the turn's shadow tree, and `{base}` falls back to `HEAD`, so `--changed {base}` covers all uncommitted work.
 3. \[x\] **Native loop.** At [loop.ts:442](../../packages/agent/src/loop.ts), where the loop already drains late steering messages before ending a turn, call an optional `input.beforeDone()`. A non-empty report is pushed as a user message, and the loop continues. At most 2 gate rounds per turn. Tests go in `loop.test.ts`.
-4. [x] **Claude Code.**
+4. \[x\] **Claude Code.**
    - Add a `Stop` hook to the `--settings` JSON that plan12 Phase 3 introduces (`claude.ts:113`).
    - The hook script `packages/omp-bridge/src/done-hook.ts` (new) asks the server for the gate report over the scheduler socket. It prints `{"decision":"block","reason":<report>}` when there is something to fix. It exits 0 when `stop_hook_active` is true and the round cap is reached.
    - Gated by a probe in `probeClaude`.
-5. [x] **Codex.** The same script as a Codex `stop` hook via `-c` configuration in `packages/providers/src/codex.ts`, gated by a probe. Codex's `stop.rs` turns `decision:block` into a continuation prompt.
-6. [x] **OMP and Antigravity.**
+5. \[x\] **Codex.** The same script as a Codex `stop` hook via `-c` configuration in `packages/providers/src/codex.ts`, gated by a probe. Codex's `stop.rs` turns `decision:block` into a continuation prompt.
+6. \[x\] **OMP and Antigravity.**
    - Neither has a stop hook UCCH controls, so the server runs the gate when the turn completes, in `apps/server/src/agent.ts`.
    - If the gate fails, it queues one follow-up message to the same session with the report (`session-queue.ts`), marked as automatic in the chat. There are at most 2 follow-ups.
    - A person's own message always takes priority over the queued follow-up.
@@ -281,8 +281,8 @@ Local run on 2026-12-15 recorded 475 unused exports, 124 unused types, 7 files, 
    - `diagnose(paths)` returns only diagnostics that are new compared with the previous snapshot, at most 10 entries and 2 KB.
    - Idle services shut down after 10 minutes.
 2. \[x\] **Native loop.** `write_file` and `edit_file` (`packages/agent/src/tools/fs.ts:155`, `:189`) append the diagnostics to their result. Edits batched in the same round share one diagnostics pass.
-3. [x] **Claude Code and Codex.** A PostToolUse hook for `Edit|Write|MultiEdit` (Claude Code) or `apply_patch` (Codex) calls `diagnose` and returns `hookSpecificOutput.additionalContext`. It goes in the same `--settings` and `-c` configuration as Phase B and fails open.
-4. [x] **OMP:** leave it alone; it already has its own LSP. **Antigravity:** none, because ACP exposes no hook; the done gate covers it.
+3. \[x\] **Claude Code and Codex.** A PostToolUse hook for `Edit|Write|MultiEdit` (Claude Code) or `apply_patch` (Codex) calls `diagnose` and returns `hookSpecificOutput.additionalContext`. It goes in the same `--settings` and `-c` configuration as Phase B and fails open.
+4. \[x\] **OMP:** leave it alone; it already has its own LSP. **Antigravity:** none, because ACP exposes no hook; the done gate covers it.
 
 ### Phase D: skills and tool design (A T)
 

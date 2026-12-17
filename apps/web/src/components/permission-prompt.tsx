@@ -64,7 +64,7 @@ export function PermissionPromptCard({
     <div
       role="alertdialog"
       aria-label={sql ? `SQL on ${sql.connection} needs your approval` : `${prompt.toolName} needs your approval`}
-      className="border-ucch-active/50 bg-ucch-active/5 flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs"
+      className="border-ucch-active/50 composer-glass flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs"
     >
       {sql ? (
         <div className="flex min-w-0 items-center gap-2">

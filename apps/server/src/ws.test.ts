@@ -38,7 +38,7 @@ let bus: EventBus;
 /** The thread's log, as the store reads it for a replay. */
 let history: RawStoredEvent[];
 /** Runs while the replay's read is in flight: what is published meanwhile. */
-let duringRead: () => void;
+let duringRead: () => void | Promise<void>;
 /** Turns ahead of THREAD's waiting one, as the scheduler would say. */
 let queued: number | null;
 let composerActivity: string[];
@@ -83,12 +83,16 @@ beforeEach(async () => {
   } as unknown as OrchestrationEngine;
   const after = (sinceSeq: number) => history.filter((row) => row.seq > sinceSeq);
   const store = {
-    readThreadRaw: async (_threadId: string, sinceSeq: number) => {
-      duringRead();
-      return after(sinceSeq);
+    readThreadRaw: async (_threadId: string, sinceSeq: number, limit: number, before = Infinity) => {
+      await duringRead();
+      return after(sinceSeq).filter((row) => row.seq < before).slice(-limit);
+    },
+    threadTailStart: async (_threadId: string, turns: number) => {
+      const prompts = history.filter((row) => row.type === "user.message");
+      return prompts.length > turns ? prompts.at(-turns)!.seq : null;
     },
     readThread: async (_threadId: string, sinceSeq: number) => {
-      duringRead();
+      await duringRead();
       return after(sinceSeq).map((row) => ({
         id: String(row.seq),
         projectId: row.projectId,
@@ -376,11 +380,81 @@ describe("thread replay", () => {
   const log = (count: number, size = 100) =>
     Array.from({ length: count }, (_, seq) => ({
       seq,
+      type: "user.message",
       projectId: PROJECT,
       createdAt: AT,
       payload: JSON.stringify({ type: "user.message", threadId: THREAD, text: `${seq} ${"x".repeat(size)}` }),
     }));
   const subscribe = { kind: "subscribe", id: "s", topic: { name: "thread", threadId: THREAD } };
+  const TAIL = "&caps=replay1,replaytail1";
+  /** Frames up to the replay's last, which may come after the ack. */
+  const replayed = async (client: Awaited<ReturnType<typeof connect>>) => {
+    for (let i = 0; i < 200 && !client.frames.some((f) => f.kind === "replay" && f.done); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return client.frames;
+  };
+  const seqsOf = (f: ServerFrame) => (f.kind === "replay" ? f.events.map((e) => e.seq) : []);
+
+  it("answers with the newest three turns, then sends the rest from the newest back", async () => {
+    history = log(100, 2000);
+    const alice = await connect(ALICE, TAIL);
+    alice.send(subscribe);
+    const frames = await replayed(alice);
+    const ack = frames.findIndex((f) => f.kind === "ack" && f.id === "s");
+    const first = frames.filter((f, i) => f.kind === "replay" && i < ack);
+    expect(first.flatMap(seqsOf)).toEqual([97, 98, 99]);
+    expect(first.map((f) => f.kind === "replay" && [f.done, f.older])).toEqual([[false, undefined]]);
+    const older = frames.filter((f, i) => f.kind === "replay" && i > ack);
+    expect(older.length).toBeGreaterThan(2);
+    expect(older.every((f) => f.kind === "replay" && f.older === true)).toBe(true);
+    expect(older.map((f) => f.kind === "replay" && f.done)).toEqual([...older.slice(1).map(() => false), true]);
+    // Each in order inside, and each right before the one sent ahead of it.
+    expect([...older].reverse().flatMap(seqsOf)).toEqual(Array.from({ length: 97 }, (_, i) => i));
+  });
+
+  it("fills short text turns in batches even below the byte threshold", async () => {
+    history = log(13);
+    const alice = await connect(ALICE, TAIL);
+    alice.send(subscribe);
+    const frames = await replayed(alice);
+    expect(frames.filter((f) => f.kind === "replay").map(seqsOf)).toEqual([
+      [10, 11, 12], [2, 3, 4, 5, 6, 7, 8, 9], [0, 1],
+    ]);
+  });
+
+  it("sends a thread of three turns or fewer whole, before the answer", async () => {
+    history = log(3);
+    const alice = await connect(ALICE, TAIL);
+    alice.send(subscribe);
+    const replays = (await alice.acked("s")).filter((f) => f.kind === "replay");
+    expect(replays.map((f) => [seqsOf(f), f.done])).toEqual([[[0, 1, 2], true]]);
+  });
+
+  it("sends only what is newer to a tail client that resumes", async () => {
+    history = log(20);
+    const alice = await connect(ALICE, TAIL);
+    alice.send({ ...subscribe, sinceSeq: 9 });
+    const frames = await alice.acked("s");
+    expect(frames.flatMap(seqsOf)).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  });
+
+  it("stops sending older history once the thread is let go of", async () => {
+    history = log(900, 2000);
+    const alice = await connect(ALICE, TAIL);
+    // Let go of while the older events are being read.
+    let reads = 0;
+    duringRead = async () => {
+      if (++reads < 2) return;
+      alice.send({ kind: "unsubscribe", id: "s" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    };
+    alice.send(subscribe);
+    await alice.acked("s");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(reads).toBe(2);
+    expect(alice.frames.flatMap(seqsOf)).toEqual([897, 898, 899]);
+  });
 
   it("sends a thousand events in a few frames, in order, each at most 256 KB", async () => {
     history = log(1000, 1000);

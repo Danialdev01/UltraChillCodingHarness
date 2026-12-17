@@ -147,7 +147,9 @@ async function writeRemote(t: RemoteTarget, data: unknown, options: { append?: b
     call.input.end();
   } catch (e) {
     call.input.end();
-    await call.result.catch(() => {});
+    // The link closes input when the node rejects a write. Preserve its specific error.
+    if (e instanceof NodeCallError && e.code === "ECANCELLED") await remote(() => call.result);
+    else await call.result.catch(() => {});
     throw asFsError(e);
   }
   await remote(() => call.result);
@@ -378,7 +380,8 @@ export function createWriteStream(path: any, options?: any): nodeFs.WriteStream 
   let bytesWritten = 0;
   const out = new Writable({
     write(chunk: Buffer, _enc, cb) {
-      start().catch(() => {});
+      // A failed remote write may never drain the feed. Fail the pending writer too.
+      if (!done) void start().catch((error: unknown) => out.destroy(asFsError(error)));
       bytesWritten += chunk.length;
       if (feed.write(chunk)) cb();
       else feed.once("drain", () => cb());

@@ -272,7 +272,7 @@ export interface AgentOptions {
    */
   previewUrl?: (hash: string, port: number) => string | null;
   /** How a turn finds its project's dev server; tests replace the loopback probe. */
-  previewProbe?: (port: number) => Promise<string | null>;
+  previewProbe?: (port: number, projectId: string) => Promise<string | null>;
   /**
    * The workspace's knowledge bases, for a message sent with some picked
    * (`thread.send`'s `knowledge`). Absent, such a message runs as usual.
@@ -1073,12 +1073,12 @@ export class AgentTurnReactor {
   }
 
   /** The project's dev server, when it is serving now; null otherwise, or when anything goes wrong finding out. */
-  async #livePreview(project: { hash?: string; previewPort?: number | null; previewStaticDir?: string | null } | undefined): Promise<PreviewContext | null> {
+  async #livePreview(projectId: string, project: { hash?: string; previewPort?: number | null; previewStaticDir?: string | null } | undefined): Promise<PreviewContext | null> {
     if (!project?.hash || !project.previewPort) return null;
     return previewContextFor(
       { hash: project.hash, previewPort: project.previewPort, previewStaticDir: project.previewStaticDir ?? null },
       this.options.previewUrl,
-      this.options.previewProbe,
+      this.options.previewProbe ? (port) => this.options.previewProbe!(port, projectId) : undefined,
     ).catch(() => null);
   }
 
@@ -3411,7 +3411,7 @@ export class AgentTurnReactor {
           ...(turnKnowledge?.dirs.length ? { readDirs: turnKnowledge.dirs } : {}),
           ...(researched ? { researched } : {}),
           ...(pictures.length ? { images: pictures } : {}),
-          ...(thread.readOnly ? {} : { preview: await this.#livePreview(project) }),
+          ...(thread.readOnly ? {} : { preview: await this.#livePreview(thread.projectId, project) }),
           session,
         });
         // A plan's usage limit (Claude Code, Codex) or the OpenRouter key's (OMP).
@@ -3438,7 +3438,7 @@ export class AgentTurnReactor {
       const history = await this.store.threadHistory(threadId);
       // The dev server, when one is up: named last in the prompt, and reason
       // enough to offer every browser tool from the start.
-      const live = thread.readOnly ? null : await this.#livePreview(project);
+      const live = thread.readOnly ? null : await this.#livePreview(thread.projectId, project);
       const offered = thread.readOnly ? false : await this.#browserToolset(readAgentSettings(project.agent), threadId, history);
       const nativeBrowser = offered === "entry" && live ? ("full" as const) : offered;
 

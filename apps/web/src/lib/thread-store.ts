@@ -40,6 +40,11 @@ import { frameBatcher } from "./next-frame";
  * it waits for the server to have a slot (`agent.queued`), and null once
  * its turn starts or is dropped. Live state too: it changes `liveVersion`.
  *
+ * A long thread's newest turns arrive first and the older ones after, from
+ * the newest of them back (`backfill`); `backfilling` while some are still to
+ * come. They only add to the log: an old turn starting says nothing about
+ * the one waiting now.
+ *
  * `contextUsage` is the provider's newest measure of how full the context
  * is (`context.usage`): live while a turn runs, and the reading the server
  * keeps with the thread, sent after the replay, when the page opens. Null
@@ -59,6 +64,7 @@ export class ThreadStore {
   /** Sent messages the server has not acknowledged yet (`addPending`). */
   #pending: readonly ClientEvent[] = [];
   #contextUsage: ContextUsageEvent | null = null;
+  #backfilling = false;
   #durableVersion = 0;
   #liveVersion = 0;
   #rows: { durable: number; live: number; rows: readonly ClientEvent[] } | null = null;
@@ -96,6 +102,32 @@ export class ThreadStore {
   /** The provider's newest measure of the context, or null. */
   get contextUsage(): ContextUsageEvent | null {
     return this.#contextUsage;
+  }
+
+  /** Whether older history is still to come. */
+  get backfilling(): boolean {
+    return this.#backfilling;
+  }
+
+  /** Older events, put before what is here, and whether they were the last of the history. */
+  backfill(older: readonly ClientEvent[], done: boolean): void {
+    if (this.#backfilling === done) {
+      this.#backfilling = !done;
+      this.#notify.schedule();
+    }
+    const fresh = older.filter(
+      (row) => row.seq !== null && "threadId" in row.event && row.event.threadId === this.threadId && !this.#seqs.has(row.seq),
+    );
+    const merged = [...fresh, ...this.#durable].sort((a, b) => a.seq! - b.seq!);
+    // Never more than the window, and the newest are what it keeps.
+    const kept = merged.slice(-this.#window);
+    if (fresh.length === 0 || kept.length === this.#durable.length) return;
+    this.#durable = kept;
+    this.#seqs = new Set(kept.map((row) => row.seq!));
+    for (const { event } of fresh) {
+      if (event.type === "agent.turn_completed" || event.type === "agent.turn_failed") this.#ended.add(event.turnId);
+    }
+    this.#changed("durable");
   }
 
   /** Takes one event as the client heard it; anything not of this thread is ignored. */

@@ -1,6 +1,6 @@
 "use client";
 
-import { REPLAY_CAP, TERMINAL_INPUT_MAX } from "@ucch/protocol/plain";
+import { REPLAY_CAP, REPLAY_TAIL_CAP, TERMINAL_INPUT_MAX } from "@ucch/protocol/plain";
 import type { ClientFrame, Command, ComposerDraft, DomainEvent, Scope, ServerFrame, StoredEvent } from "@ucch/protocol";
 import { frameBatcher } from "./next-frame";
 import { TAB_ID } from "./tab-id";
@@ -86,7 +86,7 @@ export class UcchClient {
   /** Where this tab said it was in each project, re-sent after a reconnect. */
   #presence = new Map<string, { location: string | null; editing: boolean }>();
   #pending = new Map<string, { resolve: (v: StoredEvent[]) => void; reject: (e: Error) => void }>();
-  #subscriptions = new Map<string, { topic: SubscribeTopic; lastSeq: number }>();
+  #subscriptions = new Map<string, { topic: SubscribeTopic; lastSeq: number; filling: boolean }>();
   /**
    * What each topic is subscribed for, by `topicKey`: `pinned` by
    * `subscribe` until `unsubscribe`, and the views holding it (`hold`) until
@@ -215,7 +215,7 @@ export class UcchClient {
     // subscription nothing will ever read.
     if (this.#closed) return;
 
-    const socket = new WebSocket(`${websocketOrigin()}/ws?ticket=${ticket}&client=${TAB_ID}&caps=${REPLAY_CAP}`);
+    const socket = new WebSocket(`${websocketOrigin()}/ws?ticket=${ticket}&client=${TAB_ID}&caps=${REPLAY_CAP},${REPLAY_TAIL_CAP}`);
     this.#socket = socket;
 
     socket.onmessage = (message) => this.#onFrame(String(message.data));
@@ -301,10 +301,19 @@ export class UcchClient {
    * included: a thread's replay lands in it however many views already
    * had the thread open, since holding a thread with `onEvent` asks for
    * the replay again. `ready` is `subscribe`'s promise.
+   *
+   * A long thread's newest turns come before `ready`, and what came before
+   * them after it. `onHistory` is given those older events instead of
+   * `onEvent`, a run of them at a time, and is told with every part of the
+   * replay whether it was the last.
    */
-  hold(topic: SubscribeTopic, onEvent?: (row: ClientEvent) => void): { ready: Promise<void>; release(): void } {
+  hold(
+    topic: SubscribeTopic,
+    onEvent?: (row: ClientEvent) => void,
+    onHistory?: (older: readonly ClientEvent[], done: boolean) => void,
+  ): { ready: Promise<void>; release(): void } {
     const key = topicKey(topic);
-    const hold: Hold = { topic, ...(onEvent ? { onEvent } : {}) };
+    const hold: Hold = { topic, ...(onEvent ? { onEvent } : {}), ...(onHistory ? { onHistory } : {}) };
     this.#wantedFor(topic).holds.add(hold);
     const ready = this.#sync(key, topic.name === "thread" && onEvent !== undefined);
     let released = false;
@@ -361,18 +370,20 @@ export class UcchClient {
     const topic = topics.length > 0 ? topics.reduce(mergeTopic) : null;
 
     let lastSeq = -1;
+    let filling = false;
     for (const [existingId, existing] of this.#subscriptions) {
       if (topicKey(existing.topic) !== key) continue;
       if (topic && !replay && sameTopic(existing.topic, topic)) return;
       // A replay asked for is the whole of it, even if it waits for a reconnect.
       lastSeq = replay ? -1 : existing.lastSeq;
+      filling = existing.filling;
       this.#subscriptions.delete(existingId);
       this.#send({ kind: "unsubscribe", id: existingId });
     }
     if (!topic) return;
 
     const id = String(this.#nextId++);
-    this.#subscriptions.set(id, { topic, lastSeq });
+    this.#subscriptions.set(id, { topic, lastSeq, filling });
 
     // `connect()` returns once the socket exists, which is before it opens, so
     // this is the common case rather than the exceptional one. Registering the
@@ -405,6 +416,20 @@ export class UcchClient {
     }
   }
 
+  /** Tells the views holding a thread how its replay is going, with the older events it brought. */
+  #toHistory(subscriptionId: string, older: readonly ClientEvent[], done: boolean): void {
+    const sub = this.#subscriptions.get(subscriptionId);
+    const holds = sub && this.#wanted.get(topicKey(sub.topic))?.holds;
+    if (!holds) return;
+    for (const hold of holds) {
+      try {
+        hold.onHistory?.(older, done);
+      } catch {
+        // One broken view must not stop the others hearing.
+      }
+    }
+  }
+
   #onFrame(raw: string): void {
     const frame = parseServerFrame(raw);
     if (!frame) return;
@@ -429,7 +454,9 @@ export class UcchClient {
             kind: "subscribe",
             id,
             topic: sub.topic,
-            ...(sub.lastSeq >= 0 ? { sinceSeq: sub.lastSeq } : {}),
+            // Dropped with older history still to come: only the whole
+            // replay brings it, not what is newer than the last event.
+            ...(sub.lastSeq >= 0 && !sub.filling ? { sinceSeq: sub.lastSeq } : {}),
           });
         }
         for (const [projectId, place] of this.#presence) {
@@ -482,7 +509,15 @@ export class UcchClient {
           if (sub && stored.seq > sub.lastSeq) sub.lastSeq = stored.seq;
           return toRow(stored.seq, stored.event, Date.parse(stored.at), stored.projectId);
         });
+        if (sub) sub.filling = !frame.done;
+        if (frame.older) {
+          // Not told to the event listeners, nor kept: they follow what is
+          // happening, and this is from before what they have heard.
+          this.#toHistory(frame.subscriptionId, rows, frame.done);
+          break;
+        }
         this.#toHolds(frame.subscriptionId, rows);
+        this.#toHistory(frame.subscriptionId, [], frame.done);
         this.#keep(rows.filter((row) => this.#take(row)));
         break;
       }
@@ -725,6 +760,7 @@ export function terminalPieces(data: string, max = TERMINAL_INPUT_MAX): string[]
 interface Hold {
   topic: SubscribeTopic;
   onEvent?: (row: ClientEvent) => void;
+  onHistory?: (older: readonly ClientEvent[], done: boolean) => void;
 }
 
 function toRow(seq: number | null, event: DomainEvent, at: number, projectId?: string): ClientEvent {

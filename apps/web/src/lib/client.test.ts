@@ -182,6 +182,56 @@ describe("UcchClient.hold", () => {
   })
 })
 
+describe("UcchClient.hold, a long thread", () => {
+  const THREAD = "44444444-4444-4444-4444-444444444444"
+  const thread = { name: "thread", threadId: THREAD } as const
+  const frame = (subscriptionId: string, seqs: number[], done: boolean, older?: true) => ({
+    data: JSON.stringify({
+      kind: "replay",
+      subscriptionId,
+      events: seqs.map((seq) => ({ seq, at: "2026-01-01T00:00:00.000Z", projectId: PROJECT, event: { type: "user.message", threadId: THREAD, text: `m${seq}` } })),
+      done,
+      ...(older ? { older } : {}),
+    }),
+  })
+  const ready = {
+    data: JSON.stringify({ kind: "ready", userId: "11111111-1111-1111-1111-111111111111", scopes: ["read"], serverVersion: "test" }),
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it("gives older events to the view's history alone, and says when that is all", async () => {
+    const { client, socket } = await readyClient()
+    const heard: number[] = []
+    client.onEvent(({ seq }) => heard.push(seq ?? -1))
+    const rows: number[] = []
+    const history: [number[], boolean][] = []
+    client.hold(thread, ({ seq }) => rows.push(seq ?? -1), (older, done) => history.push([older.map((row) => row.seq ?? -1), done]))
+    socket.onmessage!(frame("0", [8, 9], false))
+    socket.onmessage!(frame("0", [5, 6, 7], false, true))
+    socket.onmessage!(frame("0", [0, 1], true, true))
+    expect(rows).toEqual([8, 9])
+    expect(heard).toEqual([8, 9])
+    expect(history).toEqual([[[], false], [[5, 6, 7], false], [[0, 1], true]])
+  })
+
+  it("asks for the whole again after a drop midway, and only the gap once complete", async () => {
+    const { client, socket } = await readyClient()
+    client.hold(thread, () => {}, () => {})
+    socket.onmessage!(frame("0", [8, 9], false))
+    socket.onmessage!(ready)
+    expect(socket.sent.at(-1)).toMatchObject({ kind: "subscribe", id: "1" })
+    expect(socket.sent.at(-1)).not.toHaveProperty("sinceSeq")
+    socket.onmessage!(frame("1", [8, 9], false))
+    socket.onmessage!(frame("1", [0], true, true))
+    socket.onmessage!(ready)
+    expect(socket.sent.at(-1)).toMatchObject({ kind: "subscribe", id: "2", sinceSeq: 9 })
+  })
+})
+
 describe("parseServerFrame", () => {
   const THREAD = "44444444-4444-4444-4444-444444444444"
   const delta = { type: "agent.text_delta", threadId: THREAD, turnId: THREAD, text: "x" }
@@ -266,7 +316,7 @@ describe("UcchClient history", () => {
     vi.useFakeTimers()
     try {
       const { client, socket, sent } = await readyClient()
-      expect(new URL(socket.url).searchParams.get("caps")).toBe("replay1")
+      expect(new URL(socket.url).searchParams.get("caps")).toBe("replay1,replaytail1")
       const THREAD = "44444444-4444-4444-4444-444444444444"
       void client.subscribe({ name: "thread", threadId: THREAD })
       const heard: number[] = []

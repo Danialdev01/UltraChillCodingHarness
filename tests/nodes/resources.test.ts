@@ -102,6 +102,7 @@ describe("streaming through main (plan10 F3)", () => {
   });
 
   it("uploads 512 MB to a node workspace with main's memory flat", async () => {
+    await mkdir(join(vps.node.config.workspaceRoot, ".resources", W, "big"), { recursive: true });
     const chunk = Buffer.alloc(1024 * 1024, 7);
     let sent = 0;
     const source = new Readable({

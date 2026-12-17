@@ -6,7 +6,7 @@ Replace `ucch.example.com` with your domain throughout.
 
 ## What you need
 
-- An **x86_64 (amd64)** VPS with at least 2 vCPU / 4 GB RAM (8 GB recommended). ARM won't work.
+- An **x86\_64 (amd64)** VPS with at least 2 vCPU / 4 GB RAM (8 GB recommended). ARM won't work.
 - Dokploy installed on it: `curl -sSL https://dokploy.com/install.sh | sh`
 - Ports **80** and **443** open.
 - A DNS **A record** for `ucch.example.com` pointing at the VPS. On Cloudflare, set it to **DNS only** (grey cloud).
@@ -131,15 +131,17 @@ To reach the server from a phone or another computer without a domain of its own
 
 ## Troubleshooting
 
-| Problem | Fix |
-| --- | --- |
-| `/data is not a mounted volume` | Add the volume (step 5), then deploy. |
-| New version doesn't show after deploy | `build` in `/health` didn't change. Set stop-first (step 6) and deploy again. |
-| `502 Bad Gateway` | Wait 2 minutes after deploy. Check the domain's port is `3000`. |
-| Certificate doesn't issue | DNS isn't pointing at the VPS yet, or Cloudflare's proxy (orange cloud) is on. |
+
+| Problem                                                                         | Fix                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/data is not a mounted volume`                                                 | Add the volume (step 5), then deploy.                                                                                                                                                                                                                                                                       |
+| New version doesn't show after deploy                                           | `build` in `/health` didn't change. Set stop-first (step 6) and deploy again.                                                                                                                                                                                                                               |
+| `502 Bad Gateway`                                                               | Wait 2 minutes after deploy. Check the domain's port is `3000`.                                                                                                                                                                                                                                             |
+| Certificate doesn't issue                                                       | DNS isn't pointing at the VPS yet, or Cloudflare's proxy (orange cloud) is on.                                                                                                                                                                                                                              |
 | Preview URL fails with `SSL_ERROR_NO_CYPHER_OVERLAP` or a TLS handshake failure | The `*.ROOT_DOMAIN` record is proxied by Cloudflare (orange cloud). Its free certificate covers only one level (`*.example.com`), not `p8000-….ucch.example.com`. Set the record to **DNS only** and set up the wildcard certificate ([README → Live previews](README.md#live-previews-optional-one-time)). |
-| Build runs out of memory | Use a VPS with 4 GB+ RAM, or add swap. |
-| `NEXT_PUBLIC_*` change has no effect | Put it under **Environment → Build-time Arguments** and redeploy. |
+| Build runs out of memory                                                        | Use a VPS with 4 GB+ RAM, or add swap.                                                                                                                                                                                                                                                                      |
+| `NEXT_PUBLIC_*` change has no effect                                            | Put it under **Environment → Build-time Arguments** and redeploy.                                                                                                                                                                                                                                           |
+
 
 More detail (previews, GitHub sign-in, tuning): [README.md, "Deploying on Dokploy"](README.md#deploying-on-dokploy).
 

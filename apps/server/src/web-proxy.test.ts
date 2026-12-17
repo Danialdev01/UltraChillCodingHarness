@@ -57,6 +57,9 @@ beforeEach(async () => {
       res.end("fastify");
     }
   });
+  edge.on("upgrade", (req, socket, head) => {
+    if (!proxy.handleDevUpgrade(req, socket, head)) socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+  });
   await new Promise<void>((r) => edge.listen(0, "127.0.0.1", r));
 });
 
@@ -73,6 +76,24 @@ function get(path: string, headers: Record<string, string> = {}) {
 }
 
 describe("WebProxy", () => {
+  it("forwards the Next development socket and query only on the HMR path", async () => {
+    upstream.once("upgrade", (req, socket) => {
+      socket.end(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Path: ${req.url}\r\n\r\n`);
+    });
+    const upgrade = (path: string) => new Promise<string | number | undefined>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: port(edge), path, headers: { Connection: "Upgrade", Upgrade: "websocket" } });
+      req.on("upgrade", (res, socket) => {
+        socket.destroy();
+        resolve(res.headers["x-path"] as string);
+      });
+      req.on("response", (res) => { res.resume(); resolve(res.statusCode); });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(await upgrade("/ws")).toBe(404);
+    expect(await upgrade("/_next/hmr?id=42")).toBe("/_next/hmr?id=42");
+  });
+
   it("leaves the API to Fastify", async () => {
     expect(await (await get("/api/me")).text()).toBe("fastify");
     expect(await (await get("/health")).text()).toBe("fastify");

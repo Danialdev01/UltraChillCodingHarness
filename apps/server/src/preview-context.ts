@@ -16,9 +16,8 @@ export interface PreviewProjectRow {
  * served by the gateway behind the person's cookie, where the agent's
  * browser cannot follow.
  *
- * The agent is given `localhost`: the browser policy allows loopback and it
- * needs no preview ticket, while the public address does. Chromium tries
- * both 127.0.0.1 and ::1 for it, as a dev server may bind either.
+ * Use the exact address that answered. Resolving localhost again could
+ * reach another project's listener on the other address family.
  */
 export async function previewContextFor(
   project: PreviewProjectRow,
@@ -29,5 +28,6 @@ export async function previewContextFor(
   if (!port || project.previewStaticDir != null) return null;
   const host = await probe(port).catch(() => null);
   if (!host) return null;
-  return { localUrl: `http://localhost:${port}`, publicUrl: publicUrl?.(project.hash, port) ?? null };
+  const address = host === "::1" ? "[::1]" : host;
+  return { localUrl: `http://${address}:${port}`, publicUrl: publicUrl?.(project.hash, port) ?? null };
 }

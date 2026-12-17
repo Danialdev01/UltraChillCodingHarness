@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LinkChannel, memoryTransportPair } from "../../packages/node-link/src/index.js";
-import { MAIN_TO_NODE, NODE_PROTOCOL, type NodeFrame } from "../../packages/protocol/src/index.js";
+import { MAIN_TO_NODE, NODE_HEARTBEAT_MS, NODE_PROTOCOL, type NodeFrame } from "../../packages/protocol/src/index.js";
 import { setStorageRouter } from "../../packages/workspace-fs/src/index.js";
 import type { NodeConfig } from "../../apps/headless/src/config.js";
 import { loadOrCreateIdentity, signBoxKey, signChallenge } from "../../apps/headless/src/identity.js";
@@ -103,6 +103,9 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
 
     const connect = () =>
       new Promise<void>((resolve, reject) => {
+        // Direct attachment skips HeadlessNode.start and its heartbeat loop.
+        // Keep real-time transfers connected. Tests with a manual clock control liveness.
+        let beat: ReturnType<typeof setInterval> | undefined;
         const [mainSide, nodeSide] = memoryTransportPair();
         const channel: LinkChannel = new LinkChannel(nodeSide, {
           handlers,
@@ -116,10 +119,15 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
               node.mainBoxKey = frame.mainBoxKey ?? null;
               node.attach(channel);
               current = channel;
+              if (!options.now) {
+                beat = setInterval(() => void node.heartbeat(channel), NODE_HEARTBEAT_MS);
+                beat.unref();
+              }
               resolve();
             }
           },
           onClose: (code, reason) => {
+            clearInterval(beat);
             if (current === channel) node.attach(null);
             if (!current) reject(new Error(`refused: ${code} ${reason}`));
           },

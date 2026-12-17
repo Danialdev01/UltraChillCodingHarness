@@ -175,6 +175,10 @@ const Push = z.object({
  * (`REPLAY_CAP`). One push per event was a thousand frames, and a thousand
  * serializations on the server, for every long thread opened. `done` is set
  * on the last of them. Live events that arrived meanwhile follow as pushes.
+ *
+ * With `caps=replaytail1` (`REPLAY_TAIL_CAP`) a long thread's newest turns
+ * come first and the subscription is answered after them. What came before
+ * follows as `older` frames, the newest of them first, each in order inside.
  */
 const Replay = z.object({
   kind: z.literal("replay"),
@@ -188,6 +192,8 @@ const Replay = z.object({
     }),
   ),
   done: z.boolean(),
+  /** These events come before every one sent so far. */
+  older: z.boolean().optional(),
 });
 
 const Pong = z.object({

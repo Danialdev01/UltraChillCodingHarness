@@ -39,7 +39,7 @@ export function PlanReadyCard({
       role="alertdialog"
       aria-label="The plan is ready"
       data-testid="plan-ready"
-      className="border-ucch-active/50 bg-ucch-active/5 flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs"
+      className="border-ucch-active/50 composer-glass flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs"
     >
       <div className="flex items-start gap-2">
         <ListChecksIcon className="text-ucch-active mt-0.5 size-3.5 shrink-0" />

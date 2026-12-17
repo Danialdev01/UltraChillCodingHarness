@@ -167,6 +167,14 @@ describe("routed storage", () => {
     expect(await storage.du(remote("stream.txt"))).toBe(3);
   });
 
+  it("reports a rejected upload even while the writer is waiting for drain", async () => {
+    generation = 2;
+    const stream = storage.createWriteStream(remote("rejected.bin"));
+    const failed = new Promise<Error>((resolve) => stream.once("error", resolve));
+    stream.write(Buffer.alloc(1024 * 1024));
+    await expect(failed).resolves.toMatchObject({ code: "ESTALE_GENERATION" });
+  });
+
   it("refuses a write from an older generation (the G3 fence)", async () => {
     generation = 2;
     await expect(storage.writeFile(remote("fenced.txt"), "x")).rejects.toMatchObject({ code: "ESTALE_GENERATION" });

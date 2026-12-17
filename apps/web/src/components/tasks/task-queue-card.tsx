@@ -76,7 +76,7 @@ export function TaskQueueCard({
   const showQueue = queue && (!setup || queueActive(queue))
 
   return (
-    <div className="bg-muted relative rounded-xl border px-3 py-2 text-sm" data-testid="queue-card">
+    <div className="composer-glass relative rounded-xl border px-3 py-2 text-sm" data-testid="queue-card">
       <div className="text-muted-foreground flex items-center gap-1.5 pr-6 text-xs">
         <ListOrderedIcon className="size-3.5 shrink-0" />
         <span className="font-medium">Queue</span>

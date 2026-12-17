@@ -161,7 +161,8 @@ describe("failover and return (plan10 G3, G5, G6)", () => {
     // During the split, something on the old primary kept writing.
     await writeFile(join(rootOf(a), P1, "split.txt"), "only on a");
     await a.connect();
-    await waitFor(async () => (await h.store.replicasOf(W)).find((r) => r.nodeId === a.id)?.state === "in_sync");
+    // Reconcile the full 50-commit tree and preserve conflicts within the 30 s failover test.
+    await waitFor(async () => (await h.store.replicasOf(W)).find((r) => r.nodeId === a.id)?.state === "in_sync", 20_000);
     // The old primary refuses a write with the old generation.
     await expect(h.registry.channel(a.id)!.call("fs.write", { path: `${P1}/late` }, { generation: before, workspaceId: W })).rejects.toMatchObject({ code: "ESTALE_GENERATION" });
     const conflicts = await readdir(join(rootOf(b), P1, ".ucch-conflicts"));

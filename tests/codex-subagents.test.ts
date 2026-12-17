@@ -84,7 +84,7 @@ it("recovers child transcripts from disk before publishing turn completion", asy
     stdout(JSON.stringify({ type: "turn.completed", usage: {} })),
   ] }]);
   const events: DomainEvent[] = [];
-  for await (const event of new CodexProvider("codex").run({ ...ids, ctx: { cwd: home, env: { CODEX_HOME: home }, host }, prompt: "Inspect" }).events) events.push(event);
+  for await (const event of new CodexProvider("codex", undefined, "auto", "exec").run({ ...ids, ctx: { cwd: home, env: { CODEX_HOME: home }, host }, prompt: "Inspect" }).events) events.push(event);
   expect(events).toContainEqual(expect.objectContaining({ type: "agent.subagent_output", text: "Actual child work" }));
   expect(events).toContainEqual(expect.objectContaining({ type: "agent.subagent_finished", status: "completed" }));
   expect(events.at(-1)?.type).toBe("agent.turn_completed");
@@ -98,7 +98,7 @@ it("streams a child's work while its parent is still running, and aborts unfinis
   const host = new FakeProcessHost([{ match: () => true, waitForSignal: "SIGINT", lines: [
     stdout(JSON.stringify({ type: "item.completed", item: { id: "spawn", type: "collab_tool_call", tool: "spawn_agent", prompt: "Inspect", receiver_thread_ids: [child] } })),
   ] }]);
-  const run = new CodexProvider("codex").run({ ...ids, ctx: { cwd: home, env: { CODEX_HOME: home }, host }, prompt: "Inspect" });
+  const run = new CodexProvider("codex", undefined, "auto", "exec").run({ ...ids, ctx: { cwd: home, env: { CODEX_HOME: home }, host }, prompt: "Inspect" });
   const events: DomainEvent[] = [];
   try {
     for await (const event of run.events) {

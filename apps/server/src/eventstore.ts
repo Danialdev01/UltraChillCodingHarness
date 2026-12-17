@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm";
 import { events, type Database, type Transaction } from "@ucch/db";
 import { isTransient, type DomainEvent, type StoredEvent } from "@ucch/protocol";
 import type { EventBus, Publication } from "./bus.js";
@@ -6,6 +6,7 @@ import type { EventBus, Publication } from "./bus.js";
 /** A logged event with its payload left as JSON text. */
 export interface RawStoredEvent {
   seq: number;
+  type: string;
   projectId: string;
   createdAt: string;
   payload: string;
@@ -201,21 +202,34 @@ export class EventStore {
   /**
    * `readThread` for a replay, newest `limit` events in order: each payload
    * as Postgres prints it, so it goes into a frame as it is instead of
-   * being parsed into objects here only to be serialized again.
+   * being parsed into objects here only to be serialized again. With
+   * `before`, only events older than that sequence number.
    */
-  async readThreadRaw(threadId: string, sinceSeq: number, limit: number): Promise<RawStoredEvent[]> {
+  async readThreadRaw(threadId: string, sinceSeq: number, limit: number, before?: number): Promise<RawStoredEvent[]> {
     const rows = await this.db
       .select({
         seq: events.seq,
+        type: events.type,
         projectId: events.projectId,
         createdAt: events.createdAt,
         payload: sql<string>`${events.payload}::text`,
       })
       .from(events)
-      .where(and(eq(events.threadId, threadId), gt(events.seq, sinceSeq)))
+      .where(and(eq(events.threadId, threadId), gt(events.seq, sinceSeq), before === undefined ? undefined : lt(events.seq, before)))
       .orderBy(desc(events.seq))
       .limit(limit);
     return rows.reverse().map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
+  }
+
+  /** Where the thread's newest `turns` prompts begin; null when it has no more than that. */
+  async threadTailStart(threadId: string, turns: number): Promise<number | null> {
+    const prompts = await this.db
+      .select({ seq: events.seq })
+      .from(events)
+      .where(and(eq(events.threadId, threadId), eq(events.type, "user.message")))
+      .orderBy(desc(events.seq))
+      .limit(turns + 1);
+    return prompts.length > turns ? prompts[turns - 1]!.seq : null;
   }
 
   /**

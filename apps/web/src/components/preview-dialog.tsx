@@ -226,13 +226,14 @@ export function PreviewDialog({
                 <div className="flex gap-2">
                   <Input
                     id="preview-port"
+                    aria-describedby="preview-port-help"
                     type="number"
                     inputMode="numeric"
                     min={1024}
                     max={65535}
                     value={port}
                     onChange={(e) => setPort(e.target.value)}
-                    placeholder="8001"
+                    placeholder="8000"
                     autoFocus
                     disabled={pending}
                     className="max-w-40"
@@ -251,9 +252,13 @@ export function PreviewDialog({
                     </Button>
                   )}
                 </div>
-                <FieldDescription>
-                  For example <code>php artisan serve --port=8001</code>. The server must accept
-                  connections on loopback (127.0.0.1 or ::1).
+                <FieldDescription id="preview-port-help">
+                  Projects can share a port by binding to <code>$UCCH_PREVIEW_HOST</code>.
+                  For Laravel, run this in the project terminal.
+                  <code className="mt-1 block">
+                    php artisan serve <span className="whitespace-nowrap">--host="$UCCH_PREVIEW_HOST"</span>{" "}
+                    <span className="whitespace-nowrap">--port={valid ? parsed : 8000}</span>
+                  </code>
                 </FieldDescription>
               </Field>
             )}

@@ -16,7 +16,7 @@ import {
 import { agentsStillOut, useLineage, type LineageEntry } from "@/lib/subagent-lineage"
 
 const STRIP =
-  "text-muted-foreground bg-card/70 mx-3 -mb-2 flex min-w-0 items-center gap-2 rounded-t-xl border border-b-0 px-3 py-1.5 text-xs backdrop-blur"
+  "text-muted-foreground composer-glass mx-3 -mb-2 flex min-w-0 items-center gap-2 rounded-t-xl border border-b-0 px-3 py-1.5 text-xs"
 
 /**
  * "Percolating… (3m 43s · ↓ 16.9k tokens)", above the composer.

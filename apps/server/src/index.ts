@@ -118,6 +118,7 @@ import { ResourceHistory } from "./resource-history.js";
 import { listConsumers } from "./resource-consumers.js";
 import { EventStore } from "./eventstore.js";
 import { WebSocketGateway } from "./ws.js";
+import { PreviewBindings } from "./preview-bindings.js";
 import { PreviewGateway } from "./preview.js";
 import { PortWatcher } from "./port-watcher.js";
 import { WorkspaceService, type ProjectSummary } from "./workspaces.js";
@@ -410,6 +411,7 @@ const governor = new ResourceGovernor({
  */
 const runtimesRoot = config.RUNTIMES_ROOT ?? join(dirname(config.CREDS_ROOT), "runtimes");
 await mkdir(runtimesRoot, { recursive: true });
+const previewBindings = new PreviewBindings(join(runtimesRoot, "preview-hosts"), config.WORKSPACE_ROOT);
 /**
  * Each project's workspace, for its package caches (plan3 §2.6): read once
  * at boot, and filled in as projects are created. Unknown, a project gets
@@ -449,7 +451,10 @@ const frameworks = new FrameworkService({
 const projectEnv = (cwd: string, threadId?: string): Record<string, string> | null => {
   const projectId = projectIdOfPath(config.WORKSPACE_ROOT, cwd);
   if (!projectId) return null;
-  return { ...runtimes.envFor(cwd), ...frameworkProcessEnv(projectRoot(config.WORKSPACE_ROOT, projectId)), ...dockerEnv(projectId, threadId) };
+  const host = previewBindings.host(projectId);
+  const framework = frameworkProcessEnv(projectRoot(config.WORKSPACE_ROOT, projectId));
+  if (framework.ASPNETCORE_URLS === "http://0.0.0.0:5000") framework.ASPNETCORE_URLS = `http://${host}:5000`;
+  return { ...runtimes.envFor(cwd), ...framework, ...dockerEnv(projectId, threadId), UCCH_PREVIEW_HOST: host, SERVER_HOST: host };
 };
 
 /**
@@ -934,6 +939,10 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     research: researchBackends(config),
     documents,
     webGuidance: webGuidanceFor(config)?.command ?? null,
+    previewProbe: async (port, projectId) => {
+      const target = await previewBindings.target(projectId, port);
+      return PreviewGateway.reachable(target.hosts, target.port);
+    },
     previewUrl: (hash, port) => projectUrl(hash, port, config.ROOT_DOMAIN, config.PUBLIC_SCHEME, config.PUBLIC_PREVIEW_PORT),
     knowledge,
     pullRequests: (projectId, userId, numbers) => pullRequestsFor(projectId, userId, numbers),
@@ -1603,7 +1612,7 @@ const preview = new PreviewGateway({
   webOrigin: webOrigin(config),
   secret: config.SECRET_KEY,
   resolve: (hash) => workspaceService.previewTarget(hash),
-  target: (_project, port) => ({ hosts: ["127.0.0.1", "::1"], port }),
+  target: (project, port) => previewBindings.target(project.id, port),
   // Through the same path rules as the editor, so a static site reaches no
   // file the owner could not open -- and not the ones a share must not show.
   readStatic: async (project, path) => {
@@ -7895,6 +7904,8 @@ tunnel.on("status", (status: { state: string; url: string | null; lastError: str
 app.server.on("upgrade", (request, socket, head) => {
   // A preview host's upgrades (Vite HMR, say) belong to the dev server.
   if (preview.handleUpgrade(request, socket, head)) return;
+
+  if (config.NODE_ENV === "development" && web?.handleDevUpgrade(request, socket, head)) return;
 
   // Editors' documents: the collab service's (collab-link.ts).
   if (collab?.handleUpgrade(request, socket, head)) return;
