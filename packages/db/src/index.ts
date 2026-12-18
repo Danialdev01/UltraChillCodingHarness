@@ -3,10 +3,12 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { PgPreparedQuery } from "drizzle-orm/pg-core";
 import postgres from "postgres";
 import * as schema from "./schema.js";
+import { databaseDriver } from "./driver.js";
 
 export * from "./schema.js";
 export { schema };
-export { runMigrations } from "./bootstrap.js";
+export { migrationsFolder, runMigrations } from "./bootstrap.js";
+export { databaseDriver, type DatabaseDriver } from "./driver.js";
 
 export type Database = ReturnType<typeof createDatabase>;
 
@@ -82,4 +84,18 @@ prepared.queryWithCache = async function (this: Cached, ...args) {
 export function createDatabase(url: string, { max = DEFAULT_POOL_MAX }: PoolOptions = {}) {
   const sql = postgres(url, { ...POOL, max });
   return drizzle(sql, { schema });
+}
+
+/**
+ * The database `DATABASE_DRIVER` asks for: postgres.js against a server by
+ * default, or the process's shared PGlite at `url` with `pglite` (where the
+ * pool size means nothing: PGlite is one connection). PGlite is imported
+ * only here, so a Postgres deployment never loads it.
+ */
+export async function openDatabase(url: string, options: PoolOptions = {}): Promise<Database> {
+  if (databaseDriver() === "pglite") {
+    const { createPgliteDatabase } = await import("./pglite.js");
+    return createPgliteDatabase(url);
+  }
+  return createDatabase(url, options);
 }

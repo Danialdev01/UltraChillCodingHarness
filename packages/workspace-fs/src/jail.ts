@@ -1,6 +1,6 @@
 import { lstat, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { NodeCallError } from "@ucch/node-link";
+import { isInside, pathApi, windowsPathProblem, type PathPlatform } from "./winpath.js";
 
 /**
  * The node's path jail (plan10 B3): every path a node is asked to touch is
@@ -8,17 +8,25 @@ import { NodeCallError } from "@ucch/node-link";
  * after following symlinks. Main is trusted, but a cloned repository is not:
  * `dir -> /etc` is a valid file in a git tree, and writing `dir/x` through it
  * would land outside.
+ *
+ * On Windows (a native node, plan14 §5) paths are read with `path.win32`,
+ * the root is compared case-insensitively, and drive letters, UNC and
+ * device paths, streams and device names are refused (`winpath.ts`).
+ * Elsewhere it is POSIX, exactly as before.
  */
 
-function inside(root: string, path: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
 /** The absolute path a relative one names, refused when it leaves `root` lexically. */
-export function lexicalJail(root: string, rel: string): string {
-  if (isAbsolute(rel) || rel.includes("\0")) throw new NodeCallError("EJAIL", `not a relative path: ${rel}`);
-  const absolute = resolve(root, rel);
-  if (!inside(root, absolute)) throw new NodeCallError("EJAIL", `outside the workspace root: ${rel}`);
+export function lexicalJail(root: string, rel: string, platform: PathPlatform = process.platform): string {
+  const api = pathApi(platform);
+  if (api.isAbsolute(rel) || rel.includes("\0")) throw new NodeCallError("EJAIL", `not a relative path: ${rel}`);
+  if (platform === "win32") {
+    const problem = windowsPathProblem(rel);
+    if (problem) throw new NodeCallError("EJAIL", `not a plain relative path (${problem}): ${rel}`);
+  }
+  const absolute = api.resolve(root, rel);
+  // Windows: `C:/x` and `c:\x\` name one folder. POSIX compares the root as given, as it always has.
+  const base = platform === "win32" ? api.resolve(root) : root;
+  if (!isInside(base, absolute, platform)) throw new NodeCallError("EJAIL", `outside the workspace root: ${rel}`);
   return absolute;
 }
 
@@ -31,7 +39,11 @@ export function lexicalJail(root: string, rel: string): string {
  * can be deleted but not read through.
  */
 export async function jail(root: string, rel: string, options: { follow?: boolean } = {}): Promise<string> {
-  const absolute = lexicalJail(root, rel);
+  const platform = process.platform;
+  const { dirname, resolve } = pathApi(platform);
+  const inside = (r: string, p: string) => isInside(r, p, platform);
+  const absolute = lexicalJail(root, rel, platform);
+  const base = platform === "win32" ? resolve(root) : root;
   const realRoot = await realpath(root).catch(() => root);
   let probe = options.follow === false ? dirname(absolute) : absolute;
   for (;;) {
@@ -43,7 +55,7 @@ export async function jail(root: string, rel: string, options: { follow?: boolea
     // A dangling link: writing through it would create its target, wherever that is.
     if (await lstat(probe).then(() => true, () => false)) throw new NodeCallError("EJAIL", `dangling link: ${rel}`);
     const parent = dirname(probe);
-    if (parent === probe || !inside(root, parent)) return absolute;
+    if (parent === probe || !inside(base, parent)) return absolute;
     probe = parent;
   }
 }

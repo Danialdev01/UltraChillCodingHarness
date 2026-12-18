@@ -60,7 +60,9 @@ describe("removing a project's folders", () => {
 
   it("gets past something still writing", async () => {
     await mkdir(join(root, PROJECT));
-    const writer = spawn("sh", ["-c", "i=0; while [ $i -lt 400 ]; do mkdir -p d; : > d/$i; i=$((i+1)); done"], {
+    // Builtins only after the one mkdir: a fork per file made the writer outlast
+    // forceRemove's retries when the whole suite runs at once.
+    const writer = spawn("sh", ["-c", "mkdir -p d; i=0; while [ $i -lt 400 ]; do : > d/$i; i=$((i+1)); done"], {
       cwd: join(root, PROJECT),
     });
     expect(await removeProjectFolders(root, PROJECT)).toEqual([]);

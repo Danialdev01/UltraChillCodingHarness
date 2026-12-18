@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { dockerHotReason, type DockerContainer, type DockerContainerAction } from "@ucch/protocol"
+import type { DockerContainer, DockerContainerAction } from "@ucch/protocol"
+import { dockerHotReason } from "@ucch/protocol/plain"
 import {
   FileTextIcon,
   Loader2Icon,

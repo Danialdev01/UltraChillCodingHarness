@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
-import { knowledgeBases, nodeJoinTokens, nodes, projects, workspaceReplicas, workspaces, type Database } from "@ucch/db";
-import { LOCAL_NODE_ID, type NodeAvailability, type NodeCapacity, type NodeStatus, type PlacementState, type Redundancy, type ReplicaState } from "@ucch/protocol";
+import { devicePairings, knowledgeBases, nodeJoinTokens, nodes, projects, workspaceReplicas, workspaces, type Database } from "@ucch/db";
+import { LOCAL_NODE_ID, type NodeAvailability, type NodeCapacity, type NodeKind, type NodeStatus, type PlacementState, type Redundancy, type ReplicaState } from "@ucch/protocol";
+import { DEVICE_SCOPES, hashPairingCode, newDeviceCode, newUserCode, normalizeUserCode } from "../connect/pairing.js";
 
 /**
  * Where main keeps what it knows about nodes and placements (plan10 A2, C).
@@ -25,7 +26,60 @@ export interface NodeRow {
   directUrl: string | null;
   lastSeenAt: Date | null;
   createdAt: Date;
+  /** `personal`: a UCCH Native desktop (plan14 §1), owned by `ownerUserId`. */
+  kind: NodeKind;
+  ownerUserId: string | null;
+  deviceLabel: string | null;
+  /** From the node's last hello. */
+  protocol: number | null;
+  appVersion: string | null;
+  shellVersion: string | null;
+  remoteControlDefault: boolean;
 }
+
+/** What a desktop said about itself when it asked to sign in (plan14 §1), and where it asked from. */
+export interface DeviceSignInInfo {
+  name: string;
+  label: string | null;
+  os: string;
+  arch: string;
+  hostname: string | null;
+  appVersion: string | null;
+  shellVersion: string | null;
+  ip: string | null;
+}
+
+/** A desktop sign-in still waiting for approval. */
+export interface PendingDeviceSignInRow {
+  id: string;
+  userCode: string;
+  device: DeviceSignInInfo;
+  expiresAt: Date;
+}
+
+/** What the desktop's poll finds: still waiting, refused, or its new node. Null: unknown, spent or expired. */
+export type DeviceSignInClaim = { status: "pending" } | { status: "denied" } | { status: "approved"; node: NodeRow } | null;
+
+export type NodePatch = Partial<
+  Pick<
+    NodeRow,
+    | "name"
+    | "availability"
+    | "labels"
+    | "directUrl"
+    | "status"
+    | "version"
+    | "capabilities"
+    | "hostname"
+    | "os"
+    | "arch"
+    | "deviceLabel"
+    | "protocol"
+    | "appVersion"
+    | "shellVersion"
+    | "remoteControlDefault"
+  >
+>;
 
 export interface JoinTokenRow {
   id: string;
@@ -70,7 +124,7 @@ export interface NodeStore {
     token: string,
     node: { publicKey: string; name?: string | undefined; hostname: string; os: string; arch: string; version: string; capabilities: string[] },
   ): Promise<NodeRow | null>;
-  updateNode(id: string, patch: Partial<Pick<NodeRow, "name" | "availability" | "labels" | "directUrl" | "status" | "version" | "capabilities" | "hostname" | "os" | "arch">>): Promise<NodeRow | null>;
+  updateNode(id: string, patch: NodePatch): Promise<NodeRow | null>;
   touchNode(id: string, patch: { lastSeenAt: Date; capacity?: NodeCapacity }): Promise<void>;
   /** Every workspace with a copy on a node, and the node's role there. */
   placementsOn(nodeId: string): Promise<{ workspaceId: string; role: "primary" | "secondary"; generation: number }[]>;
@@ -90,6 +144,28 @@ export interface NodeStore {
   rootsOf(workspaceId: string): Promise<string[]>;
   /** Every workspace with a second copy: what the replication relay keeps in step. */
   mirrored(): Promise<WorkspacePlacement[]>;
+
+  // -- Personal devices (plan14 §1, D12) --
+  /** One person's personal nodes, oldest first, revoked ones included. */
+  listOwnedNodes(userId: string): Promise<NodeRow[]>;
+  /**
+   * A desktop asks to sign in with its key. Throws `{ code: "23505" }` when
+   * the key already belongs to a node. Earlier waiting sign-ins of the same
+   * key are dropped.
+   */
+  startDeviceSignIn(input: { publicKey: string; device: DeviceSignInInfo; ttlMs: number }): Promise<{ id: string; deviceCode: string; userCode: string; expiresAt: Date }>;
+  /** A sign-in waiting for approval under this user code; null when unknown, decided or expired. */
+  findDeviceSignIn(userCode: string): Promise<PendingDeviceSignInRow | null>;
+  /**
+   * Approves a waiting sign-in for `userId`, spending the user code and
+   * registering a personal node they own, atomically. Null when the code is
+   * unknown, decided or expired.
+   */
+  approveDeviceSignIn(userCode: string, userId: string): Promise<NodeRow | null>;
+  /** Refuses a waiting sign-in. False when there was none. */
+  denyDeviceSignIn(userCode: string, userId: string): Promise<boolean>;
+  /** The desktop's poll. A decision is handed out once: the device code is spent with it. */
+  claimDeviceSignIn(deviceCode: string): Promise<DeviceSignInClaim>;
 }
 
 /** The folders under the workspace root that belong to a workspace with these projects and knowledge bases. */
@@ -129,6 +205,36 @@ function toNode(r: typeof nodes.$inferSelect): NodeRow {
     directUrl: r.directUrl,
     lastSeenAt: r.lastSeenAt,
     createdAt: r.createdAt,
+    kind: r.kind as NodeKind,
+    ownerUserId: r.ownerUserId,
+    deviceLabel: r.deviceLabel,
+    protocol: r.protocol,
+    appVersion: r.appVersion,
+    shellVersion: r.shellVersion,
+    remoteControlDefault: r.remoteControlDefault,
+  };
+}
+
+/** The columns of a personal node registered by an approved sign-in: always `intermittent`, owned, no labels. */
+function personalNodeValues(id: string, publicKey: string, device: DeviceSignInInfo, ownerUserId: string) {
+  return {
+    id,
+    name: device.name,
+    hostname: device.hostname,
+    os: device.os,
+    arch: device.arch,
+    publicKey,
+    status: "active" as const,
+    availability: "intermittent" as const,
+    labels: [] as string[],
+    version: device.appVersion,
+    capabilities: [] as string[],
+    kind: "personal" as const,
+    ownerUserId,
+    deviceLabel: device.label,
+    appVersion: device.appVersion,
+    shellVersion: device.shellVersion,
+    createdBy: ownerUserId,
   };
 }
 
@@ -216,7 +322,7 @@ export class DrizzleNodeStore implements NodeStore {
     });
   }
 
-  async updateNode(id: string, patch: Partial<Pick<NodeRow, "name" | "availability" | "labels" | "directUrl" | "status" | "version" | "capabilities" | "hostname" | "os" | "arch">>) {
+  async updateNode(id: string, patch: NodePatch) {
     if (Object.keys(patch).length === 0) return this.getNode(id);
     const [r] = await this.db.update(nodes).set(patch).where(eq(nodes.id, id)).returning();
     return r ? toNode(r) : null;
@@ -320,6 +426,138 @@ export class DrizzleNodeStore implements NodeStore {
     const rows = await this.db.select().from(workspaces).where(isNotNull(workspaces.secondaryNodeId));
     return rows.map(toPlacement);
   }
+
+  async listOwnedNodes(userId: string) {
+    const rows = await this.db
+      .select()
+      .from(nodes)
+      .where(and(eq(nodes.ownerUserId, userId), eq(nodes.kind, "personal")))
+      .orderBy(nodes.createdAt);
+    return rows.map(toNode);
+  }
+
+  async startDeviceSignIn(input: { publicKey: string; device: DeviceSignInInfo; ttlMs: number }) {
+    const now = new Date(this.now());
+    const [taken] = await this.db.select({ id: nodes.id }).from(nodes).where(eq(nodes.publicKey, input.publicKey)).limit(1);
+    if (taken) throw Object.assign(new Error("this key already belongs to a node"), { code: "23505" });
+    const deviceCode = newDeviceCode();
+    const userCode = newUserCode();
+    const expiresAt = new Date(now.getTime() + input.ttlMs);
+    return this.db.transaction(async (tx) => {
+      // A restarted sign-in replaces the one before it: one waiting code per key.
+      await tx
+        .delete(devicePairings)
+        .where(and(eq(devicePairings.publicKey, input.publicKey), isNull(devicePairings.usedAt)));
+      const [row] = await tx
+        .insert(devicePairings)
+        .values({
+          userId: null,
+          tokenHash: hashPairingCode(userCode),
+          deviceCodeHash: hashPairingCode(deviceCode),
+          scopes: [...DEVICE_SCOPES],
+          label: input.device.name,
+          publicKey: input.publicKey,
+          device: { ...input.device },
+          expiresAt,
+        })
+        .returning({ id: devicePairings.id });
+      return { id: row!.id, deviceCode, userCode, expiresAt };
+    });
+  }
+
+  /** The condition of a sign-in that can still be decided. */
+  private waiting(userCode: string, now: Date) {
+    return and(
+      eq(devicePairings.tokenHash, hashPairingCode(userCode)),
+      isNotNull(devicePairings.deviceCodeHash),
+      isNull(devicePairings.usedAt),
+      gt(devicePairings.expiresAt, now),
+    );
+  }
+
+  async findDeviceSignIn(userCode: string) {
+    const code = normalizeUserCode(userCode);
+    if (!code) return null;
+    const [r] = await this.db.select().from(devicePairings).where(this.waiting(code, new Date(this.now()))).limit(1);
+    if (!r) return null;
+    return { id: r.id, userCode: code, device: r.device as unknown as DeviceSignInInfo, expiresAt: r.expiresAt };
+  }
+
+  async approveDeviceSignIn(userCode: string, userId: string) {
+    const code = normalizeUserCode(userCode);
+    if (!code) return null;
+    const now = new Date(this.now());
+    return this.db.transaction(async (tx) => {
+      // One atomic update spends the user code: two approvals cannot both register a node.
+      const [spent] = await tx
+        .update(devicePairings)
+        .set({ usedAt: now, approvedAt: now, userId })
+        .where(this.waiting(code, now))
+        .returning();
+      if (!spent?.publicKey) return null;
+      const id = randomUUID();
+      const [row] = await tx
+        .insert(nodes)
+        .values(personalNodeValues(id, spent.publicKey, spent.device as unknown as DeviceSignInInfo, userId))
+        .returning();
+      await tx.update(devicePairings).set({ nodeId: id }).where(eq(devicePairings.id, spent.id));
+      return toNode(row!);
+    });
+  }
+
+  async denyDeviceSignIn(userCode: string, userId: string) {
+    const code = normalizeUserCode(userCode);
+    if (!code) return false;
+    const now = new Date(this.now());
+    const rows = await this.db
+      .update(devicePairings)
+      .set({ usedAt: now, deniedAt: now, userId })
+      .where(this.waiting(code, now))
+      .returning({ id: devicePairings.id });
+    return rows.length > 0;
+  }
+
+  async claimDeviceSignIn(deviceCode: string) {
+    if (!/^ucch_dev_[A-Za-z0-9_-]{43}$/.test(deviceCode)) return null;
+    const now = new Date(this.now());
+    const [r] = await this.db.select().from(devicePairings).where(eq(devicePairings.deviceCodeHash, hashPairingCode(deviceCode))).limit(1);
+    if (!r) return null;
+    if (!r.usedAt) return r.expiresAt > now ? { status: "pending" as const } : null;
+    // Decided: hand the answer out once, by spending the device code.
+    const [claimed] = await this.db
+      .update(devicePairings)
+      .set({ deviceCodeHash: null })
+      .where(and(eq(devicePairings.id, r.id), isNotNull(devicePairings.deviceCodeHash)))
+      .returning({ id: devicePairings.id });
+    if (!claimed) return null;
+    if (r.deniedAt || !r.nodeId) return { status: "denied" as const };
+    const node = await this.getNode(r.nodeId);
+    return node && node.status !== "revoked" ? { status: "approved" as const, node } : { status: "denied" as const };
+  }
+}
+
+/** The personal-device fields of a server node. */
+const SERVER_DEFAULTS = {
+  kind: "server",
+  ownerUserId: null,
+  deviceLabel: null,
+  protocol: null,
+  appVersion: null,
+  shellVersion: null,
+  remoteControlDefault: false,
+} as const satisfies Partial<NodeRow>;
+
+interface MemorySignIn {
+  id: string;
+  userCodeHash: string;
+  deviceCodeHash: string | null;
+  publicKey: string;
+  device: DeviceSignInInfo;
+  expiresAt: Date;
+  usedAt: Date | null;
+  userId: string | null;
+  deniedAt: Date | null;
+  nodeId: string | null;
 }
 
 /** The store in memory: for tests, and for the in-process harness (plan10 implementation notes). */
@@ -348,6 +586,7 @@ export class MemoryNodeStore implements NodeStore {
       directUrl: null,
       lastSeenAt: null,
       createdAt: new Date(0),
+      ...SERVER_DEFAULTS,
     });
   }
 
@@ -409,6 +648,7 @@ export class MemoryNodeStore implements NodeStore {
       directUrl: null,
       lastSeenAt: null,
       createdAt: new Date(this.now()),
+      ...SERVER_DEFAULTS,
     };
     this.nodes.set(id, row);
     return row;
@@ -481,6 +721,61 @@ export class MemoryNodeStore implements NodeStore {
   }
   async mirrored() {
     return [...this.workspaces.values()].filter((w) => w.secondaryNodeId !== null);
+  }
+
+  signIns = new Map<string, MemorySignIn>();
+
+  async listOwnedNodes(userId: string) {
+    return [...this.nodes.values()].filter((n) => n.kind === "personal" && n.ownerUserId === userId);
+  }
+  async startDeviceSignIn(input: { publicKey: string; device: DeviceSignInInfo; ttlMs: number }) {
+    if ([...this.nodes.values()].some((n) => n.publicKey === input.publicKey)) throw Object.assign(new Error("duplicate key"), { code: "23505" });
+    for (const [id, s] of this.signIns) if (s.publicKey === input.publicKey && !s.usedAt) this.signIns.delete(id);
+    const id = randomUUID();
+    const deviceCode = newDeviceCode();
+    const userCode = newUserCode();
+    const expiresAt = new Date(this.now() + input.ttlMs);
+    this.signIns.set(id, { id, userCodeHash: hashPairingCode(userCode), deviceCodeHash: hashPairingCode(deviceCode), publicKey: input.publicKey, device: { ...input.device }, expiresAt, usedAt: null, userId: null, deniedAt: null, nodeId: null });
+    return { id, deviceCode, userCode, expiresAt };
+  }
+  private waitingSignIn(userCode: string): MemorySignIn | null {
+    const code = normalizeUserCode(userCode);
+    if (!code) return null;
+    const h = hashPairingCode(code);
+    return [...this.signIns.values()].find((s) => s.userCodeHash === h && s.deviceCodeHash && !s.usedAt && s.expiresAt.getTime() > this.now()) ?? null;
+  }
+  async findDeviceSignIn(userCode: string) {
+    const s = this.waitingSignIn(userCode);
+    return s ? { id: s.id, userCode: normalizeUserCode(userCode)!, device: s.device, expiresAt: s.expiresAt } : null;
+  }
+  async approveDeviceSignIn(userCode: string, userId: string) {
+    const s = this.waitingSignIn(userCode);
+    if (!s) return null;
+    if ([...this.nodes.values()].some((n) => n.publicKey === s.publicKey)) throw Object.assign(new Error("duplicate key"), { code: "23505" });
+    s.usedAt = new Date(this.now());
+    s.userId = userId;
+    const id = randomUUID();
+    const { createdBy: _c, ...values } = personalNodeValues(id, s.publicKey, s.device, userId);
+    const row: NodeRow = { ...values, protocol: null, remoteControlDefault: false, capacity: null, directUrl: null, lastSeenAt: null, createdAt: new Date(this.now()) };
+    this.nodes.set(id, row);
+    s.nodeId = id;
+    return row;
+  }
+  async denyDeviceSignIn(userCode: string, userId: string) {
+    const s = this.waitingSignIn(userCode);
+    if (!s) return false;
+    s.usedAt = s.deniedAt = new Date(this.now());
+    s.userId = userId;
+    return true;
+  }
+  async claimDeviceSignIn(deviceCode: string): Promise<DeviceSignInClaim> {
+    const h = hashPairingCode(deviceCode);
+    const s = [...this.signIns.values()].find((x) => x.deviceCodeHash === h);
+    if (!s) return null;
+    if (!s.usedAt) return s.expiresAt.getTime() > this.now() ? { status: "pending" } : null;
+    s.deviceCodeHash = null;
+    const node = s.nodeId ? this.nodes.get(s.nodeId) : undefined;
+    return node && node.status !== "revoked" ? { status: "approved", node } : { status: "denied" };
   }
 }
 

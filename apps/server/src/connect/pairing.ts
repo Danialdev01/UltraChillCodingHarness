@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, isNull, lt, sql } from "drizzle-orm";
+import { createHash, randomBytes, randomInt } from "node:crypto";
+import { and, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { devicePairings, type Database } from "@ucch/db";
-import type { PairingAccess, Scope } from "@ucch/protocol";
+import { DEVICE_NODE_SCOPE, type PairingAccess, type Scope } from "@ucch/protocol";
 
 /**
  * Pairing a device (plan9 §D): a signed-in device makes a one-time link,
@@ -12,6 +12,12 @@ import type { PairingAccess, Scope } from "@ucch/protocol";
  * browsers never send to a server, so it reaches no access log. Only its
  * hash is stored. It is spent by one atomic update, so two devices racing
  * for the same link cannot both win.
+ *
+ * The same table carries UCCH Native sign-ins (plan14 §1, scope
+ * `device-node`): a device-code flow, where the desktop asks first and the
+ * person approves a short code in a browser that is already signed in. The
+ * helpers for its codes are below; the flow itself is the node store's
+ * (`nodes/store.ts`), because approving it registers a node.
  */
 
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
@@ -35,6 +41,46 @@ export interface RedeemedPairing {
   userId: string;
   scopes: Scope[];
   label: string | null;
+}
+
+// -- Device-code sign-in (scope `device-node`) ---------------------------------
+
+/** How long a desktop's sign-in code may wait for approval. */
+export const DEVICE_SIGN_IN_TTL_MS = 10 * 60 * 1000;
+/** Seconds the desktop waits between polls. */
+export const DEVICE_SIGN_IN_INTERVAL_S = 5;
+/** The `scopes` a desktop sign-in row is stored with. */
+export const DEVICE_SCOPES: readonly string[] = [DEVICE_NODE_SCOPE];
+
+/** No 0/O, 1/I/L, vowels (no words) or look-alikes: read off one screen, typed on another. */
+const USER_CODE_ALPHABET = "BCDFGHJKMNPQRSTVWXZ23456789";
+
+/** `XXXX-XXXX`: 27^8 ≈ 2.8e11 codes, and approving needs a signed-in, rate-limited account. */
+export function newUserCode(): string {
+  let code = "";
+  for (let i = 0; i < 8; i++) code += USER_CODE_ALPHABET[randomInt(USER_CODE_ALPHABET.length)];
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+/** A typed or linked user code in its one stored form, or null when it cannot be one. */
+export function normalizeUserCode(input: string): string | null {
+  const code = input.toUpperCase().replace(/[\s-]/g, "");
+  if (code.length !== 8 || [...code].some((c) => !USER_CODE_ALPHABET.includes(c))) return null;
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+export function newDeviceCode(): string {
+  return `ucch_dev_${randomBytes(32).toString("base64url")}`;
+}
+
+/** Whether a string is a raw Ed25519 public key in base64: exactly 32 bytes. */
+export function isEd25519PublicKey(raw: string): boolean {
+  if (!/^[A-Za-z0-9+/]{43}=?$/.test(raw)) return false;
+  return Buffer.from(raw, "base64").length === 32;
+}
+
+export function hashPairingCode(code: string): string {
+  return hash(code);
 }
 
 function hash(token: string): string {
@@ -91,14 +137,23 @@ export class PairingService {
     const [row] = await this.db
       .update(devicePairings)
       .set({ usedAt: now })
-      .where(and(eq(devicePairings.tokenHash, hash(token)), isNull(devicePairings.usedAt), gt(devicePairings.expiresAt, now)))
+      .where(
+        and(
+          eq(devicePairings.tokenHash, hash(token)),
+          isNull(devicePairings.usedAt),
+          gt(devicePairings.expiresAt, now),
+          // A desktop sign-in is approved, never redeemed as a browser session.
+          isNotNull(devicePairings.userId),
+          isNull(devicePairings.deviceCodeHash),
+        ),
+      )
       .returning({
         id: devicePairings.id,
         userId: devicePairings.userId,
         scopes: devicePairings.scopes,
         label: devicePairings.label,
       });
-    if (!row) return null;
+    if (!row?.userId) return null;
     return { id: row.id, userId: row.userId, scopes: row.scopes as Scope[], label: row.label };
   }
 

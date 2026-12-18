@@ -245,8 +245,8 @@ export function AntigravityQuotaIndicator({ running }: { running?: boolean }) {
         <span
           className={cn(
             "tabular-nums",
-            tone === "full" ? "text-destructive" : tone === "warn" ? "text-warning" : undefined,
-            stale && "opacity-60",
+            // A stale reading turns to the muted token rather than fading.
+            stale ? "text-muted-foreground" : tone === "full" ? "text-destructive" : tone === "warn" ? "text-warning" : undefined,
           )}
         >
           {head.text}

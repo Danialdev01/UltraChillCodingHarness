@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { appendFile, chmod, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
+import { windowsPathProblem } from "./winpath.js";
 
 /**
  * A workspace's change journal (plan10 G1): what changed in its files, in
@@ -66,8 +67,10 @@ export const STAGING_DIR = ".ucch-staging";
 export class JournalPathError extends Error {}
 
 /** A relative, `/`-separated path that stays under the root. */
-export function safeRel(path: string): string {
+export function safeRel(path: string, platform: NodeJS.Platform = process.platform): string {
   if (typeof path !== "string" || !path || path.startsWith("/") || path.includes("\\") || path.includes("\0")) throw new JournalPathError(`bad path ${JSON.stringify(path)}`);
+  // On a Windows node a drive letter, stream or device name would leave the root: winpath.ts.
+  if (platform === "win32" && windowsPathProblem(path)) throw new JournalPathError(`bad path ${JSON.stringify(path)}`);
   for (const part of path.split("/")) if (!part || part === "." || part === "..") throw new JournalPathError(`bad path ${JSON.stringify(path)}`);
   return path;
 }
@@ -171,7 +174,7 @@ export class Journal {
   /** Finds what changed under `roots` since the last scan and journals it. */
   scan(roots: readonly string[]): Promise<{ head: number; files: number; treeHash: string; changed: number }> {
     return this.exclusive(async () => {
-      const list = roots.map(safeRel);
+      const list = roots.map((r) => safeRel(r));
       const state = await this.load();
       const seen = new Set<string>();
       const entries: JournalEntry[] = [];
@@ -329,7 +332,7 @@ export class Journal {
   /** Removes this copy: its files under `roots`, and the journal itself. */
   drop(roots: readonly string[]): Promise<{ removed: number }> {
     return this.exclusive(async () => {
-      const list = roots.map(safeRel);
+      const list = roots.map((r) => safeRel(r));
       for (const r of list) await rm(join(this.root, r), { recursive: true, force: true });
       await rm(this.dir, { recursive: true, force: true });
       this.state = null;

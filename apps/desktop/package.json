@@ -1,0 +1,22 @@
+{
+  "name": "@ucch/desktop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "UCCH Native: the desktop app for Windows and Linux.",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "bash ../../scripts/typecheck.sh",
+    "typecheck:tsc": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ucch/sync": "workspace:*",
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "0.28.2"
+  }
+}

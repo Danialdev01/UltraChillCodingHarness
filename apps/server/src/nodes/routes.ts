@@ -11,16 +11,21 @@ import { JOIN_TOKEN_TTL_MS, type NodeRow, type NodeStore } from "./store.js";
 import { rank, type PlacementCandidate } from "./placement.js";
 import type { NodeConsoles } from "./console.js";
 
-/** Every node as placement sees it: main's own capacity measured here, the others' from their heartbeats. */
+/**
+ * Every node as placement sees it: main's own capacity measured here, the
+ * others' from their heartbeats. People's personal devices are not among
+ * them (plan14 §1): they never hold a workspace or its copy, and the picker
+ * must not show one person's desktop to another.
+ */
 export async function placementCandidates(store: NodeStore, registry: NodeRegistry, localCapacity?: () => Promise<NodeCapacity | null>): Promise<(PlacementCandidate & { version: string | null })[]> {
   const rows = await store.listNodes();
   return Promise.all(
     rows
-      .filter((n) => n.status !== "revoked")
+      .filter((n) => n.status !== "revoked" && n.kind !== "personal")
       .map(async (n) => {
         const live = registry.state(n.id);
         const capacity = n.id === LOCAL_NODE_ID ? ((await localCapacity?.()) ?? null) : live?.metrics ? (({ inflight: _i, journalLag: _j, ...c }) => c)(live.metrics) : n.capacity;
-        return { id: n.id, name: n.name, status: n.status, availability: n.availability, labels: n.labels, online: registry.isOnline(n.id), capacity, version: live?.version ?? n.version };
+        return { id: n.id, name: n.name, status: n.status, availability: n.availability, labels: n.labels, online: registry.isOnline(n.id), capacity, version: live?.version ?? n.version, kind: n.kind };
       }),
   );
 }
@@ -106,6 +111,8 @@ export function summarize(node: NodeRow, registry: NodeRegistry, workspaces: num
     lastSeenAt: (live ? new Date(live.lastBeat) : node.lastSeenAt)?.toISOString() ?? null,
     workspaces,
     local: node.id === LOCAL_NODE_ID,
+    kind: node.kind,
+    ownerUserId: node.ownerUserId,
   };
 }
 
@@ -139,8 +146,13 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
 
   const context = (token: string, name: string): InstallContext => ({ mainUrl: deps.mainUrl(), token, name, image: deps.image, insecure: insecure() });
 
-  /** The node named in the URL, a remote one unless `local` is allowed; otherwise the refusal is sent. */
-  const nodeOf = async (id: string, reply: FastifyReply, allowLocal = false): Promise<NodeRow | null> => {
+  /**
+   * The node named in the URL, a remote one unless `local` is allowed;
+   * otherwise the refusal is sent. `serverOnly` refuses a personal device:
+   * an admin may disable or revoke someone's desktop, but not open a shell
+   * on it, update, restart or reconfigure it.
+   */
+  const nodeOf = async (id: string, reply: FastifyReply, allowLocal = false, serverOnly = false): Promise<NodeRow | null> => {
     const node = await deps.store.getNode(id);
     if (!node) {
       void reply.code(404).send({ error: "no such server" });
@@ -152,6 +164,10 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     }
     if (node.status === "revoked") {
       void reply.code(409).send({ error: "this server was revoked; add it again with a new join token" });
+      return null;
+    }
+    if (serverOnly && node.kind === "personal") {
+      void reply.code(409).send({ error: "this is a person's own device; only its owner manages it, under Settings → Account → Devices" });
       return null;
     }
     return node;
@@ -201,7 +217,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     if (!principal) return;
     const parsed = UpdateNode.strict().safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid change" });
-    const node = await nodeOf(request.params.id, reply, true);
+    const node = await nodeOf(request.params.id, reply, true, true);
     if (!node) return;
     const patch = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
     if (node.id === LOCAL_NODE_ID && Object.keys(patch).some((k) => k !== "name" && k !== "labels")) {
@@ -227,6 +243,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
       if (!principal) return;
       const node = await nodeOf(request.params.id, reply);
       if (!node) return;
+      if (node.kind === "personal" && action === "drain") return reply.code(409).send({ error: "a personal device holds no workspaces to drain" });
       const status = action === "drain" ? "draining" : action === "disable" ? "disabled" : "active";
       const updated = await deps.store.updateNode(node.id, { status });
       if (action === "disable") deps.registry.disconnect(node.id, "disabled by an admin");
@@ -254,7 +271,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
   app.post<{ Params: { id: string } }>("/api/admin/nodes/:id/update", async (request, reply) => {
     const principal = await admin(request, reply);
     if (!principal) return;
-    const node = await nodeOf(request.params.id, reply);
+    const node = await nodeOf(request.params.id, reply, false, true);
     if (!node) return;
     const channel = deps.registry.channel(node.id);
     if (!channel) return reply.code(409).send({ error: `Server “${node.name}” is offline.` });
@@ -308,7 +325,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
   app.post<{ Params: { id: string } }>("/api/admin/nodes/:id/restart", async (request, reply) => {
     const principal = await admin(request, reply);
     if (!principal) return;
-    const node = await nodeOf(request.params.id, reply);
+    const node = await nodeOf(request.params.id, reply, false, true);
     if (!node) return;
     const channel = deps.registry.channel(node.id);
     if (!channel) return reply.code(409).send({ error: `Server “${node.name}” is offline.` });
@@ -326,7 +343,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     const principal = await admin(request, reply);
     if (!principal) return;
     if (!principal.scopes.includes("exec")) return reply.code(403).send({ error: "this sign-in cannot open shells (no exec scope)" });
-    const node = await nodeOf(request.params.id, reply);
+    const node = await nodeOf(request.params.id, reply, false, true);
     if (!node) return;
     if (!deps.consoles) return reply.code(404).send({ error: "server consoles are not available" });
     if (!(await steppedUp(principal))) return reply.code(403).send(REAUTH);

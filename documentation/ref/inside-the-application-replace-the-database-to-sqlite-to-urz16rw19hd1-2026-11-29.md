@@ -37,7 +37,7 @@ What the CLI session was started with and keeps for its life (`threads.session_p
 
 System prompt appended:
 
-````
+```
 <project-knowledge>
 This project keeps its knowledge for agents in `.agent/`: what the project is, how it is set up, its planned work (`todo.md`), its notes (`notes/`), its diagrams, its command buttons (`commands.json`), and whatever else has been recorded there. It is your reference for this project: before planning or editing, read the index below and the other files relevant to the task with read_file, follow them, and keep `index.md` current when the project changes. `todo.md` and `references/todo/` are generated from the Tasks board: read them, but do not edit them. Documentation in `notes/` is editable Markdown synchronized with the app: preserve its ucch frontmatter and ucch-node rich blocks. When asked for run buttons, inspect project scripts and edit `.agent/commands.json`, preserving unrelated commands. When asked to run one, read its current command and cwd and use your shell tool. `.agent/` is a hidden folder, so glob, list_dir and the file list do not show it; use the paths below.
 
@@ -128,7 +128,7 @@ In case you're asked: you're running in UCCH through the Claude Code harness as 
 Working directory: /data/workspaces/.worktrees/bb8a0094-4a09-42d9-bf08-3521ae1815b1/urz16rw19hd1
 Progress file for long tasks: .agent/progress/29cff042.md
 </runtime_info>
-````
+```
 
 Project knowledge last seen:
 
@@ -178,13 +178,15 @@ Other files in .agent/:
 
 ## Turns
 
-| # | Started | Model | Input | Output | Cache read | Cache write | Cost | Context after | Tools (errors) | Ended | Stop |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | 2026-11-29T00:48:15.408Z | claude-opus-5-5 | 6 | 643 | 63,185 | 22,397 | $0.2047 | – | 0 (0) | – | paused |
-| 1 | 2026-11-29T00:49:59.808Z | claude-opus-5-5 | 12 | 3,232 | 247,351 | 27,177 | $0.5363 | – | 0 (0) | – | paused |
-| 2 | 2026-11-29T00:52:14.784Z | claude-opus-5-5 | 6 | 1,765 | 186,621 | 10,355 | $0.6918 | – | 0 (0) | – | paused |
-| 3 | 2026-11-29T00:54:10.188Z | claude-opus-5-5 | 4 | 1,659 | 142,769 | 4,830 | $0.7921 | – | 0 (0) | – | end_turn |
-| 4 | 2026-11-29T02:00:18.759Z | claude-opus-5-5 | – | – | – | – | $0.0000 | – | 0 (0) | – | failed: unsupported Unicode escape sequence |
+
+| #   | Started                  | Model           | Input | Output | Cache read | Cache write | Cost    | Context after | Tools (errors) | Ended | Stop                                        |
+| --- | ------------------------ | --------------- | ----- | ------ | ---------- | ----------- | ------- | ------------- | -------------- | ----- | ------------------------------------------- |
+| 0   | 2026-11-29T00:48:15.408Z | claude-opus-5-5 | 6     | 643    | 63,185     | 22,397      | $0.2047 | –             | 0 (0)          | –     | paused                                      |
+| 1   | 2026-11-29T00:49:59.808Z | claude-opus-5-5 | 12    | 3,232  | 247,351    | 27,177      | $0.5363 | –             | 0 (0)          | –     | paused                                      |
+| 2   | 2026-11-29T00:52:14.784Z | claude-opus-5-5 | 6     | 1,765  | 186,621    | 10,355      | $0.6918 | –             | 0 (0)          | –     | paused                                      |
+| 3   | 2026-11-29T00:54:10.188Z | claude-opus-5-5 | 4     | 1,659  | 142,769    | 4,830       | $0.7921 | –             | 0 (0)          | –     | end\_turn                                   |
+| 4   | 2026-11-29T02:00:18.759Z | claude-opus-5-5 | –     | –      | –          | –           | $0.0000 | –             | 0 (0)          | –     | failed: unsupported Unicode escape sequence |
+
 
 Total cost: $2.2249
 
@@ -301,7 +303,7 @@ do not substitute another model: tell them that cross-harness subagents are unav
 
 #### Context injected: `system_prompt` — 2026-11-29T00:48:15.497Z · seq 7
 
-````
+```
 You can render interactive visuals inline in the chat. Use them when a visual explains something better than text: calculators, charts of numbers, process or architecture diagrams, comparisons. Don't use them for plain answers or code changes.
 
 When the developer asks for a visualizer, a visualisation, a widget, a chart, a graph, a diagram, a calculator or anything shown "in the chat", answer with a widget in that reply. A widget is the only way to show something in this chat: files you write, HTML pages, browser windows, terminal UIs, and Claude Code mods, plugins, skills or artifacts never appear here. Write the visual to a file only when the developer asks for a file.
@@ -317,7 +319,7 @@ Emit one as a fenced code block with the language `widget` (or call the show_wid
 ```
 
 Rules: self-contained; vanilla JS, or libraries loaded with <script src> from https://cdn.jsdelivr.net only (Chart.js, D3, Mermaid); no fetch, XHR or websockets -- embed any data; no localStorage or cookies. Colour it with the CSS variables --fg (text), --muted (secondary text), --bg, --card (panels), --border, --accent (highlights and selected states; text on it uses --accent-fg) and --chart-1 to --chart-6 (series), plus --radius, --font-sans and --font-mono; they follow the reader's light or dark theme, and leave the page background transparent. Make the width responsive (the container is about 720px but may be narrower on mobile), let the content set the height (no vh units or height:100% on html or body), and give charts a fixed pixel height. Keep it under about 400 lines. Put explanatory text in normal Markdown before or after the widget, not inside it, and do not restate the widget in prose. A button that should ask a follow-up question can call sendPrompt(text).
-````
+```
 
 #### Context injected: `system_prompt` — 2026-11-29T00:48:15.497Z · seq 8
 
@@ -874,7 +876,6 @@ The user doesn't want to proceed with this tool use. The tool use was rejected (
 - Tokens: input 6 · output 643 · cache read 63,185 · cache write 22,397
 - Cost: $0.2047
 - Tool calls: 0 (0 errors)
-
 - `thread.resume_scheduled` — 2026-11-29T00:49:44.651Z · seq 22
 
 ```json
@@ -1592,7 +1593,6 @@ The user doesn't want to proceed with this tool use. The tool use was rejected (
 - Tokens: input 12 · output 3,232 · cache read 247,351 · cache write 27,177
 - Cost: $0.5363
 - Tool calls: 0 (0 errors)
-
 - `thread.resume_scheduled` — 2026-11-29T00:51:59.600Z · seq 46
 
 ```json
@@ -1961,7 +1961,6 @@ The user doesn't want to proceed with this tool use. The tool use was rejected (
 - Tokens: input 6 · output 1,765 · cache read 186,621 · cache write 10,355
 - Cost: $0.6918
 - Tool calls: 0 (0 errors)
-
 - `thread.resume_scheduled` — 2026-11-29T00:53:54.829Z · seq 70
 
 ```json
@@ -2081,7 +2080,7 @@ The file /data/workspaces/.worktrees/bb8a0094-4a09-42d9-bf08-3521ae1815b1/urz16r
 
 #### Assistant — 2026-11-29T00:54:32.669Z · seq 81
 
-````
+```
 I haven't changed any application code yet. Each time I ran a shell command, the server stopped my turn because it had hit its memory limit. That has happened three times now. The last attempt was the dependency swap (`pnpm remove pg pg-boss @types/pg` then `pnpm add @libsql/client`), and I can't tell whether it ran at all. This checkout also has no `node_modules`, so I can't type-check, build, test or start the app until an install finishes.
 
 **What I've done so far:**
@@ -2102,7 +2101,7 @@ I haven't changed any application code yet. Each time I ran a shell command, the
 2. Give the server more memory, or tell me to try again as is, and I'll retry the install with those low-concurrency settings.
 
 Which do you prefer?
-````
+```
 
 - `agent.turn_diff` — 2026-11-29T00:54:32.784Z · seq 82
 
@@ -2219,7 +2218,7 @@ Command did not complete within its 60s timeout and was moved to the background 
 
 - Call `toolu_01Poy5ztTzKJTLzF9BQ7nmW9` · 9,075 chars
 
-````
+```
 #!/bin/sh
 exec "$(dirname "$0")/npx" --yes pnpm "$@"
 corepack
@@ -2241,7 +2240,7 @@ node       27582  0.0  0.0   2588  1748 ?        SN   02:00   0:00 sh -c 'pnpm' 
 node       27583  1.6  0.7 1744308 91020 ?       SNl  02:00   0:01 npm exec pnpm --version
 node       27610  0.0  0.0   2588  1668 ?        SN   02:00   0:00 sh -c 'pnpm' --version
 node       27611  2.2  0.7 1744600 91120 ?       SNl  02:00   0:01 npm exec pnpm --version
-````
+```
 
 #### Thinking — 2026-11-29T02:01:39.247Z · seq 94
 

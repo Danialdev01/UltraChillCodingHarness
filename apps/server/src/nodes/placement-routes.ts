@@ -99,7 +99,8 @@ export function registerPlacementRoutes(app: FastifyInstance, deps: PlacementRou
     );
     const servers = await Promise.all(
       (await deps.store.listNodes())
-        .filter((n) => n.status === "active")
+        // People's own devices never hold a workspace, and are not shown to its members (plan14 §1).
+        .filter((n) => n.status === "active" && n.kind !== "personal")
         .map(async (n) => ({ ...(await nameOf(n.id))!, primaryRefusal: await deps.refusal(n.id, "primary", id), secondaryRefusal: await deps.refusal(n.id, "secondary", id) })),
     );
     return {

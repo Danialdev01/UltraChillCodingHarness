@@ -65,6 +65,18 @@ describe("components use semantic colour tokens", () => {
         // A QR code is dark on white in every theme: phone cameras read an
         // inverted one unreliably.
         ["qr-code.tsx", "bg-white text-black"],
+        // An attachment's page thumbnail is a page, on white; the same reason.
+        ["attachment-thumb.tsx", '"bg-white object-cover object-top"'],
+        // Badges, scrims and buttons laid over an arbitrary picture: a fixed
+        // dark scrim with white ink reads on any image, where theme tokens
+        // would vanish on one of the same tone.
+        ["attachment-thumb.tsx", "bg-black/70"],
+        ["attachment-thumb.tsx", "bg-black/30"],
+        ["attachment-thumb.tsx", "animate-spin text-white"],
+        // An office document is paper: white in every theme, as Word and
+        // Collabora draw it.
+        ["office/collabora-frame.tsx", "border-0 bg-white"],
+        ["office/word-editor.tsx", "border-0 bg-white"],
       ]),
     ).toEqual([])
   })
@@ -85,6 +97,9 @@ describe("components use semantic colour tokens", () => {
         // shadcn's chart: selectors that find recharts' own default strokes
         // (#ccc, #fff) and repaint them in theme tokens.
         ["ui/chart.tsx", "[&_.recharts-cartesian-axis-tick_text]:fill-muted-foreground"],
+        // A filled spreadsheet cell is drawn light, as in Excel, so its
+        // default ink is dark whatever the theme.
+        ["office/excel-editor.tsx", 'style.color = "#111"'],
       ]),
     ).toEqual([])
   })
@@ -118,6 +133,8 @@ describe("text keeps the contrast the engine gave it", () => {
           ["new-session-dialog.tsx", 'dim && "opacity-50"'],
           // An icon at 70% of the full ink: still well past 3:1.
           ["project-chat.tsx", '<XIcon className="size-3 opacity-70" />'],
+          // The tree's indent guide is a hairline, not text.
+          ["files-tree.tsx", "bg-sidebar-border pointer-events-none absolute inset-y-0 z-10 w-px opacity-60"],
         ],
         (path, line) =>
           path.startsWith("ui/") ||
@@ -150,6 +167,9 @@ describe("focus stays visible", () => {
         // New task's title reads as a page heading, like the plan editor under
         // it: no box, the caret is where the focus is (asked for, 2026-12-05).
         if (path === "tasks/new-task-dialog.tsx" && line.includes("resize-none bg-transparent text-2xl")) return
+        // The skill scout's box draws the ring (`focus-within:`) around its
+        // textarea, further up than the window looks.
+        if (path === "skills/skill-scout.tsx" && line.includes("resize-none bg-transparent py-1 text-sm outline-none")) return
         out.push(`${path}:${i + 1}  ${line.trim().slice(0, 120)}`)
       })
     }

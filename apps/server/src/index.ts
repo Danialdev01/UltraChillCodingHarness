@@ -13,7 +13,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { and, desc, eq, inArray, isNull, like, lt, ne, notLike, or, sql } from "drizzle-orm";
-import { accountKeys, createDatabase, events as dbEvents, notes, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
+import { accountKeys, openDatabase, events as dbEvents, notes, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
   GITHUB_LOGIN_ACCOUNT,
@@ -280,7 +280,8 @@ setModelKeyBase("openrouter", config.OPENROUTER_BASE_URL);
 // boot and a fresh deployment needs no separate migration step.
 await runMigrations(config.DATABASE_URL);
 
-const db = createDatabase(config.DATABASE_URL, { max: config.DB_POOL_MAX });
+// Postgres by default; the embedded PGlite with DATABASE_DRIVER=pglite.
+const db = await openDatabase(config.DATABASE_URL, { max: config.DB_POOL_MAX });
 
 // What the kernel gives up first when memory runs short: everything started
 // on someone's behalf, behind a raised OOM score and a lower CPU and I/O

@@ -4,9 +4,14 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (0)
+## Inbox (1)
 
-_Nothing here._
+### redesign the Session starter section.
+
+<!-- task:7056a5f6-df1b-4199-b11f-48ec5fde6553 -->
+- stage: inbox · status: idle · updated: 2026-12-18T02:30:00.845Z
+
+make it so that its divided by Starter Time. So for each starter time the user will choose the time then there is a select option for the day of the week then there is a select option on which ai provider should be included.
 
 ## Planned (0)
 

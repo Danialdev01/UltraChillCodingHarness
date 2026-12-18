@@ -1,3 +1,4 @@
+import { chmod, mkdir } from "node:fs/promises";
 import { NODE_PATH_TOKENS } from "@ucch/protocol";
 
 /**
@@ -28,4 +29,18 @@ export function substituteAll<T extends readonly string[] | Record<string, strin
 export function unfilled(value: string): string | null {
   const m = /@@UCCH_[A-Z]+@@/.exec(value);
   return m ? m[0] : null;
+}
+
+/**
+ * Makes a folder only this user can enter: 0700, tightened again when it
+ * already existed (native mode's `<dataDir>/run`, where logins are decrypted
+ * in place of the container's `/run/ucch` tmpfs).
+ *
+ * On Windows there is no chmod (node's only toggles the read-only bit): the
+ * folder lives under the user's profile (`%APPDATA%`), whose ACL already
+ * keeps other users out, so nothing more is done there.
+ */
+export async function ensurePrivateDir(dir: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (platform !== "win32") await chmod(dir, 0o700);
 }

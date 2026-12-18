@@ -535,12 +535,26 @@ export const projects = pgTable(
      * this project's turns. Null accepts any account.
      */
     requiredContext: text("required_context"),
+    /**
+     * Where the code lives (plan14 §2, the plan's "project mode"; named
+     * `location` because a project's `mode` is research/development/design):
+     * `cloud` (on main, as before), `sync` (on main with clones on personal
+     * devices, `project_devices`) or `native` (only on `home_node_id`; main
+     * keeps this row as a stub).
+     */
+    location: text("location").notNull().default("cloud"),
+    /** The personal device that created a `native` project. Null for every other location. */
+    homeNodeId: text("home_node_id").references((): AnyPgColumn => nodes.id, { onDelete: "set null" }),
+    /** A `native` project may be driven from the web through main's relay (plan14 D8). Off until its owner turns it on. */
+    remoteControl: boolean("remote_control").notNull().default(false),
     lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index("projects_user_idx").on(t.userId),
     index("projects_workspace_idx").on(t.workspaceId),
+    // A device's native projects, and the set-null when the device goes.
+    index("projects_home_node_idx").on(t.homeNodeId).where(sql`${t.homeNodeId} is not null`),
     // The idle reaper scans on this; it runs every minute forever.
     index("projects_last_active_idx").on(t.lastActiveAt),
   ],
@@ -672,9 +686,20 @@ export const threads = pgTable(
      * order. Moved by the engine's projections, never by a client.
      */
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * The runner lease of a `sync`-located project's session (plan14 §3, D7): the one
+     * place its turns run. Null is main. The holder renews `runner_lease_until`
+     * every 10 s for 30 s; `runner_epoch` goes up on every handover, and only
+     * the holder of the current epoch may write turn events.
+     */
+    runnerNodeId: text("runner_node_id").references((): AnyPgColumn => nodes.id, { onDelete: "set null" }),
+    runnerLeaseUntil: timestamp("runner_lease_until", { withTimezone: true }),
+    runnerEpoch: integer("runner_epoch").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    // The sessions a device runs, and the set-null when the device goes.
+    index("threads_runner_node_idx").on(t.runnerNodeId).where(sql`${t.runnerNodeId} is not null`),
     // The sidebar's thread list: one project's, newest first.
     index("threads_project_created_idx").on(t.projectId, t.createdAt),
     // The sidebar's session list: newest activity first.
@@ -1724,14 +1749,19 @@ export const apiKeys = pgTable(
  * One-time links that sign another device in to the account (plan9 §D):
  * shown as a QR code, spent once, gone in five minutes. Only the token's
  * hash is kept.
+ *
+ * A row with `scopes = ['device-node']` is a UCCH Native sign-in instead
+ * (plan14 §1, D12): the app starts it with its Ed25519 key and no account
+ * (`user_id` null), the person approves the short user code (`token_hash`)
+ * while signed in, which sets `user_id` and registers `node_id`, and the
+ * app's poll with the device code (`device_code_hash`) spends it.
  */
 export const devicePairings = pgTable(
   "device_pairings",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+    /** Null only for a `device-node` sign-in nobody has approved yet. */
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     tokenHash: text("token_hash").notNull().unique(),
     scopes: jsonb("scopes").$type<string[]>().notNull(),
     label: text("label"),
@@ -1740,6 +1770,17 @@ export const devicePairings = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     usedAt: timestamp("used_at", { withTimezone: true }),
     usedBySessionId: text("used_by_session_id"),
+    /** `device-node`: the hash of the secret the app polls with. */
+    deviceCodeHash: text("device_code_hash").unique(),
+    /** `device-node`: base64 raw Ed25519 public key the node will prove itself with. */
+    publicKey: text("public_key"),
+    /** `device-node`: what the app said it is (`DeviceSignInRequest` minus the key), and the address it came from. */
+    device: jsonb("device").$type<Record<string, unknown>>(),
+    /** `device-node`: when the person approved, or denied (then `node_id` stays null). */
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    deniedAt: timestamp("denied_at", { withTimezone: true }),
+    /** `device-node`: the personal node the approval registered. */
+    nodeId: text("node_id").references((): AnyPgColumn => nodes.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("device_pairings_user_idx").on(t.userId), index("device_pairings_expires_idx").on(t.expiresAt)],
@@ -1970,9 +2011,88 @@ export const nodes = pgTable(
     directUrl: text("direct_url"),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    /**
+     * `server` (a headless node an admin added, or `local`) or `personal`
+     * (a UCCH Native desktop signed in by one person, plan14 §1). A personal
+     * node is always `intermittent` and is never chosen to hold a workspace
+     * or its second copy.
+     */
+    kind: text("kind").notNull().default("server"),
+    /** A personal node's owner; deleting the account deletes the node. Null for servers. */
+    ownerUserId: uuid("owner_user_id").references(() => users.id, { onDelete: "cascade" }),
+    /** What a personal node said it is when it signed in ("Arch Linux · thinkpad"); `name` is what its owner calls it. */
+    deviceLabel: text("device_label"),
+    /** The node-link protocol its last hello spoke (`NODE_PROTOCOL`). */
+    protocol: integer("protocol"),
+    /** A desktop's app layer (the bundle sha or `0.<run>.0`) and Electron shell versions, from its hello. */
+    appVersion: text("app_version"),
+    shellVersion: text("shell_version"),
+    /** New native projects on this device allow control from the web (plan14 D8). */
+    remoteControlDefault: boolean("remote_control_default").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("nodes_status_idx").on(t.status)],
+  (t) => [
+    index("nodes_status_idx").on(t.status),
+    // Account → Devices: one person's devices.
+    index("nodes_owner_idx").on(t.ownerUserId).where(sql`${t.ownerUserId} is not null`),
+  ],
+);
+
+/**
+ * Which personal device holds a clone of which `sync` project (plan14 §2).
+ * The project stays `sync` while any row is left.
+ */
+export const projectDevices = pgTable(
+  "project_devices",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => nodes.id, { onDelete: "cascade" }),
+    /** Where the clone lives on the device, in the device's own path syntax. */
+    localPath: text("local_path").notNull(),
+    /** `cloning`, `in_sync`, `behind`, `offline`, `conflict` or `detached`. */
+    state: text("state").notNull().default("cloning"),
+    /** The last project version the device synced to. */
+    lastVersion: bigint("last_version", { mode: "number" }).notNull().default(0),
+    /** On Windows, run this project's terminals and agents through WSL2 (plan14 §5). */
+    wsl: boolean("wsl").notNull().default(false),
+    wslDistro: text("wsl_distro"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.nodeId] }), index("project_devices_node_idx").on(t.nodeId)],
+);
+
+/**
+ * The version vector of each file of a `sync` project (plan14 §3): which
+ * place changed it how many times, `{ [nodeId]: counter }` with main as
+ * `local`. Two vectors neither of which dominates are a conflict.
+ * A deleted file keeps its row (`deleted`), so a stale device cannot bring
+ * it back.
+ */
+export const projectFileVersions = pgTable(
+  "project_file_versions",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** Project-relative, `/`-separated. */
+    path: text("path").notNull(),
+    vector: jsonb("vector").$type<Record<string, number>>().notNull().default({}),
+    /** The content's sha256 (hex); empty for a deleted file. */
+    sha256: text("sha256").notNull().default(""),
+    size: bigint("size", { mode: "number" }).notNull().default(0),
+    deleted: boolean("deleted").notNull().default(false),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.projectId, t.path] }),
+    // A device's pull: what changed in a project since it last looked.
+    index("project_file_versions_updated_idx").on(t.projectId, t.updatedAt),
+  ],
 );
 
 /** A one-time token that lets one machine join as a node. Only its hash is kept. */

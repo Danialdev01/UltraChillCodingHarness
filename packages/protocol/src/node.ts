@@ -47,6 +47,15 @@ export type NodeStatus = z.infer<typeof NodeStatus>;
 export const NodeAvailability = z.enum(["always_on", "intermittent"]);
 export type NodeAvailability = z.infer<typeof NodeAvailability>;
 
+/**
+ * `server`: a headless node an admin added (or `local`, main itself).
+ * `personal`: a UCCH Native desktop one person signed in (plan14 §1). A
+ * personal node is always `intermittent` and never holds a workspace or its
+ * second copy.
+ */
+export const NodeKind = z.enum(["server", "personal"]);
+export type NodeKind = z.infer<typeof NodeKind>;
+
 export const NodeCapacity = z.object({
   diskTotal: z.number().nonnegative(),
   diskFree: z.number().nonnegative(),
@@ -103,6 +112,11 @@ const Hello = z.object({
   /** base64 X25519 key logins are sealed for (plan10 E1), and the node's Ed25519 signature over it. */
   boxKey: z.string().max(64).optional(),
   boxSig: z.string().max(256).optional(),
+  /** What the node says it is (plan14 §6); main refuses a hello whose kind differs from how the node was registered. Absent: `server`. */
+  kind: NodeKind.optional(),
+  /** A desktop's app layer (bundle sha or `0.<run>.0`) and Electron shell versions. */
+  appVersion: z.string().max(64).optional(),
+  shellVersion: z.string().max(64).optional(),
 });
 
 const Challenge = z.object({ t: z.literal("challenge"), nonce: z.string().min(16).max(256) });
@@ -125,6 +139,8 @@ const Ready = z.object({
   mainVersion: z.string().max(64),
   /** base64 X25519 key a node seals write-backs for (plan10 E2); new each time main starts. */
   mainBoxKey: z.string().max(64).optional(),
+  /** Main's `NODE_PROTOCOL`: a desktop whose own is older updates before any synced write (plan14 §6). */
+  protocol: z.number().int().optional(),
 });
 
 // -- Calls --------------------------------------------------------------------
@@ -405,6 +421,10 @@ export const NodeSummary = z.object({
   lastSeenAt: z.string().nullable(),
   workspaces: z.number().int(),
   local: z.boolean(),
+  /** `personal` nodes are people's desktops: listed apart, never placement targets. */
+  kind: NodeKind,
+  /** A personal node's owner. */
+  ownerUserId: z.string().nullable(),
 });
 export type NodeSummary = z.infer<typeof NodeSummary>;
 
@@ -473,3 +493,82 @@ export interface WorkspaceHostLoad {
    */
   limits?: { cpuPercent: number; memoryPercent: number } | null;
 }
+
+// -- Personal devices (plan14 §1, D12) -----------------------------------------
+
+/** The pairing scope of a UCCH Native sign-in: approving it registers a personal node. */
+export const DEVICE_NODE_SCOPE = "device-node";
+
+/** `POST /api/nodes/device/start`: the app asks to sign in, with the key it made. */
+export const DeviceSignInRequest = z.object({
+  /** base64 raw Ed25519 public key (32 bytes). */
+  publicKey: z.string().min(40).max(64),
+  name: z.string().trim().min(1).max(64),
+  os: NodeOs,
+  arch: z.string().max(32),
+  hostname: z.string().max(253).optional(),
+  /** "Arch Linux", "Windows 11 Pro": shown on the approval page and kept as `device_label`. */
+  label: z.string().trim().max(128).optional(),
+  appVersion: z.string().max(64).optional(),
+  shellVersion: z.string().max(64).optional(),
+});
+export type DeviceSignInRequest = z.infer<typeof DeviceSignInRequest>;
+
+export interface DeviceSignInStarted {
+  /** The secret the app polls with; never shown. */
+  deviceCode: string;
+  /** What the person sees and approves: `XXXX-XXXX`. */
+  userCode: string;
+  /** `https://<main>/pair?device=<userCode>`, opened in the default browser. */
+  verificationUrl: string;
+  expiresAt: string;
+  /** Seconds between polls. */
+  interval: number;
+}
+
+/** `POST /api/nodes/device/poll`. */
+export type DeviceSignInPoll =
+  | { status: "pending" }
+  | { status: "denied" }
+  | { status: "approved"; nodeId: string; name: string; mainUrl: string; wsUrl: string; protocol: number };
+
+/** `GET /api/nodes/device/pending?code=`: what the person is about to approve. */
+export interface PendingDeviceSignIn {
+  userCode: string;
+  name: string;
+  label: string | null;
+  os: string;
+  arch: string;
+  hostname: string | null;
+  appVersion: string | null;
+  /** The address the sign-in started from. */
+  ip: string | null;
+  expiresAt: string;
+}
+
+/** Account → Devices: one of my personal nodes. */
+export const PersonalDevice = z.object({
+  id: z.string(),
+  name: z.string(),
+  label: z.string().nullable(),
+  os: z.string().nullable(),
+  arch: z.string().nullable(),
+  appVersion: z.string().nullable(),
+  shellVersion: z.string().nullable(),
+  protocol: z.number().int().nullable(),
+  /** Its protocol is older than main's: it updates before syncing. */
+  outdated: z.boolean(),
+  status: NodeStatus,
+  online: z.boolean(),
+  lastSeenAt: z.string().nullable(),
+  remoteControlDefault: z.boolean(),
+  createdAt: z.string(),
+});
+export type PersonalDevice = z.infer<typeof PersonalDevice>;
+
+/** `PATCH /api/account/device-nodes/:id`. */
+export const UpdatePersonalDevice = z
+  .object({ name: NodeName, remoteControlDefault: z.boolean() })
+  .partial()
+  .strict();
+export type UpdatePersonalDevice = z.infer<typeof UpdatePersonalDevice>;

@@ -127,7 +127,7 @@ function UsageLegend({ keys, config }: { keys: readonly string[]; config: ChartC
       {keys.map((key) => (
         <li key={key} className="flex items-center gap-1.5">
           <span aria-hidden className="size-2.5 shrink-0 rounded-[3px]" style={{ background: `var(--color-${key})` }} />
-          <span className="text-foreground/90">{config[key]?.label}</span>
+          <span className="text-foreground">{config[key]?.label}</span>
         </li>
       ))}
     </ul>
@@ -229,7 +229,7 @@ export function UsageAreaChart({
           {exploreHref && (
             <TransitionLink
               href={exploreHref}
-              className="text-foreground hover:text-foreground/80 flex h-7 items-center gap-0.5 text-sm underline underline-offset-4"
+              className="text-foreground hover:text-muted-foreground flex h-7 items-center gap-0.5 text-sm underline underline-offset-4"
             >
               Explore
               <ChevronRightIcon aria-hidden className="size-3.5" />

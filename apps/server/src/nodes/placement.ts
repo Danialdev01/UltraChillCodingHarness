@@ -1,4 +1,4 @@
-import type { NodeAvailability, NodeCapacity, NodeStatus } from "@ucch/protocol";
+import type { NodeAvailability, NodeCapacity, NodeKind, NodeStatus } from "@ucch/protocol";
 
 /**
  * Which server a workspace should live on (plan10 D1): a pure ranking, so the
@@ -9,7 +9,9 @@ import type { NodeAvailability, NodeCapacity, NodeStatus } from "@ucch/protocol"
  * - the node is not `active`, or it is down;
  * - its free disk is under max(10 %, the reserve);
  * - it is `intermittent` and the role is `secondary` -- a backup copy on a
- *   computer that sleeps is no backup.
+ *   computer that sleeps is no backup;
+ * - it is a `personal` device (plan14 §1): someone's desktop holds only the
+ *   projects its owner syncs to it, never a workspace or its copy.
  *
  * Score, 0..1 plus bonuses: free disk 0.5, free memory 0.2, 1 − load per CPU
  * 0.2, 0.1 for `always_on`, and 0.05 per label the workspace asks for.
@@ -23,6 +25,8 @@ export interface PlacementCandidate {
   labels: string[];
   online: boolean;
   capacity: NodeCapacity | null;
+  /** Absent: `server`. */
+  kind?: NodeKind;
 }
 
 export interface PlacementNeed {
@@ -55,6 +59,7 @@ function gb(bytes: number): string {
 
 export function blockedReason(node: PlacementCandidate, need: PlacementNeed): string | undefined {
   if (need.exclude && node.id === need.exclude) return "already holds this workspace";
+  if (node.kind === "personal") return "a personal device cannot hold a workspace";
   if (node.status !== "active") return `the server is ${node.status}`;
   if (!node.online) return "the server is offline";
   if (need.role === "secondary" && node.availability === "intermittent") return "a computer that may be off cannot hold the backup copy";

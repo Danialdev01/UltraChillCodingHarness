@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/components/on-demand", () => ({ ON_DEMAND: [] }))
 vi.mock("@/components/prefetch", () => ({ saveData: () => false }))
@@ -58,6 +58,12 @@ function setup(extra: Record<string, unknown> = {}) {
   return { client, options }
 }
 
+// The first import transforms the whole module graph, seconds on a busy
+// machine; pay it here, so no test's timeout is spent on it.
+beforeAll(async () => {
+  await import("./preload")
+}, 60_000)
+
 beforeEach(() => {
   requests.length = 0
   inFlight = 0
@@ -70,7 +76,9 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe("preload", () => {
+// Each load() resets modules and re-evaluates preload's graph, which takes
+// over 5s when the whole suite runs in parallel.
+describe("preload", { timeout: 30_000 }, () => {
   it("lists each project's sessions first, then loads the lists its pages open on", async () => {
     const { preload } = await load()
     const { client, options } = setup()

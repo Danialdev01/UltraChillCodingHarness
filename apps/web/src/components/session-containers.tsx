@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { dockerHotReason } from "@ucch/protocol"
+import { dockerHotReason } from "@ucch/protocol/plain"
 import { BoxIcon, Loader2Icon, PlayIcon, RotateCwIcon, SquareIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"

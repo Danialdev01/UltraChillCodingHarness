@@ -1194,6 +1194,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   useEffect(() => {
     if (lastPlanStage === "run" && !turnRunning) setPlanning(false);
   }, [lastPlanStage, turnRunning]);
+  // Likewise a research or documentation turn that has finished: its tag
+  // leaves the composer, so the next message is an ordinary one unless the
+  // person picks the mode again. Only on the turn's end, not on load, so a
+  // mode chosen for the next message (and synced back) is not undone.
+  const lastSentMode = useMemo(() => messages.findLast((m) => m.role === "user")?.mode ?? null, [messages]);
+  const wasRunning = useRef(turnRunning);
+  useEffect(() => {
+    const ended = wasRunning.current && !turnRunning;
+    wasRunning.current = turnRunning;
+    if (ended && (lastSentMode === "research" || lastSentMode === "documentation")) setMode(null);
+  }, [lastSentMode, turnRunning]);
   /**
    * The newest answer proposed a plan that has not been run or answered yet.
    * Not a run's own answer: one that repeats the plan it carried out is not
