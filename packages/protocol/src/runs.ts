@@ -182,10 +182,48 @@ export const RUN_TOOL_NAMES = [
   "run_feature_note",
   "run_feature_block",
   "run_features_propose",
+  "run_feature_contract",
 ] as const;
 export type RunToolName = (typeof RUN_TOOL_NAMES)[number];
 
 export const isRunTool = (name: string): name is RunToolName => (RUN_TOOL_NAMES as readonly string[]).includes(name);
+
+/**
+ * The evaluator's own tools (plan15 L5b), offered only in an evaluator's
+ * session: never to the agent that wrote the code. `run_evidence_command`
+ * runs a command through the harness and keeps its output and exit code as
+ * an `out_…` id a verdict can cite.
+ */
+export const EVALUATOR_TOOL_NAMES = ["run_feature_verdict", "run_evidence_command"] as const;
+export type EvaluatorToolName = (typeof EVALUATOR_TOOL_NAMES)[number];
+
+export const isEvaluatorTool = (name: string): name is EvaluatorToolName => (EVALUATOR_TOOL_NAMES as readonly string[]).includes(name);
+
+/** A verdict's scored criterion: below its threshold, the feature fails. Evidence: `out_…` ids or `.agent/session/…` files. */
+export const RunCriterion = z.object({
+  name: z.string().trim().min(1).max(100),
+  /** 0 (absent) .. 5 (fully there). */
+  score: z.number().min(0).max(5),
+  threshold: z.number().min(0).max(5),
+  evidence: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
+});
+export type RunCriterion = z.infer<typeof RunCriterion>;
+
+/** The lowest threshold the harness accepts: a lower one is raised to it, so a verdict cannot pass by asking for nothing. */
+export const MIN_CRITERION_THRESHOLD = 3;
+
+/** What `run_feature_verdict` takes (plan15 L5b). */
+export const RunVerdictInput = z.object({
+  featureId: RunFeatureId,
+  verdict: z.enum(["pass", "fail"]),
+  criteria: z.array(RunCriterion).min(1).max(12),
+  repro: z.string().trim().max(4_000).optional(),
+});
+export type RunVerdictInput = z.infer<typeof RunVerdictInput>;
+
+/** What an evaluation was of: a submitted feature, a contract before work, or the end-of-run pass. */
+export const RunEvaluationScope = z.enum(["feature", "contract", "end"]);
+export type RunEvaluationScope = z.infer<typeof RunEvaluationScope>;
 
 /** The folder a run's harness-written files live in, relative to the worktree. */
 export const runDir = (runId: string): string => `.agent/runs/${runId}`;
@@ -194,8 +232,43 @@ export const runFeaturesFile = (runId: string): string => `${runDir(runId)}/feat
 /** The hidden ref a session's checkpoint is kept under. */
 export const runCheckpointRef = (runId: string, index: number): string => `refs/ucch/runs/${runId}/${index}`;
 
+/** A feature's contract (plan15 L5c): what done looks like and how it is tested, written by the generator after claiming. */
+export const runContractFile = (runId: string, featureId: string): string => `${runDir(runId)}/contracts/${featureId}.md`;
+
+/**
+ * Whether a feature agrees a contract with the evaluator before any code is
+ * written (plan15 L5c): `ui` and `api` features, except small ones -- a
+ * single step with at most one acceptance command and no browser check.
+ */
+export function needsContract(feature: Pick<RunFeature, "category" | "steps" | "acceptance">): boolean {
+  if (feature.category !== "ui" && feature.category !== "api") return false;
+  const small = feature.steps.length <= 1 && feature.acceptance.commands.length <= 1 && !feature.acceptance.browser;
+  return !small;
+}
+
 /** The note a turn gets when it edited `features.json` and the harness put it back. */
 export const FEATURES_FILE_NOTE = "features.json is written by the harness; use run_feature_* tools.";
 
 /** Capabilities the main server is assumed not to have unless a node of the project reports them. */
 export const SPECIAL_CAPABILITIES = ["windows", "gpu", "signing"] as const;
+
+/** What each `run_*` tool says it does: the same words on a native turn and on the bridge. */
+export const RUN_TOOL_DESCRIPTIONS: Record<RunToolName, string> = {
+  run_status: "This session's run: its goal, the budget left, and every feature with its status. The same list is in .agent/runs/<runId>/features.json, which only the harness writes.",
+  run_feature_claim: "Start work on one feature of the run: it becomes in_progress, from the work tree as it is now. Claim only the feature this session was given.",
+  run_feature_submit: "Submit a feature you finished: the harness runs its acceptance commands (or the evaluator checks it) and decides whether it passes. You cannot mark it passing yourself.",
+  run_feature_note: "Add a note to a feature (what you found, what is left). Never changes its status.",
+  run_feature_block: "Give a feature to the person: it cannot be done or checked here. Say why, and what is needed (a machine, an account, a decision).",
+  run_feature_contract:
+    "After claiming a ui or api feature, write its contract (what done looks like, how it is tested) to .agent/runs/<runId>/contracts/<featureId>.md and call this before any code: the evaluator approves or amends it once.",
+  run_features_propose:
+    "Propose changes to the run's feature list: add features, edit them, or remove them. Adds apply at once (the first list waits for the person's approval); edits to steps or acceptance, and every removal, wait for the person. Each change: op add|edit|remove, id (to edit or remove; optional for add), title, category (ui|api|infra|docs|platform), priority (1 first .. 9 last), steps, acceptance_commands (shell commands that exit 0 only when it is done), acceptance_browser, requires (windows|gpu|signing|...), reason.",
+};
+
+/** What each evaluator tool says it does. */
+export const EVALUATOR_TOOL_DESCRIPTIONS: Record<EvaluatorToolName, string> = {
+  run_feature_verdict:
+    "End your evaluation with this, once per feature you were asked about. verdict pass|fail; criteria: [{name, score 0-5, threshold 3-5, evidence: [ids]}]; repro: how to see the failure (required for fail). A criterion scored below its threshold fails the feature. A pass is refused unless every criterion's evidence resolves: an out_… id from run_evidence_command that exited 0, or a screenshot or recording under .agent/session/ taken during this evaluation.",
+  run_evidence_command:
+    "Run one shell command in the work tree through the harness (tests, a build, a curl against the preview). Returns its exit code, the tail of its output, and an out_… id to cite as evidence in run_feature_verdict. Read-only use only: do not change files.",
+};

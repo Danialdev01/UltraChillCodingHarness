@@ -285,6 +285,7 @@ export const REQUIRED_SCOPE: Record<CommandType, Scope> = {
   "run.extend": "exec",
   // Approving a list lets the run go on with it.
   "run.features_decide": "exec",
+  "run.feature_settle": "exec",
   // Stopping spends nothing.
   "run.pause": "write",
   "run.stop": "write",

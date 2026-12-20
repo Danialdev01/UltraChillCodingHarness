@@ -13,7 +13,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { and, desc, eq, inArray, isNull, like, lt, ne, notLike, or, sql } from "drizzle-orm";
-import { accountKeys, openDatabase, events as dbEvents, notes, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
+import { accountKeys, databaseDriver, openDatabase, events as dbEvents, notes, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
   GITHUB_LOGIN_ACCOUNT,
@@ -58,6 +58,10 @@ import { researchBackends } from "./research.js";
 import { DIAGRAM_FILES, diagramAsk, extractMermaid, isDiagramKind, type DiagramKind } from "./diagrams.js";
 import { CloneReactor, ensureWorkspaceRoot, listRemoteBranches } from "./clone.js";
 import { WorktreeReactor } from "./worktrees.js";
+import { RoutedExecutor } from "./nodes/remote-executor.js";
+import { nodeCapabilities, RunDriver } from "./runs/driver.js";
+import { HarnessEvaluator } from "./runs/evaluator.js";
+import { AgentEvaluator } from "./runs/agent-evaluator.js";
 import { linesOf } from "./runtimes/version.js";
 import { FrameworkService, frameworkProcessEnv, readFrameworkFile } from "./framework-profile.js";
 import { SharedAgentFiles, sharedAgentFileOf } from "./agent-shared-files.js";
@@ -107,6 +111,7 @@ import { admitGithubUser } from "./github-admission.js";
 import { ProviderService, workspaceSubject } from "./providers.js";
 import { OrchestrationEngine, applyProjection, type Reactors } from "./engine.js";
 import { recoverInterruptedTurns } from "./restart-recovery.js";
+import { recordBoot } from "./boot-record.js";
 import { ResourceGovernor } from "./resource-governor.js";
 import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
 import { registerWopiRoutes, WopiTokens } from "./wopi.js";
@@ -202,7 +207,7 @@ import { TodoMirror } from "./agent-todo.js";
 import { NotesMirror, type MirroredNote } from "./agent-notes.js";
 import { registerTaskRoutes } from "./tasks-routes.js";
 import { SessionQueue } from "./session-queue.js";
-import { runDoneGate } from "./done-gate.js";
+import { createGateQueue, runDoneGate } from "./done-gate.js";
 import { diagnose } from "./edit-diagnostics.js";
 import { registerSessionQueueRoutes } from "./session-queue-routes.js";
 import { registerCommandRoutes } from "./commands-routes.js";
@@ -407,6 +412,12 @@ const store = new EventStore(db, bus, {
 // closed as interrupted, and continues on its own session once the server
 // is up (`recoverInterruptedTurns`, plan2 §4.1, plan6 §4).
 const recovered = await recoverInterruptedTurns(db, store, (error) => console.error(error));
+
+// Why the previous process ended (plan15 L3d): its exit marker beside the
+// credential directories, and the cgroup's OOM kills since the last boot.
+const boot = recordBoot(join(dirname(config.CREDS_ROOT), "server-exit.json"));
+console.warn(JSON.stringify({ msg: "server.booted", ...boot.record, interruptedTurns: recovered.reset.length }));
+process.on("exit", (code) => boot.exited({ code }));
 
 // The server-wide CPU and memory limits (plan6 §1), and what keeps the
 // server under them by pausing running agents (plan6 §3). The readings are
@@ -830,6 +841,9 @@ const sessionWarmups = new SessionWarmups({
 });
 sessionWarmups.start();
 
+/** Done-gate checks running at once, across every turn (`GATE_MAX_PARALLEL`). */
+const gateQueue = createGateQueue(config.GATE_MAX_PARALLEL);
+
 const memoryAdmission = Boolean(config.AGENT_MEMORY_BUDGET_MB || config.AGENT_MEMORY_PAUSE_PERCENT);
 /** Where agent turns wait when the server runs as many as it allows. */
 const turnScheduler = new TurnScheduler({
@@ -930,6 +944,43 @@ let agentDatabase: AgentDatabase | undefined;
 /** Large tool output kept out of the context (plan12), searched by its own thread alone. */
 /** Sync mode's lease for the agent's turns; set once `syncService` exists below. */
 let syncTurnGate: SyncTurnGate | undefined;
+/**
+ * Runs (plan15 L1, L2): the outer loop above turns. It works on a thread's
+ * tree through the same executor a turn does, runs a feature's acceptance
+ * commands in the done gate's queue, and starts sessions through the agent
+ * reactor's scheduled continues (bound below, once that exists).
+ */
+/**
+ * Who passes a run's features (plan15 L5): the harness's acceptance commands
+ * first, then a separate read-only evaluator session where the run's
+ * `evaluate` setting asks for one. Its command outputs are kept with their
+ * exit codes, whether or not turns' large outputs are captured.
+ */
+const runEvaluator = new AgentEvaluator({
+  store,
+  harness: new HarnessEvaluator({ queue: gateQueue }),
+  outputs: agentOutputs ?? new AgentOutputs({ db }),
+  queue: gateQueue,
+  onError: (error) => app.log.error({ err: error }, "run evaluator failed"),
+});
+const runDriver = new RunDriver({
+  db,
+  store,
+  workspace: async (threadId) => {
+    const [thread] = await db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread) return null;
+    const root = treeFor(config.WORKSPACE_ROOT, thread.projectId, thread);
+    return new RoutedExecutor(root, {
+      wrapArgv: wrapChild,
+      pathPrefix: () => runtimes.pathFor(root),
+      extraEnv: () => projectEnv(root, threadId),
+    });
+  },
+  dispatch: (principal, command) => engine.dispatch(principal, command),
+  evaluator: runEvaluator,
+  capabilities: (run) => nodeCapabilities(db, run),
+  onError: (error) => app.log.error({ err: error }, "run driver failed"),
+});
 const agentTurns: AgentTurnReactor = new AgentTurnReactor(
   db,
   store,
@@ -944,8 +995,11 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
       return knowledgeCatalog;
     },
     effortByIntent: config.EFFORT_BY_INTENT,
+    runs: runDriver,
     verification: {
-      run: (input) => runDoneGate(input),
+      // One queue for every turn's checks on this server (plan15 Phase 1).
+      // In a run's thread, its open features stand in for the progress file's items (plan15 L2).
+      run: async (input) => runDoneGate({ ...input, queue: gateQueue, run: (await runDriver.gateItems(input.threadId).catch(() => null)) ?? undefined }),
       diagnose,
       followUp: (request) => sessionQueue.followUp(request),
     },
@@ -1294,9 +1348,15 @@ const terminals = new TerminalReactor(
   (error) => app.log.error({ err: error }, "terminal failed"),
 );
 
+runDriver.bind(agentTurns);
+{
+  const host = agentTurns.evaluatorHost();
+  if (host) runEvaluator.bind(host);
+}
 const reactors: Reactors = {
   react(command: Command, events, principal) {
     agentTurns.react(command, events, principal);
+    runDriver.react(command, events, principal);
     clones.react(command, events);
     for (const event of events) {
       if (event.type === "project.created") projectWorkspaces.set(event.projectId, event.workspaceId);
@@ -1933,11 +1993,20 @@ if (recovered.gaveUp.length > 0) {
 }
 // Spaced apart, and through the scheduler and the governor like any turn,
 // so the server that just came back is not stampeded by its own backlog.
-recovered.continues.forEach((thread, i) => {
-  void agentTurns
+const continuing = recovered.continues.map((thread, i) =>
+  agentTurns
     .scheduleContinue(thread.id, "restart", {}, { delayMs: 5_000 + i * 5_000, attempts: thread.attempts, firstAttemptAt: thread.firstAttemptAt })
-    .catch((error: unknown) => app.log.error({ err: error, threadId: thread.id }, "could not continue a thread the restart cut off"));
-});
+    .catch((error: unknown) => app.log.error({ err: error, threadId: thread.id }, "could not continue a thread the restart cut off")),
+);
+// Runs (plan15 L1), once the continues above are scheduled: a session cut
+// off before its turn began is sent again under the same index; the rest
+// decide what is next. Then the driver looks at idle runs on a timer, and
+// prunes hidden checkpoint refs once a day.
+void Promise.allSettled(continuing)
+  .then(() => runDriver.recover())
+  .then(() => runDriver.start())
+  .catch((error: unknown) => app.log.error({ err: error }, "could not recover runs"));
+setInterval(() => void runDriver.prune().catch((error: unknown) => app.log.warn({ err: error }, "could not prune run checkpoints")), 24 * 60 * 60_000).unref();
 if (recovered.continues.length > 0) {
   app.log.info({ threads: recovered.continues.length }, "continuing threads the restart cut off");
 }
@@ -2087,7 +2156,7 @@ const busPublishes = registry.counter("bus_publish_total", "Project-scoped bus p
   "event",
 ]);
 bus.tap(({ event }) => busPublishes.inc({ event: event.type }));
-if (process.env.DATABASE_DRIVER !== "pglite") registry.gauge("pg_connections", "This database's server connections, by state", ["state"], async (gauge) => {
+if (databaseDriver() !== "pglite") registry.gauge("pg_connections", "This database's server connections, by state", ["state"], async (gauge) => {
   let timer: NodeJS.Timeout | undefined;
   try {
     const rows = await Promise.race([
@@ -8081,8 +8150,14 @@ if (config.DEFAULT_USER_EMAIL && config.DEFAULT_USER_PASSWORD) {
 }
 
 
+let shuttingDown = false;
 const shutdown = async (signal: string) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   app.log.info({ signal }, "shutting down");
+  boot.exited({ signal });
+  // No new turns from here on (plan15 L3d): the queued ones wait for the next process.
+  turnScheduler.setAdmissionGate(() => false, () => "memory");
   resources.stop();
   watchdog.stop();
   portWatcher.stop();
@@ -8090,6 +8165,13 @@ const shutdown = async (signal: string) => {
   await engine.worker.stop();
   // After the engine: a command still in the queue can still queue a clone.
   await clones.worker.stop();
+  // Running turns get up to 20 s to reach a tool boundary before they are
+  // killed below; the next boot closes them `interrupted` and continues them.
+  const drained = await agentTurns.drain(20_000).catch(() => ({ running: [] as string[], atBoundary: false }));
+  if (drained.running.length > 0) app.log.info({ threads: drained.running, atBoundary: drained.atBoundary }, "turns left to continue after the restart");
+  // Every run in a session waits `restart`; the next boot carries it on (plan15 L3d).
+  await runDriver.drain().catch((error: unknown) => app.log.error({ err: error }, "could not mark runs waiting for the restart"));
+  runDriver.stop();
   // Shells do not survive the server that spawned them, and nor do CLI
   // turns: SIGTERM here, so the CLI records nothing and resumes the
   // unfinished turn next time, rather than the SIGINT the stop button sends.
@@ -8144,7 +8226,9 @@ void connect.resume().then((refused) => {
 await bridgeLeases
   .listen(BRIDGE_SOCKET)
   .catch((error: unknown) => app.log.warn({ err: error, path: BRIDGE_SOCKET }, "could not open the OMP bridge's scheduler socket"));
-await agentTurns.messaging?.recover();
+// Subagent runs a restart cut off: background ones continue on their own
+// sessions (plan15 L3a), then the inbox is delivered.
+await agentTurns.recoverSubagents();
 await recoverDeliberations(db, store);
 
 // What deleted work left behind before deleting cleaned up after itself:

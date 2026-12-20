@@ -3,6 +3,7 @@ import type { DomainEvent, FileDiff, MessageMode, PlanStage } from "@ucch/protoc
 import { estimateTokens, isUcchAgentTool, PLAN_CLOSE, PLAN_OPEN, planQuestionsIn, proposedPlanIn, QUESTIONS_OPEN, renderPlanQuestions, stripPlanTags, type PlanQuestion } from "@ucch/protocol/plain";
 import { foldDeliberation, isDeliberationEvent, type DeliberationState } from "./deliberations";
 import { parseAttachments, type MessageAttachment } from "./attachments.js";
+import { describeEvaluationEvent, describeRunEvent } from "./run-state";
 
 /**
  * Folding the event log into what the chat draws.
@@ -98,6 +99,8 @@ export interface SubagentRun {
   routing?: string;
   /** A Claude Code built-in subagent its parent can continue: chatting with it goes through the parent. */
   resumeHandle?: string;
+  /** Restart continues in a row: a server restart cut it off and it went on by itself (plan15 L3a). */
+  restartAttempts?: number;
   /**
    * What a CLI's built-in subagent did, in order (Claude Code's): its prose,
    * its thinking (as a `<think>` text part), and its tool calls with their
@@ -347,6 +350,8 @@ export interface ChatMessage {
   switched?: HarnessSwitch;
   /** Not a turn: the row where the session's context was cleared. */
   cleared?: true;
+  /** Not a turn: a line about the session's run (plan15 L1), as `describeRunEvent` words it. */
+  runNote?: string;
   /** Not a turn: a `@reviewer` or `@council` run's card (plan4 §4.2, §4.3). */
   deliberation?: DeliberationState;
   /**
@@ -406,6 +411,12 @@ export interface TurnActivity {
   streamedArgs?: number;
   /** The provider is waiting out an API error. Cleared by the next output. */
   retry?: { attempt: number; maxRetries: number };
+  /**
+   * The done gate's checks (`agent.checks_progress`): waiting for the
+   * server's check queue with `ahead` before them, or running. Cleared when
+   * the gate has its answer, or by the next output.
+   */
+  checks?: { stage: "queued" | "running"; ahead?: number };
 }
 
 export interface ChatState {
@@ -560,6 +571,7 @@ export function toMessages(
       current.chars += chars;
       // Output again, so the wait is over.
       delete current.retry;
+      delete current.checks;
     } else activity.set(turnId, { turnId, startedAt: null, chars });
   };
 
@@ -601,11 +613,24 @@ export function toMessages(
   const deliveredMessages = new Set(events.flatMap(({ event }) => event.type === "agent.message_delivered" ? event.messageIds : event.type === "user.message" ? event.agentMessageIds ?? [] : []));
   /** Reviews and councils by id; each has one row, placed where it began. */
   const deliberations = new Map<string, DeliberationState>();
+  // Evaluations of a run's features (plan15 L5): their subagents get cards.
+  const evaluations = new Set<string>();
   for (const row of events) {
     const { event } = row;
     if (isDeliberationEvent(event)) {
       const opened = foldDeliberation(deliberations, event);
       if (opened) messages.push({ role: "assistant", text: "", parts: [], streaming: false, deliberation: opened, startedAt: row.receivedAt ?? null, completedAt: null });
+      continue;
+    }
+    if (event.type === "agent.evaluation_started") {
+      // Its subagent is the evaluator: drawn on a card of its own, unlike a reviewer's.
+      evaluations.add(event.deliberationId);
+      continue;
+    }
+    if (event.type.startsWith("run.") || event.type === "agent.evaluation_recorded" || event.type === "agent.evaluation_overridden") {
+      // A run's events stand outside its turns: a short line where each landed.
+      const note = event.type.startsWith("run.") ? describeRunEvent(event) : describeEvaluationEvent(event);
+      if (note) messages.push({ role: "assistant", text: "", parts: [], streaming: false, startedAt: null, completedAt: row.receivedAt ?? null, runNote: note });
       continue;
     }
     switch (event.type) {
@@ -620,6 +645,11 @@ export function toMessages(
       case "agent.subagent_routed": {
         const run = subagent(event.subagentId);
         if (run) { run.provider = event.provider; run.model = event.model; run.routing = event.routing; }
+        break;
+      }
+      case "agent.subagent_resumed": {
+        const run = subagent(event.subagentId);
+        if (run) { run.status = "running"; run.restartAttempts = event.attempts; }
         break;
       }
       case "user.message": {
@@ -853,7 +883,7 @@ export function toMessages(
 
       case "agent.subagent_started": {
         // A reviewer or council member: drawn on its run's card, not as one of its own.
-        if (event.deliberationId) break;
+        if (event.deliberationId && !evaluations.has(event.deliberationId)) break;
         const message = turn(event.turnId);
         const known = subagent(event.subagentId);
         if (known) {
@@ -1161,6 +1191,14 @@ export function toMessages(
       case "agent.retry": {
         const current = activity.get(event.turnId);
         if (current) current.retry = { attempt: event.attempt, maxRetries: event.maxRetries };
+        break;
+      }
+
+      case "agent.checks_progress": {
+        const current = activity.get(event.turnId);
+        if (!current) break;
+        if (event.stage === "done") delete current.checks;
+        else current.checks = { stage: event.stage, ...(event.ahead !== undefined ? { ahead: event.ahead } : {}) };
         break;
       }
     }

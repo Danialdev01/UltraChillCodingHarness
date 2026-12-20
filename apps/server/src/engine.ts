@@ -13,7 +13,9 @@ import {
   type DomainEvent,
   type PeerReviewFinding,
   type ProviderId,
+  type RunStatus,
   type StoredEvent,
+  ACTIVE_RUN_STATUSES,
 } from "@ucch/protocol";
 import {
   agentDeliberations,
@@ -24,6 +26,7 @@ import {
   projectProfileDefaults,
   projects,
   reviews,
+  runs,
   projectStats,
   threads,
   turns,
@@ -483,6 +486,29 @@ export class OrchestrationEngine {
       }
     }
 
+    // The thread's live run (plan15 L1): a message may open its session or
+    // take it out of waiting; a `run.*` command names one, live or not.
+    if (state.thread && (command.type === "thread.send" || command.type.startsWith("run."))) {
+      const named = "runId" in command && command.type !== "run.start" ? command.runId : undefined;
+      const [row] = await this.db
+        .select()
+        .from(runs)
+        .where(named ? eq(runs.id, named) : and(eq(runs.threadId, state.thread.id), inArray(runs.status, [...ACTIVE_RUN_STATUSES])))
+        .limit(1);
+      if (row) {
+        state.run = {
+          id: row.id,
+          threadId: row.threadId,
+          status: row.status as RunStatus,
+          waitReason: row.waitReason,
+          sessionIndex: row.sessionIndex,
+          sessionOpen: row.sessionOpen,
+          budget: row.budget,
+          pendingProposals: row.pendingProposals,
+        };
+      }
+    }
+
     const turnId = "turnId" in command ? command.turnId : undefined;
     if (turnId) {
       const [row] = await this.db.select().from(turns).where(eq(turns.id, turnId)).limit(1);
@@ -765,6 +791,53 @@ export async function applyProjection(
           })
           .where(and(eq(agentDeliberations.id, event.deliberationId), eq(agentDeliberations.status, "running")));
         break;
+
+      // A run's evaluator (plan15 L5): a deliberation of kind `evaluation`.
+      case "agent.evaluation_started":
+        await tx.insert(agentDeliberations).values({
+          id: event.deliberationId,
+          threadId: event.threadId,
+          projectId: projectOfThread(event.threadId),
+          kind: "evaluation",
+          directive: { runId: event.runId, scope: event.scope, ...(event.featureId ? { featureId: event.featureId } : {}) },
+          members: [event.evaluator],
+        }).onConflictDoNothing();
+        break;
+      case "agent.evaluation_recorded": {
+        const { verdict, criteria, repro, contract } = event;
+        const entry = { verdict, criteria, ...(repro ? { repro } : {}), ...(contract ? { contract } : {}), at: event.at };
+        // A verdict with no session behind it (a restart lost the start) still gets its row.
+        await tx.insert(agentDeliberations).values({
+          id: event.deliberationId,
+          threadId: event.threadId,
+          projectId: projectOfThread(event.threadId),
+          kind: "evaluation",
+          directive: { runId: event.runId, scope: event.scope, ...(event.featureId ? { featureId: event.featureId } : {}) },
+        }).onConflictDoNothing();
+        await tx
+          .update(agentDeliberations)
+          .set({
+            result: merged(["verdicts", event.featureId ?? "run"], entry),
+            ...(event.final ? { status: verdict === "none" ? "failed" : "completed", costUsd: event.costUsd, finishedAt: sql`now()` } : {}),
+          })
+          .where(eq(agentDeliberations.id, event.deliberationId));
+        // The evaluator's spend is the run's (plan15 L5).
+        if (event.costUsd > 0) {
+          await tx
+            .update(runs)
+            .set({ spent: sql`jsonb_set(${runs.spent}, '{costUsd}', to_jsonb(coalesce((${runs.spent}->>'costUsd')::float8, 0) + ${event.costUsd}::float8))` })
+            .where(eq(runs.id, event.runId));
+        }
+        break;
+      }
+      case "agent.evaluation_overridden": {
+        const { type: _type, threadId: _thread, deliberationId, runId: _run, ...override } = event;
+        await tx
+          .update(agentDeliberations)
+          .set({ result: merged(["overrides", event.featureId], override) })
+          .where(eq(agentDeliberations.id, deliberationId));
+        break;
+      }
 
       case "user.message": {
         if (event.agentMessageIds?.length) await tx.update(agentMessages).set({ deliveredAt: sql`now()` })

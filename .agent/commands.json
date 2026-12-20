@@ -27,7 +27,7 @@
     {
       "id": "typecheck",
       "label": "Typecheck",
-      "command": "pnpm typecheck",
+      "command": "case '{base}' in '{'*) exec pnpm typecheck;; esac; pnpm -r --workspace-concurrency=2 --filter \"...[{base}]\" {changedPackages} typecheck",
       "cwd": ".",
       "icon": "check",
       "check": true,
@@ -36,7 +36,7 @@
     {
       "id": "lint",
       "label": "Lint",
-      "command": "pnpm lint",
+      "command": "case '{base}' in '{'*) exec pnpm lint;; esac; files=(); for f in {changed}; do case \"$f\" in oxlint.config.*|.oxlintrc*|package.json|pnpm-lock.yaml) exec pnpm lint;; *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.mts|*.cts) [ -f \"$f\" ] && files+=(\"$f\");; esac; done; [ ${#files[@]} -eq 0 ] || pnpm exec oxlint \"${files[@]}\"",
       "cwd": ".",
       "icon": "check",
       "check": true,

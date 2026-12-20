@@ -37,6 +37,7 @@ Sync mode turns (plan 14 §3): for a `sync` project, `agent.ts` asks `AgentOptio
 The desktop packer creates a fresh PGlite template from the staged migrations. The shell copies it only when the local database is absent. See Plan 14 Phase 0 for measured Linux startup and the outstanding D5 performance gate.
 `pnpm exec tsx scripts/repo-map-trial.ts` measures pinned replay prompt coverage offline. Pass a saved code_architecture output for comparison or --pairs for replay inputs.
 [Plan 15](../documentation/plan/plan15.md) addresses slow subagents and commands. The fixes are CPU-side, since a GPU does not help agent speed: measure turn time, a shared queue and lower priority for done-gate checks, CPU-aware admission, shared comparison results on disk, gating subagent edits in the parent, and checks scoped to changed files. Its second half designs runs that last for hours: a Run above turns (`runs` table, RunDriver), a feature list only the harness or evaluator marks passing, subagents and limits that resume instead of failing, and a separate read-only evaluator.
+Plan 15 implemented (Phases 0–2, 5–7): runs live in `apps/server/src/runs/` (driver, features, checkpoints under `refs/ucch/runs/`, evaluator, verdict), migrations 0092–0094, protocol `packages/protocol/src/runs.ts`. Start one with `run.start`, the composer's "Keep going until done" toggle or `/run <goal>` (`apps/web/src/components/run-card.tsx`, `lib/run-state.ts`). Mark a smoke command with `"smoke": true` in `.agent/commands.json`. `runs/chaos.test.ts` kills the server mid-run (`UCCH_CHAOS_SEEDS`). Done-gate checks share a server queue (`GATE_MAX_PARALLEL`) and cache comparisons in `.agent/cache/done-gate/results/`.
 Settings → Skills offers four optional starter skills from `apps/server/src/starter-skills/` through the existing SKILL.md import.
 
 ## Project previews
@@ -150,6 +151,7 @@ date by the harness.
 - `progress/bbfb876d.md`
 - `progress/c4d56897.md`
 - `progress/c67388bc.md`
+- `progress/c7528b5a.md`
 - `progress/ce455c45.md`
 - `progress/d26d2e05.md`
 - `progress/d5a8edda.md`

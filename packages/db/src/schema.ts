@@ -36,6 +36,12 @@ import type {
   TokenUsage,
   UsageDayBreakdown,
   UsageDayMeta,
+  RunAcceptance,
+  RunBudget,
+  RunEvidence,
+  RunFeatureNote,
+  RunProposal,
+  RunSpent,
 } from "@ucch/protocol";
 
 /**
@@ -1923,18 +1929,101 @@ export const agentRuns = pgTable("agent_runs", {
   model: text("model"),
   routing: text("routing"),
   result: text("result"),
+  /** Restart continues in a row (`agent.subagent_resumed`), capped as a main session's are. */
+  attempts: integer("attempts").notNull().default(0),
+  /** When a restart last continued it: the cap's window counts from here. */
+  resumedAt: timestamp("resumed_at", { withTimezone: true }),
 }, (t) => [
   index("agent_runs_parent_idx").on(t.parentThreadId),
   // For the cascade, as above.
   index("agent_runs_child_idx").on(t.childThreadId),
 ]);
 
+/**
+ * Runs (plan15 L1): a goal with a budget above turns, projected from the
+ * `run.*` events in its owner thread's stream. At most one live run per
+ * thread. `session_index` is the last session started; `session_open`
+ * whether it has not ended yet, which restart recovery carries on under
+ * the same index.
+ */
+export const runs = pgTable("runs", {
+  id: uuid("id").primaryKey(),
+  /** The owner thread: the session the person started the run from. */
+  threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  /** The person's words, unchanged. */
+  goal: text("goal").notNull(),
+  /** planning | running | waiting | paused | done | failed | stopped */
+  status: text("status").notNull().default("planning"),
+  /** question | limit | cpu | restart | budget | no_progress | needs_person, while `waiting`. */
+  waitReason: text("wait_reason"),
+  resumeAt: timestamp("resume_at", { withTimezone: true }),
+  waitDetail: text("wait_detail"),
+  budget: jsonb("budget").$type<RunBudget>().notNull(),
+  spent: jsonb("spent").$type<RunSpent>().notNull().default({ seconds: 0, costUsd: 0, sessions: 0 }),
+  sessionIndex: integer("session_index").notNull().default(0),
+  sessionOpen: boolean("session_open").notNull().default(false),
+  sessionStartedAt: timestamp("session_started_at", { withTimezone: true }),
+  /** The turn the open session started with. */
+  sessionTurnId: uuid("session_turn_id"),
+  /** When a session last flipped a feature or changed the tree. */
+  lastProgressAt: timestamp("last_progress_at", { withTimezone: true }),
+  /** Sessions in a row without progress: two make the run wait `no_progress`. */
+  stalledSessions: integer("stalled_sessions").notNull().default(0),
+  /** The work tree's tree id at the last session's end: the no-progress guard's diff. */
+  lastTree: text("last_tree"),
+  lastCheckpoint: text("last_checkpoint"),
+  /** compact | reset | auto */
+  contextPolicy: text("context_policy").notNull().default("auto"),
+  /** per_feature | end | both */
+  evaluate: text("evaluate").notNull().default("end"),
+  autoApprove: boolean("auto_approve").notNull().default(false),
+  /** Feature-list changes waiting for the person's approval. */
+  pendingProposals: jsonb("pending_proposals").$type<RunProposal[]>().notNull().default([]),
+  summary: text("summary"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  /** When its hidden checkpoint refs were deleted, 30 days after it ended. */
+  checkpointsPrunedAt: timestamp("checkpoints_pruned_at", { withTimezone: true }),
+}, (t) => [
+  index("runs_thread_idx").on(t.threadId),
+  index("runs_project_idx").on(t.projectId),
+  uniqueIndex("runs_live_thread_idx").on(t.threadId).where(sql`status in ('planning', 'running', 'waiting', 'paused')`),
+]);
+
+/**
+ * A run's feature list (plan15 L2), the source of truth `features.json` is
+ * rendered from. Only the harness and the evaluator set `passing`.
+ */
+export const runFeatures = pgTable("run_features", {
+  runId: uuid("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+  featureId: text("feature_id").notNull(),
+  title: text("title").notNull(),
+  /** ui | api | infra | docs | platform */
+  category: text("category").notNull().default("platform"),
+  priority: integer("priority").notNull().default(2),
+  position: integer("position").notNull().default(0),
+  steps: jsonb("steps").$type<string[]>().notNull().default([]),
+  acceptance: jsonb("acceptance").$type<RunAcceptance>().notNull().default({ commands: [], browser: false }),
+  requires: jsonb("requires").$type<string[]>().notNull().default([]),
+  /** open | in_progress | submitted | passing | failing | needs_person */
+  status: text("status").notNull().default("open"),
+  attempts: integer("attempts").notNull().default(0),
+  evidence: jsonb("evidence").$type<RunEvidence>(),
+  notes: jsonb("notes").$type<RunFeatureNote[]>().notNull().default([]),
+  claimCheckpoint: text("claim_checkpoint"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.runId, t.featureId] })]);
+
 /** Reviews and councils a message asked for, projected from their events. */
 export const agentDeliberations = pgTable("agent_deliberations", {
   id: uuid("id").primaryKey(),
   threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
   projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
-  /** `peer_review` or `council`. */
+  /** `peer_review`, `council`, or a run's `evaluation` (plan15 L5b). */
   kind: text("kind").notNull(),
   /** The answer reviewed, or the council's held turn. */
   turnId: uuid("turn_id"),
@@ -2346,6 +2435,12 @@ export const toolOutputs = pgTable(
     storedBytes: integer("stored_bytes").notNull(),
     /** Over `OUTPUT_MAX_STORED_BYTES`: only the first part is stored. */
     truncated: boolean("truncated").notNull().default(false),
+    /**
+     * How the command ended, where the harness ran it itself (a run
+     * evaluator's `run_evidence_command`, plan15 L5b): a pass verdict may cite
+     * only outputs that exited 0. Null where the exit is not known.
+     */
+    exitCode: integer("exit_code"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("tool_outputs_thread_idx").on(t.threadId, t.createdAt)],

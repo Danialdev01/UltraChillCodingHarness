@@ -250,6 +250,21 @@ const RunFeaturesDecide = z.object({
 });
 
 /**
+ * The person settles a feature by hand: reopens it for another session,
+ * marks it passing after checking it themselves (a person may, an agent
+ * never), or hands it back to themselves (`needs_person`). The single
+ * `needs_person` card's answers.
+ */
+const RunFeatureSettle = z.object({
+  type: z.literal("run.feature_settle"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  featureId: z.string().min(1).max(40),
+  status: z.enum(["open", "passing", "needs_person"]),
+  note: z.string().trim().max(4_000).optional(),
+});
+
+/**
  * Renames, pins or archives a session. Only the fields given change; at
  * least one must be. A title is trimmed, and an empty one refused.
  */
@@ -654,6 +669,7 @@ export const Command = z.discriminatedUnion("type", [
   RunStop,
   RunExtend,
   RunFeaturesDecide,
+  RunFeatureSettle,
 ]);
 
 export type Command = z.infer<typeof Command>;

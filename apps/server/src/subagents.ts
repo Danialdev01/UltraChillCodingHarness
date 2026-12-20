@@ -124,6 +124,11 @@ interface LaunchRequest {
   /** What the parent's turn runs on, when its thread does not say yet. */
   author?: { provider: ProviderId; model: string | null } | undefined;
   deliberationId?: string | undefined;
+  /**
+   * A run's evaluator (plan15 L5a): read-only on code, but it runs tests,
+   * so its shell commands are allowed without asking anyone.
+   */
+  evaluator?: boolean | undefined;
 }
 
 interface Launched {
@@ -152,6 +157,8 @@ export interface ManagedRequest {
   model?: string | undefined;
   author: { provider: ProviderId; model: string | null };
   signal: AbortSignal;
+  /** A run's evaluator: read-only on code, its commands allowed (`LaunchRequest.evaluator`). */
+  evaluator?: boolean | undefined;
 }
 
 export interface ManagedAgent {
@@ -431,7 +438,7 @@ export class SubagentRunner {
     const launched = await this.#launch(
       request.parentThreadId,
       request.subject,
-      { description: request.description, model: request.model, attended: false, readOnly: true, author: request.author, deliberationId: request.deliberationId },
+      { description: request.description, model: request.model, attended: false, readOnly: true, author: request.author, deliberationId: request.deliberationId, evaluator: request.evaluator },
       request.signal,
       async () => ({ turnId: request.turnId, toolUseId: null }),
     );
@@ -600,8 +607,9 @@ export class SubagentRunner {
       if (!signal.aborted) signal.addEventListener("abort", () => controller.abort(), { once: true, signal: controller.signal });
     }
     this.active.set(childId, { parentThreadId, controller, background: request.background ?? false });
-    // A read-only session's questions are refused, not allowed.
-    if (!request.readOnly) this.deps.allowAllFor(childId);
+    // A read-only session's questions are refused, not allowed -- but an
+    // evaluator's commands run: its edit tools and sandbox keep it off the code.
+    if (!request.readOnly || request.evaluator) this.deps.allowAllFor(childId);
     this.deps.manage?.(childId);
 
     const subagentId = randomUUID();

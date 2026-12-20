@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { ReportingRunMap } from "./native-shell.js";
 import { pullRefsOf } from "./pull-mentions.js";
+import type { GateObserver } from "./done-gate.js";
 import { TurnChecks } from "./turn-checks.js";
+import { cpuLoad, TurnClock } from "./turn-timing.js";
 import { followupOf, type FollowupRequest, type FollowupTurn } from "./session-queue.js";
 import { RoutedExecutor } from "./nodes/remote-executor.js";
 import { contextAllowed, isDefaultRow, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
@@ -77,6 +79,7 @@ import {
   needsApproval,
   readAgentSettings,
   continueMessage,
+  progressFileFor,
   previewNote,
   type PreviewContext,
   type InterruptedCall,
@@ -94,6 +97,8 @@ import {
   type TokenUsage,
   type WorkspaceAgentSettings,
   stoppedShort,
+  isEvaluatorTool,
+  isRunTool,
 } from "@ucch/protocol";
 import { shellQuote } from "./ssh-executor.js";
 import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog } from "@ucch/protocol/plain";
@@ -147,12 +152,13 @@ import type { ArgvWrapper } from "./child-priority.js";
 import { registry as metrics } from "./metrics.js";
 import type { EventBus } from "./bus.js";
 import { catalogue } from "./openrouter.js";
+import type { EvaluatorHost } from "./runs/agent-evaluator.js";
 import { accountOpenRouterKey, anonCatalogue, baseUrlFor, parseKeyedModel, type ModelKeyStore } from "./model-keys.js";
 import type { Complete } from "@ucch/agent";
 import type { BrowserManager } from "@ucch/browser";
 import { browserSpec, isBrowserOp, type BrowserProvider, type BrowserResult } from "@ucch/browser/tools";
 import { ChoiceWaiters, accountBlocker, harnessAvailability, harnessLabel, limitOptions, limitReset, waitOption, type LimitAccount } from "./choices.js";
-import { AgentMessaging, COLLABORATION_GUIDE } from "./agent-messaging.js";
+import { AgentMessaging, COLLABORATION_GUIDE, limitStillOpen } from "./agent-messaging.js";
 import type { AgentKnowledge } from "./agent-knowledge.js";
 import type { AgentOutputs } from "./agent-outputs.js";
 import type { AgentDatabase, DbWriteRequest } from "./agent-database.js";
@@ -160,7 +166,7 @@ import { KNOWLEDGE_TOOLS_GUIDE, type KnowledgeCatalog } from "./knowledge-catalo
 import { enabledSkills, loadSkill } from "./skills.js";
 import { assembleCliInstructions, planSessionPrefix } from "./cli-instructions.js";
 export { ompInstructions } from "./cli-instructions.js";
-import { subagentsToRecreate } from "./handoff-subagents.js";
+import { limitResumeAt, subagentsToRecreate } from "./handoff-subagents.js";
 import { SubagentRunner, type SubagentHarness, type SubagentCall, type SubagentRequest } from "./subagents.js";
 import { TurnSupervisor, type Finding, type SupervisorPolicy } from "./turn-supervisor.js";
 import type { OpenedMemory, SessionMemory } from "./session-memory.js";
@@ -228,6 +234,9 @@ export interface AgentOptions {
       base: string | null;
       shadow: { dir: string; tree: string };
       signal: AbortSignal;
+      /** Subagents whose changes this gate covers, by who made them (plan15 Phase 2). */
+      subagents?: { label: string; paths: string[] }[];
+      observe?: GateObserver;
     }): Promise<string | null>;
     diagnose(workspace: string, paths: string[], shadow: { dir: string; tree: string }): Promise<string>;
     /** Sends a failed report back as the session's next message, for a harness with no stop hook. */
@@ -375,6 +384,25 @@ export interface AgentOptions {
   peerReviewMaxCostUsd?: number;
   /** What one council may cost before it concludes (`COUNCIL_MAX_COST_USD`). 5 when absent. */
   councilMaxCostUsd?: number;
+  /**
+   * Runs (plan15 L1): told when a turn ends, asked whether a thread is in
+   * one (its limits wait rather than ask, its turns get the `runs` tools),
+   * and handed the `run_*` tool calls. Absent: no runs on this server.
+   */
+  runs?: RunHooks | undefined;
+}
+
+/** What the agent reactor asks of the run driver (`runs/driver.ts`). */
+export interface RunHooks {
+  afterTurn(threadId: string, end: { turnId?: string | undefined; stoppedByPerson: boolean; failed?: boolean }): Promise<void>;
+  isRunThread(threadId: string): Promise<boolean>;
+  call(threadId: string, name: string, args: Record<string, unknown>): Promise<{ text: string } | { error: string }>;
+  /**
+   * The run evaluator a thread's session is (plan15 L5a), if it is one: its
+   * turns are read-only on code but not sealed -- shell commands, the
+   * evaluator's tools, and the browser where `browser`.
+   */
+  evaluatorSession?(threadId: string): { browser: boolean } | null;
 }
 
 /** What the server knows about the OMP bridge: where it is, and where its calls take a slot. */
@@ -1203,6 +1231,11 @@ export class AgentTurnReactor {
       });
       return { text: JSON.stringify(kept) };
     }
+    // A run's feature-list tools (plan15 L2), from a native turn or a bridge alike.
+    if (isRunTool(name) || isEvaluatorTool(name)) {
+      if (!this.options.runs) return { error: "runs are unavailable on this server" };
+      return this.options.runs.call(holder.threadId, name, args);
+    }
     if (!this.messaging) return { error: "project messaging is unavailable" };
     return this.messaging.call(holder.threadId, name, args);
   }
@@ -1544,6 +1577,8 @@ export class AgentTurnReactor {
       // are how this turn was asked for, not something that happened.
       const sent = command.type === "thread.send" ? command : undefined;
       if (!sent?.agentMessageIds) this.messaging?.resume(event.threadId);
+      // A run's session opened with this message: its turn is the one the session names.
+      const session = batch.find((candidate) => candidate.type === "run.session_started" && candidate.threadId === event.threadId);
       void this.#run(
         event.threadId,
         event.text,
@@ -1562,9 +1597,13 @@ export class AgentTurnReactor {
           unattended: principal?.sessionId === RESUME_SESSION,
           followup: followupOf(principal),
           directives: event.directives,
+          ...(session?.type === "run.session_started" ? { turnId: session.turnId } : {}),
         },
         principal,
-      ).catch(this.onError);
+      )
+        // The run driver decides what follows (plan15 L1), after everything the turn does at its end.
+        .then((end) => (end && this.options.runs ? this.options.runs.afterTurn(event.threadId, end) : undefined))
+        .catch(this.onError);
     }
   }
 
@@ -1629,6 +1668,22 @@ export class AgentTurnReactor {
     }
     if (view.holder !== null) return { nodeId: view.holder, name: await sync.deviceName(view.holder).catch(() => null) };
     throw new Error(`the session's runner lease refused a turn on the server (${view.reason ?? "unknown"}); try again`);
+  }
+
+  /**
+   * What a run's evaluator (`runs/agent-evaluator.ts`) starts its sessions
+   * with: the harnesses the payer could use, and a managed read-only child of
+   * the run's thread whose commands run without asking. Null without the
+   * subagent runner.
+   */
+  evaluatorHost(): EvaluatorHost | null {
+    const runner = this.#subagents;
+    if (!runner) return null;
+    return {
+      harnesses: (subject) => this.#pickHarnesses(subject),
+      catalogue: () => catalogue(),
+      start: ({ browser: _browser, ...request }) => runner.startManaged({ ...request, evaluator: true }),
+    };
   }
 
   /**
@@ -1755,6 +1810,21 @@ export class AgentTurnReactor {
     return runs.length;
   }
 
+  /**
+   * The first half of a shutdown (plan15 L3d), once the caller has stopped
+   * admitting turns: running turns get up to `ms` to reach a tool boundary --
+   * no tool call open -- so the kill after it cuts no command off midway.
+   * Whatever is still running then is closed `interrupted` at the next boot
+   * and continues by itself (`recoverInterruptedTurns`). Returns the threads
+   * still running, and whether every one of them was at a boundary.
+   */
+  async drain(ms = 20_000): Promise<{ running: string[]; atBoundary: boolean }> {
+    const deadline = Date.now() + ms;
+    const busy = () => [...this.#running.keys()].filter((threadId) => (this.#inFlight.get(threadId)?.size ?? 0) > 0);
+    while (busy().length > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
+    return { running: [...this.#running.keys()], atBoundary: busy().length === 0 };
+  }
+
   /** Hard-stops every CLI run: the teardown path, not the stop button. */
   async killAll(): Promise<void> {
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
@@ -1775,7 +1845,7 @@ export class AgentTurnReactor {
    * while the thread is still `queued` finds the turn and stops it before it
    * opens.
    */
-  async #run(threadId: string, text: string, options: TurnOptions, principal?: Principal): Promise<void> {
+  async #run(threadId: string, text: string, options: TurnOptions, principal?: Principal): Promise<{ turnId?: string | undefined; stoppedByPerson: boolean; failed?: boolean } | undefined> {
     const controller = new AbortController();
     this.#running.set(threadId, controller);
     let limited: LimitHit | undefined;
@@ -1791,7 +1861,7 @@ export class AgentTurnReactor {
       });
       if (!ready) {
         await this.#dequeue(threadId, "cancelled");
-        return;
+        return { stoppedByPerson: true };
       }
       limited = await this.#turn(threadId, text, ready, controller, report, principal?.userId);
       // Asked to stop for the server's resources, but it finished first: there
@@ -1826,11 +1896,13 @@ export class AgentTurnReactor {
     // Paused for resources, the continue takes them; otherwise they are
     // sent on, or handed back on a stop or a limit.
     const stoppedByPerson = controller.signal.aborted && !supervised?.followUp;
+    // For the run driver: a stop the governor made is not the person's.
+    const ended = { turnId: report.turnId, stoppedByPerson: stoppedByPerson && !this.#pausing.has(threadId), failed: report.end === "failed" };
     if (!this.#pausing.has(threadId) && (await this.#afterSteers(threadId, options, stoppedByPerson || limited !== undefined).catch((error: unknown) => {
       this.onError(error);
       return false;
     }))) {
-      return;
+      return ended;
     }
     // Stopped for the server's resources: it continues on its own session
     // once there is room again (plan6 §3).
@@ -1838,7 +1910,7 @@ export class AgentTurnReactor {
     if (pausedFor) {
       this.#pausing.delete(threadId);
       await this.scheduleContinue(threadId, pausedFor, { model: options.model, effort: options.effort, mode: options.mode }).catch(this.onError);
-      return;
+      return ended;
     }
     const reviewer = options.directives?.reviewer;
     const review = reviewer ? reviewAfterTurn(report) : null;
@@ -1852,6 +1924,7 @@ export class AgentTurnReactor {
       });
       if (!compacting) await this.#scheduleIdleCompaction(threadId).catch(this.onError);
     }
+    return ended;
   }
 
   /**
@@ -1938,9 +2011,17 @@ export class AgentTurnReactor {
    */
   async scheduleContinue(
     threadId: string,
-    reason: "cpu" | "memory" | "restart",
+    reason: "cpu" | "memory" | "restart" | "run",
     turn: { model?: string | undefined; effort?: string | undefined; mode?: MessageMode | undefined } = {},
-    options: { delayMs?: number; attempts?: number; firstAttemptAt?: string } = {},
+    options: {
+      delayMs?: number;
+      attempts?: number;
+      firstAttemptAt?: string;
+      progressFile?: string;
+      /** A run's session (plan15 L1): its own first message, and the session it opens or carries on. */
+      message?: string;
+      run?: { runId: string; index: number };
+    } = {},
   ): Promise<boolean> {
     const [row] = await this.db
       .select({ provider: threads.provider, projectId: threads.projectId, createdByUserId: threads.createdByUserId, credentialUserId: threads.credentialUserId })
@@ -1955,8 +2036,8 @@ export class AgentTurnReactor {
       turn.model ??
       (await this.db.select({ model: turns.model }).from(turns).where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1))[0]?.model ??
       undefined;
-    const interrupted = reason === "restart" ? undefined : this.#stoppedDuring.get(threadId);
-    this.#stoppedDuring.delete(threadId);
+    const interrupted = reason === "restart" || reason === "run" ? undefined : this.#stoppedDuring.get(threadId);
+    if (reason !== "run") this.#stoppedDuring.delete(threadId);
     const resumeId = randomUUID();
     const at = new Date(Date.now() + (options.delayMs ?? 0)).toISOString();
     const events: DomainEvent[] = [
@@ -1967,7 +2048,8 @@ export class AgentTurnReactor {
         at,
         provider: row.provider as ProviderId,
         turn: {
-          message: continueMessage(reason, interrupted),
+          message: reason === "run" ? (options.message ?? RESUME_MESSAGE) : (options.message ?? continueMessage(reason, interrupted, options.progressFile)),
+          ...(options.run ? { run: options.run } : {}),
           ...(model ? { model } : {}),
           ...(turn.effort ? { effort: turn.effort } : {}),
           ...(turn.mode ? { mode: turn.mode } : {}),
@@ -2496,7 +2578,12 @@ export class AgentTurnReactor {
    *   (`agent.choice_requested`, answered in `#answerLimitCard`) -- or on
    *   the same one, at a time they set (`thread.resume_scheduled`).
    *
-   * A subagent's session asks its parent instead (`SubagentRunner`).
+   * A subagent's session that a tool call is running deals with its own
+   * limits (`SubagentRunner`), and asks its parent. Any other subagent session
+   * -- one a restart cut off and the runner adopted, or one messaged after its
+   * run -- goes the same way as a main session's, minus the card: nobody is
+   * watching it, so with no account left it waits for the reset by itself
+   * and tells its parent (`#waitOutLimit`, plan15 L3b).
    */
   async #handOffOnLimit(
     threadId: string,
@@ -2520,7 +2607,8 @@ export class AgentTurnReactor {
       .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
       .where(eq(threads.id, threadId))
       .limit(1);
-    if (!row || row.parentThreadId) return;
+    if (!row) return;
+    if (row.parentThreadId && this.#subagents?.runs(threadId)?.adopted === false) return;
     const history = await this.store.threadHistory(threadId);
     // A turn started since (a message sent, the inbox delivered) overtakes
     // the limit: it is running, so there is nothing to hand off.
@@ -2574,6 +2662,17 @@ export class AgentTurnReactor {
       this.onError(new Error(`automatic switch of ${threadId} refused: ${result.message}`));
     }
     if (!row.projectId) return;
+    if (row.parentThreadId) {
+      await this.#waitOutLimit(threadId, { ...row, parentThreadId: row.parentThreadId }, { provider, resetsAt }, text, asked, principal, owner);
+      return;
+    }
+    // A run's own session (plan15 L1, L3b): nobody need be watching, so it
+    // waits for the reset by itself as a subagent does. Only when the reset
+    // is not known is the person asked.
+    if ((await this.options.runs?.isRunThread(threadId).catch(() => false)) &&
+      (await this.#waitOutLimit(threadId, { ...row, parentThreadId: null }, { provider, resetsAt }, text, asked, principal, owner))) {
+      return;
+    }
     const payer = owner ?? (await this.#owner(row.projectId, row, principal.userId));
     if (!payer) return;
     // The person is asked whatever else fails: waiting is always an answer.
@@ -2620,6 +2719,79 @@ export class AgentTurnReactor {
     await this.store.append({ projectId: row.projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
   }
 
+  /**
+   * A subagent's session at a usage limit with no account left to move to
+   * (plan15 L3b). It shows no card of its own: its inbox is held
+   * (`AgentMessaging.pause`, and `deliver` checks `limitStillOpen`), its turn
+   * is resumed at the reset plus up to a minute (`limitResumeAt`), so runs
+   * limited together do not all start at once, and its parent is told. With
+   * no reset known there is nothing to wait for: it ends, and its parent is
+   * told.
+   */
+  async #waitOutLimit(
+    threadId: string,
+    row: { projectId: string; parentThreadId: string | null; createdByUserId: string | null; credentialUserId: string | null },
+    { provider, resetsAt }: LimitHit,
+    text: string,
+    asked: TurnOptions,
+    principal: Principal,
+    owner: TurnOwner | null,
+  ): Promise<boolean> {
+    const payer = owner ?? (await this.#owner(row.projectId, row, principal.userId));
+    const said = resetsAt ? Date.parse(resetsAt) : NaN;
+    const reset = payer
+      ? await this.#resetOf(row.projectId, payer, threadId, provider, resetsAt)
+      : said > Date.now() ? new Date(said).toISOString() : null;
+    const history = await this.store.threadHistory(threadId);
+    if (!limitStillOpen(history.map(({ event }) => event))) return true;
+    if (!reset) {
+      // A run's session with nothing to wait for: its card asks the person.
+      if (!row.parentThreadId) return false;
+      const why = `${harnessLabel(provider)} hit its usage limit, no other account could take over, and when it resets is not known.`;
+      if (!this.#subagents?.fail(threadId, why)) await this.messaging?.notify(row.parentThreadId, threadId, `Agent ${threadId} stopped: ${why}`);
+      return true;
+    }
+    const at = limitResumeAt(reset);
+    this.messaging?.pause(threadId);
+    // As a limit card's wait: a turn that had begun is resumed, one refused
+    // before it did anything is sent again.
+    const opened = history.findLastIndex(({ event }) => event.type === "turn.started");
+    const worked = history.slice(opened + 1).some(({ event }) => event.type === "agent.tool_use");
+    const events: DomainEvent[] = [
+      {
+        type: "thread.resume_scheduled",
+        threadId,
+        resumeId: randomUUID(),
+        at,
+        provider,
+        turn: {
+          message: worked ? RESUME_MESSAGE : text,
+          ...(asked.model ? { model: asked.model } : {}),
+          ...(asked.effort ? { effort: asked.effort } : {}),
+        },
+        scheduledBy: principal.userId,
+        reason: "limit",
+      },
+    ];
+    try {
+      await this.store.append({ projectId: row.projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
+    } catch (error) {
+      // Overtaken by a message: that turn runs instead.
+      this.messaging?.resume(threadId);
+      throw error;
+    }
+    const scheduled = events[0]!;
+    if (scheduled.type === "thread.resume_scheduled") this.#armResume(threadId, scheduled.resumeId, Date.parse(at));
+    // A run's own session: the run says it waits (`RunDriver.afterTurn`, from the scheduled resume).
+    if (!row.parentThreadId) return true;
+    await this.messaging?.notify(
+      row.parentThreadId,
+      threadId,
+      `Agent ${threadId} hit ${harnessLabel(provider)}'s usage limit, and no other account could take over. It waits and carries on by itself at ${at.slice(0, 16).replace("T", " ")} UTC; its messages are held until then.`,
+    );
+    return true;
+  }
+
   /** When the limit resets: the CLI's own word in the turn, else its usage meters'. */
   async #resetOf(projectId: string, owner: TurnOwner, threadId: string, provider: ProviderId, said: string | null): Promise<string | null> {
     const at = said ? Date.parse(said) : NaN;
@@ -2660,6 +2832,44 @@ export class AgentTurnReactor {
       .where(isNotNull(threads.scheduledResume));
     for (const row of rows) if (row.resume) this.#armResume(row.id, row.resume.resumeId, Date.parse(row.resume.at));
     return rows.length;
+  }
+
+  /**
+   * At boot, after the inbox's own recovery is due: the subagent runs a
+   * restart cut off (`AgentMessaging.recover`). Each background one goes on
+   * on its own session -- same harness, same CLI session id -- through the
+   * restart continue a main session gets, told to read its own progress
+   * file, and is followed to its end (`SubagentRunner.adopt`) so its parent
+   * still hears how it came out (plan15 L3a).
+   */
+  async recoverSubagents(): Promise<void> {
+    if (!this.messaging) return;
+    let spaced = 0;
+    await this.messaging.recover({
+      resume: async (run) => {
+        const subagents = this.#subagents;
+        if (!subagents) return false;
+        const [child] = await this.db
+          .select({ credentialUserId: threads.credentialUserId, resume: threads.scheduledResume })
+          .from(threads)
+          .where(eq(threads.id, run.childThreadId))
+          .limit(1);
+        if (!child?.credentialUserId) return false;
+        // Already waiting to go on (a pause for resources, a limit's
+        // reset): `rearmResumes` sends that one; a second would replace it.
+        const scheduled = child.resume
+          ? true
+          : await this.scheduleContinue(run.childThreadId, "restart", {}, {
+              delayMs: 5_000 + spaced++ * 5_000,
+              attempts: run.attempts,
+              firstAttemptAt: run.firstAttemptAt,
+              progressFile: progressFileFor(run.childThreadId),
+            });
+        if (!scheduled) return false;
+        subagents.adopt({ ...run, subject: child.credentialUserId });
+        return true;
+      },
+    });
   }
 
   /**
@@ -2705,6 +2915,8 @@ export class AgentTurnReactor {
       return;
     }
     const { message, effort, ...turn } = resume.turn;
+    // Its inbox was held for the limit (`#waitOutLimit`): the turn below is what it waited for.
+    this.messaging?.resume(threadId);
     const result = await dispatch(
       { userId: resume.scheduledBy, sessionId: RESUME_SESSION, scopes: ["exec"], internal: true },
       {
@@ -2894,6 +3106,9 @@ export class AgentTurnReactor {
     }
     const turnId = namedTurnId ?? randomUUID();
     report.turnId = turnId;
+    // A run's turn (plan15 L2) gets the `runs` tools; a run's evaluator (L5a) its own.
+    const inRun = Boolean(await this.options.runs?.isRunThread(threadId).catch(() => false));
+    const evaluator = thread.readOnly && thread.parentThreadId ? (this.options.runs?.evaluatorSession?.(threadId) ?? null) : null;
     // Sync mode (plan14 §3): a device holding the session runs its turns. The
     // message stays in the log, where the device takes it through
     // `sync.queue`; the chat says where it went. Other projects never ask.
@@ -2958,6 +3173,8 @@ export class AgentTurnReactor {
     const inflightTimer = setInterval(() => saveInflight(inflight), this.options.inflightEveryMs ?? 5_000);
     inflightTimer.unref?.();
     let ungovern: (() => void) | undefined;
+    // Where the turn's time goes: the model, tools or the done gate (plan15 Phase 0).
+    const clock = new TurnClock();
     const write = (batch: readonly DomainEvent[]) => {
       if (batch.length === 0) return Promise.resolve([]);
       if (batch.some((event) => event.type === "agent.turn_failed" && event.limit)) {
@@ -2969,6 +3186,7 @@ export class AgentTurnReactor {
       }
       for (const event of batch) {
         if (event.type === "agent.tool_use" || event.type === "file.changed") checks?.invalidate();
+        if (clock.observe(event)) clock.record(runsOn);
         this.#supervisor?.observe(event);
         if (event.type === "agent.text_delta") inflight += event.text;
         else if (event.type === "agent.message") {
@@ -2994,7 +3212,9 @@ export class AgentTurnReactor {
       const diff = batch.some((event) => event.type === "agent.turn_completed" || event.type === "agent.turn_failed")
         ? turnDiff()
         : null;
-      return diff ? diff.then((found) => store([...found, ...batch])) : store(batch);
+      const timing = batch.some((event) => event.type === "agent.turn_completed") ? clock.summary() : undefined;
+      const timed = timing ? batch.map((event) => (event.type === "agent.turn_completed" ? { ...event, timing } : event)) : batch;
+      return diff ? diff.then((found) => store([...found, ...timed])) : store(timed);
     };
     // The tree as the turn found it, until its end has been compared with it.
     let snapshot: string | null = null;
@@ -3074,6 +3294,8 @@ export class AgentTurnReactor {
     let checks: TurnChecks | undefined;
     /** Where the work the checks cover began: an earlier turn's start, on a follow-up. */
     let checkedFrom: FollowupTurn["start"] | undefined;
+    /** What the last check found that was not the turn's to fix (plan15 L5d), kept with its result. */
+    let gateInfo: string | undefined;
     const append = (events: readonly DomainEvent[]) => {
       if (events.length > 0 && events.every(isDelta)) {
         for (const event of events) coalescer.push(event);
@@ -3093,7 +3315,8 @@ export class AgentTurnReactor {
               agent: { provider: runsOn, ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
             });
           }
-          return write(gate ? events.map(event => event === end ? { ...end, gate } : event) : events);
+          const kept = gate && gateInfo ? { ...gate, info: gateInfo } : gate;
+          return write(kept ? events.map(event => event === end ? { ...end, gate: kept } : event) : events);
         });
       }
       return write(events);
@@ -3148,6 +3371,7 @@ export class AgentTurnReactor {
         return;
       }
       observePhase(provider, "slot_wait", turnBegan);
+      clock.admitted(cpuLoad("admit"));
       const preTurnBegan = performance.now();
 
       // Every attachment, and the text read out of it, into the tree this
@@ -3211,18 +3435,36 @@ export class AgentTurnReactor {
         checks = new TurnChecks(threadId, controller.signal, async () => {
           if (!gated) return null;
           const { files } = await this.#snapshots.changes(thread.projectId, workspace, shadow.tree);
-          const paths = files.map(file => file.path).filter(path => !path.startsWith(".agent/"));
-          if (!paths.length || controller.signal.aborted) return null;
+          const own = files.map(file => file.path).filter(path => !path.startsWith(".agent/"));
+          if (!own.length || controller.signal.aborted) return null;
+          // A subagent whose parent's turn is still running in the same tree
+          // leaves its changes to the parent's gate (plan15 Phase 2): one gate
+          // for the parent and all its subagents. On its own, it checks itself.
+          const parent = thread.parentThreadId
+            ? [...this.#checks.values()].find(other => other.threadId === thread.parentThreadId && other.tree === workspace && other.open)
+            : undefined;
+          if (parent?.adopt(threadId, thread.title.slice(0, 80) || threadId.slice(0, 8), own)) return null;
+          const subagents = checks?.adopted ?? [];
+          const paths = [...new Set([...own, ...subagents.flatMap(child => child.paths)])];
           if (!checkedFrom) {
             const [row] = await this.db.select({ base: turns.checkpointBefore }).from(turns)
               .where(and(eq(turns.id, turnId), eq(turns.threadId, threadId))).limit(1);
             checkedFrom = followup?.start ?? { tree: before, base: row?.base ?? null };
           }
-          return verification.run({
-            executor, stack, threadId, paths, base: checkedFrom.base, signal: controller.signal,
-            shadow,
-          });
-        }, paths => verification.diagnose(workspace, paths, shadow), this.onError, followup?.round);
+          const progress = (stage: "queued" | "running" | "done", ahead?: number) =>
+            void write([{ type: "agent.checks_progress", threadId, turnId, stage, ...(ahead !== undefined ? { ahead } : {}) }]).catch(this.onError);
+          gateInfo = undefined;
+          return clock.gate(() => verification.run({
+            executor, stack, threadId, paths, base: checkedFrom!.base, signal: controller.signal,
+            shadow, subagents,
+            observe: {
+              queued: ahead => progress("queued", ahead),
+              running: () => progress("running"),
+              check: timing => clock.check(timing),
+              info: text => (gateInfo = text),
+            },
+          })).finally(() => progress("done"));
+        }, paths => verification.diagnose(workspace, paths, shadow), this.onError, followup?.round, workspace);
         this.#checks.set(turnId, checks);
       }
       const noWeb = turnKnowledge?.scope === "knowledge";
@@ -3515,12 +3757,13 @@ export class AgentTurnReactor {
           trusted: project.ompTrusted === true,
           ...(mode ? { mode } : {}),
           ...(plan === "draft" || thread.readOnly ? { readOnly: true } : {}),
-          ...(thread.readOnly ? { sealed: true } : {}),
+          ...(thread.readOnly && !evaluator ? { sealed: true } : {}),
+          ...(evaluator ? { evaluator } : {}),
           ...(noWeb ? { noWeb: true } : {}),
           ...(turnKnowledge?.dirs.length ? { readDirs: turnKnowledge.dirs } : {}),
           ...(researched ? { researched } : {}),
           ...(pictures.length ? { images: pictures } : {}),
-          ...(thread.readOnly ? {} : { preview: await this.#livePreview(thread.projectId, project) }),
+          ...(thread.readOnly && !evaluator?.browser ? {} : { preview: await this.#livePreview(thread.projectId, project) }),
           session,
         });
         // A plan's usage limit (Claude Code, Codex) or the OpenRouter key's (OMP).
@@ -3547,8 +3790,9 @@ export class AgentTurnReactor {
       const history = await this.store.threadHistory(threadId);
       // The dev server, when one is up: named last in the prompt, and reason
       // enough to offer every browser tool from the start.
-      const live = thread.readOnly ? null : await this.#livePreview(thread.projectId, project);
-      const offered = thread.readOnly ? false : await this.#browserToolset(readAgentSettings(project.agent), threadId, history);
+      // An evaluator checking in a browser (plan15 L5a) has the preview and the browser tools.
+      const live = thread.readOnly && !evaluator?.browser ? null : await this.#livePreview(thread.projectId, project);
+      const offered = thread.readOnly && !evaluator?.browser ? false : await this.#browserToolset(readAgentSettings(project.agent), threadId, history);
       const nativeBrowser = offered === "entry" && live ? ("full" as const) : offered;
 
       // Looked up per turn rather than held: the model can change between
@@ -3618,7 +3862,9 @@ export class AgentTurnReactor {
           browser: nativeBrowser,
           widgets: widgetsOn(readAgentSettings(project.agent)) && !thread.parentThreadId,
           ...(noWeb ? { web: false } : {}),
-          ...(this.messaging && !thread.readOnly ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId } : {}),
+          ...(this.messaging && (!thread.readOnly || evaluator) ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId } : {}),
+          ...(inRun && this.messaging && !thread.readOnly ? { runs: true } : {}),
+          ...(evaluator && this.messaging ? { evaluator: true } : {}),
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
           ...(this.#database ? { database: this.#database } : {}),
           ...(code.on && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
@@ -4669,6 +4915,12 @@ export class AgentTurnReactor {
        * harness's own tools, and every question it asks refused.
        */
       sealed?: boolean;
+      /**
+       * A run's evaluator (plan15 L5a), with `readOnly`: no edit tools (Codex
+       * in a read-only sandbox), but its commands run, it has the evaluator's
+       * tools on the bridge, and the browser when its feature needs one.
+       */
+      evaluator?: { browser: boolean };
       /** A knowledge-only turn: the CLI's own web tools are switched off. */
       noWeb?: boolean;
       /** Folders outside the tree the CLI may read: this turn's knowledge bases. */
@@ -4757,6 +5009,9 @@ export class AgentTurnReactor {
       // subagent, whose answer goes to its parent rather than the reader.
       const widgets = !input.subagent && !input.sealed && (stored ? stored.tools.widgets : widgetsOn(input.agentSettings));
       const messaging = provider !== "antigravity" && Boolean(this.messaging) && !input.sealed && (stored ? stored.tools.messaging : true);
+      // A run's tools (plan15 L2), on its own thread and its subagents', whatever the session started with.
+      const runTools = bridged && !input.sealed && !input.evaluator && Boolean(await this.options.runs?.isRunThread(input.threadId).catch(() => false));
+      const evaluatorTools = bridged && Boolean(input.evaluator);
       // The workspace's knowledge: the tools on the bridge (OMP's host
       // tools), and the catalog beside their guide. A session keeps the
       // tool list it started with.
@@ -4781,7 +5036,7 @@ export class AgentTurnReactor {
           : this.#codeIndexFor(input.projectId, provider);
       // The shared browser, on the bridge: a resumed session keeps the tool
       // list it started with, so one from before the browser stays without.
-      const browserTools = bridged && !input.sealed && (stored ? stored.tools.browser === true : this.#browserOn(input.agentSettings));
+      const browserTools = bridged && !input.sealed && (input.evaluator ? input.evaluator.browser && this.#browserOn(input.agentSettings) : stored ? stored.tools.browser === true : this.#browserOn(input.agentSettings));
       // Codex lists every MCP tool it is given on every request, so a thread
       // that has not used the browser is handed `browser_open` alone; the
       // bridge lists the rest once it succeeds. Claude Code already keeps
@@ -4814,8 +5069,8 @@ export class AgentTurnReactor {
       // fills the store. A session from before them stays without both.
       const outputTools = bridged && Boolean(this.options.outputs) && !input.sealed && (stored ? stored.tools.outputs === true : true);
       const checkHooks = bridged && this.#checks.has(input.turnId);
-      if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools)) {
-        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools });
+      if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools || runTools || evaluatorTools)) {
+        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools, runs: runTools, evaluator: evaluatorTools });
       }
       // Where no hook stores the CLI's large output, the model is told of the
       // wrapper that does. Kept with the session, as its instructions are.
@@ -4833,7 +5088,7 @@ export class AgentTurnReactor {
         effort,
         knowledge,
         mode: input.mode,
-        planDraft: input.readOnly === true && !input.sealed,
+        planDraft: input.readOnly === true && !input.sealed && !input.evaluator,
         subagent: input.subagent === true,
         bridge: bridge ? { omp: bridge.omp } : null,
         offersSubagents,
@@ -5253,7 +5508,7 @@ export class AgentTurnReactor {
       trusted?: boolean;
     },
     /** What the bridge carries: OMP's tools (the workspace's bridge), `ucch_agent`, `show_widget`, in any mix. */
-    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean; outputs?: boolean },
+    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean; outputs?: boolean; runs?: boolean; evaluator?: boolean },
   ): Promise<(Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "captureHook"> & { doneHook?: { command: string }; captureEnv?: Record<string, string>; omp: boolean; dispose(): Promise<void> }) | null> {
     const options = this.options.ompBridge;
     const providers = this.options.providers;
@@ -5269,7 +5524,7 @@ export class AgentTurnReactor {
       }
     }
     const checkHooks = this.#checks.has(input.turnId);
-    if (!checkHooks && !openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images && !offer.skills && !offer.outputs) return null;
+    if (!checkHooks && !openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images && !offer.skills && !offer.outputs && !offer.runs) return null;
     // A bridge for `ucch_agent` alone is offered to every Claude Code and
     // Codex turn, so a server without the bundle must not hand the CLI an
     // MCP server it cannot start.
@@ -5322,6 +5577,8 @@ export class AgentTurnReactor {
         images: offer.images === true,
         skills: offer.skills === true,
         outputs: offer.outputs === true,
+        runs: offer.runs === true,
+        evaluator: offer.evaluator === true,
         widgets: offer.widgets === true,
         browser: offer.browser === true ? "full" : (offer.browser ?? false),
         worktree: input.workspace,
@@ -6039,18 +6296,7 @@ export function openRequests(events: readonly DomainEvent[]): boolean {
   return open.size > 0;
 }
 
-/**
- * Whether a thread's latest turn is the one that failed on a usage limit:
- * false once another turn has started, which overtakes the limit card.
- */
-export function limitStillOpen(events: readonly DomainEvent[]): boolean {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i]!;
-    if (event.type === "agent.turn_failed" && event.limit) return true;
-    if (event.type === "turn.started") return false;
-  }
-  return false;
-}
+export { limitStillOpen };
 
 /** Whether nothing was said since the session was last compacted: another compaction would fold nothing. */
 export function lastWasCompaction(events: readonly DomainEvent[]): boolean {

@@ -6,6 +6,20 @@ import { BranchName, PreviewHash, ProjectHash, ThreadHash } from "./ids.js";
 import { COUNCIL_MAX, COUNCIL_MAX_ROUNDS, COUNCIL_MIN, PEER_REVIEW_MAX_REVIEWERS, PROJECT_MODES } from "./plain.js";
 import type { ProjectTask } from "./tasks.js";
 import { FrameworkChoiceSchema } from "./framework-file.js";
+import {
+  RunBudget,
+  RunContextPolicy,
+  RunCriterion,
+  RunEvaluate,
+  RunEvaluationScope,
+  RunFeature,
+  RunFeatureChange,
+  RunFeatureId,
+  RunProposalSource,
+  RunSessionOutcome,
+  RunSpent,
+  RunWaitReason,
+} from "./runs.js";
 
 /** A row carried whole in an event: checked only for being an object, its type is the server's. */
 const isRecord = (value: unknown): boolean => typeof value === "object" && value !== null;
@@ -498,6 +512,20 @@ const AgentQueued = z.object({
 });
 
 /**
+ * Where a turn's done-gate checks are (plan15 Phase 1): `queued` while they
+ * wait for the server's check queue, with how many checks are ahead;
+ * `running` once one runs; `done` when the gate has its answer. Transient,
+ * like `agent.queued`: progress for the line above the composer.
+ */
+const AgentChecksProgress = z.object({
+  type: z.literal("agent.checks_progress"),
+  threadId: z.string().uuid(),
+  turnId: z.string().uuid(),
+  stage: z.enum(["queued", "running", "done"]),
+  ahead: z.number().int().nonnegative().optional(),
+});
+
+/**
  * The turn supervisor stepped in on a running turn (`turn-supervisor.ts`).
  * `problem`: `loop` -- the agent repeats the same tool calls with the same
  * results; `quiet` -- nothing has come from it for a long while; `long` --
@@ -916,6 +944,12 @@ export const ResumeTurn = z.object({
   images: z.array(MessageImage).max(8).optional(),
   subagentId: z.string().optional(),
   knowledge: MessageKnowledge.optional(),
+  /**
+   * The run session this turn is (plan15 L1): a new `index` opens it with
+   * `run.session_started` in the transaction that queues the turn; the open
+   * session's own index carries it on after a restart.
+   */
+  run: z.object({ runId: z.string().uuid(), index: z.number().int().positive() }).optional(),
 });
 export type ResumeTurn = z.infer<typeof ResumeTurn>;
 
@@ -930,10 +964,11 @@ export const ScheduledResume = z.object({
   scheduledBy: z.string().uuid(),
   /**
    * Why it waits (plan6 §3, §4): a usage limit (absent, the original case),
-   * the server's memory or CPU limit, or a restart that cut the turn off.
-   * Anything but a limit also waits for the resource governor's go-ahead.
+   * the server's memory or CPU limit, a restart that cut the turn off, or a
+   * run's next session (plan15 L1). Anything but a limit also waits for the
+   * resource governor's go-ahead.
    */
-  reason: z.enum(["limit", "memory", "cpu", "restart"]).optional(),
+  reason: z.enum(["limit", "memory", "cpu", "restart", "run"]).optional(),
   /** Restart continues of this thread in a row: three in half an hour stop the automatic continue. */
   attempts: z.number().int().nonnegative().optional(),
   /** When the first of those `attempts` was (ISO). */
@@ -1062,8 +1097,48 @@ export const TurnGate = z.object({
   rounds: z.number().int().nonnegative(),
   passed: z.boolean(),
   report: z.string().optional(),
+  /**
+   * What the checks found that was not the turn's to fix (plan15 L5d):
+   * errors already there at the turn's start, or, where nothing could be
+   * compared, only in files it did not touch. Never sends the agent back.
+   */
+  info: z.string().optional(),
 });
 export type TurnGate = z.infer<typeof TurnGate>;
+
+/**
+ * One done-gate check's run, for where a turn's time went (plan15 Phase 0):
+ * `now` on the tree as the turn left it, `every_package` the same again
+ * without pnpm's bail, `setup` laying out the turn's starting tree, and
+ * `baseline` the check there. `queuedSeconds` waited for the server's check
+ * queue; `load` is the 1-minute load average per core when it started;
+ * `cached` a comparison answered from disk without running.
+ */
+export const GateCheckTiming = z.object({
+  label: z.string().max(80),
+  run: z.enum(["now", "every_package", "setup", "baseline"]),
+  seconds: z.number().nonnegative(),
+  queuedSeconds: z.number().nonnegative().optional(),
+  load: z.number().nonnegative().optional(),
+  cached: z.literal(true).optional(),
+});
+export type GateCheckTiming = z.infer<typeof GateCheckTiming>;
+
+/**
+ * Where a turn's wall time went, from `turn.started` to its end (plan15
+ * Phase 0): waiting on the model, running tools, and in the done gate. A
+ * moment with a tool and the gate both running counts as the gate's, one
+ * with several tools as one tool's. `admitLoad` is the 1-minute load
+ * average per core when the turn got its slot.
+ */
+export const TurnTiming = z.object({
+  modelSeconds: z.number().nonnegative(),
+  toolSeconds: z.number().nonnegative(),
+  gateSeconds: z.number().nonnegative(),
+  admitLoad: z.number().nonnegative().optional(),
+  checks: z.array(GateCheckTiming).max(60).optional(),
+});
+export type TurnTiming = z.infer<typeof TurnTiming>;
 
 const AgentTurnCompleted = z.object({
   type: z.literal("agent.turn_completed"),
@@ -1074,6 +1149,8 @@ const AgentTurnCompleted = z.object({
   costUsd: z.number().nonnegative(),
   /** Absent when the gate did not run: nothing changed, it is off, or it could not finish. */
   gate: TurnGate.optional(),
+  /** Absent from turns before plan15, and from turns that never started. */
+  timing: TurnTiming.optional(),
 });
 
 /**
@@ -1127,6 +1204,171 @@ const AgentSubagentRouted = z.object({
   provider: ProviderId,
   model: z.string().nullable(),
   routing: z.string(),
+});
+
+/**
+ * A background `ucch_agent` subagent a server restart cut off, continued on
+ * its own session (same CLI session id) rather than failed (plan15 L3a).
+ * `attempts` counts restart continues in a row; past the cap it is failed.
+ */
+const AgentSubagentResumed = z.object({
+  type: z.literal("agent.subagent_resumed"),
+  threadId: z.string().uuid(),
+  subagentId: z.string(),
+  childThreadId: z.string().uuid(),
+  attempts: z.number().int().positive(),
+  at: z.string(),
+});
+
+// -- Runs (plan15 L1, L2) ------------------------------------------------------
+//
+// A run's events go into its owner thread's stream, so they replay, export
+// and show in the transcript like the rest. Each names the run; `threadId`
+// is the owner thread's.
+
+/** A run began, in `planning` until its first feature list is approved (or at once with `autoApprove`). */
+const RunStarted = z.object({
+  type: z.literal("run.started"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  /** The person's words, unchanged. */
+  goal: z.string().min(1).max(20_000),
+  budget: RunBudget,
+  contextPolicy: RunContextPolicy,
+  evaluate: RunEvaluate,
+  /** The first feature list applies without the person's approval. Off unless asked for. */
+  autoApprove: z.boolean(),
+  createdByUserId: z.string().uuid(),
+  at: z.string(),
+});
+
+/**
+ * A session of the run opened: appended with the `user.message` that queues
+ * its turn, in one transaction, and refused by the projection for an index
+ * already started, so a crash can never start the same session twice.
+ */
+const RunSessionStarted = z.object({
+  type: z.literal("run.session_started"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  index: z.number().int().positive(),
+  /** The turn the session opens with (`TurnOptions.turnId`). */
+  turnId: z.string().uuid(),
+  at: z.string(),
+});
+
+/** A session closed: how, how many features pass now, its hidden-ref checkpoint, and the run's spend so far. */
+const RunSessionEnded = z.object({
+  type: z.literal("run.session_ended"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  index: z.number().int().positive(),
+  outcome: RunSessionOutcome,
+  featuresPassed: z.number().int().nonnegative(),
+  /** The commit under `refs/ucch/runs/<runId>/<index>`; null when the tree could not be read. */
+  checkpoint: z.string().max(80).nullable(),
+  /** The work tree's tree id, untracked files included: unchanged across sessions means no diff. */
+  tree: z.string().max(80).nullable().optional(),
+  /** Sessions in a row that flipped no feature and left the tree as it was. */
+  stalled: z.number().int().nonnegative(),
+  spent: RunSpent,
+  at: z.string(),
+});
+
+/** The run waits: for the person, a limit's reset, room on the server, or a restart. */
+const RunWaiting = z.object({
+  type: z.literal("run.waiting"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  reason: RunWaitReason,
+  resumeAt: z.string().datetime().optional(),
+  detail: z.string().max(2_000).optional(),
+  at: z.string(),
+});
+
+/** The run carries on from waiting or paused. */
+const RunResumed = z.object({
+  type: z.literal("run.resumed"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  at: z.string(),
+});
+
+/** The person paused the run (Pause, or the stop button on its session). It starts no session until resumed. */
+const RunPaused = z.object({
+  type: z.literal("run.paused"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  at: z.string(),
+});
+
+/** The person extended the budget: the new budget, whole. */
+const RunBudgetExtended = z.object({
+  type: z.literal("run.budget_extended"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  budget: RunBudget,
+  at: z.string(),
+});
+
+/** The run ended: every feature passed and the end evaluation held (`done`), it gave up (`failed`), or the person stopped it. */
+const RunFinished = z.object({
+  type: z.literal("run.finished"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  status: z.enum(["done", "failed", "stopped"]),
+  summary: z.string().max(4_000),
+  at: z.string(),
+});
+
+/**
+ * Changes to the feature list. Without `needsApproval` they apply at once;
+ * with it they wait in `runs.pending_proposals` for `run.features_decided`.
+ * The first list, edits to steps or acceptance, and every removal need the
+ * person, unless the run was started with `autoApprove`.
+ */
+const RunFeaturesProposed = z.object({
+  type: z.literal("run.features_proposed"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  proposalId: z.string().uuid(),
+  source: RunProposalSource,
+  changes: z.array(RunFeatureChange).max(300),
+  needsApproval: z.boolean(),
+  at: z.string(),
+});
+
+/** The person's answer to a proposal. Approved, `changes` (as proposed, or as the person edited them) apply. */
+const RunFeaturesDecided = z.object({
+  type: z.literal("run.features_decided"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  proposalId: z.string().uuid(),
+  approved: z.boolean(),
+  changes: z.array(RunFeatureChange).max(300),
+  at: z.string(),
+});
+
+/**
+ * A feature's state moved: claimed, submitted, passed, failed, blocked,
+ * noted. Carries the feature whole, as the harness now has it.
+ */
+const RunFeatureChanged = z.object({
+  type: z.literal("run.feature_changed"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  change: z.enum(["claimed", "submitted", "passed", "failed", "blocked", "noted", "reopened"]),
+  feature: RunFeature,
+  at: z.string(),
+});
+
+/** A turn edited `features.json`; the harness put it back and told the agent so (`FEATURES_FILE_NOTE`). */
+const RunFeaturesRestored = z.object({
+  type: z.literal("run.features_restored"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  turnId: z.string().uuid().optional(),
+  note: z.string().max(500),
 });
 
 const AgentSubagentStarted = z.object({
@@ -1356,6 +1598,74 @@ const AgentDeliberationCancelled = z.object({
   type: z.literal("agent.deliberation_cancelled"),
   ...deliberation,
   by: z.enum(["user", "parent", "budget", "timeout", "restart"]),
+});
+
+// -- A run's evaluator (plan15 L5) ------------------------------------------
+//
+// An evaluation is a deliberation of kind `evaluation` on the run's owner
+// thread: its child session is an `agent.subagent_started` with the same
+// `deliberationId`, as a reviewer's is.
+
+/** Who evaluates: the harness and model of its read-only child session, and why that one. */
+const RunEvaluator = z.object({
+  subagentId: z.string().min(1).optional(),
+  childThreadId: z.string().uuid().optional(),
+  provider: z.string().max(40),
+  model: z.string().max(200).nullable(),
+  /** "another vendor's model", "the same model, fresh context", … */
+  reason: z.string().max(200),
+});
+
+/** An evaluator session began on a submitted feature, a contract, or the end-of-run pass. */
+const AgentEvaluationStarted = z.object({
+  type: z.literal("agent.evaluation_started"),
+  ...deliberation,
+  runId: z.string().uuid(),
+  scope: RunEvaluationScope,
+  /** Absent for the end-of-run pass, which covers every feature. */
+  featureId: RunFeatureId.optional(),
+  evaluator: RunEvaluator,
+  at: z.string(),
+});
+
+/**
+ * One verdict (plan15 L5b): per feature, so an end-of-run pass records one
+ * for each feature it judged. `none`: the evaluator ended without a usable
+ * verdict, and the feature waits. A contract's `pass` is its approval;
+ * `contract` says whether it was amended.
+ */
+const AgentEvaluationRecorded = z.object({
+  type: z.literal("agent.evaluation_recorded"),
+  ...deliberation,
+  runId: z.string().uuid(),
+  scope: RunEvaluationScope,
+  featureId: RunFeatureId.optional(),
+  verdict: z.enum(["pass", "fail", "none"]),
+  criteria: z.array(RunCriterion).max(12),
+  repro: z.string().max(4_000).optional(),
+  contract: z.enum(["approved", "amended"]).optional(),
+  /** Spent by the evaluator's session; counted against the run's budget. Set on the last record of an evaluation only. */
+  costUsd: z.number().nonnegative(),
+  /** The last record of this evaluation: its row closes. */
+  final: z.boolean(),
+  at: z.string(),
+});
+
+/**
+ * The person settled a feature against the evaluator's verdict
+ * (`run.feature_settle`): passed what it failed, or reopened what it
+ * passed. Kept to tune the evaluator's prompt and thresholds.
+ */
+const AgentEvaluationOverridden = z.object({
+  type: z.literal("agent.evaluation_overridden"),
+  ...deliberation,
+  runId: z.string().uuid(),
+  featureId: RunFeatureId,
+  verdict: z.enum(["pass", "fail"]),
+  to: z.enum(["open", "passing", "needs_person"]),
+  byUserId: z.string().uuid(),
+  note: z.string().max(4_000).optional(),
+  at: z.string(),
 });
 
 // -- Checkpoints and files ---------------------------------------------------
@@ -1883,6 +2193,19 @@ export const DomainEvent = z.discriminatedUnion("type", [
   AgentSessionMessageSent,
   AgentMessageDelivered,
   AgentSubagentRouted,
+  AgentSubagentResumed,
+  RunStarted,
+  RunSessionStarted,
+  RunSessionEnded,
+  RunWaiting,
+  RunResumed,
+  RunPaused,
+  RunBudgetExtended,
+  RunFinished,
+  RunFeaturesProposed,
+  RunFeaturesDecided,
+  RunFeatureChanged,
+  RunFeaturesRestored,
   ThreadCancelRequested,
   ThreadContextCleared,
   ThreadCompactionRequested,
@@ -1899,6 +2222,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   TurnPaused,
   TurnResumed,
   AgentQueued,
+  AgentChecksProgress,
   ContextInjected,
   TurnStarted,
   AgentSessionStarted,
@@ -1935,6 +2259,9 @@ export const DomainEvent = z.discriminatedUnion("type", [
   AgentCouncilConcluded,
   AgentCouncilFailed,
   AgentDeliberationCancelled,
+  AgentEvaluationStarted,
+  AgentEvaluationRecorded,
+  AgentEvaluationOverridden,
   CheckpointCaptured,
   CheckpointReverted,
   FileChanged,
@@ -1992,6 +2319,7 @@ const TRANSIENT: ReadonlySet<DomainEventType> = new Set([
   "agent.rate_limit",
   "context.usage",
   "agent.queued",
+  "agent.checks_progress",
   "aside.answered",
   "aside.failed",
   "note.changed",

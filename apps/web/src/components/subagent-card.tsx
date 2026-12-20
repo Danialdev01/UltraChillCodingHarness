@@ -228,6 +228,7 @@ function Run({ run, titled }: { run: SubagentRun; titled: boolean }) {
       )}
       {run.routing && <p className="text-muted-foreground text-xs" data-testid="subagent-routing">{run.routing}</p>}
       {run.background && <span className="text-muted-foreground">Background agent</span>}
+      {run.restartAttempts && run.status === "running" ? <span className="text-muted-foreground" data-testid="subagent-resumed">Continued after a server restart{run.restartAttempts > 1 ? ` (${run.restartAttempts} times)` : ""}</span> : null}
       {run.childThreadId && run.status === "running" && <button type="button" className="text-muted-foreground hover:text-foreground self-start underline" disabled={!client || stopping} onClick={() => void stop()} data-testid="subagent-stop">{stopping ? "Stopping…" : "Stop agent"}</button>}
       {stopError && <p role="alert" className="text-destructive">{stopError}</p>}
       {run.status === "running" ? (

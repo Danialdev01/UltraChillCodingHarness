@@ -91,7 +91,13 @@ export function TurnProgress({
         <>
           <Loader2Icon className="size-3 shrink-0 animate-spin" aria-hidden />
           <span className="ucch-working-text shrink-0 font-medium">
-            {active.retry ? `Retrying (${active.retry.attempt}/${active.retry.maxRetries})…` : `${word}…`}
+            {active.retry
+              ? `Retrying (${active.retry.attempt}/${active.retry.maxRetries})…`
+              : active.checks?.stage === "queued"
+                ? `Checks queued (${active.checks.ahead ?? 0} ahead)…`
+                : active.checks?.stage === "running"
+                  ? "Running checks…"
+                  : `${word}…`}
           </span>
           <span className="shrink-0 tabular-nums" aria-hidden>
             (

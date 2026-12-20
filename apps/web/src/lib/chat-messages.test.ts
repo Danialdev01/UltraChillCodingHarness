@@ -535,6 +535,28 @@ describe("a session's context and its handovers", () => {
     expect(state.messages.some((m) => m.turnId === TURN)).toBe(true);
   });
 
+  it("draws a line for a run's steps, outside its turns", () => {
+    const run = { threadId: THREAD, runId: "66666666-6666-6666-6666-666666666666", at: "2026-12-20T10:00:00.000Z" };
+    const state = log(
+      completed(12_000, 400),
+      { type: "run.session_started", ...run, index: 3, turnId: TURN },
+      {
+        type: "run.session_ended",
+        ...run,
+        index: 3,
+        outcome: "completed",
+        featuresPassed: 2,
+        checkpoint: null,
+        stalled: 0,
+        spent: { seconds: 60, costUsd: 0, sessions: 3 },
+      },
+    );
+    // The session's start says nothing of its own: its message stands for it.
+    expect(state.messages.filter((m) => m.runNote).map((m) => m.runNote)).toEqual(["Run session 3 ended — 2 features passing"]);
+    expect(state.messages.at(-1)).toMatchObject({ role: "assistant", streaming: false, parts: [] });
+    expect(state.running).toBe(false);
+  });
+
   it("shows the brief a handover replaced the context with", () => {
     const state = log(completed(120_000, 400), {
       type: "thread.harness_switched",
@@ -783,6 +805,29 @@ describe("a retry in progress", () => {
   });
 });
 
+describe("done-gate checks in progress", () => {
+  it("say where they wait in the server's queue, then that they run, until the gate answers", () => {
+    const start = [
+      { type: "user.message", threadId: THREAD, text: "hi" },
+      { type: "turn.started", threadId: THREAD, turnId: TURN, provider: "claude" },
+    ] as const;
+    const queued = log(...start, { type: "agent.checks_progress", threadId: THREAD, turnId: TURN, stage: "queued", ahead: 2 });
+    expect(queued.active?.checks).toEqual({ stage: "queued", ahead: 2 });
+    const running = log(
+      ...start,
+      { type: "agent.checks_progress", threadId: THREAD, turnId: TURN, stage: "queued", ahead: 2 },
+      { type: "agent.checks_progress", threadId: THREAD, turnId: TURN, stage: "running" },
+    );
+    expect(running.active?.checks).toEqual({ stage: "running" });
+    const done = log(
+      ...start,
+      { type: "agent.checks_progress", threadId: THREAD, turnId: TURN, stage: "running" },
+      { type: "agent.checks_progress", threadId: THREAD, turnId: TURN, stage: "done" },
+    );
+    expect(done.active?.checks).toBeUndefined();
+  });
+});
+
 describe("describeSent", () => {
   const now = new Date(2026, 8, 13, 18, 0);
 
@@ -1002,6 +1047,26 @@ describe("subagents (OM5.3)", () => {
     costUsd: 0.002,
   });
 
+  it("draws a run's evaluator on a card of its own and says what it decided (plan15 L5)", () => {
+    const deliberationId = "77777777-7777-4777-8777-777777777777";
+    const run = { threadId: THREAD, deliberationId, runId: "66666666-6666-4666-8666-666666666666", at: "2026-12-20T10:00:00.000Z" };
+    const state = log(
+      { type: "turn.started", ...ids },
+      { type: "agent.evaluation_started", ...run, scope: "feature", featureId: "f-001", evaluator: { provider: "codex", model: null, reason: "another vendor's model" } },
+      { ...started("eval", null), deliberationId } as DomainEvent,
+      { type: "agent.evaluation_recorded", ...run, scope: "feature", featureId: "f-001", verdict: "fail", criteria: [], repro: "The list is empty until reload.\nMore detail", costUsd: 0.1, final: true },
+      { type: "agent.evaluation_overridden", ...run, featureId: "f-001", verdict: "fail", to: "passing", byUserId: "88888888-8888-4888-8888-888888888888" },
+      // A reviewer's subagent stays on the review's card.
+      { ...started("reviewer", null), deliberationId: "99999999-9999-4999-8999-999999999999" } as DomainEvent,
+    );
+    const cards = state.messages.flatMap((m) => m.parts).flatMap((part) => (part.kind === "tool" ? part.subagents ?? [] : []));
+    expect(cards.map((card) => card.id)).toEqual(["eval"]);
+    expect(state.messages.filter((m) => m.runNote).map((m) => m.runNote)).toEqual([
+      "Evaluator failed f-001: The list is empty until reload.",
+      "You overrode the evaluator's fail on f-001: now passing",
+    ]);
+  });
+
   it("names the calls that spawn subagents", () => {
     for (const name of ["task", "Task", "Agent", "mcp__omp__omp_task"]) expect(isSubagentCall(name)).toBe(true);
     expect(isSubagentCall("read")).toBe(false);
@@ -1035,6 +1100,17 @@ describe("subagents (OM5.3)", () => {
       durationMs: 1200,
       costUsd: 0.002,
     });
+  });
+
+  it("shows a background subagent a restart continued as still running (plan15 L3a)", () => {
+    const state = log(
+      { type: "turn.started", ...ids },
+      call("Agent"),
+      started("a"),
+      { type: "agent.subagent_resumed", threadId: THREAD, subagentId: "a", childThreadId: TURN, attempts: 2, at: "2026-12-20T06:00:00.000Z" },
+    );
+    const part = state.messages[0]!.parts[0]!;
+    expect(part.kind === "tool" && part.subagents?.[0]).toMatchObject({ status: "running", restartAttempts: 2 });
   });
 
   it("gives a subagent whose call was never seen a card of its own", () => {

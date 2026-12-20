@@ -90,7 +90,15 @@ export async function applyRunProjection(tx: Transaction, event: RunEvent): Prom
     case "run.resumed":
       await tx
         .update(runs)
-        .set({ status: sql`${runningOrPlanning(event.runId)}`, waitReason: null, resumeAt: null, waitDetail: null, updatedAt: at })
+        .set({
+          status: sql`${runningOrPlanning(event.runId)}`,
+          // The person stepped in: the no-progress guard counts afresh.
+          stalledSessions: sql`case when ${runs.waitReason} = 'no_progress' then 0 else ${runs.stalledSessions} end`,
+          waitReason: null,
+          resumeAt: null,
+          waitDetail: null,
+          updatedAt: at,
+        })
         .where(and(eq(runs.id, event.runId), inArray(runs.status, ["waiting", "paused"])));
       return;
 

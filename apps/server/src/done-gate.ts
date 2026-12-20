@@ -57,6 +57,12 @@ export interface GateInput {
   observe?: GateObserver | undefined;
   /** Subagents that left their changes to this turn's gate (parent-gated), and the paths each changed. */
   subagents?: { label: string; paths: string[] }[] | undefined;
+  /**
+   * The thread belongs to a run (plan15 L2): these are what stands open in
+   * it, from the run's feature list, and they replace the progress file's
+   * open items. `[~] skipped` items in the progress file count as open too.
+   */
+  run?: { file: string; open: string[] } | undefined;
 }
 
 /** What a gate tells the turn as it goes, for its progress line and its timing. */
@@ -137,12 +143,22 @@ async function readJson(executor: Executor, path: string): Promise<unknown> {
   }
 }
 
-/** The steps a progress file still has open. `- [x]` and `- [~] skipped: why` are settled. */
-export function openItems(text: string): string[] {
+/**
+ * The steps a progress file still has open. `- [x]` is settled, and so is
+ * `- [~] skipped: why` -- except in a run's thread (plan15 L2), where a
+ * skipped item is still work the run has not done.
+ */
+export function openItems(text: string, options: { skippedOpen?: boolean } = {}): string[] {
+  const pattern = options.skippedOpen ? /^\s*[-*+]\s+\[[ ~]\]\s*(.*\S)/ : /^\s*[-*+]\s+\[ \]\s*(.*\S)/;
   return text.split("\n").flatMap((line) => {
-    const item = /^\s*[-*+]\s+\[ \]\s*(.*\S)/.exec(line)?.[1];
+    const item = pattern.exec(line)?.[1];
     return item ? [item] : [];
   });
+}
+
+/** How many items a progress file marks `- [~]` skipped: reported outside runs, so the person sees them. */
+export function skippedItems(text: string): number {
+  return text.split("\n").filter((line) => /^\s*[-*+]\s+\[~\]/.test(line)).length;
 }
 
 /** Baselines of the turn's earlier rounds: its start does not change. Gone with the turn's signal. */
@@ -204,7 +220,10 @@ export async function runDoneGate(input: GateInput, budgetMs = GATE_BUDGET_MS): 
   };
   try {
     const checks = await checksFor(executor, input.stack);
-    const open = openItems(await executor.readFile(progressFileFor(input.threadId)).catch(() => ""));
+    const progress = await executor.readFile(progressFileFor(input.threadId)).catch(() => "");
+    // In a run the feature list is what is open, and a skipped step is not done.
+    const open = input.run ? [...input.run.open, ...openItems(progress, { skippedOpen: true })] : openItems(progress);
+    const skipped = input.run ? 0 : skippedItems(progress);
     const base = await baseRef(executor, input.base, signal);
 
     const failed: { check: GateCheck; now: Outcome }[] = [];
@@ -253,10 +272,13 @@ export async function runDoneGate(input: GateInput, budgetMs = GATE_BUDGET_MS): 
       });
     }
     if (signal.aborted) return null;
-    if (info.length > 0) input.observe?.info?.(list(info, INFO_BYTES).trimEnd());
+    const skippedNote = skipped > 0 ? `${progressFileFor(input.threadId)} marks ${skipped} item${skipped === 1 ? "" : "s"} skipped.` : "";
+    if (info.length > 0 || skippedNote) {
+      input.observe?.info?.([info.length > 0 ? list(info, INFO_BYTES).trimEnd() : "", skippedNote].filter(Boolean).join("\n"));
+    }
     if (failures.length === 0 && open.length === 0) return unanswered ? null : "";
     return formatReport(failures, open, {
-      compared, progressFile: progressFileFor(input.threadId), info,
+      compared, progressFile: input.run?.file ?? progressFileFor(input.threadId), info, run: input.run !== undefined,
       ...(input.subagents?.length ? { subagents: input.subagents } : {}),
     });
   } catch (error) {
@@ -350,6 +372,34 @@ async function runCheck(
     const seconds = Math.round(performance.now() - began) / 1000;
     gateCheckSeconds.observe({ scope: check.scope ?? "custom", run: kind }, seconds);
     run.input.observe?.check?.({ label: oneLine(check.label, 80), run: kind, seconds, queuedSeconds, load });
+  }
+}
+
+/**
+ * One command through the server's check queue, at the gate's low priority
+ * and in its environment: what the run harness's evaluator runs a feature's
+ * acceptance commands with (plan15 L2). Never throws for the command's own
+ * failure: a timeout or a missing folder is an exit code like any other.
+ */
+export async function runQueuedCommand(
+  executor: Executor,
+  command: string,
+  options: { queue?: CheckQueue | undefined; signal: AbortSignal; timeoutMs?: number },
+): Promise<{ exitCode: number; output: string }> {
+  const release = options.queue ? await options.queue.acquire({ signal: options.signal }) : () => {};
+  try {
+    const result = await executor.exec(["bash", "-c", `${LOW_PRIORITY}\n${CHECK_ENV}\n${command}`], {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs ?? PROJECT_CHECK_TIMEOUT_SECONDS * 1000,
+      maxOutputBytes: OUTPUT_BYTES,
+    });
+    return { exitCode: result.exitCode, output: `${result.stdout}\n${result.stderr}` };
+  } catch (error) {
+    if (options.signal.aborted) throw error;
+    if (error instanceof ExecInterruptedError) return { exitCode: -1, output: `${error.result.stdout}\n${error.result.stderr}\n(timed out)` };
+    return { exitCode: -1, output: error instanceof Error ? error.message : String(error) };
+  } finally {
+    release();
   }
 }
 
@@ -774,13 +824,17 @@ function list(lines: string[], budget: number): string {
 
 export function formatReport(
   failures: Failure[], open: string[],
-  options: { compared: boolean; progressFile: string; info?: string[]; subagents?: { label: string; paths: string[] }[] },
+  options: { compared: boolean; progressFile: string; info?: string[]; subagents?: { label: string; paths: string[] }[]; run?: boolean },
 ): string {
   const intro = "Not finished yet. Fix what is below, then end your turn.\n";
   const doubt = failures.length > 0 && !options.compared
     ? "Some checks could not be compared with the start of the turn: say so if an error was there before you.\n" : "";
+  // A run's items are its features: only the harness or the evaluator closes them.
+  const how = options.run
+    ? "finish it and call run_feature_submit, or run_feature_block with what is missing; skipping does not close it"
+    : "finish each, or mark it `- [~] skipped: <reason>`";
   const items = open.length === 0 ? "" :
-    `\nOpen in ${options.progressFile}: finish each, or mark it \`- [~] skipped: <reason>\`.\n${list(open, OPEN_ITEMS_BYTES)}`;
+    `\nOpen in ${options.progressFile}: ${how}.\n${list(open, OPEN_ITEMS_BYTES)}`;
   // Parent-gated subagents (plan15 Phase 2): whose changes the errors may be in.
   const helpers = failures.length === 0 || !options.subagents?.length ? "" :
     `\nThese checks covered your subagents' changes too:\n${list(options.subagents.map((s) => `${s.label}: ${s.paths.join(", ")}`), SUBAGENT_BYTES)}`;

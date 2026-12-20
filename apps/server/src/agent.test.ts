@@ -2506,11 +2506,14 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     expect(overlay).toContain("  maxConcurrency: 2\n");
     expect(overlay).toContain('    bash: "allow"\n');
     expect(overlay).toContain('    debug: "deny"\n');
-    // Gone with the turn: both files, and the token.
-    expect(existsSync(input.mcpConfigPath!)).toBe(false);
-    expect(existsSync(server.env.UCCH_OMP_OVERLAY!)).toBe(false);
+    // Gone with the turn: both files, and the token. The cleanup runs after
+    // the turn's end is written, so a loaded machine can see it a beat later.
+    await vi.waitFor(() => {
+      expect(existsSync(input.mcpConfigPath!)).toBe(false);
+      expect(existsSync(server.env.UCCH_OMP_OVERLAY!)).toBe(false);
+      expect(run.tokens.size).toBe(0);
+    });
     expect(run.registered).toEqual(["tok-0"]);
-    expect(run.tokens.size).toBe(0);
   });
 
   it("gives a trusted project's bridge calls the language servers and the debugger, and nobody else's (OM7.6)", async () => {

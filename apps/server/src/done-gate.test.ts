@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HostExecutor } from "@ucch/agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checksFor, errorLines, formatReport, GATE_REPORT_MAX_BYTES, openItems, runDoneGate, type GateInput } from "./done-gate.js";
+import { checksFor, errorLines, formatReport, GATE_REPORT_MAX_BYTES, openItems, runDoneGate, skippedItems, type GateInput } from "./done-gate.js";
 import { CheckQueue } from "./turn-scheduler.js";
 
 const threadId = "abcdef12-0000-4000-8000-000000000000";
@@ -390,6 +390,37 @@ describe("runDoneGate, cheaper (plan15)", () => {
 
 it("reads open items only", () => {
   expect(openItems("- [ ] a\n  * [ ] b \n- [x] c\n- [~] d\n- [ ]\ntext [ ] e")).toEqual(["a", "b"]);
+});
+
+it("counts a skipped item as open in a run's thread (plan15 L2)", () => {
+  expect(openItems("- [ ] a\n- [x] c\n- [~] skipped: windows", { skippedOpen: true })).toEqual(["a", "skipped: windows"]);
+  expect(skippedItems("- [~] skipped: gpu\n- [x] b\n  * [~] signing")).toBe(2);
+});
+
+describe("in a run's thread (plan15 L2)", () => {
+  it("asks for the run's open features in place of the progress file's items, and a skipped step stays open", async () => {
+    await write(progress, "- [x] done\n- [~] skipped: needs Windows\n");
+    await commands({ command: "true" });
+    const report = await runDoneGate({ ...start(), run: { file: ".agent/runs/r/features.json", open: ["f-002 Pairs a device (claimed, not submitted)"] } });
+    expect(report).toContain("Open in .agent/runs/r/features.json: finish it and call run_feature_submit");
+    expect(report).toContain("f-002 Pairs a device");
+    expect(report).toContain("skipped: needs Windows");
+    expect(report).not.toContain("mark it `- [~] skipped");
+  });
+
+  it("passes once nothing in the run is open, whatever the progress file says was skipped", async () => {
+    await write(progress, "- [x] done\n");
+    await commands({ command: "true" });
+    expect(await runDoneGate({ ...start(), run: { file: ".agent/runs/r/features.json", open: [] } })).toBe("");
+  });
+
+  it("outside a run, settles a skipped item and reports how many there were", async () => {
+    await write(progress, "- [x] done\n- [~] skipped: gpu\n- [~] skipped: signing\n");
+    await commands({ command: "true" });
+    const info: string[] = [];
+    expect(await runDoneGate({ ...start(), observe: { info: (text) => info.push(text) } })).toBe("");
+    expect(info.join("\n")).toContain(`${progress} marks 2 items skipped.`);
+  });
 });
 
 it("names where an error is when the tool prints that apart", () => {

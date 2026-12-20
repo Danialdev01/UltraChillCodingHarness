@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { availableParallelism, totalmem } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -320,12 +321,22 @@ const Env = z.object({
   AGENT_MEMORY_STALE_MS: z.coerce.number().int().positive().default(60_000),
 
   /**
-   * CLI-provider turns running at once on the whole server. Each is a
-   * process of about 400 MB; five fit the memory left beside Postgres, the
-   * API and Next.js in a 7 GB container. A turn over the limit waits for a
-   * slot, and the thread says how many are ahead (`turn-scheduler.ts`).
+   * CLI-provider turns running at once on the whole server. A turn over the
+   * limit waits for a slot, and the thread says how many are ahead
+   * (`turn-scheduler.ts`). Unset, it is derived from the machine (plan15
+   * Phase 1, `defaultCliTotal`): the smaller of what memory holds -- each
+   * turn is a process of about 400 MB, beside 5 GB for Postgres, the API and
+   * Next.js, so five in a 7 GB container -- and one less than the cores, as
+   * every turn also starts typechecks, linters and tests that want a core of
+   * their own. Sized for memory alone, five turns crowded six cores.
    */
-  AGENT_MAX_CONCURRENT_TOTAL: z.coerce.number().int().positive().default(5),
+  AGENT_MAX_CONCURRENT_TOTAL: z.coerce.number().int().positive().optional(),
+  /**
+   * Done-gate checks running at once on the whole server (plan15 Phase 1).
+   * The rest wait their turn, and the turn says how many are ahead. Unset,
+   * half the cores, at least one.
+   */
+  GATE_MAX_PARALLEL: z.coerce.number().int().positive().optional(),
   /** What one `@reviewer` review may cost, in dollars, before it is stopped. */
   PEER_REVIEW_MAX_COST_USD: z.coerce.number().positive().default(2),
   /** What one `@council` may cost, in dollars, before it concludes early. */
@@ -646,7 +657,54 @@ const Env = z.object({
   TERMINAL_IDLE_MINUTES: z.coerce.number().int().positive().default(15),
 });
 
-export type Config = Readonly<Omit<z.infer<typeof Env>, "OMP_BRIDGE_BIN"> & { OMP_BRIDGE_BIN: string }>;
+export type Config = Readonly<
+  Omit<z.infer<typeof Env>, "OMP_BRIDGE_BIN" | "AGENT_MAX_CONCURRENT_TOTAL" | "GATE_MAX_PARALLEL"> & {
+    OMP_BRIDGE_BIN: string;
+    AGENT_MAX_CONCURRENT_TOTAL: number;
+    GATE_MAX_PARALLEL: number;
+  }
+>;
+
+/** What the machine gives the server: what the derived defaults are sized from. */
+export interface HostCapacity {
+  /** CPUs the server may use: the cgroup's quota where there is one. */
+  cores: number;
+  /** Bytes of memory: the cgroup's limit where there is one, else the host's. */
+  memoryBytes: number;
+}
+
+/** Each CLI turn's process, and what Postgres, the API and Next.js keep beside them. */
+const CLI_TURN_MB = 400;
+const RESERVED_MB = 5 * 1024;
+
+/** `min(memory budget, cores - 1)`, at least one: the default `AGENT_MAX_CONCURRENT_TOTAL`. */
+export function defaultCliTotal(host: HostCapacity): number {
+  const memory = Math.floor((host.memoryBytes / (1024 * 1024) - RESERVED_MB) / CLI_TURN_MB);
+  return Math.max(1, Math.min(memory, Math.floor(host.cores) - 1));
+}
+
+/** Half the cores, at least one: the default `GATE_MAX_PARALLEL`. */
+export function defaultGateParallel(host: HostCapacity): number {
+  return Math.max(1, Math.floor(host.cores / 2));
+}
+
+/** This machine's capacity, read once at boot. Containers report the host's CPUs and memory, so the cgroup's limits win. */
+export function readHostCapacity(): HostCapacity {
+  const read = (path: string) => {
+    try {
+      return readFileSync(path, "utf8").trim();
+    } catch {
+      return null;
+    }
+  };
+  // `cpu.max` is `<quota> <period>`, or `max <period>` for no limit.
+  const [quota, period] = (read("/sys/fs/cgroup/cpu.max") ?? "max").split(/\s+/);
+  const limit = quota && quota !== "max" ? Number(quota) / Number(period ?? 100_000) : NaN;
+  const cores = Number.isFinite(limit) && limit > 0 ? Math.min(Math.ceil(limit), availableParallelism()) : availableParallelism();
+  const cgroupMemory = Number(read("/sys/fs/cgroup/memory.max") ?? NaN);
+  const memoryBytes = Number.isFinite(cgroupMemory) && cgroupMemory > 0 ? Math.min(cgroupMemory, totalmem()) : totalmem();
+  return { cores, memoryBytes };
+}
 
 function csvLower(value: string | undefined): string[] {
   return (value ?? "")
@@ -684,7 +742,7 @@ export function resolveBridgeBin(explicit: string | undefined, exists: (path: st
   return IMAGE_BRIDGE_BIN;
 }
 
-export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
+export function loadConfig(source: NodeJS.ProcessEnv = process.env, host: () => HostCapacity = readHostCapacity): Config {
   // An empty value is an unset one. Compose files and hosting dashboards
   // pass every declared variable, blank or not, and `DEFAULT_USER_EMAIL=""`
   // should mean "no default user", not "an invalid email address".
@@ -694,7 +752,14 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`);
     throw new Error(`invalid configuration:\n${issues.join("\n")}`);
   }
-  const config = { ...parsed.data, OMP_BRIDGE_BIN: resolveBridgeBin(parsed.data.OMP_BRIDGE_BIN) };
+  // Read only when a default needs it: an explicit setting always wins.
+  const capacity = parsed.data.AGENT_MAX_CONCURRENT_TOTAL && parsed.data.GATE_MAX_PARALLEL ? null : host();
+  const config = {
+    ...parsed.data,
+    OMP_BRIDGE_BIN: resolveBridgeBin(parsed.data.OMP_BRIDGE_BIN),
+    AGENT_MAX_CONCURRENT_TOTAL: parsed.data.AGENT_MAX_CONCURRENT_TOTAL ?? defaultCliTotal(capacity!),
+    GATE_MAX_PARALLEL: parsed.data.GATE_MAX_PARALLEL ?? defaultGateParallel(capacity!),
+  };
 
   // Checked against the environments that may have it rather than the one
   // that may not: `NODE_ENV` defaults to development, so a server started

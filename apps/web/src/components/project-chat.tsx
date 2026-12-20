@@ -53,6 +53,7 @@ import {
   AtSignIcon,
   UsersIcon,
   XIcon,
+  RepeatIcon,
 } from "lucide-react";
 
 import { DRAG_TYPE as TREE_DRAG_TYPE, useFilesPanel } from "@/components/files-panel";
@@ -73,6 +74,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuCheckboxItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -220,9 +222,11 @@ import {
   type AgentArgs,
 } from "@/lib/composer-mention";
 import { parseDirectives } from "@ucch/protocol/plain";
-import { asideQuestion, isBareCommand, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
+import { runGoal, asideQuestion, isBareCommand, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
 import { downloadChatExport } from "@/lib/chat-export";
 import { PlanReadyCard } from "@/components/plan-ready";
+import { RunApprovalCard, RunCard, RunNeedsPersonCard, type RunControl, type RunExtension } from "@/components/run-card";
+import { currentRun, deriveRuns, needsPersonFeatures } from "@/lib/run-state";
 import { PlanQuestionsCard } from "@/components/plan-questions";
 import { KnowledgeBaseSelect, KnowledgeModeSubmenu, useKnowledgeChoice } from "@/components/knowledge/knowledge-picker";
 import { toMessageKnowledge, type KnowledgeChoice } from "@/lib/knowledge-api";
@@ -483,6 +487,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * one either.
    */
   const [planning, setPlanning] = useState(false);
+  /**
+   * "Keep going until done" (plan15 L1): the next message starts a run with
+   * it as the goal instead of an ordinary turn. Off after it has started:
+   * a session holds one run at a time, and runs are opt-in.
+   */
+  const [untilDone, setUntilDone] = useState(false);
   const toggleMode = useCallback((next: MessageMode) => {
     setPlanning(false);
     setMode((current) => (current === next ? null : next));
@@ -728,6 +738,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     () => threadStore?.durable ?? NO_ROWS,
     () => NO_ROWS,
   );
+  // The thread's run (plan15 L1), folded from the same log: the run card,
+  // its approval diff and its needs_person card read it.
+  const run = useMemo(() => currentRun(deriveRuns(durableEvents)), [durableEvents]);
   const liveTurns = useSyncExternalStore(
     threadStore?.subscribe ?? subscribeToNothing,
     () => threadStore?.live ?? NO_TURNS,
@@ -1218,7 +1231,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * a new plan to run.
    */
   const planReady = useMemo(() => {
-    const last = messages.at(-1);
+    // A run's line in the transcript is not an answer.
+    const last = messages.findLast((m) => !m.runNote);
     if (lastPlanStage === "run") return false;
     return Boolean(last?.role === "assistant" && last.proposedPlan && !last.streaming && !last.error);
   }, [lastPlanStage, messages]);
@@ -1229,7 +1243,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    */
   const [dismissedQuestions, setDismissedQuestions] = useState<string | null>(null);
   const planQuestions = useMemo(() => {
-    const last = messages.at(-1);
+    const last = messages.findLast((m) => !m.runNote);
     if (last?.role !== "assistant" || !last.planQuestions || last.streaming || last.error || last.proposedPlan) return null;
     return { id: last.turnId ?? `${messages.length}`, questions: last.planQuestions };
   }, [messages]);
@@ -1697,6 +1711,87 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     },
     [cli, cliModel, designOn, effortLevels, knowledge, model, mode, planning, provider, scrollToEnd, sentEffort, threadId],
   );
+
+  /**
+   * Starts a run with `goal` (plan15 L1): "Keep going until done" or
+   * `/run <goal>`. The server opens the first session itself, with a
+   * message of its own, so nothing is sent here. The box is cleared at
+   * once and put back if the server refuses.
+   */
+  const startRun = useCallback(
+    async (goal: string) => {
+      const client = clientRef.current;
+      const text = goal.trim();
+      if (!client || !threadId || !text || sending || worktreeBlocked) return;
+      const sent = draft;
+      setSending(true);
+      setError(null);
+      syncRef.current?.discard();
+      setDraft("");
+      history.current = idleCursor;
+      try {
+        await client.dispatch({
+          type: "run.start",
+          threadId,
+          goal: text,
+          provider,
+          ...(cli ? (cliModel ? { model: cliModel } : {}) : model ? { model } : {}),
+        });
+        setUntilDone(false);
+        setBoundProvider(provider);
+        scrollToEnd();
+      } catch (e) {
+        setDraft(sent);
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSending(false);
+      }
+    },
+    [cli, cliModel, draft, model, provider, scrollToEnd, sending, threadId, worktreeBlocked],
+  );
+  /** Pause, Resume and Stop on the run card. Throws, for the card to show. */
+  const controlRun = useCallback(
+    async (type: RunControl) => {
+      const client = clientRef.current;
+      if (!client || !threadId || !run) throw new Error("The conversation is not connected.");
+      await client.dispatch({ type, threadId, runId: run.runId });
+    },
+    [run, threadId],
+  );
+  const extendRun = useCallback(
+    async (extension: RunExtension) => {
+      const client = clientRef.current;
+      if (!client || !threadId || !run) throw new Error("The conversation is not connected.");
+      await client.dispatch({ type: "run.extend", threadId, runId: run.runId, ...extension });
+    },
+    [run, threadId],
+  );
+  const decideFeatures = useCallback(
+    async (proposalId: string, approve: boolean) => {
+      const client = clientRef.current;
+      if (!client || !threadId || !run) throw new Error("The conversation is not connected.");
+      await client.dispatch({ type: "run.features_decide", threadId, runId: run.runId, proposalId, approve });
+    },
+    [run, threadId],
+  );
+  const settleFeature = useCallback(
+    async (featureId: string, status: "open" | "passing") => {
+      const client = clientRef.current;
+      if (!client || !threadId || !run) throw new Error("The conversation is not connected.");
+      await client.dispatch({ type: "run.feature_settle", threadId, runId: run.runId, featureId, status });
+    },
+    [run, threadId],
+  );
+  /** Why no run can start here now, or null when one can. */
+  const runBlocker = !threadId
+    ? "Only in a session"
+    : session?.parentThreadId
+      ? "A run starts from a main session, not a subagent's"
+      : run
+        ? "This session already has a run"
+        : running
+          ? "Wait for the agent to finish"
+          : null;
 
   const invalidate = useInvalidate();
   invalidateRef.current = invalidate;
@@ -2250,7 +2345,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   /** What Enter and the arrow button do with the box. */
   const submit = useCallback(() => {
     const question = asideQuestion(draft);
-    if (isExportChat(draft)) {
+    const goal = runGoal(draft);
+    if (goal && !runBlocker) void startRun(goal);
+    else if (untilDone && !runBlocker && !question && !draft.startsWith("/") && draft.trim()) void startRun(draft);
+    else if (isExportChat(draft)) {
       replaceDraft("", 0);
       void exportChat();
     } else if (isBareCommand(draft, "fresh") && threadId && !running) {
@@ -2268,7 +2366,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     } else if (question) void ask(question);
     else if (running) void steer();
     else void send();
-  }, [ask, draft, exportChat, freshContext, listPlanned, openQueue, project.workspaceHash, running, send, settleAndContinue, steer, threadId]);
+  }, [ask, draft, exportChat, freshContext, listPlanned, openQueue, project.workspaceHash, runBlocker, running, send, settleAndContinue, startRun, steer, threadId, untilDone]);
 
   /**
    * Compact and Hand off (solution §5.3), for a thread on OMP between
@@ -2693,6 +2791,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             }
             case "btw":
               return { row: { ...row, icon: icon(MessageCircleQuestionIcon) }, pick: step };
+            case "run":
+              return runBlocker
+                ? { row: { ...row, icon: icon(RepeatIcon), disabled: true, detail: runBlocker }, pick: () => {} }
+                : { row: { ...row, icon: icon(RepeatIcon) }, pick: step };
             case "fresh": {
               const why = !hasRun ? "Only on a thread that has run" : running ? "Wait for the agent to finish" : null;
               return why
@@ -2774,6 +2876,23 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             },
             pick: () => {
               if (question) void ask(question);
+            },
+          },
+        ];
+      }
+      case "goal": {
+        const goal = slash.arg.trim();
+        return [
+          {
+            row: {
+              key: "run",
+              icon: icon(RepeatIcon),
+              label: "Keep going until done",
+              detail: runBlocker ?? (goal ? "Plans a feature list, then works through it session by session" : "Type the goal"),
+              disabled: Boolean(runBlocker) || !goal,
+            },
+            pick: () => {
+              if (goal && !runBlocker) void startRun(goal);
             },
           },
         ];
@@ -3200,7 +3319,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           {frozen && threadId && (
             <PausedCard reason={frozen} frozen onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})} />
           )}
-          {scheduledResume?.reason && scheduledResume.reason !== "limit" && threadId && !running && !sending && (
+          {/* A run's next session (`run`) is the run card's to show, not a pause. */}
+          {scheduledResume?.reason && scheduledResume.reason !== "limit" && scheduledResume.reason !== "run" && threadId && !running && !sending && (
             <PausedCard
               key={scheduledResume.resumeId}
               reason={scheduledResume.reason}
@@ -3224,6 +3344,20 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               onUpdate={updateResume}
             />
           )}
+          {/* The run (plan15 L1): its approval diff first, then the one
+              card for what only the person can settle, then the run itself. */}
+          {run?.pendingProposals[0] && threadId && (
+            <RunApprovalCard
+              key={run.pendingProposals[0].proposalId}
+              run={run}
+              proposal={run.pendingProposals[0]}
+              onDecide={(approve) => decideFeatures(run.pendingProposals[0]!.proposalId, approve)}
+            />
+          )}
+          {run && threadId && needsPersonFeatures(run).length > 0 && (
+            <RunNeedsPersonCard features={needsPersonFeatures(run)} onSettle={settleFeature} />
+          )}
+          {run && threadId && <RunCard key={run.runId} run={run} onControl={controlRun} onExtend={extendRun} />}
           {planQuestions && planQuestions.id !== dismissedQuestions && !running && !sending && !choices[0] && !prompts[0] && (
             <PlanQuestionsCard
               key={planQuestions.id}
@@ -3588,7 +3722,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                           : documentation
                             ? "Documenting… Type to steer it, /btw to ask aside"
                             : "The agent is working… Type to steer it, /btw to ask aside"
-                      : research
+                      : untilDone
+                        ? "What should be done? The agent keeps going until it is"
+                        : research
                         ? "What should the agent find out?"
                         : documentation
                           ? "What document should the agent write, edit or read?"
@@ -3615,6 +3751,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               <AttachMenu
                 disabled={!threadId || sending || running}
                 onAddFiles={() => fileRef.current?.click()}
+                untilDone={untilDone}
+                untilDoneBlocker={runBlocker}
+                onUntilDone={setUntilDone}
                 {...(knowledgeWorkspace ? { knowledge: knowledgeChoice, onKnowledge: setKnowledgeChoice } : {})}
               />
               <MicButton
@@ -3663,6 +3802,21 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   Plan
                   <XIcon className="size-3 opacity-70" />
                   <span className="sr-only">Turn plan mode off</span>
+                </button>
+              )}
+              {untilDone && (
+                <button
+                  type="button"
+                  onClick={() => setUntilDone(false)}
+                  disabled={sending}
+                  title="Keep going until done: this message starts a run with it as the goal. Click to turn off."
+                  data-testid="until-done"
+                  className="bg-ucch-active-bg text-foreground hover:text-muted-foreground flex h-7 items-center gap-1 rounded-full py-1 pr-1.5 pl-2 text-xs transition-colors disabled:opacity-60"
+                >
+                  <RepeatIcon className="size-3.5" />
+                  Until done
+                  <XIcon className="size-3 opacity-70" />
+                  <span className="sr-only">Turn keep going until done off</span>
                 </button>
               )}
               {mode && (
@@ -3968,11 +4122,19 @@ function Greeting() {
 function AttachMenu({
   disabled,
   onAddFiles,
+  untilDone,
+  untilDoneBlocker,
+  onUntilDone,
   knowledge,
   onKnowledge,
 }: {
   disabled: boolean;
   onAddFiles: () => void;
+  /** "Keep going until done": the next message starts a run (plan15 L1). */
+  untilDone: boolean;
+  /** Why a run cannot start here, or null. */
+  untilDoneBlocker: string | null;
+  onUntilDone: (on: boolean) => void;
   /** Where the agent may look, and the bases: absent where the workspace is not known. */
   knowledge?: KnowledgeChoice;
   onKnowledge?: (next: KnowledgeChoice) => void;
@@ -4001,6 +4163,15 @@ function AttachMenu({
           <PaperclipIcon />
           Upload or add files
         </DropdownMenuItem>
+        <DropdownMenuCheckboxItem
+          checked={untilDone}
+          disabled={!untilDone && untilDoneBlocker !== null}
+          onCheckedChange={(checked) => onUntilDone(checked)}
+          title={untilDoneBlocker ?? "The message becomes a run's goal: a feature list, then session after session until every feature passes"}
+        >
+          <RepeatIcon />
+          Keep going until done
+        </DropdownMenuCheckboxItem>
         <DropdownMenuItem disabled>
           <SparklesIcon />
           Skills
@@ -4139,6 +4310,7 @@ const Message = memo(function Message({
   if (message.fromReviewer) return <div ref={ref}><ReviewerMessage message={message} /></div>;
   if (message.switched) return <HarnessSwitchRow ref={ref} change={message.switched} />;
   if (message.cleared) return <ContextClearedRow ref={ref} />;
+  if (message.runNote) return <RunNoteRow ref={ref} note={message.runNote} />;
   if (message.agentMessage) return <div ref={ref}><AgentSessionMessage message={message} /></div>;
   if (message.role === "user") {
     const sent = describeSent(message.startedAt);
@@ -4605,6 +4777,18 @@ function ContextClearedRow({ ref }: { ref: Ref<HTMLDivElement> }) {
       <span className="bg-border h-px flex-1" />
       <EraserIcon className="size-3.5 shrink-0" />
       <span>Context cleared</span>
+      <span className="bg-border h-px flex-1" />
+    </div>
+  );
+}
+
+/** A run's step, where it happened: a session ended, the run waits, the list was approved. */
+function RunNoteRow({ ref, note }: { ref: Ref<HTMLDivElement>; note: string }) {
+  return (
+    <div ref={ref} className="text-muted-foreground flex items-center gap-2 py-1 text-xs" data-testid="run-note">
+      <span className="bg-border h-px flex-1" />
+      <RepeatIcon className="size-3.5 shrink-0" />
+      <span className="min-w-0 truncate">{note}</span>
       <span className="bg-border h-px flex-1" />
     </div>
   );

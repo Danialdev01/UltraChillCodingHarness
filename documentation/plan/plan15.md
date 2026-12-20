@@ -44,7 +44,7 @@ Lint and typecheck are cheap when they pass. The time goes elsewhere.
    - The tree the turn started from is laid out in `.agent/cache/done-gate/` (`read-tree`, `checkout-index --all`, then a setup script that links `node_modules`).
    - The same check runs again in that copy for comparison.
    - All of this can repeat for up to 2 repair rounds, with a budget of up to 1,750 s.
-
+   
      The comparison copies are remembered only per turn (a `WeakMap` keyed by the turn's signal). Two sessions or subagents that start from the same commit each lay out and check the same copy.
 4. **Every subagent runs the gate.** A parent that starts three code-editing subagents gets three gate runs plus its own, all on the same tree.
 5. **Checks that cover more than the change.** `pnpm typecheck` checks every package, and `pnpm lint` lints the whole repository, whichever files changed.
@@ -68,30 +68,30 @@ Lint and typecheck are cheap when they pass. The time goes elsewhere.
 
 ### Phase 0: measure (do first)
 
-- [ ] Record each turn's time in model waits, in tool commands and in the done gate. Record the done gate's time per check, and for both runs (now and the comparison copy). Store these as turn events beside plan12's metrics.
-- [ ] Record the CPU load when a turn is admitted and when a gate check starts.
+- [x] Record each turn's time in model waits, in tool commands and in the done gate. Record the done gate's time per check, and for both runs (now and the comparison copy). Store these as turn events beside plan12's metrics.
+- [x] Record the CPU load when a turn is admitted and when a gate check starts.
 - [ ] Measure a cold and a warm `vitest run --changed` on this repository, with a clean environment (`env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8`), while the server is otherwise idle.
-- [ ] Add these figures to Settings → Admin → Servers and to the live-metrics JSON (`documentation/metrics.md`).
+- [x] Add these figures to Settings → Admin → Servers and to the live-metrics JSON (`documentation/metrics.md`).
 - [ ] Gather a week of real sessions, then decide which of Phases 1 to 3 go first.
 
 ### Phase 1: stop crowding the CPU
 
-- [ ] Add a server-wide semaphore for done-gate checks (`GATE_MAX_PARALLEL`, default `max(1, floor(cores / 2))`). Show a waiting check in the turn's progress as "checks queued (n ahead)".
-- [ ] Run gate checks and comparison-copy setup through `nice -n 10` and `ionice -c 3` where they are available, on main and on headless nodes alike.
-- [ ] Derive the default `AGENT_MAX_CONCURRENT_TOTAL` from both memory and cores, roughly `min(memory budget, cores - 1)`, and update the comment in `config.ts`. An explicit setting still wins.
-- [ ] Turn the CPU governor's admission gate on by default, holding new turns at a sustained 85% CPU. Show the wait reason `cpu` in the thread, as `memory` is shown today.
-- [ ] Tests: semaphore ordering and cancellation, check-queue position in progress events, and the derived defaults in `config.test.ts`.
+- [x] Add a server-wide semaphore for done-gate checks (`GATE_MAX_PARALLEL`, default `max(1, floor(cores / 2))`). Show a waiting check in the turn's progress as "checks queued (n ahead)".
+- [x] Run gate checks and comparison-copy setup through `nice -n 10` and `ionice -c 3` where they are available, on main and on headless nodes alike.
+- [x] Derive the default `AGENT_MAX_CONCURRENT_TOTAL` from both memory and cores, roughly `min(memory budget, cores - 1)`, and update the comment in `config.ts`. An explicit setting still wins.
+- [x] Turn the CPU governor's admission gate on by default, holding new turns at a sustained 85% CPU. Show the wait reason `cpu` in the thread, as `memory` is shown today.
+- [x] Tests: semaphore ordering and cancellation, check-queue position in progress events, and the derived defaults in `config.test.ts`.
 
 ### Phase 2: a cheaper done gate
 
-- [ ] Save comparison outcomes on disk under `.agent/cache/done-gate/results/`, keyed by `(base commit, shadow tree, check command, cwd, everyPackage, paths if {base})`, with a size cap and a 24 h expiry. Keep the per-turn map as a first layer.
-- [ ] When a second turn needs the same comparison copy while the first is still building it, have it wait for that build instead of making another.
-- [ ] Give subagent turns a parent-gated mode. A subagent that edits code skips the gate and reports its paths, and the parent's gate covers the union of those paths. Subagents running alone (no parent turn running) keep their own gate.
-- [ ] Add optional placeholders `{changed}` (changed files) and `{changedPackages}` (pnpm filter) for check commands. Then use them in this repository's `.agent/commands.json`:
+- [x] Save comparison outcomes on disk under `.agent/cache/done-gate/results/`, keyed by `(base commit, shadow tree, check command, cwd, everyPackage, paths if {base})`, with a size cap and a 24 h expiry. Keep the per-turn map as a first layer.
+- [x] When a second turn needs the same comparison copy while the first is still building it, have it wait for that build instead of making another.
+- [x] Give subagent turns a parent-gated mode. A subagent that edits code skips the gate and reports its paths, and the parent's gate covers the union of those paths. Subagents running alone (no parent turn running) keep their own gate.
+- [x] Add optional placeholders `{changed}` (changed files) and `{changedPackages}` (pnpm filter) for check commands. Then use them in this repository's `.agent/commands.json`:
   - Lint: `oxlint {changed}`, falling back to `pnpm lint` when the lint config itself changed.
   - Typecheck: `pnpm -r --filter "...[{base}]" typecheck`.
-- [ ] Skip the gate's second run (`bail=false`) when the failing package is one the turn changed, because its errors are then attributable without it.
-- [ ] Tests in `done-gate.test.ts`: result-cache hit and miss, waiting on a copy another turn is building, parent-gated subagents, and placeholder expansion with paths that contain spaces.
+- [x] Skip the gate's second run (`bail=false`) when the failing package is one the turn changed, because its errors are then attributable without it.
+- [x] Tests in `done-gate.test.ts`: result-cache hit and miss, waiting on a copy another turn is building, parent-gated subagents, and placeholder expansion with paths that contain spaces.
 
 ### Phase 3: hardware and placement (ops)
 
@@ -110,14 +110,16 @@ Lint and typecheck are cheap when they pass. The time goes elsewhere.
 
 The Plan 14 session of 2026-12-20 (`1e3faff0`, exported to `.agent/session/attachments/b7f1e3c3/`) had 27 checklist items and 7 subagents. It needed a person about every 35 minutes. Nothing in it was limited by the model. Each stop was caused by the harness:
 
-| Cause | What happened | Fixed by |
-| --- | --- | --- |
-| Usage limit, no other account | Turns 4–9 each failed within about 10 s with "try again at 6:00 AM" until the person switched to Claude by hand | L3b |
-| Server restarts (3) | 4 subagents marked failed with "Interrupted by server restart; not automatically restarted", and one answer cut off | L3a, L3d |
-| CPU freezes (36, about 81 min) | Turns frozen for up to 9 min; 6 of 7 subagents queued | Phases 1–2, L3c |
-| Done gate on the whole tree | `--changed HEAD` with 76 dirty files ran 5,283 tests; the agent was sent to fix an unrelated test | Phase 2, L5d |
-| Items marked `[~] skipped` | The agent cleared the gate's open-items check by skipping Windows, GPU and signing items | L2 |
-| The turn ended with "I'll resume automatically" | Correct, but nothing showed that a run was still in progress | L1 |
+
+| Cause                                           | What happened                                                                                                       | Fixed by        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------- |
+| Usage limit, no other account                   | Turns 4–9 each failed within about 10 s with "try again at 6:00 AM" until the person switched to Claude by hand     | L3b             |
+| Server restarts (3)                             | 4 subagents marked failed with "Interrupted by server restart; not automatically restarted", and one answer cut off | L3a, L3d        |
+| CPU freezes (36, about 81 min)                  | Turns frozen for up to 9 min; 6 of 7 subagents queued                                                               | Phases 1–2, L3c |
+| Done gate on the whole tree                     | `--changed HEAD` with 76 dirty files ran 5,283 tests; the agent was sent to fix an unrelated test                   | Phase 2, L5d    |
+| Items marked `[~] skipped`                      | The agent cleared the gate's open-items check by skipping Windows, GPU and signing items                            | L2              |
+| The turn ended with "I'll resume automatically" | Correct, but nothing showed that a run was still in progress                                                        | L1              |
+
 
 Anthropic's published harnesses keep one agent working for **3 h 50 min to 6 h** on a single goal ([harness design](https://anthropic.com/engineering/harness-design-long-running-apps)). They use the same ingredients each time:
 
@@ -132,17 +134,19 @@ Anthropic's published harnesses keep one agent working for **3 h 50 min to 6 h**
 
 **What.** A *Run* is a goal with a budget that outlives any single turn, CLI session or server process. Today the unit of work is the turn, and a turn ends when the model says it is done. With a Run, the server decides whether to start another session. It does so while features remain open, no question is waiting for the person, the budget is not spent, and the last sessions made progress.
 
-**Storage.** Add migration `0092_runs.sql` with a `runs` table, projected from events like every other table:
+**Storage.** Add migration `0093_runs.sql` with a `runs` table, projected from events like every other table:
 
-| Column | Meaning |
-| --- | --- |
-| `id`, `thread_id`, `project_id`, `created_by_user_id` | The owner thread is the session the person started the run from |
-| `goal` | The person's words, unchanged |
-| `status` | `planning`, `running`, `waiting`, `paused`, `done`, `failed`, `stopped` |
-| `wait_reason`, `resume_at` | `question`, `limit`, `cpu`, `restart`, `budget`, `no_progress`, `needs_person` |
-| `budget` (jsonb) | `{ maxHours, maxUsd, maxSessions }`. Defaults are 4 h, the project's spend cap and 40 sessions |
-| `spent` (jsonb) | Wall time, cost and sessions so far, updated at each `run.session_ended` |
-| `session_index`, `last_progress_at`, `context_policy` | See below |
+
+| Column                                                | Meaning                                                                                        |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `id`, `thread_id`, `project_id`, `created_by_user_id` | The owner thread is the session the person started the run from                                |
+| `goal`                                                | The person's words, unchanged                                                                  |
+| `status`                                              | `planning`, `running`, `waiting`, `paused`, `done`, `failed`, `stopped`                        |
+| `wait_reason`, `resume_at`                            | `question`, `limit`, `cpu`, `restart`, `budget`, `no_progress`, `needs_person`                 |
+| `budget` (jsonb)                                      | `{ maxHours, maxUsd, maxSessions }`. Defaults are 4 h, the project's spend cap and 40 sessions |
+| `spent` (jsonb)                                       | Wall time, cost and sessions so far, updated at each `run.session_ended`                       |
+| `session_index`, `last_progress_at`, `context_policy` | See below                                                                                      |
+
 
 New events in `@ucch/protocol`:
 
@@ -199,7 +203,7 @@ Starting a session reuses the restart machinery that already exists: `scheduleCo
 
 **What.** A run's progress is measured against a list of features with acceptance steps. The agent can read the list and propose changes, but only the harness and the evaluator (L5) can mark a feature passing. Anthropic's harness keeps a JSON list of more than 200 features where only `passes` may change, with the rule "It is unacceptable to remove or edit tests". This is what stops an agent from counting a job as finished early. The `[~] skipped` items in the Plan 14 session are the same failure in another form.
 
-**Source of truth.** The `run_features` table is the source of truth (migration 0092, keyed by `(run_id, feature_id)`). The harness writes a read-only rendering to `.agent/runs/<runId>/features.json` after every change, because agents read files more reliably than they call tools. If a session edits that file, the harness restores it at turn end and adds a note to the turn: "features.json is written by the harness; use run_feature_* tools."
+**Source of truth.** The `run_features` table is the source of truth (migration 0092, keyed by `(run_id, feature_id)`). The harness writes a read-only rendering to `.agent/runs/<runId>/features.json` after every change, because agents read files more reliably than they call tools. If a session edits that file, the harness restores it at turn end and adds a note to the turn: "features.json is written by the harness; use run\_feature\_\* tools."
 
 ```jsonc
 {
@@ -227,14 +231,16 @@ Starting a session reuses the restart machinery that already exists: `scheduleCo
 
 **Tools** (a new `runs` group in [registry.ts](../../packages/agent/src/registry.ts), deferred like the others, and exposed to Claude and Codex through the existing MCP bridge):
 
-| Tool | Effect |
-| --- | --- |
-| `run_status` | The goal, budget left, and features by status |
-| `run_feature_claim(id)` | `in_progress`. Records the checkpoint the work starts from, used by the evaluator's diff |
-| `run_feature_submit(id, summary)` | `submitted`. Queues the evaluator (L5) |
-| `run_feature_note(id, text)` | Adds a note; never changes status |
-| `run_feature_block(id, reason, needs)` | `needs_person`, with what is missing |
-| `run_features_propose(changes)` | Adds, edits or removes features. Edits to steps or acceptance, and every removal, need the person's approval |
+
+| Tool                                   | Effect                                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `run_status`                           | The goal, budget left, and features by status                                                                |
+| `run_feature_claim(id)`                | `in_progress`. Records the checkpoint the work starts from, used by the evaluator's diff                     |
+| `run_feature_submit(id, summary)`      | `submitted`. Queues the evaluator (L5)                                                                       |
+| `run_feature_note(id, text)`           | Adds a note; never changes status                                                                            |
+| `run_feature_block(id, reason, needs)` | `needs_person`, with what is missing                                                                         |
+| `run_features_propose(changes)`        | Adds, edits or removes features. Edits to steps or acceptance, and every removal, need the person's approval |
+
 
 No tool sets `passing`.
 
@@ -348,28 +354,40 @@ Evaluator cost counts against the run's budget.
 
 #### Phase 5: durable runs first (L3, no new concepts)
 
-- [ ] L3a: resume background subagents after a restart. Add `attempts` and `resumed_at` to `agent_runs`, use the restart-continue cap, and add a new `agent.subagent_resumed` event. Tests in `agent-messaging.test.ts` and `restart-recovery.test.ts`.
-- [ ] L3b: give subagents the limit hand-off chain; pause message delivery while a limit is open; arm the resume at `resetsAt` with random delay; one card that offers another provider. Tests in `handoff-subagents.test.ts`.
-- [ ] L3c: end CPU-frozen turns with `scheduleContinue(…, "cpu")`, not a failure. Test in `resource-governor.test.ts`.
-- [ ] L3d: drain on SIGTERM; add a `server.booted` event with the exit reason and the OOM count.
+- [x] L3a: resume background subagents after a restart. Add `attempts` and `resumed_at` to `agent_runs`, use the restart-continue cap, and add a new `agent.subagent_resumed` event. Tests in `agent-messaging.test.ts` and `restart-recovery.test.ts`.
+- [x] L3b: give subagents the limit hand-off chain; pause message delivery while a limit is open; arm the resume at `resetsAt` with random delay; one card that offers another provider. Tests in `handoff-subagents.test.ts`.
+- [x] L3c: end CPU-frozen turns with `scheduleContinue(…, "cpu")`, not a failure. Test in `resource-governor.test.ts`.
+- [x] L3d: drain on SIGTERM; add a `server.booted` event with the exit reason and the OOM count. (`boot-record.ts` writes the exit marker and logs `server.booted` as a structured log line, not a domain event; `AgentTurnReactor.drain` is tested in `agent.test.ts`.)
 
 #### Phase 6: the Run and its feature list (L1, L2)
 
-- [ ] Migration `0092_runs.sql`: `runs`, `run_features`; projections and protocol events.
-- [ ] `RunDriver` with the decision order above, the `run` continue reason, the no-progress guard, budgets, and the hidden-ref checkpoints.
-- [ ] The session start routine, the `"smoke": true` command flag, and the `context_policy` setting.
-- [ ] The `runs` tool group; rendering and restoring `features.json`; planner proposal, with import from plan checklists and the Tasks board.
-- [ ] Gate: run features replace `openItems`; `[~] skipped` is open in run threads.
-- [ ] Web: the composer toggle, `/run`, the run card, the approval diff card, and the single `needs_person` card.
-- [ ] L3e: `runs/chaos.test.ts` in CI with 20 seeds.
+- [x] Migration `0093_runs.sql`: `runs`, `run_features`; projections and protocol events. (0092 was taken by `agent_run_resume`.) Events and commands are in `packages/protocol/src/runs.ts`, `events.ts` and `commands.ts`; the projection is `apps/server/src/runs/projection.ts`. Two commands beyond start/pause/resume/stop/extend: `run.features_decide` approves or declines a proposal, and `run.feature_settle` lets the person resolve a `needs_person` feature.
+- [x] `RunDriver` with the decision order above, the `run` continue reason, the no-progress guard, budgets, and the hidden-ref checkpoints (`apps/server/src/runs/driver.ts`, `checkpoint.ts`). Notes:
+  - The evaluation is the pluggable `RunEvaluator` (`runs/evaluator.ts`). Until Phase 7, `HarnessEvaluator` runs a feature's `acceptance.commands` through the done gate's queue. A feature with `acceptance.browser` or no commands stays `submitted` until the Phase 7 evaluator decides it.
+  - Wall time is the sum of session times.
+  - `maxUsd` defaults to none, because there is no project spend cap yet; spend is summed from `agent.turn_completed` costs.
+  - `git stash create` leaves untracked files out of the checkpoint, so the no-progress guard compares a tree fingerprint written through a temporary index, which includes them.
+  - Refs of runs ended 30 days ago are pruned by a daily sweep, and refs of deleted threads with it. The sweep only visits projects that still have runs.
+- [x] The session start routine, the `"smoke": true` command flag, and the `context_policy` setting (`runs/session-start.ts`). `auto` clears the context when the last turn's reading is past half of the force-compaction ratio.
+- [x] The `runs` tool group; rendering and restoring `features.json`; planner proposal, with import from plan checklists and the Tasks board. The tools are native in `packages/agent/src/tools/runs.ts` and reach Claude Code and Codex through the bridge (`UCCH_BRIDGE_RUNS`). They are offered only in a run's thread. `run_feature_submit` waits up to 60 s for the harness's verdict. No tool can set `passing`. Capabilities: `windows`, `gpu` and `signing` count as missing unless a node of the project reports them.
+- [x] Gate: run features replace `openItems`; `[~] skipped` is open in run threads. The run items are the features this session claimed and has not submitted, not every non-passing feature, so that the gate does not push a session onto other features (one feature a session). Outside runs, the gate reports how many items are skipped.
+- [x] Web: the composer toggle, `/run`, the run card, the approval diff card, and the single `needs_person` card. The run is folded on the client from the thread's events (`apps/web/src/lib/run-state.ts`, mirroring `runs/projection.ts`; correct under newest-first backfill). "Keep going until done" is in the composer's + menu with a chip, and it and `/run <goal>` dispatch `run.start`. The cards are in `components/run-card.tsx`, in the composer column. Run events the transcript would otherwise drop show as one-line rules (`ChatMessage.runNote`). Limits: a run whose `run.started` has left the 1,000-event window is drawn with its goal unknown and marked "earlier history not loaded", because there is no run snapshot route. The approval card approves or declines as proposed and does not edit `changes`. Not yet checked in a browser.
+- [x] L3e: `runs/chaos.test.ts` in CI with 20 seeds. It runs on PGlite, or on `UCCH_TEST_DATABASE_URL`; `UCCH_CHAOS_SEEDS` and `UCCH_CHAOS_SEED` change the seeds. The kill points are mid-turn, mid-evaluation (the harness's acceptance check, the run's gate), between sessions, and during a limit's wait, plus random kills. Not covered: a background subagent across the kill. Its resume is tested in `agent-messaging.test.ts` and `restart-recovery.test.ts`, but the fake CLI does not stand up the subagent runner, so "every subagent finishes with a result" is not asserted here.
 
 #### Phase 7: the evaluator (L5)
 
-- [ ] Evaluator child threads: read-only sandbox per harness, browser tools, a cross-family preference.
-- [ ] `run_feature_verdict` with evidence that must resolve, thresholds, the 3-attempt cap, and `agentDeliberations` kind `evaluation`.
-- [ ] Contracts for `ui` and `api` features.
-- [ ] Gate compared against the turn's start checkpoint, with failures outside the change reported as information.
-- [ ] Record every time the person overrides a verdict, to tune the evaluator prompt and its thresholds.
+- [x] Evaluator child threads: read-only sandbox per harness, browser tools, a cross-family preference. `AgentEvaluator` (`runs/agent-evaluator.ts`) wraps `HarnessEvaluator`: the acceptance commands run first, and a failing one fails the feature with no model asked (L5d). Then the RunDriver starts a managed child of the run's thread (`SubagentRunner.startManaged` with `evaluator: true`), recorded as a deliberation of kind `evaluation`. Notes:
+  - When: under `end` (the default), on submission for `ui` features and those with `acceptance.browser`, and one end-of-run batch over every feature; `per_feature`, every feature on submission and no agent at the end; `both`, both. A feature the harness cannot decide (no command) is always judged on submission.
+  - Read-only: the thread is `readOnly` but not sealed. Claude Code runs as a plan draft does, in `default` permission mode with Edit, Write and NotebookEdit disallowed (`CLAUDE_PLAN_HELD_BACK`), not in the CLI's own `plan` mode, which would stop for ExitPlanMode; Codex runs with `--sandbox read-only`. Its shell commands are allowed without asking (`allowAllFor`), so on Claude Code a shell command could still write; Codex's sandbox prevents it. A native (OpenRouter) evaluator gets the `readonly` preset, with no shell; it gathers evidence with `run_evidence_command`.
+  - The browser tools and the preview only when the feature has `acceptance.browser` (`RunDriver.evaluatorSession`).
+  - Model: `pickModels` as for a reviewer, so another vendor's model when the person has that provider ready, else the generator's own model with a fresh context.
+  - Given: the feature entry, `git diff` from its claim checkpoint to now plus untracked files, its contract, the smoke command, and the harness's acceptance runs as citable `out_…` ids.
+  - One nudge when it ends without a verdict; then the feature stays `submitted` (verdict `none`), and is not asked again until it is submitted again or the server restarts.
+  - Cost: `agent.evaluation_recorded.costUsd` is added to `runs.spent.costUsd` by the projection, so the budget check sees it.
+- [x] `run_feature_verdict` with evidence that must resolve, thresholds, the 3-attempt cap, and `agentDeliberations` kind `evaluation` (`runs/verdict.ts`). Scores are 0–5, and a threshold under 3 is raised to 3. A criterion below its threshold fails the feature, even when the verdict says pass. A pass must cite, for every criterion, an `out_…` id of this evaluator's session that exited 0, or a file under `.agent/session/{shots,videos,motion,designs}/` written since the evaluation began; anything else is refused back to the evaluator so it can gather evidence. Plan 12's captured outputs record no exit code, so the evaluator runs commands through a second evaluator-only tool, `run_evidence_command`, which runs them in the check queue and stores the output with its exit code (migration `0094_evaluator.sql`: `tool_outputs.exit_code`). Both tools are offered only in evaluator sessions (native `RegistryOptions.evaluator`, bridge `UCCH_BRIDGE_EVALUATOR`). A fail goes back as the next session's first message with the repro; after 3 failed attempts the feature goes to `needs_person`. `kind` is plain text, so `evaluation` needed no migration of its own. Events: `agent.evaluation_started`, `agent.evaluation_recorded` (one per feature, with `final` on the last), `agent.evaluation_overridden`.
+- [x] Contracts for `ui` and `api` features. Small ones skip it: a single step, at most one acceptance command, and no browser check (`needsContract`). The claim's answer and the session start message tell the generator to write `.agent/runs/<runId>/contracts/<featureId>.md` and call the new `run_feature_contract`, which waits for a short evaluator pass that approves it or answers with an amended contract in a `ucch-contract` block. The harness writes the amended version, since the evaluator writes nothing, and an evaluator note marks it agreed, so it is reviewed once. Nothing yet refuses a submit when the contract was never written.
+- [x] Gate compared against the turn's start checkpoint, with failures outside the change reported as information.
+- [x] Record every time the person overrides a verdict, to tune the evaluator prompt and its thresholds. A `run.feature_settle` that goes against the evaluator's last verdict on that feature (passing what it failed, or reopening what it passed) appends `agent.evaluation_overridden` and is kept on the evaluation's row under `result.overrides[featureId]`. The **False passes** metric below counts the overrides with `verdict: "pass"`: `select count(*) from agent_deliberations, jsonb_each(result->'overrides') o where kind = 'evaluation' and o.value->>'verdict' = 'pass'`. Not shown in Settings → Admin yet.
 
 #### Phase 8: measure the 5x
 
@@ -393,13 +411,15 @@ Evaluator cost counts against the run's budget.
 
 For long-running runs, recorded per run and shown in Settings → Admin → Servers:
 
-| Metric | Definition | Baseline (2026-12-20) | Target |
-| --- | --- | --- | --- |
-| **Autonomous span** | Median wall time from the person's message to the next point where they had to act: a card, a manual switch, a retry, a stop | about 35 min | about 3 h |
-| **Features per intervention** | Features flipped to passing, divided by the person's actions during the run | not recorded | 5 or more |
-| **Wasted turns** | Turns that failed on a limit already known to be open | 6 in one session | 0 |
-| **Subagents lost to restarts** | Children that finish "interrupted" | 4 in one session | 0 below the attempt cap |
-| **False passes** | Features the evaluator passed that the person later reopened | — | under 5% |
+
+| Metric                         | Definition                                                                                                                   | Baseline (2026-12-20) | Target                  |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------------------- |
+| **Autonomous span**            | Median wall time from the person's message to the next point where they had to act: a card, a manual switch, a retry, a stop | about 35 min          | about 3 h               |
+| **Features per intervention**  | Features flipped to passing, divided by the person's actions during the run                                                  | not recorded          | 5 or more               |
+| **Wasted turns**               | Turns that failed on a limit already known to be open                                                                        | 6 in one session      | 0                       |
+| **Subagents lost to restarts** | Children that finish "interrupted"                                                                                           | 4 in one session      | 0 below the attempt cap |
+| **False passes**               | Features the evaluator passed that the person later reopened                                                                 | —                     | under 5%                |
+
 
 A false-pass rate that goes up while the span grows is a regression, not a win.
 
