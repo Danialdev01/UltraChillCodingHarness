@@ -39,6 +39,7 @@ COPY packages/providers/package.json packages/providers/
 COPY packages/browser/package.json packages/browser/
 COPY packages/node-link/package.json packages/node-link/
 COPY packages/workspace-fs/package.json packages/workspace-fs/
+COPY packages/sync/package.json packages/sync/
 COPY packages/omp-bridge/package.json packages/omp-bridge/
 COPY apps/headless/package.json apps/headless/
 
@@ -105,6 +106,7 @@ COPY packages/providers ./packages/providers
 COPY packages/browser ./packages/browser
 COPY packages/node-link ./packages/node-link
 COPY packages/workspace-fs ./packages/workspace-fs
+COPY packages/sync ./packages/sync
 COPY packages/omp-bridge ./packages/omp-bridge
 COPY apps/server ./apps/server
 COPY scripts/bundle-node.mjs ./scripts/
@@ -138,6 +140,7 @@ COPY packages/protocol ./packages/protocol
 COPY packages/providers ./packages/providers
 COPY packages/node-link ./packages/node-link
 COPY packages/workspace-fs ./packages/workspace-fs
+COPY packages/sync ./packages/sync
 COPY apps/headless ./apps/headless
 COPY scripts/bundle-node.mjs ./scripts/
 RUN cd apps/headless && node build.mjs
