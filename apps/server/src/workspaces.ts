@@ -36,6 +36,8 @@ function qualified(column: Column): SQL {
 }
 
 export interface ProjectSummary {
+  mode?: string;
+  homeNodeId?: string | null;
   id: string;
   hash: string;
   name: string;
@@ -409,6 +411,8 @@ export class WorkspaceService {
         hash: projects.hash,
         name: projects.name,
         stack: projects.stack,
+        mode: projects.location,
+        homeNodeId: projects.homeNodeId,
         containerState: projects.containerState,
         previewPort: projects.previewPort,
         previewStaticDir: projects.previewStaticDir,
@@ -472,6 +476,8 @@ export class WorkspaceService {
         hash: projects.hash,
         name: projects.name,
         stack: projects.stack,
+        mode: projects.location,
+        homeNodeId: projects.homeNodeId,
         containerState: projects.containerState,
         previewPort: projects.previewPort,
         previewStaticDir: projects.previewStaticDir,

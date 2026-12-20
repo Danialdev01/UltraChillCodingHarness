@@ -1,5 +1,5 @@
 import {
-  frameworkChoiceError, can, normalizeWorkspacePath, parseDirectives, sessionBranch } from "@ucch/protocol";
+  frameworkChoiceError, can, normalizeWorkspacePath, parseDirectives, sessionBranch, DEFAULT_RUN_BUDGET } from "@ucch/protocol";
 import type {
   Command,
   ContainerState,
@@ -8,6 +8,9 @@ import type {
   DomainEvent,
   Membership,
   ProviderId,
+  RunBudget,
+  RunProposal,
+  RunStatus,
   ScheduledResume,
   WorkspacePermission,
 } from "@ucch/protocol";
@@ -114,6 +117,19 @@ export interface DecisionState {
   deliberation?: DeliberationSnapshot;
   /** A review of the thread is running. */
   reviewing?: boolean;
+  /** The thread's live run (plan15 L1), or the run a `run.*` command names. */
+  run?: RunSnapshot;
+}
+
+export interface RunSnapshot {
+  id: string;
+  threadId: string;
+  status: RunStatus;
+  waitReason: string | null;
+  sessionIndex: number;
+  sessionOpen: boolean;
+  budget: RunBudget;
+  pendingProposals: RunProposal[];
 }
 
 export interface DeliberationSnapshot {
@@ -398,6 +414,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
     case "thread.send": {
       if (command.agentMessageIds && !ctx.internal) return fail("forbidden", "agent delivery is server-only");
       if ((command.peerReviewId || command.reviewer) && !ctx.internal) return fail("forbidden", "a review's fix is server-only");
+      if (command.run && !ctx.internal) return fail("forbidden", "only the server opens a run's session");
       const thread = requireThread(state, ctx, "project.write");
       if ("error" in thread) return thread.decision;
       const project = requireProject(state, ctx, "project.write");
@@ -482,7 +499,23 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         ...(asked?.council ? { council: asked.council } : {}),
       };
 
+      // A run's session (plan15 L1): a new index opens with this message, in
+      // its transaction; the open session's own index carries it on. Any
+      // message on a waiting run's thread takes it out of waiting.
+      const runEvents: DomainEvent[] = [];
+      const run = state.run && state.run.threadId === thread.value.id ? state.run : undefined;
+      if (command.run) {
+        if (!run || run.id !== command.run.runId) return fail("conflict", "this run is not live any more");
+        if (run.status === "paused") return fail("conflict", "this run is paused");
+        if (command.run.index <= run.sessionIndex && !(command.run.index === run.sessionIndex && run.sessionOpen)) {
+          return fail("conflict", `run session ${command.run.index} has already run`);
+        }
+      }
+      if (run?.status === "waiting") runEvents.push({ type: "run.resumed", threadId: thread.value.id, runId: run.id, at: ctx.now.toISOString() });
+      const opens = command.run && run && command.run.index > run.sessionIndex ? command.run : undefined;
+
       return ok([
+        ...runEvents,
         {
           type: "user.message",
           threadId: thread.value.id,
@@ -499,7 +532,82 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           // A plan turn is a coding turn: its stage, not a pipeline mode.
           ...(command.plan ? { plan: command.plan } : command.mode ? { mode: command.mode } : {}),
         },
+        ...(opens
+          ? [{ type: "run.session_started" as const, threadId: thread.value.id, runId: opens.runId, index: opens.index, turnId: ctx.newId(), at: ctx.now.toISOString() }]
+          : []),
       ]);
+    }
+
+    // -- Runs (plan15 L1) ----------------------------------------------------
+
+    case "run.start": {
+      const thread = requireThread(state, ctx, "project.write");
+      if ("error" in thread) return thread.decision;
+      if (thread.value.parentThreadId) return fail("invalid", "A run starts from a main session, not a subagent's");
+      if (state.run && state.run.threadId === thread.value.id) return fail("conflict", "this session already has a run; stop it first");
+      const unready = worktreeRefusal(thread.value);
+      if (unready) return unready;
+      const budget: RunBudget = { ...DEFAULT_RUN_BUDGET, ...command.budget };
+      return ok([
+        {
+          type: "run.started",
+          threadId: thread.value.id,
+          runId: command.runId ?? ctx.newId(),
+          goal: command.goal,
+          budget,
+          contextPolicy: command.contextPolicy ?? "auto",
+          evaluate: command.evaluate ?? "end",
+          autoApprove: command.autoApprove === true,
+          createdByUserId: ctx.userId,
+          at: ctx.now.toISOString(),
+        },
+      ]);
+    }
+
+    case "run.pause":
+    case "run.resume":
+    case "run.stop":
+    case "run.extend":
+    case "run.features_decide":
+    case "run.feature_settle": {
+      const thread = requireThread(state, ctx, "project.write");
+      if ("error" in thread) return thread.decision;
+      const run = state.run;
+      if (!run || run.id !== command.runId || run.threadId !== thread.value.id) return fail("not_found", "run not found");
+      const live = run.status === "planning" || run.status === "running" || run.status === "waiting" || run.status === "paused";
+      if (!live) return fail("conflict", "this run has ended");
+      const base = { threadId: thread.value.id, runId: run.id, at: ctx.now.toISOString() };
+      switch (command.type) {
+        case "run.pause":
+          return run.status === "paused" ? ok([]) : ok([{ type: "run.paused", ...base }]);
+        case "run.resume":
+          if (run.status !== "paused" && run.status !== "waiting") return fail("conflict", "this run is not paused or waiting");
+          return ok([{ type: "run.resumed", ...base }]);
+        case "run.stop":
+          return ok([{ type: "run.finished", ...base, status: "stopped", summary: "Stopped by the person." }]);
+        case "run.extend": {
+          if (!command.addHours && !command.addUsd && !command.addSessions) return fail("invalid", "extend the hours, the dollars or the sessions");
+          const budget: RunBudget = {
+            maxHours: run.budget.maxHours + (command.addHours ?? 0),
+            // No cap stays no cap; a cap grows by what was added.
+            maxUsd: run.budget.maxUsd === null ? null : run.budget.maxUsd + (command.addUsd ?? 0),
+            maxSessions: run.budget.maxSessions + (command.addSessions ?? 0),
+          };
+          const events: DomainEvent[] = [{ type: "run.budget_extended", ...base, budget }];
+          if (run.status === "waiting" && run.waitReason === "budget") events.push({ type: "run.resumed", ...base });
+          return ok(events);
+        }
+        case "run.feature_settle":
+          // The list is the driver's to change: it applies this in the run's order (`RunDriver.react`).
+          return ok([]);
+        case "run.features_decide": {
+          const proposal = run.pendingProposals.find((candidate) => candidate.proposalId === command.proposalId);
+          if (!proposal) return fail("conflict", "this proposal has been answered already");
+          return ok([
+            { type: "run.features_decided", ...base, proposalId: proposal.proposalId, approved: command.approve, changes: command.changes ?? proposal.changes },
+          ]);
+        }
+      }
     }
 
     case "thread.peer_review": {

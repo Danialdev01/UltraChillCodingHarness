@@ -79,6 +79,11 @@ const API_KEY_SESSION = "apikey:";
  * them on restart is correct rather than a limitation.
  */
 export class AuthService {
+  // Native requests have already authenticated with the desktop launch secret.
+  private get localPrincipal(): boolean {
+    return this.config.DEV_AUTH_BYPASS || this.config.UCCH_NATIVE === "1";
+  }
+
   #tickets = new Map<string, { principal: Principal; expiresAt: number }>();
 
   /**
@@ -183,7 +188,7 @@ export class AuthService {
 
   /** Where the device holding `token` stands. */
   async approvalStatus(token: string | undefined): Promise<ApprovalStatus> {
-    if (this.config.DEV_AUTH_BYPASS) return { state: "approved" };
+    if (this.localPrincipal) return { state: "approved" };
     if (!token) return { state: "signed_out" };
     const [row] = await this.db
       .select({
@@ -377,7 +382,7 @@ export class AuthService {
       const scopes: Scope[] = key.access === "read" ? ["read"] : ["read", "write", "exec"];
       return { userId: key.userId, sessionId: API_KEY_SESSION + key.id, scopes, apiKey: { id: key.id, access: key.access } };
     }
-    if (this.config.DEV_AUTH_BYPASS) return this.#devPrincipal();
+    if (this.localPrincipal) return this.#devPrincipal();
     if (!token) return null;
 
     const id = hashToken(token);
@@ -395,7 +400,8 @@ export class AuthService {
    */
   async sessionActive(sessionId: string): Promise<boolean> {
     if (this.apiKeys && sessionId.startsWith(API_KEY_SESSION)) return this.apiKeys.active(sessionId.slice(API_KEY_SESSION.length));
-    if (this.config.DEV_AUTH_BYPASS) return true;
+    if (this.config.UCCH_NATIVE) return sessionId === "desktop";
+    if (this.localPrincipal) return true;
     const now = Date.now();
     const cached = this.#sessionCache.get(sessionId);
     if (cached && cached.cachedUntil > now && cached.expiresAt > now) return true;
@@ -499,7 +505,7 @@ export class AuthService {
    * valid. Worth nothing once the session it was issued to has ended.
    */
   async redeemTicket(ticket: string | undefined): Promise<Principal | null> {
-    if (this.config.DEV_AUTH_BYPASS) return this.#devPrincipal();
+    if (this.config.DEV_AUTH_BYPASS && !this.config.UCCH_NATIVE) return this.#devPrincipal();
     if (!ticket) return null;
 
     const entry = this.#tickets.get(ticket);
@@ -551,7 +557,7 @@ export class AuthService {
     // profile here instead meant every edit on the settings page saved and
     // then vanished: the row changed and the response did not.
     if (row) return row;
-    if (this.config.DEV_AUTH_BYPASS && userId === DEV_USER_ID) {
+    if (this.localPrincipal && userId === DEV_USER_ID) {
       return { login: "dev", name: "Local Developer", email: null, avatarUrl: null, hasPassword: false, canCreateWorkspaces: true };
     }
     return null;
@@ -788,7 +794,7 @@ export class AuthService {
       .where(eq(users.id, userId))
       .limit(1);
     // The bypass user may be missing its row; it is the operator.
-    return row?.can ?? (this.config.DEV_AUTH_BYPASS && userId === DEV_USER_ID);
+    return row?.can ?? (this.localPrincipal && userId === DEV_USER_ID);
   }
 
   /**
@@ -803,7 +809,7 @@ export class AuthService {
    * a Personal workspace once they had any.
    */
   isOperator(userId: string, email: string | null | undefined): boolean {
-    if (this.config.DEV_AUTH_BYPASS && userId === DEV_USER_ID) return true;
+    if (this.localPrincipal && userId === DEV_USER_ID) return true;
     if (!email) return false;
     const normalized = email.trim().toLowerCase();
     if (this.config.SERVER_ADMIN_EMAILS.includes(normalized)) return true;
@@ -877,7 +883,7 @@ export class AuthService {
   #devPrincipal(): Principal {
     return {
       userId: DEV_USER_ID,
-      sessionId: "dev",
+      sessionId: this.config.UCCH_NATIVE ? "desktop" : "dev",
       scopes: ["read", "write", "exec", "admin"],
     };
   }

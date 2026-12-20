@@ -38,6 +38,7 @@ import { decide, type DecisionContext, type DecisionState } from "./decide.js";
 import { LATENCY_BUCKETS, registry } from "./metrics.js";
 import { turnFailed } from "./project-stats.js";
 import { KeyedWorker } from "./worker.js";
+import { applyRunProjection, isRunEvent } from "./runs/projection.js";
 import { toMembership, toPolicy } from "./workspaces.js";
 
 export type EngineResult =
@@ -680,6 +681,9 @@ export async function applyProjection(
       case "agent.subagent_finished":
         await tx.update(agentRuns).set({ status: event.status, result: event.result }).where(eq(agentRuns.id, event.subagentId));
         break;
+      case "agent.subagent_resumed":
+        await tx.update(agentRuns).set({ attempts: event.attempts, resumedAt: new Date(event.at) }).where(eq(agentRuns.id, event.subagentId));
+        break;
       case "agent.peer_review_requested":
       case "agent.peer_review_started":
         await tx
@@ -1163,6 +1167,8 @@ export async function applyProjection(
         break;
 
       default:
+        // A run's events keep `runs` and `run_features` (plan15 L1, L2).
+        if (isRunEvent(event)) await applyRunProjection(tx, event);
         // Most events are pure log entries with no projection. They are
         // rebuilt by replay rather than denormalized into a table.
         break;

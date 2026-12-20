@@ -1,3 +1,4 @@
+import { projectRoot } from "./trees.js";
 import { lstat, readdir } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
@@ -148,7 +149,7 @@ export class StorageService {
     const cached = this.#sizes.get(projectId);
     if (cached && now - cached.at < SIZE_TTL_MS) return cached.bytes;
 
-    const bytes = directoryBytes(join(this.workspaceRoot, projectId));
+    const bytes = directoryBytes(projectRoot(this.workspaceRoot, projectId));
     this.#sizes.set(projectId, { at: now, bytes });
     // A failed walk is not remembered.
     bytes.catch(() => this.#sizes.delete(projectId));

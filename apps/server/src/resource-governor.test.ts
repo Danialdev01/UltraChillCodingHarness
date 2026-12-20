@@ -307,6 +307,11 @@ describe("ResourceGovernor", () => {
     g.settings.enabled = false;
     g.governor.tick();
     expect(b.calls).toEqual(["freeze:cpu", "thaw"]);
+    // CPU admission is its own setting (plan15 Phase 1): CPU still over, new turns still wait.
+    expect(g.governor.holding).toBe(true);
+    expect(g.governor.holdReason).toBe("cpu");
+    g.settings.cpuAdmission = false;
+    g.governor.tick();
     expect(g.governor.holding).toBe(false);
     expect(g.governor.roomToContinue()).toBe(true);
   });
@@ -329,5 +334,106 @@ describe("ResourceGovernor", () => {
     g.cpu(null);
     g.memory(null);
     expect(g.governor.roomToContinue()).toBe(true);
+  });
+
+  it("a CPU freeze that lasts too long ends in a checkpoint stop for CPU (continued later), once, and memory keeps its own hard stop", () => {
+    const g = setup({ sustainSeconds: 15 });
+    const a = g.turn("a", 1);
+    const b = g.turn("b", 2);
+    g.governor.register(a);
+    g.governor.register(b);
+    g.cpu(95);
+    g.governor.tick();
+    g.at(15_000);
+    g.governor.tick();
+    g.at(15_000 + 10 * 60_000);
+    g.governor.tick();
+    g.at(15_000 + 11 * 60_000);
+    g.governor.tick();
+    // Stopped once, as a pause for CPU: `checkpointStop("cpu")` is what schedules `scheduleContinue(…, "cpu")`.
+    expect(b.calls.filter((call) => call.startsWith("stop:"))).toEqual(["stop:cpu"]);
+    expect(a.calls).toEqual([]);
+
+    const m = setup({ sustainSeconds: 15 });
+    const c = m.turn("c", 1);
+    m.governor.register(c);
+    m.memory(97);
+    m.governor.tick();
+    m.at(11_000);
+    m.governor.tick();
+    expect(c.calls).toEqual(["stop:memory"]);
+  });
+
+  describe("CPU admission (plan15 Phase 1)", () => {
+    it("is on by default, even with the governor's pausing off, and holds new turns at a sustained 85 % while a turn runs", () => {
+      const defaults = readServerResources({});
+      expect(defaults.cpuAdmission).toBe(true);
+      expect(defaults.cpuLimitPercent).toBe(85);
+      const g = setup({ enabled: false, cpuLimitPercent: 85, sustainSeconds: 30 });
+      const a = g.turn("a", 1);
+      g.governor.register(a);
+      g.cpu(90);
+      g.governor.tick();
+      expect(g.governor.holding).toBe(false);
+      g.at(29_000);
+      g.governor.tick();
+      expect(g.governor.holding).toBe(false);
+      g.at(30_000);
+      g.governor.tick();
+      expect(g.governor.holding).toBe(true);
+      expect(g.governor.holdReason).toBe("cpu");
+      // Pausing stays off: nothing running is frozen.
+      expect(a.calls).toEqual([]);
+      // Under the limit but over the resume line: still held, so it does not flap.
+      g.cpu(80);
+      g.at(31_000);
+      g.governor.tick();
+      expect(g.governor.holding).toBe(true);
+      g.cpu(70);
+      g.at(32_000);
+      g.governor.tick();
+      expect(g.governor.holding).toBe(false);
+    });
+
+    it("holds nothing with no agent turn running, on a stale reading, or when turned off", () => {
+      const idle = setup({ sustainSeconds: 15 });
+      idle.cpu(99);
+      idle.governor.tick();
+      idle.at(60_000);
+      idle.governor.tick();
+      expect(idle.governor.holding).toBe(false);
+
+      const off = setup({ cpuAdmission: false, enabled: false, sustainSeconds: 15 });
+      off.governor.register(off.turn("a", 1));
+      off.cpu(99);
+      off.governor.tick();
+      off.at(60_000);
+      off.governor.tick();
+      expect(off.governor.holding).toBe(false);
+
+      const stale = setup({ enabled: false, sustainSeconds: 15 });
+      stale.governor.register(stale.turn("a", 1));
+      stale.cpu(99);
+      stale.governor.tick();
+      stale.at(15_000);
+      stale.governor.tick();
+      expect(stale.governor.holding).toBe(true);
+      stale.cpu(null);
+      stale.at(16_000);
+      stale.governor.tick();
+      expect(stale.governor.holding).toBe(false);
+    });
+
+    it("says memory when memory is what holds, even while CPU is over too", () => {
+      const g = setup({ sustainSeconds: 15 });
+      g.governor.register(g.turn("a", 1));
+      g.cpu(95);
+      g.memory(90);
+      g.governor.tick();
+      g.at(15_000);
+      g.governor.tick();
+      expect(g.governor.holding).toBe(true);
+      expect(g.governor.holdReason).toBe("memory");
+    });
   });
 });

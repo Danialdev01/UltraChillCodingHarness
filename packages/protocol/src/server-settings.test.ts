@@ -6,6 +6,7 @@ describe("readServerResources", () => {
   it("reads nothing as the defaults: off, 85 % each", () => {
     expect(readServerResources(undefined)).toEqual({
       enabled: false,
+      cpuAdmission: true,
       cpuLimitPercent: 85,
       memoryLimitPercent: 85,
       memoryHardLimitPercent: 95,

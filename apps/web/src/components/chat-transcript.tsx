@@ -330,7 +330,7 @@ function describeInput(input: unknown): string {
 }
 
 /** A bullet in the margin, coloured by how the call went. */
-function Bullet({ tone }: { tone: "text" | "running" | "ok" | "error" | "waiting" }) {
+function Bullet({ tone }: { tone: "text" | "running" | "ok" | "error" | "waiting" | "lost" }) {
   return (
     <span
       aria-hidden
@@ -341,12 +341,14 @@ function Bullet({ tone }: { tone: "text" | "running" | "ok" | "error" | "waiting
         tone === "ok" && "bg-success",
         tone === "error" && "bg-danger",
         tone === "waiting" && "bg-ucch-active animate-pulse",
+        tone === "lost" && "bg-warning",
       )}
     />
   )
 }
 
-function toneOf(call: ToolPart, failed = call.isError): "running" | "ok" | "error" | "waiting" {
+function toneOf(call: ToolPart, failed = call.isError): "running" | "ok" | "error" | "waiting" | "lost" {
+  if (call.unfinished) return "lost"
   if (call.result === null) return call.awaitingApproval ? "waiting" : "running"
   return failed ? "error" : "ok"
 }
@@ -357,7 +359,9 @@ function Status({ call, extra }: { call: ToolPart; extra?: React.ReactNode }) {
   return (
     <span className="text-muted-foreground ml-auto flex shrink-0 items-center gap-1.5 text-xs">
       {extra}
-      {call.result === null ? (
+      {call.unfinished ? (
+        <span className="text-warning">no result</span>
+      ) : call.result === null ? (
         call.awaitingApproval ? (
           <span className="text-ucch-active">needs approval</span>
         ) : (

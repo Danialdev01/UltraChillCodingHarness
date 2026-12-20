@@ -17,6 +17,12 @@ import type { ServerCodeIndexLive } from "./code-index.js";
  */
 export const ServerResourceSettings = z.object({
   enabled: z.boolean().default(false),
+  /**
+   * Hold new turns back while CPU stays at `cpuLimitPercent` for
+   * `sustainSeconds`, whether or not `enabled` lets the governor pause
+   * running ones (plan15 Phase 1). The waiting thread says `cpu`.
+   */
+  cpuAdmission: z.boolean().default(true),
   /** Percent of the CPU this server may use: the cgroup's quota, or every core. */
   cpuLimitPercent: z.number().int().min(10).max(100).default(85),
   /** Percent of memory: the cgroup's limit, or the host's RAM. Reclaimable cache does not count. */

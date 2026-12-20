@@ -7,7 +7,7 @@
  * and sends as a message like any other.
  */
 
-export type SlashArg = "model" | "effort" | "harness" | "focus" | "target" | "question";
+export type SlashArg = "model" | "effort" | "harness" | "focus" | "target" | "question" | "goal";
 
 export interface SlashCommand {
   name: string;
@@ -15,7 +15,7 @@ export interface SlashCommand {
   /**
    * What the command chooses between, when it takes a value. `focus` is
    * free text; `target` is a harness to carry the work on in; `question`
-   * is free text asked on the side (`/btw`).
+   * is free text asked on the side (`/btw`); `goal` is a run's goal (`/run`).
    */
   takesArg?: SlashArg;
 }
@@ -24,6 +24,8 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "model", description: "Choose the model", takesArg: "model" },
   { name: "effort", description: "Choose how hard the model thinks", takesArg: "effort" },
   { name: "harness", description: "Choose what runs the agent", takesArg: "harness" },
+  // Sent, as a run's goal (plan15 L1), not as a message.
+  { name: "run", description: "Keep going until done: start a run with this goal", takesArg: "goal" },
   { name: "plan", description: "Plan first: questions, then a plan to approve before anything changes" },
   { name: "research", description: "Turn research mode on or off" },
   { name: "documentation", description: "Turn documentation mode on or off" },
@@ -87,6 +89,12 @@ export function matchCommands(commands: readonly SlashCommand[], query: string):
 /** `/btw <question>`: the question, or null when the draft is not one. */
 export function asideQuestion(draft: string): string | null {
   const match = /^\/btw\s+(\S[\s\S]*)$/.exec(draft);
+  return match ? match[1]!.trim() : null;
+}
+
+/** `/run <goal>`: the goal, or null when the draft is not one. */
+export function runGoal(draft: string): string | null {
+  const match = /^\/run\s+(\S[\s\S]*)$/.exec(draft);
   return match ? match[1]!.trim() : null;
 }
 

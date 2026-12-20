@@ -28,7 +28,7 @@ export interface WorkspaceSessionRow {
   lastActivityAt: Date;
   createdAt: Date;
   createdByUserId: string | null;
-  project: { id: string; hash: string; name: string; stack: string | null };
+  project: { id: string; hash: string; name: string; mode?: string; homeNodeId?: string | null; stack: string | null };
 }
 
 export const SidebarMode = z.enum(["sessions", "projects"]);
@@ -45,7 +45,7 @@ export async function listWorkspaceSessions(
   { archived = false }: { archived?: boolean } = {},
 ): Promise<{
   sessions: WorkspaceSessionRow[];
-  projects: { id: string; hash: string; name: string; stack: string | null; lastActiveAt: Date | null }[];
+  projects: { id: string; hash: string; name: string; mode?: string; homeNodeId?: string | null; stack: string | null; lastActiveAt: Date | null }[];
 }> {
   const latestModel = sql<string | null>`(
     select ${turns.model} from ${turns}
@@ -77,11 +77,18 @@ export async function listWorkspaceSessions(
       model: latestModel,
       lastTurn,
       // Background subagents outlive the turn that sent them: while any is
-      // out, an idle session is still working. Qualified by hand, as in
+      // out, an idle session is still working. A busy child session counts
+      // too: one sent on again by a message after a restart marked its run
+      // failed is working all the same. Qualified by hand, as in
       // `runningCount` (workspaces.ts).
       activeAgents: sql<number>`(
-        select count(*)::int from "agent_runs" r
-        where r."parent_thread_id" = "threads"."id" and r."status" = 'running'
+        select count(*)::int from (
+          select r."child_thread_id" as id from "agent_runs" r
+          where r."parent_thread_id" = "threads"."id" and r."status" = 'running'
+          union
+          select c."id" from "threads" c
+          where c."parent_thread_id" = "threads"."id" and c."status" in ('queued', 'running', 'cancelling', 'paused')
+        ) busy
       )`,
       branch: threads.branch,
       baseBranch: threads.baseBranch,
@@ -100,6 +107,8 @@ export async function listWorkspaceSessions(
       projectId: projects.id,
       projectHash: projects.hash,
       projectName: projects.name,
+      projectMode: projects.location,
+      projectHomeNodeId: projects.homeNodeId,
       projectStack: projects.stack,
       projectBaseBranch: projects.defaultBranch,
       projectRepoUrl: projects.repoUrl,
@@ -124,6 +133,8 @@ export async function listWorkspaceSessions(
       hash: projects.hash,
       name: projects.name,
       stack: projects.stack,
+      mode: projects.location,
+      homeNodeId: projects.homeNodeId,
       lastActiveAt: projects.lastActiveAt,
       baseBranch: projects.defaultBranch,
       repoUrl: projects.repoUrl,
@@ -136,12 +147,14 @@ export async function listWorkspaceSessions(
     // sessions auto-titled from a first message like "# Task: …", so a
     // running session could drop out of the sidebar mid-turn.
     sessions: rows
-      .map(({ projectId, projectHash, projectName, projectStack, projectBaseBranch, projectRepoUrl, ...row }) => ({
+      .map(({ projectId, projectHash, projectName, projectMode, projectHomeNodeId, projectStack, projectBaseBranch, projectRepoUrl, ...row }) => ({
         ...row,
         project: {
           id: projectId,
           hash: projectHash,
           name: projectName,
+          mode: projectMode,
+          homeNodeId: projectHomeNodeId,
           stack: projectStack,
           baseBranch: projectBaseBranch,
           repo: repoLabel(projectRepoUrl),

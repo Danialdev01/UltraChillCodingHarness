@@ -15,18 +15,32 @@
       "icon": "check"
     },
     {
+      "id": "test-changed",
+      "label": "Test changed files",
+      "command": "base='{base}'; case \"$base\" in '{'*) base=HEAD;; esac; env -i PATH=\"$PATH\" HOME=\"$HOME\" LANG=C.UTF-8 CI=1 NO_COLOR=1 pnpm exec vitest run --changed \"$base\"",
+      "cwd": ".",
+      "icon": "check",
+      "check": true,
+      "scope": "test-changed",
+      "timeoutSeconds": 900
+    },
+    {
       "id": "typecheck",
       "label": "Typecheck",
       "command": "pnpm typecheck",
       "cwd": ".",
-      "icon": "check"
+      "icon": "check",
+      "check": true,
+      "scope": "typecheck"
     },
     {
       "id": "lint",
       "label": "Lint",
       "command": "pnpm lint",
       "cwd": ".",
-      "icon": "check"
+      "icon": "check",
+      "check": true,
+      "scope": "lint"
     },
     {
       "id": "clear-shots-attachments",

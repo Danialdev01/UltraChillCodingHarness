@@ -48,7 +48,7 @@ import {
   type ProjectTask,
 } from "@ucch/protocol";
 import { HostProcessHost, createProviders } from "@ucch/providers";
-import { AgentTurnReactor } from "./agent.js";
+import { AgentTurnReactor, type SyncTurnGate } from "./agent.js";
 import { TurnScheduler } from "./turn-scheduler.js";
 import { BridgeLeases } from "./bridge-leases.js";
 import { documentsBackends } from "./documents.js";
@@ -113,6 +113,7 @@ import { registerWopiRoutes, WopiTokens } from "./wopi.js";
 import { AccountAccessService, areaOfRoute, areaRefusal } from "./account-access.js";
 import { usageReport } from "./usage-report.js";
 import { UsageHistoryJob } from "./usage-history.js";
+import { nativeUsageForwarder } from "./native-usage.js";
 import { registerUsageHistoryRoutes } from "./usage-history-routes.js";
 import { ResourceHistory } from "./resource-history.js";
 import { listConsumers } from "./resource-consumers.js";
@@ -127,13 +128,27 @@ import { StorageQuota } from "./storage-quota.js";
 import { registerAdminUserRoutes } from "./admin-users-routes.js";
 import { NodeRegistry } from "./nodes/registry.js";
 import { placementCandidates, registerNodeRoutes } from "./nodes/routes.js";
+import { permitsRemoteProject, registerRemoteProjectSettings, remoteProjectSetting } from "./nodes/remote-project.js";
+import { registerDeviceRoutes } from "./nodes/device-routes.js";
+import { DrizzleNativeStore, nativeHandlers } from "./nodes/native-store.js";
+import { ensureCli, nativeLaunch, prepareGit } from "./native-tools.js";
+import { nativeFolders } from "./native-folders.js";
+import { nativeLogin } from "./native-login.js";
+import { nativeAccount } from "./native-account.js";
+import { hasLocalSecret, LOCAL_SECRET_HEADER } from "./native-shell.js";
 import { diskThreshold, isFull, rank } from "./nodes/placement.js";
 import { RunGate } from "./nodes/run-gate.js";
+import { FsChunkStore, type FolderFs } from "@ucch/sync";
+import * as routedFs from "@ucch/workspace-fs/fs";
+import { DrizzleSyncStore } from "./sync/store.js";
+import { SyncService } from "./sync/service.js";
+import { eventStoreAppender, registerSyncRoutes, syncHandlers } from "./sync/routes.js";
 import { localJournals, ReplicationRelay } from "./nodes/replication.js";
 import { PlacementControl, type PlacementProgress } from "./nodes/placement-control.js";
 import { registerPlacementRoutes } from "./nodes/placement-routes.js";
 import { applyRange, unsatisfiable } from "./http-range.js";
 import { exists as routedExists } from "@ucch/workspace-fs/fs";
+import { accountDefaults, deviceAccountHandlers } from "./nodes/device-account.js";
 import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
 import { bridgeHandlers } from "./nodes/bridge.js";
 import { LOCAL_NODE_ID, NODE_RELEASE, SETTLED_SESSION_RETENTION_DAYS, type NodeCapacity, type WorkspaceHostLoad } from "@ucch/protocol";
@@ -273,6 +288,9 @@ import { needsApproval, registerConnectRoutes } from "./connect/connect-routes.j
 import { allowedOriginsWith, clientIp, isConnectRequest, requestIsHttps, type RequestLike } from "./connect/request-origin.js";
 
 const config = loadConfig();
+const localPrincipal = config.DEV_AUTH_BYPASS || config.UCCH_NATIVE === "1";
+const launchSecret = process.env.UCCH_LOCAL_SECRET;
+delete process.env.UCCH_LOCAL_SECRET;
 setOpenRouterBase(config.OPENROUTER_BASE_URL);
 setModelKeyBase("openrouter", config.OPENROUTER_BASE_URL);
 
@@ -289,7 +307,9 @@ const db = await openDatabase(config.DATABASE_URL, { max: config.DB_POOL_MAX });
 const childPriority = { oomScoreAdj: config.CHILD_OOM_ADJ, nice: config.CHILD_NICE };
 const priorityProbe = probePriorityTools(childPriority);
 const wrapChild = priorityProbe.tools ? wrapperFor(priorityProbe.tools, childPriority) : unwrapped;
-const wrapTerminal = priorityProbe.tools ? wrapperFor(priorityProbe.tools, terminalPriority(childPriority)) : unwrapped;
+const nativeWrapper: typeof unwrapped = (argv, env, cwd) => nativeLaunch(config.WORKSPACE_ROOT, argv, env, cwd);
+if (config.UCCH_NATIVE) void prepareGit(config.WORKSPACE_ROOT);
+const wrapTerminal = config.UCCH_NATIVE ? nativeWrapper : priorityProbe.tools ? wrapperFor(priorityProbe.tools, terminalPriority(childPriority)) : unwrapped;
 
 
 // Before any reactor can want it: a missing or read-only workspace root
@@ -319,6 +339,7 @@ const bus = new EventBus();
 // -- Headless nodes (plan10): where each workspace's bytes and processes are --
 
 const nodeStore = new DrizzleNodeStore(db);
+const nativeStore = new DrizzleNativeStore(db);
 /** One login on main, used on every node (plan10 E). */
 const credentialVault = new CredentialVault({
   credsRoot: config.CREDS_ROOT,
@@ -330,7 +351,12 @@ const nodeRegistry: NodeRegistry = new NodeRegistry({
   store: nodeStore,
   mainVersion: NODE_RELEASE,
   boxKey: credentialVault.box.publicKey,
-  handlers: (nodeId) => ({ ...credentialVault.handlers(nodeId), ...bridgeHandlers(join(config.CREDS_ROOT, "omp-scheduler.sock")) }),
+  handlers: (nodeId) => ({
+    ...deviceAccountHandlers(nodeId, nodeStore, credentialVault, (owner) => accountDefaults(db, owner, config.DEFAULT_MODEL), () => nodeRegistry.state(nodeId)?.boxKey ?? null),
+    ...bridgeHandlers(join(config.CREDS_ROOT, "omp-scheduler.sock")),
+    ...nativeHandlers(nodeId, { nodes: nodeStore, native: nativeStore }),
+    ...syncHandlers(nodeId, syncService),
+  }),
   log: (message) => console.log(`[nodes] ${message}`),
 });
 /** Every `fs` call on `WORKSPACE_ROOT` and every git command goes to the workspace's node (plan10 C6). */
@@ -673,7 +699,7 @@ const providerService = new ProviderService(
   db,
   config,
   new RoutedProcessHost({
-    local: new HostProcessHost({ wrapArgv: wrapChild }),
+    local: new HostProcessHost({ wrapArgv: config.UCCH_NATIVE ? nativeWrapper : wrapChild }),
     credsRoot: config.CREDS_ROOT,
     bridgeSocket: join(config.CREDS_ROOT, "omp-scheduler.sock"),
     credentials: (nodeId, ref, channel) => credentialVault.ensure(nodeId, ref, channel),
@@ -902,10 +928,15 @@ let knowledgeCatalog: KnowledgeCatalog | undefined;
 /** The agents' `db_*` tools over the workspace's saved connections; built with the knowledge tools. */
 let agentDatabase: AgentDatabase | undefined;
 /** Large tool output kept out of the context (plan12), searched by its own thread alone. */
+/** Sync mode's lease for the agent's turns; set once `syncService` exists below. */
+let syncTurnGate: SyncTurnGate | undefined;
 const agentTurns: AgentTurnReactor = new AgentTurnReactor(
   db,
   store,
   {
+    get sync() {
+      return syncTurnGate;
+    },
     get knowledgeTools() {
       return agentKnowledge;
     },
@@ -1230,6 +1261,13 @@ const terminals = new TerminalReactor(
       const row = await agentProfiles.owned(profileId, subject);
       return row && row.provider === provider ? toRef(row) : null;
     },
+    ...(config.UCCH_NATIVE ? {
+      prepareLogin: async (name: "claude" | "codex") => {
+        if ((name === "claude" ? config.CLAUDE_BIN : config.CODEX_BIN) === name) {
+          await ensureCli(name, config.WORKSPACE_ROOT, config.CREDS_ROOT);
+        }
+      },
+    } : {}),
     login: (userId, program, profile) => {
       const env = providerService.loginEnv(userId, program, profile);
       // The login lands in the credential directory; probes are cached, so
@@ -1670,10 +1708,22 @@ const app = Fastify({
   // slow link. Uploads have no size limit, so they have no time limit either.
   serverFactory: (handler) =>
     createServer({ requestTimeout: 0 }, (req, res) => {
+      // Preview and Next can answer before Fastify. Authenticate here and
+      // keep the launch credential out of both upstreams.
+      if (launchSecret) {
+        if (req.url === "/health") return handler(req, res);
+        if (!hasLocalSecret(launchSecret, req.headers[LOCAL_SECRET_HEADER])) {
+          res.writeHead(403, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "this UCCH runtime answers only its desktop window" }));
+          return;
+        }
+        delete req.headers[LOCAL_SECRET_HEADER];
+      }
       if (preview.handleRequest(req, res)) return;
       // Ahead of the web app, which would take `/{hash}/metric` for a workspace page.
       if (web && metricsUrl.matches((req.url ?? "/").split("?")[0]!)) return handler(req, res);
       if (web?.handleRequest(req, res)) return;
+      if (launchSecret) req.headers[LOCAL_SECRET_HEADER] = launchSecret;
       handler(req, res);
     }),
 });
@@ -2037,7 +2087,7 @@ const busPublishes = registry.counter("bus_publish_total", "Project-scoped bus p
   "event",
 ]);
 bus.tap(({ event }) => busPublishes.inc({ event: event.type }));
-registry.gauge("pg_connections", "This database's server connections, by state", ["state"], async (gauge) => {
+if (process.env.DATABASE_DRIVER !== "pglite") registry.gauge("pg_connections", "This database's server connections, by state", ["state"], async (gauge) => {
   let timer: NodeJS.Timeout | undefined;
   try {
     const rows = await Promise.race([
@@ -2779,9 +2829,11 @@ app.get<{ Querystring: { range?: string; tz?: string; billing?: string } }>(
 // Usage history: each person's AI usage, one record per UTC day, kept after
 // the sessions it counts are deleted. Written hourly; yesterday is closed
 // once it is over, and missed days of the last month on start.
+const forwardNativeUsage = config.UCCH_NATIVE ? nativeUsageForwarder(db, (error) => app.log.error({ err: error }, "native usage: forwarding")) : undefined;
 const usageHistory = new UsageHistoryJob({
   db,
   onError: (error, context) => app.log.error({ err: error }, context),
+  ...(forwardNativeUsage ? { onWritten: (day: string) => forwardNativeUsage(day) } : {}),
 });
 usageHistory.start();
 
@@ -4243,11 +4295,12 @@ const notesMirror = new NotesMirror({
   onError: (err, projectId) => app.log.warn({ err, projectId }, "could not write .agent/notes"),
 });
 
-const collabSecretValue = collabSecret();
+// Desktop has no collaboration sidecar. Never connect to a coincidental local service.
+const collabSecretValue = config.UCCH_NATIVE ? null : collabSecret();
 const collab = collabSecretValue
   ? new CollabLink({ upstream: config.COLLAB_UPSTREAM, secret: collabSecretValue, log: app.log })
   : null;
-if (!collab) app.log.error("no SECRET_KEY: the collab service is off, and notes are edited without it");
+if (!collab && !config.UCCH_NATIVE) app.log.error("no SECRET_KEY: the collab service is off, and notes are edited without it");
 
 /**
  * The collab service's calls in, on loopback with the shared secret: never
@@ -4792,7 +4845,7 @@ registerEnvRoutes(app, {
   userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null,
   env: new EnvVarService(
     db,
-    (projectId) => join(config.WORKSPACE_ROOT, projectId),
+    (projectId) => projectRoot(config.WORKSPACE_ROOT, projectId),
     config.SECRET_KEY ?? null,
     async (dir) => {
       await refreshIndexFiles(dir);
@@ -5119,6 +5172,24 @@ registerNodeRoutes(app, {
   },
   localCapacity,
   canCreateWorkspaces: (userId) => auth.canCreateWorkspaces(userId),
+});
+if (launchSecret) {
+  registerRemoteProjectSettings(app, {
+    secret: launchSecret,
+    principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+    setting: remoteProjectSetting(db),
+  });
+}
+registerDeviceRoutes(app, {
+  permitsRemote: (userId, nodeId, projectId) => permitsRemoteProject(db, userId, nodeId, projectId),
+  native: nativeStore,
+  store: nodeStore,
+  registry: nodeRegistry,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  mainUrl: () => webOrigin(config),
+  audit: async (entry) => {
+    await audit.record({ projectId: null, clientId: null, ...entry });
+  },
 });
 
 // -- Workspace backups and import (plan10 H) ----------------------------------------
@@ -5835,6 +5906,35 @@ registerPublicRoutes(app, {
 });
 
 if (config.BROWSER_ENABLED && !browserExecutable) app.log.warn("no Chromium found: agents get no browser tools");
+/** Sync mode (plan14 §3): runner leases, two-way file sync with devices, the device outbox, mode moves. */
+const syncService: SyncService = new SyncService({
+  store: new DrizzleSyncStore(db),
+  chunks: new FsChunkStore(join(dirname(config.WORKSPACE_ROOT), "sync-chunks")),
+  projectRoot: (projectId) => projectRoot(config.WORKSPACE_ROOT, projectId),
+  fs: routedFs as unknown as FolderFs,
+  isMember: async (workspaceId, userId) => Boolean(await workspaceService.membership(workspaceId, userId)),
+  appendUploaded: eventStoreAppender(db, store),
+  // A forced Run here during main's turn: stop that turn, as the stop button does.
+  onLease: (threadId, events) => {
+    for (const e of events) if (e.type === "cancel-turn" && e.nodeId === null) agentTurns.cancelSyncTurn(threadId, e.turnId);
+  },
+});
+syncTurnGate = syncService;
+runGate.setRunnerLookup((threadId) => syncService.runnerFor(threadId));
+registerSyncRoutes(app, {
+  sync: syncService,
+  resolve: async (request) => {
+    const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+    if (!principal) return null;
+    const project = await workspaceService.findByHash(request.params.hash, principal.userId);
+    return project ? { projectId: project.id, userId: principal.userId, canWrite: principal.scopes.includes("exec") } : null;
+  },
+  online: (nodeId) => nodeRegistry.channel(nodeId) !== null,
+  rerun: async (threadId, turnId, userId) => {
+    await agentTurns.rerunOnServer(threadId, turnId, userId);
+  },
+});
+
 registerBrowserRoutes(app, {
   browser,
   unavailable: browserUnavailable,
@@ -7903,6 +8003,11 @@ tunnel.on("status", (status: { state: string; url: string | null; lastError: str
 // -- WebSocket upgrade -------------------------------------------------------
 
 app.server.on("upgrade", (request, socket, head) => {
+  if (!hasLocalSecret(launchSecret, request.headers[LOCAL_SECRET_HEADER])) {
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    return;
+  }
+  if (launchSecret) delete request.headers[LOCAL_SECRET_HEADER];
   // A preview host's upgrades (Vite HMR, say) belong to the dev server.
   if (preview.handleUpgrade(request, socket, head)) return;
 
@@ -7914,7 +8019,7 @@ app.server.on("upgrade", (request, socket, head) => {
   const url = new URL(request.url ?? "/", "http://localhost");
   // Headless nodes (plan10 C1). Never on a DEV_AUTH_BYPASS server unless asked for.
   if (url.pathname === "/api/nodes/ws") {
-    if (config.DEV_AUTH_BYPASS && !config.NODES_DEV_INSECURE) {
+    if (config.UCCH_NATIVE || (config.DEV_AUTH_BYPASS && !config.NODES_DEV_INSECURE)) {
       socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nnodes are refused under DEV_AUTH_BYPASS; set NODES_DEV_INSECURE=1");
       socket.destroy();
       return;
@@ -7944,12 +8049,12 @@ function publicOrigin(): string {
  * The bypass principal is a real row, not a synthetic id: projects carry a
  * foreign key to `users`, so a fabricated user id would fail on first insert.
  */
-if (config.DEV_AUTH_BYPASS) {
+if (localPrincipal) {
   await db
     .insert(users)
-    .values({ id: DEV_USER_ID, githubId: "dev", login: "dev", name: "Local Developer", isServerAdmin: true })
+    .values({ id: DEV_USER_ID, githubId: config.UCCH_NATIVE ? null : "dev", login: config.UCCH_NATIVE ? "desktop" : "dev", name: config.UCCH_NATIVE ? "Local User" : "Local Developer", isServerAdmin: true })
     .onConflictDoUpdate({ target: users.id, set: { isServerAdmin: true } });
-  app.log.warn("DEV_AUTH_BYPASS is enabled: every connection is authenticated as the local dev user");
+  if (config.DEV_AUTH_BYPASS) app.log.warn("DEV_AUTH_BYPASS is enabled: every connection is authenticated as the local dev user");
 }
 
 /**
@@ -8017,6 +8122,16 @@ process.on("SIGINT", () => void shutdown("SIGINT"));
 app.server.keepAliveTimeout = 65_000;
 app.server.headersTimeout = 66_000;
 
+if (config.UCCH_NATIVE) {
+  await nativeFolders(app, db, config.WORKSPACE_ROOT, launchSecret, DEV_USER_ID,
+    (workspace) => workspaceService.allows(workspace, DEV_USER_ID, "project.create"), projectWorkspaces);
+  const account = await nativeAccount(db, config.CREDS_ROOT);
+  providerService.borrowLogin = nativeLogin(async () => (await account()).defaults?.owner);
+  app.get("/api/native/account", async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+    return account();
+  });
+}
 await app.listen({ port: config.PORT, host: config.HOST });
 
 // The tunnel points at the listener, so it comes back only once that is up.
@@ -8061,7 +8176,7 @@ void (async () => {
   const rows = await db.select({ id: projects.id, baseBranch: projects.defaultBranch }).from(projects);
   for (const row of rows) {
     // Routed: a project on a headless node is checked there (and skipped while it is offline).
-    if (!(await routedExists(join(config.WORKSPACE_ROOT, row.id, ".git")).catch(() => false))) continue;
+    if (!(await routedExists(join(projectRoot(config.WORKSPACE_ROOT, row.id), ".git")).catch(() => false))) continue;
     try {
       if (await projectGit.branchExists(row.id, row.baseBranch)) continue;
       const detected = await projectGit.detectBaseBranch(row.id);

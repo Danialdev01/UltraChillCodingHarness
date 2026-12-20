@@ -54,6 +54,8 @@ export interface StoreInput {
    * should still say how much the tool produced.
    */
   rawBytes?: number;
+  /** The command's exit code, when the harness ran it itself (plan15 L5b). */
+  exitCode?: number;
 }
 
 export interface OutputChunk {
@@ -219,7 +221,7 @@ export class AgentOutputs implements OutputStore {
                     .limit(1)
                 )[0]?.id ?? null)
               : null;
-          await tx.insert(toolOutputs).values({ id, threadId: input.threadId, turnId, tool, title, bytes, lines, storedBytes, truncated });
+          await tx.insert(toolOutputs).values({ id, threadId: input.threadId, turnId, tool, title, bytes, lines, storedBytes, truncated, ...(input.exitCode !== undefined ? { exitCode: input.exitCode } : {}) });
           for (let i = 0; i < chunks.length; i += 64) {
             await tx.insert(toolOutputChunks).values(
               chunks.slice(i, i + 64).map((chunk, j) => ({ outputId: id, ord: i + j, firstLine: chunk.firstLine, body: chunk.body })),
@@ -261,6 +263,21 @@ export class AgentOutputs implements OutputStore {
       if (error instanceof Refusal) return { content: error.message, isError: true };
       return { content: `The hidden-output store failed: ${error instanceof Error ? error.message : String(error)}`, isError: true };
     }
+  }
+
+  /**
+   * What a handle cited as evidence stands for (plan15 L5b): this thread's
+   * output, with the command and how it exited. Null for one that is not
+   * this thread's, or never was.
+   */
+  async evidence(threadId: string, outputId: string): Promise<{ title: string; tool: string; exitCode: number | null } | null> {
+    if (!HANDLE.test(outputId)) return null;
+    const [row] = await this.deps.db
+      .select({ title: toolOutputs.title, tool: toolOutputs.tool, exitCode: toolOutputs.exitCode })
+      .from(toolOutputs)
+      .where(and(eq(toolOutputs.id, outputId), eq(toolOutputs.threadId, threadId)))
+      .limit(1);
+    return row ?? null;
   }
 
   /** The output a handle names, if it is this thread's. */

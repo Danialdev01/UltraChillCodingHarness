@@ -44,7 +44,7 @@ export async function placementCandidates(store: NodeStore, registry: NodeRegist
 
 export interface NodeAuditEntry {
   userId: string | null;
-  action: "node.join" | "node.join_token" | "node.update" | "node.drain" | "node.disable" | "node.enable" | "node.revoke" | "node.self_update" | "node.restart" | "node.console";
+  action: "node.join" | "node.join_token" | "node.update" | "node.drain" | "node.disable" | "node.enable" | "node.revoke" | "node.self_update" | "node.restart" | "node.console" | "node.device_sign_in" | "node.device_sign_out" | "node.remote_control";
   targetType: "node";
   targetId: string;
   summary: string;

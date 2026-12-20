@@ -1,5 +1,8 @@
 "use client"
 
+import { readSync } from "@/lib/connect-api"
+import { useProjectHref, useShell } from "@/lib/workspace-context"
+import { TransitionLink } from "@/lib/view-transitions"
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowRightLeftIcon, CopyIcon, FolderXIcon, Loader2Icon, RefreshCwIcon, ServerIcon, TrashIcon, TruckIcon } from "lucide-react"
@@ -47,6 +50,8 @@ function Placement({ workspace, view }: { workspace: Workspace; view: PlacementV
   const qc = useQueryClient()
   const refresh = () => qc.invalidateQueries({ queryKey: qk.placement.one(workspace.id) })
   const busy = view.placementState === "moving" || view.placementState === "failing_over"
+  const shell = useShell()
+  const synced = shell.workspace?.id === workspace.id ? shell.projects.filter((p) => p.mode === "sync") : []
   const secondaryReplica = view.replicas.find((r) => r.nodeId === view.secondary?.nodeId)
   return (
     <div className="flex flex-col gap-8">
@@ -96,6 +101,11 @@ function Placement({ workspace, view }: { workspace: Workspace; view: PlacementV
         )}
       </SettingsSection>
 
+      {synced.length > 0 && (
+        <SettingsSection icon={CopyIcon} title="Synced projects" description="Open a project to review conflicting files and choose which changes to keep.">
+          {synced.map((project) => <SyncedProject key={project.hash} hash={project.hash} name={project.name} />)}
+        </SettingsSection>
+      )}
       {view.conflicts.length > 0 && <Conflicts workspace={workspace} view={view} onChanged={refresh} />}
     </div>
   )
@@ -245,5 +255,24 @@ function Conflicts({ workspace, view, onChanged }: { workspace: Workspace; view:
       ))}
       {error && <p className="text-destructive px-4 pb-3 text-sm">{error}</p>}
     </SettingsSection>
+  )
+}
+
+function SyncedProject({ hash, name }: { hash: string; name: string }) {
+  const hrefOf = useProjectHref()
+  const { data, error } = useQuery({
+    queryKey: ["project-sync", hash, undefined],
+    queryFn: () => readSync(hash),
+    refetchInterval: 15_000,
+    retry: false,
+  })
+  return (
+    <SettingsRow label={name} description={error ? error.message : data?.conflicts.length
+      ? data.conflicts.map(({ path }) => path).join(", ")
+      : data ? "No conflicts" : "Checking sync…"}>
+      <TransitionLink href={hrefOf(hash)} className="text-sm underline underline-offset-4">
+        {data?.conflicts.length ? `Review conflicts (${data.conflicts.length})` : "Open project"}
+      </TransitionLink>
+    </SettingsRow>
   )
 }

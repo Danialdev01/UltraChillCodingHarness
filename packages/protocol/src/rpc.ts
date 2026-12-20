@@ -279,6 +279,15 @@ export const REQUIRED_SCOPE: Record<CommandType, Scope> = {
   "preview.delete": "write",
   // Runs the model, billed as an OMP run is.
   "review.run": "exec",
+  // A run starts sessions on its own until it is done: each spends as a turn does.
+  "run.start": "exec",
+  "run.resume": "exec",
+  "run.extend": "exec",
+  // Approving a list lets the run go on with it.
+  "run.features_decide": "exec",
+  // Stopping spends nothing.
+  "run.pause": "write",
+  "run.stop": "write",
 };
 
 const IMPLIED: Record<Scope, readonly Scope[]> = {

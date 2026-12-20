@@ -42,7 +42,7 @@ export function outputSize(width: number, height: number): { width: number; heig
   return { width: even(width), height: even(height) };
 }
 
-/** ffmpeg's arguments: MJPEG frames on stdin at `RECORD_FPS`, VP9 WebM out, letterboxed to the first frame's size. */
+/** ffmpeg's arguments: MJPEG frames on stdin at `RECORD_FPS`, VP9 WebM out, letterboxed to the starting viewport. */
 export function ffmpegArgs(size: { width: number; height: number }, out: string): string[] {
   const { width: w, height: h } = size;
   return [
@@ -105,6 +105,7 @@ export class Recording {
     private readonly ffmpeg: string,
     maxSeconds: number,
     private readonly onDone: () => void,
+    private readonly viewport: { width: number; height: number } | null,
     private readonly spawnFfmpeg: typeof spawn = spawn,
   ) {
     this.#limit = setTimeout(() => void this.stop("limit"), maxSeconds * 1000);
@@ -124,7 +125,11 @@ export class Recording {
   frame(frame: BrowserFrame): void {
     if (this.#result) return;
     this.#latest = Buffer.from(frame.data, "base64");
-    if (!this.#ffmpeg) this.#start(outputSize(frame.width, frame.height));
+    if (!this.#ffmpeg) {
+      // The tab may already have resized before Chromium delivers its first frame.
+      const { width, height } = this.viewport ?? frame;
+      this.#start(outputSize(width, height));
+    }
   }
 
   #start(size: { width: number; height: number }): void {

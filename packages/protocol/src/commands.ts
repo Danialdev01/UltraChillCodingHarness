@@ -5,6 +5,7 @@ import { PEER_REVIEW_MAX_REVIEWERS } from "./plain.js";
 import { BranchName, PreviewHash, ThreadHash } from "./ids.js";
 import { MessageKnowledge } from "./knowledge.js";
 import { FrameworkChoiceSchema } from "./framework-file.js";
+import { RunBudget, RunContextPolicy, RunEvaluate, RunFeatureChange, RunImport } from "./runs.js";
 
 /**
  * Commands are the only way a client changes anything.
@@ -186,6 +187,66 @@ const ThreadSend = z.object({
    * trusted from here.
    */
   knowledge: MessageKnowledge.optional(),
+  /**
+   * Server-only: the run session this message opens or carries on (plan15
+   * L1). A new index appends `run.session_started` with the message.
+   */
+  run: z.object({ runId: z.string().uuid(), index: z.number().int().positive() }).optional(),
+});
+
+// -- Runs (plan15 L1) ----------------------------------------------------------
+
+/**
+ * Starts a run on a main session: "Keep going until done", `/run <goal>`,
+ * or a Tasks board card's description. The first session plans the
+ * feature list unless `import` brings one in. Budget fields left out take
+ * the defaults (4 h, no money cap, 40 sessions).
+ */
+const RunStart = z.object({
+  type: z.literal("run.start"),
+  threadId: z.string().uuid(),
+  /** Optional: the client may name the run to follow it at once. */
+  runId: z.string().uuid().optional(),
+  goal: z.string().trim().min(1).max(20_000),
+  budget: RunBudget.partial().optional(),
+  contextPolicy: RunContextPolicy.optional(),
+  evaluate: RunEvaluate.optional(),
+  /** Apply the first feature list without asking. Off by default. */
+  autoApprove: z.boolean().optional(),
+  import: RunImport.optional(),
+  /** The harness for the first session, when the thread has not run yet. */
+  provider: ProviderId.optional(),
+  model: z.string().min(1).max(200).optional(),
+});
+
+/** Pause, resume or stop a run. Stop ends it for good (`run.finished`, `stopped`). */
+const runControl = <T extends "run.pause" | "run.resume" | "run.stop">(type: T) =>
+  z.object({ type: z.literal(type), threadId: z.string().uuid(), runId: z.string().uuid() });
+const RunPause = runControl("run.pause");
+const RunResume = runControl("run.resume");
+const RunStop = runControl("run.stop");
+
+/** Adds to the budget: hours, dollars and sessions on top of what it has. A run waiting on its budget carries on. */
+const RunExtend = z.object({
+  type: z.literal("run.extend"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  addHours: z.number().positive().max(24 * 7).optional(),
+  addUsd: z.number().positive().max(10_000).optional(),
+  addSessions: z.number().int().positive().max(200).optional(),
+});
+
+/**
+ * The person's answer to a proposed feature list (the approval diff card).
+ * `changes` replaces what was proposed when the person edited it.
+ */
+const RunFeaturesDecide = z.object({
+  type: z.literal("run.features_decide"),
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  proposalId: z.string().uuid(),
+  approve: z.boolean(),
+  changes: z.array(RunFeatureChange).max(300).optional(),
 });
 
 /**
@@ -587,6 +648,12 @@ export const Command = z.discriminatedUnion("type", [
   PreviewPublish,
   PreviewDelete,
   ReviewRun,
+  RunStart,
+  RunPause,
+  RunResume,
+  RunStop,
+  RunExtend,
+  RunFeaturesDecide,
 ]);
 
 export type Command = z.infer<typeof Command>;

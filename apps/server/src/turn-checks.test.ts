@@ -32,3 +32,20 @@ it("checks a harness with no hook and skips cancelled runs", async () => {
   expect(await checks.finish()).toBeUndefined();
   expect(run).not.toHaveBeenCalled();
 });
+
+it("takes on a subagent's changes until it ends, and checks again for them", async () => {
+  const { checks, run } = fixture("", "", "");
+  await checks.beforeDone();
+  expect(checks.adopt("child-1", "Fix lint", ["a.ts"])).toBe(true);
+  expect(checks.adopt("child-1", "Fix lint", ["a.ts", "b.ts"])).toBe(true);
+  expect(checks.adopted).toEqual([{ label: "Fix lint", paths: ["a.ts", "b.ts"] }]);
+  // The passing result no longer stands: the tree changed under it.
+  expect(await checks.finish()).toEqual({ rounds: 0, passed: true });
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(checks.open).toBe(false);
+  // Ended: the subagent checks its own.
+  expect(checks.adopt("child-2", "Late", ["c.ts"])).toBe(false);
+  const stopped = fixture();
+  stopped.controller.abort();
+  expect(stopped.checks.adopt("child", "x", ["a"])).toBe(false);
+});

@@ -16,6 +16,8 @@ const PUBLIC = [
   // waiting for approval (plan9): neither has a usable session yet.
   /^\/pair\/?$/,
   /^\/approve-device\/?$/,
+  // UCCH Native downloads (plan14 §7): for people who have not signed in on this computer yet.
+  /^\/download(?:\/linux\.sh)?\/?$/,
   /^\/healthz$/,
   /^\/offline$/,
   /^\/dev(?:\/|$)/,

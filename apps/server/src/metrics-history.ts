@@ -218,10 +218,82 @@ export interface WindowDigest {
     overall: Record<string, { samples: number; p75: number | null }>;
     byRoute: { name: string; route: string; samples: number; p75: number | null }[];
   };
+  /**
+   * Agent turns (plan15 Phase 0): where their wall time went, per turn, by
+   * part; the done gate's check runs by kind and how long checks queued for
+   * the server's check queue; the load per core when a turn was admitted
+   * and when a check started; and where comparisons came from.
+   */
+  turns: TurnsDigest;
   /** Every other histogram, all labels together. */
   histograms: Record<string, Timing>;
   /** Every counter's gain, all labels together. */
   counters: Record<string, number>;
+}
+
+/** Seconds rather than milliseconds: turns and checks take minutes. */
+interface Spread {
+  count: number;
+  p50Seconds: number | null;
+  p90Seconds: number | null;
+  meanSeconds: number | null;
+  totalSeconds: number;
+}
+
+export interface TurnsDigest {
+  time: Record<"model" | "tools" | "gate", Spread>;
+  gateChecks: (Spread & { run: string; scope: string })[];
+  gateQueue: Spread;
+  /** 1-minute load average per core: 1 is every core busy. */
+  cpuLoad: Record<"admit" | "gate_check", { samples: number; p50: number | null; p90: number | null }>;
+  /** Comparisons by source: `run`, `disk`, `shared` (another turn's run) and `shared_copy` (another turn's laid-out tree). */
+  baselines: Record<string, number>;
+}
+
+const round3 = (value: number | null): number | null => (value === null ? null : Math.round(value * 1000) / 1000);
+
+function spread(buckets: readonly number[], series: HistogramSeries): Spread {
+  return {
+    count: series.count,
+    p50Seconds: round3(quantile(buckets, series, 0.5)),
+    p90Seconds: round3(quantile(buckets, series, 0.9)),
+    meanSeconds: series.count > 0 ? round3(series.sum / series.count) : null,
+    totalSeconds: Math.round(series.sum * 1000) / 1000,
+  };
+}
+
+export function turnsDigest(data: SnapshotData): TurnsDigest {
+  const part = (family: SnapshotData["histograms"][string] | undefined, keyOf: (labels: Record<string, string>) => string | null, key: string) => {
+    const group = groupBy(family, keyOf).get(key);
+    return spread(family?.buckets ?? [], sumSeries(group?.series ?? [], family?.buckets.length ?? 0));
+  };
+  const time = data.histograms.turn_time_seconds;
+  const checks = data.histograms.done_gate_check_seconds;
+  const queue = data.histograms.done_gate_queue_seconds;
+  const load = data.histograms.cpu_load_per_core;
+  const loadAt = (moment: string) => {
+    const group = groupBy(load, (l) => l.moment ?? "").get(moment);
+    const total = sumSeries(group?.series ?? [], load?.buckets.length ?? 0);
+    return {
+      samples: total.count,
+      p50: round3(quantile(load?.buckets ?? [], total, 0.5)),
+      p90: round3(quantile(load?.buckets ?? [], total, 0.9)),
+    };
+  };
+  const baselines = data.counters.done_gate_baselines_total;
+  return {
+    time: {
+      model: part(time, (l) => l.part ?? "", "model"),
+      tools: part(time, (l) => l.part ?? "", "tools"),
+      gate: part(time, (l) => l.part ?? "", "gate"),
+    },
+    gateChecks: [...groupBy(checks, (l) => `${l.run}\u0001${l.scope}`)]
+      .map(([, group]) => ({ run: group.labels.run ?? "", scope: group.labels.scope ?? "", ...spread(checks!.buckets, sumSeries(group.series, checks!.buckets.length)) }))
+      .sort((a, b) => b.totalSeconds - a.totalSeconds),
+    gateQueue: spread(queue?.buckets ?? [], sumSeries(Object.values(queue?.series ?? {}), queue?.buckets.length ?? 0)),
+    cpuLoad: { admit: loadAt("admit"), gate_check: loadAt("gate_check") },
+    baselines: { ...baselines?.values },
+  };
 }
 
 const TOP_ROUTES = 15;
@@ -321,6 +393,7 @@ export function digestWindow(
       topStatements: statements.sort((a, b) => b.totalSeconds - a.totalSeconds).slice(0, TOP_STATEMENTS),
     },
     webVitals: { overall, byRoute: byRoute.slice(0, 40) },
+    turns: turnsDigest(data),
     histograms,
     counters,
   };

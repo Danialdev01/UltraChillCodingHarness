@@ -11,6 +11,7 @@ async function main(): Promise<void> {
   const scrubbed = scrubProcessEnv();
   if (scrubbed.length) console.warn(`[ucch-node] removed ${scrubbed.join(", ")} from the node's environment: runs use the login on main`);
   const config = loadNodeConfig();
+  delete process.env.UCCH_NODE_KEY_PEM;
   await HeadlessNode.checkDataDir(config);
   console.log(`[ucch-node] waiting for main at ${config.mainUrl}`);
   const node = new HeadlessNode(config);

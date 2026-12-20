@@ -966,6 +966,15 @@ describe("the tool surface", () => {
       "use_skill",
       "output_search",
       "output_read",
+      "run_status",
+      "run_feature_claim",
+      "run_feature_submit",
+      "run_feature_note",
+      "run_feature_block",
+      "run_features_propose",
+      "run_feature_contract",
+      "run_feature_verdict",
+      "run_evidence_command",
     ]);
   });
 
@@ -1099,7 +1108,9 @@ describe("the tool surface", () => {
           // Bound by the server (`RegistryOptions.skills`) when the owner has skills.
           n !== "use_skill" &&
           // Bound by the server (`RegistryOptions.outputs`) where it has a database.
-          !n.startsWith("output_"),
+          !n.startsWith("output_") &&
+          // Offered on a run's turns alone (`RegistryOptions.runs`).
+          !n.startsWith("run_"),
       ),
     );
   });

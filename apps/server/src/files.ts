@@ -1,3 +1,4 @@
+import { windowsPathProblem } from "@ucch/workspace-fs";
 import { createHash } from "node:crypto";
 import { parseRange, streamRange, type ByteRange } from "./http-range.js";
 import { constants, lstat as routedLstat, realpath as routedRealpath } from "@ucch/workspace-fs/fs";
@@ -20,7 +21,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertRealpathInside, isGitInternalPath } from "@ucch/agent";
 import { normalizeWorkspacePath } from "@ucch/protocol";
-import type { TreeTarget } from "./trees.js";
+import { projectRoot, type TreeTarget } from "./trees.js";
 
 /**
  * The project's files, as the browser is allowed to see them.
@@ -96,7 +97,7 @@ export class WorkspaceFiles {
   }
 
   root(projectId: TreeTarget): string {
-    return typeof projectId === "string" ? resolve(this.workspaceRoot, projectId) : resolve(projectId.tree);
+    return typeof projectId === "string" ? resolve(projectRoot(this.workspaceRoot, projectId)) : resolve(projectId.tree);
   }
 
   /**
@@ -117,6 +118,11 @@ export class WorkspaceFiles {
    */
   resolve(projectId: TreeTarget, path: string): string {
     if (isAbsolute(path)) throw new PathError(`path must be relative: ${path}`);
+    if (process.platform === "win32") {
+      const problem = windowsPathProblem(path);
+      if (problem) throw new PathError("Invalid Windows path containing " + problem);
+      path = path.replaceAll("\\", "/");
+    }
     const normalized = normalizeWorkspacePath(path);
     if (normalized === null) throw new PathError(`path escapes the workspace: ${path}`);
     if (isGitInternalPath(normalized)) throw new PathError(`the .git directory cannot be edited: ${path}`);
@@ -526,7 +532,7 @@ async function walk(dir: string, budget: { left: number }): Promise<FileNode[]> 
       batch.forEach((folder, i) => {
         for (const entry of listed[i]!) {
           if (budget.left <= 0) return;
-          if (HIDDEN.has(entry.name)) continue;
+          if (HIDDEN.has(entry.name) || (entry.name === "worktrees" && folder.dir === join(dir, ".ucch"))) continue;
           budget.left--;
 
           // A symlink is listed as a file whatever it points at, and never

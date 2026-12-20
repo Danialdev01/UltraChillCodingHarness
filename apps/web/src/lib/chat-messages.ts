@@ -58,6 +58,12 @@ export interface ToolPart {
   /** Made for subagents whose call was never seen: it has no result of its own. */
   orphan?: true;
   /**
+   * Its turn ended and no result came: a restart, a crash or a cut-off
+   * stream lost it. Not running any more, and not known to have succeeded,
+   * so it is drawn as neither.
+   */
+  unfinished?: true;
+  /**
    * How far a long call has got (`agent.tool_progress`), 0 to 1, and what
    * it is doing: an image or a document being made. Live only.
    */
@@ -564,6 +570,13 @@ export function toMessages(
       // Native children are observed by the parent's process. Independent
       // application child sessions can continue after their parent replies.
       if (part.kind === "tool") for (const run of part.subagents ?? []) if (run.status === "running" && !run.childThreadId) run.status = "aborted";
+      // A call still waiting for its result when the turn ended will never
+      // get one: draw it as lost, not as running forever. A call with
+      // subagents is told by their runs, which have their own ends.
+      if (part.kind === "tool" && part.result === null && !part.orphan && !part.subagents?.length) {
+        part.unfinished = true;
+        delete part.awaitingApproval;
+      }
     }
     // A run resumed by this turn hangs from an earlier turn's card.
     for (const entry of runs.values()) {
@@ -821,6 +834,7 @@ export function toMessages(
           call.result = event.content;
           call.isError = event.isError;
           call.durationMs = event.durationMs;
+          delete call.unfinished;
         } else {
           // A result whose call was never seen -- the window slid past it.
           // Better a row with an unknown name than a silently dropped result.
@@ -986,7 +1000,8 @@ export function toMessages(
           text: "",
           parts: [],
           streaming: false,
-          stopReason: "dequeued",
+          // A Sync session a device runs: the message went to that device.
+          stopReason: event.reason === "device" ? "device" : "dequeued",
           startedAt: null,
           completedAt: row.receivedAt ?? null,
         });
@@ -1240,6 +1255,7 @@ export function describeStop(stopReason: string | null | undefined): string | nu
   if (stopReason === "cancelled") return "Stopped at your request.";
   // A `turn.dequeued`: there is no answer at all, early or otherwise.
   if (stopReason === "dequeued") return "Stopped before it started.";
+  if (stopReason === "device") return "Sent to the device this session runs on. It runs there, and its answer arrives when the device syncs.";
   if (stopReason === "max_iterations") {
     return "Stopped after reaching the maximum number of steps for one turn.";
   }
@@ -1418,10 +1434,15 @@ function findSeam(text: string, from: number): number | null {
  * "Cooked for 8m 49s · done 6:42 PM", or "paused", "cut off" or "stopped"
  * for a turn that did not get to finish. Either half is dropped when the event
  * behind it was not seen, and the whole line when neither was.
+ *
+ * `outstanding` is what the session still has out when this is its newest
+ * turn ("1 subagent still working"): the turn replied, but the work is not
+ * done, so it says "replied" and what is left rather than "done".
  */
 export function describeTiming(
   message: Pick<ChatMessage, "startedAt" | "completedAt" | "stopReason">,
   locale?: string,
+  outstanding?: string | null,
 ): string | null {
   const { startedAt, completedAt } = message;
   const parts: string[] = [];
@@ -1433,8 +1454,9 @@ export function describeTiming(
       hour: "numeric",
       minute: "2-digit",
     });
-    const ended = { paused: "paused", interrupted: "cut off", cancelled: "stopped" }[message.stopReason ?? ""] ?? "done";
-    parts.push(`${ended} ${time}`);
+    const stopped = { paused: "paused", interrupted: "cut off", cancelled: "stopped" }[message.stopReason ?? ""];
+    parts.push(`${stopped ?? (outstanding ? "replied" : "done")} ${time}`);
+    if (outstanding) parts.push(outstanding);
   }
   return parts.length ? parts.join(" · ") : null;
 }

@@ -363,7 +363,8 @@ type LiveEvent = Extract<
       | "agent.output_progress"
       | "agent.retry"
       | "agent.subagent_progress"
-      | "agent.tool_progress";
+      | "agent.tool_progress"
+      | "agent.checks_progress";
   }
 >;
 
@@ -375,6 +376,7 @@ const LIVE: ReadonlySet<DomainEvent["type"]> = new Set([
   "agent.retry",
   "agent.subagent_progress",
   "agent.tool_progress",
+  "agent.checks_progress",
 ]);
 
 /** A turn still streaming, as `overlayLive` reads it. */

@@ -10,11 +10,13 @@ Most UCCH use is in the browser, and everything runs on main: files, agents, ter
 
 ## Description: three modes per project
 
-| Mode | Where the code lives | Where sessions and terminals run | Upside | Downside |
-| --- | --- | --- | --- | --- |
-| **Cloud** | On main (or the workspace's server), as today | On main | Use it anywhere, from any browser | Uses the server's CPU, memory and disk. A poor fit for big Docker stacks, GPU work, or desktop and mobile builds |
-| **Sync** | On main, with a clone on one or more of the person's devices | On whichever place holds the session's **runner lease**: main or a device | Local hardware, and you can still reach the project from anywhere. Chats and changes show up live on the web and on every device | Edits from two places can conflict. Handled with one runner per session, queued chats, versioned files and a conflict folder |
-| **Native** | Only on the device | On the device | Private, works offline, costs main nothing | Only on that machine. Usage and metrics still go to the account |
+
+| Mode       | Where the code lives                                         | Where sessions and terminals run                                          | Upside                                                                                                                           | Downside                                                                                                                     |
+| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| **Cloud**  | On main (or the workspace's server), as today                | On main                                                                   | Use it anywhere, from any browser                                                                                                | Uses the server's CPU, memory and disk. A poor fit for big Docker stacks, GPU work, or desktop and mobile builds             |
+| **Sync**   | On main, with a clone on one or more of the person's devices | On whichever place holds the session's **runner lease**: main or a device | Local hardware, and you can still reach the project from anywhere. Chats and changes show up live on the web and on every device | Edits from two places can conflict. Handled with one runner per session, queued chats, versioned files and a conflict folder |
+| **Native** | Only on the device                                           | On the device                                                             | Private, works offline, costs main nothing                                                                                       | Only on that machine. Usage and metrics still go to the account                                                              |
+
 
 Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud sync** uploads it to main and makes it a **Sync** project. On a Windows PC with UCCH Native, the same project appears in the sidebar. There you can **Clone to this device** and run it locally, or **Run on server** and drive it as a Cloud session. On the web the project works as normal; when a session's runner is the Linux PC, its turns run there.
 
@@ -60,20 +62,22 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
 
 ## Decisions
 
-| # | Decision | Why |
-| --- | --- | --- |
-| D1 | **Electron** shell. | The runtime is Node (node-pty, the server, headless). Electron runs it in-process with no sidecar, and its auto-update support is mature. |
-| D2 | **Two update layers.** The *app layer* (server bundle, web standalone, headless bundle) is swapped silently when the app is idle, with no reinstall. The *shell layer* (Electron and native modules) uses `electron-updater` and installs on quit or restart. | Most releases change only JavaScript, so they arrive like a website deploy. The shell changes rarely. |
-| D3 | A release on **every push to `main`** once CI is green. | Matches how main deploys today. The desktop never lags the web. |
-| D4 | The repository is **public**. Clients download straight from **GitHub Releases** (asset URLs, not the API). | No token needed, main stays out of the update path, and updates work even when main is down. |
-| D5 | **PGlite** as the local database, with the same Drizzle schema and migrations as main. | One schema and one query dialect. Nothing to install. |
-| D6 | **Access:** the owner's devices control each other. Workspace members may also run sessions on a device for **Sync** projects in that workspace. | Your machine is yours. Sharing happens through a synced project. |
-| D7 | **One runner per session** in Sync mode: a lease. Chats from elsewhere queue for the runner. Files sync both ways with a version per file. True clashes go to `.ucch-conflicts/`. | Predictable. No two agents edit one worktree at once. |
-| D8 | **Native projects can be driven from the web, opt-in per project.** Frames are relayed live through main and never stored. Off by default. | Native stays private unless the owner chooses otherwise. |
-| D9 | **Windows runs commands natively** (Git Bash, falling back to PowerShell). **WSL2 can be turned on per project.** | Works on a stock Windows PC. WSL is there for Linux-only toolchains. |
-| D10 | **Linux ships as an AppImage.** | It updates itself, needs no root, and runs on Arch as is. |
-| D11 | **Windows installers are unsigned for now**, with a later phase for **Azure Trusted Signing**. Every update package is checked against UCCH's own **Ed25519 release key**, signed or not. | Ship now. Update integrity never depends on Authenticode. |
-| D12 | **No setup:** sign in through the browser with a device code. The device joins as a **personal node** owned by the user, with no admin and no join token. Logins come from main's vault, and defaults come from account settings. | "Install, sign in, done." |
+
+| #   | Decision                                                                                                                                                                                                                                                      | Why                                                                                                                                       |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | **Electron** shell.                                                                                                                                                                                                                                           | The runtime is Node (node-pty, the server, headless). Electron runs it in-process with no sidecar, and its auto-update support is mature. |
+| D2  | **Two update layers.** The *app layer* (server bundle, web standalone, headless bundle) is swapped silently when the app is idle, with no reinstall. The *shell layer* (Electron and native modules) uses `electron-updater` and installs on quit or restart. | Most releases change only JavaScript, so they arrive like a website deploy. The shell changes rarely.                                     |
+| D3  | A release on **every push to `main`** once CI is green.                                                                                                                                                                                                       | Matches how main deploys today. The desktop never lags the web.                                                                           |
+| D4  | The repository is **public**. Clients download straight from **GitHub Releases** (asset URLs, not the API).                                                                                                                                                   | No token needed, main stays out of the update path, and updates work even when main is down.                                              |
+| D5  | **PGlite** as the local database, with the same Drizzle schema and migrations as main.                                                                                                                                                                        | One schema and one query dialect. Nothing to install.                                                                                     |
+| D6  | **Access:** the owner's devices control each other. Workspace members may also run sessions on a device for **Sync** projects in that workspace.                                                                                                              | Your machine is yours. Sharing happens through a synced project.                                                                          |
+| D7  | **One runner per session** in Sync mode: a lease. Chats from elsewhere queue for the runner. Files sync both ways with a version per file. True clashes go to `.ucch-conflicts/`.                                                                             | Predictable. No two agents edit one worktree at once.                                                                                     |
+| D8  | **Native projects can be driven from the web, opt-in per project.** Frames are relayed live through main and never stored. Off by default.                                                                                                                    | Native stays private unless the owner chooses otherwise.                                                                                  |
+| D9  | **Windows runs commands natively** (Git Bash, falling back to PowerShell). **WSL2 can be turned on per project.**                                                                                                                                             | Works on a stock Windows PC. WSL is there for Linux-only toolchains.                                                                      |
+| D10 | **Linux ships as an AppImage.**                                                                                                                                                                                                                               | It updates itself, needs no root, and runs on Arch as is.                                                                                 |
+| D11 | **Windows installers are unsigned for now**, with a later phase for **Azure Trusted Signing**. Every update package is checked against UCCH's own **Ed25519 release key**, signed or not.                                                                     | Ship now. Update integrity never depends on Authenticode.                                                                                 |
+| D12 | **No setup:** sign in through the browser with a device code. The device joins as a **personal node** owned by the user, with no admin and no join token. Logins come from main's vault, and defaults come from account settings.                             | "Install, sign in, done."                                                                                                                 |
+
 
 ## Architecture
 
@@ -102,14 +106,16 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
 
 ### What lives where
 
-| Data | Cloud | Sync | Native |
-| --- | --- | --- | --- |
-| Code and `.git` | main | main + device clones | device |
-| Threads, events, turns | main | main (sequencer); the device caches them and holds an outbox | device PGlite |
-| Agent and terminal processes | main | the runner (main or a device) | device |
-| Notes, tasks, `.agent/` | main | main (synced as files) | device |
-| Usage and metrics | main | main | device, uploaded as roll-ups |
-| Claude and Codex logins | vault | vault, sealed to the runner | vault, sealed to the device and cached for offline use |
+
+| Data                         | Cloud | Sync                                                         | Native                                                 |
+| ---------------------------- | ----- | ------------------------------------------------------------ | ------------------------------------------------------ |
+| Code and `.git`              | main  | main + device clones                                         | device                                                 |
+| Threads, events, turns       | main  | main (sequencer); the device caches them and holds an outbox | device PGlite                                          |
+| Agent and terminal processes | main  | the runner (main or a device)                                | device                                                 |
+| Notes, tasks, `.agent/`      | main  | main (synced as files)                                       | device                                                 |
+| Usage and metrics            | main  | main                                                         | device, uploaded as roll-ups                           |
+| Claude and Codex logins      | vault | vault, sealed to the runner                                  | vault, sealed to the device and cached for offline use |
+
 
 ## Spec
 
@@ -141,27 +147,28 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
   - `projects.mode` `text not null default 'cloud'`: `cloud`, `sync` or `native`.
   - `projects.home_node_id`: the device that created a Native project.
   - New table `project_devices`:
-
-    | Column | Meaning |
-    | --- | --- |
-    | `project_id`, `node_id` (primary key) | Which project on which device |
-    | `local_path` | Where the clone lives on the device |
-    | `state` | `cloning`, `in_sync`, `behind`, `offline`, `conflict` or `detached` |
-    | `last_version` | Last synced version |
-    | `wsl` | bool |
-    | `created_at`, `updated_at` | |
-
+    
+    | Column                                | Meaning                                                             |
+    | ------------------------------------- | ------------------------------------------------------------------- |
+    | `project_id`, `node_id` (primary key) | Which project on which device                                       |
+    | `local_path`                          | Where the clone lives on the device                                 |
+    | `state`                               | `cloning`, `in_sync`, `behind`, `offline`, `conflict` or `detached` |
+    | `last_version`                        | Last synced version                                                 |
+    | `wsl`                                 | bool                                                                |
+    | `created_at`, `updated_at`            |                                                                     |
+    
   - Native projects are rows in the **device's** PGlite. Main keeps only a stub: id, name, device, `remote_control` flag, and no code.
 - **Opening a folder in place:** **Open folder** registers an existing directory as a Native project without copying it. A folder that is not a git repository is offered `git init`, which can be skipped. Session worktrees go under `<folder>/.ucch/worktrees/` (added to `.git/info/exclude`) or, if that is not allowed, under app data.
 - **Moving between modes:**
-
-  | From → to | Action | What happens |
-  | --- | --- | --- |
-  | native → sync | **Turn on cloud sync** | Pick a workspace. Upload a full snapshot, including `.git` and minus `.ucchignore` and the default ignores. Upload local threads and events (renumbered by main). Make `project_devices` the first clone. |
-  | sync → native | **Detach** | Keep the local copy and history. Main's copy is archived for 30 days, then deleted. |
-  | cloud → sync | **Clone to this device** | Download a snapshot and start two-way sync. The project stays `sync` while any device holds a clone. |
-  | sync → cloud | **Remove from this device** | When the last clone is removed, the mode returns to `cloud`. |
-  | native → cloud | Sync, then remove the device clone | |
+  
+  | From → to      | Action                             | What happens                                                                                                                                                                                              |
+  | -------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | native → sync  | **Turn on cloud sync**             | Pick a workspace. Upload a full snapshot, including `.git` and minus `.ucchignore` and the default ignores. Upload local threads and events (renumbered by main). Make `project_devices` the first clone. |
+  | sync → native  | **Detach**                         | Keep the local copy and history. Main's copy is archived for 30 days, then deleted.                                                                                                                       |
+  | cloud → sync   | **Clone to this device**           | Download a snapshot and start two-way sync. The project stays `sync` while any device holds a clone.                                                                                                      |
+  | sync → cloud   | **Remove from this device**        | When the last clone is removed, the mode returns to `cloud`.                                                                                                                                              |
+  | native → cloud | Sync, then remove the device clone |                                                                                                                                                                                                           |
+  
 
 ### 3. Sync mode
 
@@ -169,7 +176,7 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
   - `threads.runner_node_id` (null means main), `runner_lease_until` and `runner_epoch`.
   - The runner renews every 10 s and the lease lasts 30 s.
   - **Run here** and **Run on server** move the lease at a turn boundary. A running turn finishes first, or is cancelled after a confirmation.
-  - If a device runner's lease runs out mid-turn (sleep, lost network), the turn is marked *interrupted on <device>*. The next message asks to run it on the server or wait for the device.
+  - If a device runner's lease runs out mid-turn (sleep, lost network), the turn is marked *interrupted on &lt;device&gt;*. The next message asks to run it on the server or wait for the device.
 - **Chat queue:**
   - A message sent from anywhere is written to main's event log with its seq, then delivered to the runner.
   - A message that arrives while a turn is running joins the existing queue (pause and queue cards).
@@ -178,7 +185,7 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
 - **Device outbox (offline):**
   - Events made on a device runner while offline go to a local outbox with `(thread, local_seq, origin_node, epoch)`.
   - On reconnect they are uploaded idempotently, keyed by `(origin_node, local_seq)`, and main assigns real seqs.
-  - Only the lease holder may write turn events. A device that lost the lease uploads its offline turn as a **branch turn** shown as "ran offline on <device>", and does not interleave it.
+  - Only the lease holder may write turn events. A device that lost the lease uploads its offline turn as a **branch turn** shown as "ran offline on &lt;device&gt;", and does not interleave it.
 - **Two-way file sync** (extends `replication.ts` and `services/journal.ts`):
   - Each side journals changes with `path, size, mtime, sha256`.
   - Each file has a version vector `{nodeId: counter}`, stored on main in `project_file_versions` and on the device in PGlite.
@@ -195,7 +202,7 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
   - The local runtime writes the same usage records as main.
   - A roll-up job builds `usage_days`-shaped rows per day, model and project. Project names are hashed unless the owner allows names.
   - The rows go into the outbox and are uploaded to `POST /api/nodes/usage` over the link.
-  - Main stores them with `meta.source = {nodeId}`, so **Account → Usage** shows totals with a per-device split, and Native projects are labelled "on <device>".
+  - Main stores them with `meta.source = {nodeId}`, so **Account → Usage** shows totals with a per-device split, and Native projects are labelled "on &lt;device&gt;".
   - Runtime metrics (CPU, memory, disk, GPU when available) travel on the node heartbeat, as servers' do today.
 - **Remote control (D8):**
   - Per-project toggle **Allow control from the web**, off by default.
@@ -239,7 +246,7 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
     1. Download `manifest.json` and its `.sig` from `desktop-latest` and verify the signature against the public key built into the shell.
     2. If `sha` differs, download the tarball in the background, check its sha256, and unpack it into `<appData>/versions/<sha>/`.
     3. **Swap when idle:** no turn running and no terminal input for 60 s, or at once when the window is hidden. Stop the utility process, start it on the new version, run its PGlite migrations, wait for `/health`, then reload the window.
-    4. A subtle toast says "Updated to <sha>", with a changelog link that is the commit list from GitHub.
+    4. A subtle toast says "Updated to &lt;sha&gt;", with a changelog link that is the commit list from GitHub.
   - **Rollback:** if the health check fails within 30 s, or the new runtime crashes twice within 5 minutes, go back to the previous version and mark the sha bad so it is never retried. Back up the database (copy the PGlite directory) before migrations, and restore it on rollback. The last 3 versions are kept.
   - **Shell layer:** when `manifest.shellMin` is higher than the running shell, or a new shell is published, electron-updater downloads it in the background and installs on quit. If the shell is too old for the new app layer, the app layer waits and a banner asks to restart.
   - **Compatibility with main:** the link handshake sends `protocol`. If main is newer, the device updates before any synced writes. Native work continues offline in the meantime.
@@ -250,7 +257,7 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
 - **Download page** `https://<main>/download`:
   - detects the OS and links straight to the latest GitHub asset;
   - has a copy button for an optional one-liner: `curl -fsSL https://<main>/download/linux.sh | sh`, which fetches the AppImage into `~/.local/bin` and writes a `.desktop` file.
-- **Windows:** run the `.exe`. It installs per user with no admin rights and no questions, starts the app, and the app shows **Sign in**. The SmartScreen "More info → Run anyway" note is on the download page until signing lands (D11).
+- **Windows:** run the `.exe`. It installs per user with no admin rights and no questions, starts the app, and the app shows **Sign in**. Check the publisher before accepting the signed installer.
 - **Arch:** `chmod +x UCCH-*.AppImage && ./UCCH-*.AppImage`. The first run offers desktop integration (menu entry and icon). FUSE2 note: `pacman -S fuse2`, or run with `--appimage-extract-and-run`.
 - **Setup after install:** one click (Sign in), then approve in the browser.
 
@@ -267,30 +274,42 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
 
 ### Phase 0 — Spike: run UCCH outside Docker on PGlite
 
-- [ ] Add `@electric-sql/pglite` and the Drizzle `pglite` driver to `packages/db`, behind a `DATABASE_DRIVER=pglite|postgres` switch in [packages/db/src/index.ts](../../packages/db/src/index.ts). Run all migrations on PGlite and list the ones that fail (extensions such as `pg_stat_statements`, `pg_trgm`, `vector`).
-- [ ] Make Postgres-only features optional: metrics SQL top list, search, any `LISTEN/NOTIFY`. Record each fallback in this plan.
-- [ ] Make [apps/headless/src/paths.ts](../../apps/headless/src/paths.ts) and [config.ts](../../apps/headless/src/config.ts) work without Docker: data root from an argument, no `/run/ucch` (use app data with mode 0700), Windows paths.
+- [x] Add `@electric-sql/pglite` and the Drizzle `pglite` driver to `packages/db`, behind a `DATABASE_DRIVER=pglite|postgres` switch in [packages/db/src/index.ts](../../packages/db/src/index.ts). Run all migrations on PGlite and list the ones that fail (extensions such as `pg_stat_statements`, `pg_trgm`, `vector`).
+- [x] Make Postgres-only features optional: metrics SQL top list, search, any `LISTEN/NOTIFY`. Record each fallback in this plan.
+- [x] Make [apps/headless/src/paths.ts](../../apps/headless/src/paths.ts) and [config.ts](../../apps/headless/src/config.ts) work without Docker: data root from an argument, no `/run/ucch` (use app data with mode 0700), Windows paths.
 - [ ] Make the server boot with headless services **in-process** (an `embedded` executor next to `remote-executor.ts`), so a laptop runs one process tree.
-- [ ] Create `apps/desktop` (Electron, electron-builder, TypeScript, esbuild). It starts the runtime in a utility process and loads `http://127.0.0.1:<port>`.
+- [x] Create `apps/desktop` (Electron, electron-builder, TypeScript, esbuild). It starts the runtime in a utility process and loads `http://127.0.0.1:<port>`.
 - [ ] Measure: install size, cold start, idle memory, PGlite query times against Postgres for the thread replay path. **Gate:** cold start under 5 s and idle memory under 600 MB, or revisit D5.
+
+#### Phase 0 measurements and D5 review
+
+The Linux x64 production layer ran on Node 22 with the API and standalone Next. The sample excludes Electron, the installer and the signed-in device process. The initial archive was 64,422,815 bytes and unpacked to 261,962,306 bytes. Fresh startup took 12.920 s and combined RSS after eight idle seconds was 701 MiB. Restart took 5.845 s and 553 MiB. Both starts returned HTTP 200 and WebSocket 101 with the launch header and 403 without it for the protected routes.
+
+All 91 migrations in that layer ran on PGlite. Full-text and trigram search worked with the bundled pg\_trgm extension. PGlite omits the pg\_connections gauge. The SQL top list uses the existing Drizzle duration histogram. No LISTEN/NOTIFY dependency was found. Native commands use EmbeddedExecutor inside the API. The signed-in device link still runs in a separate utility process.
+
+For the newest 128 of 10,000 events with 512-byte text, 50 warm EventStore.readThreadRaw calls gave median and p95 times of 28.55 and 38.86 ms on PGlite versus 4.07 and 10.56 ms on PostgreSQL. Reproduce with `pnpm exec tsx apps/server/scripts/desktop-replay.ts` using a disposable PostgreSQL DATABASE\_URL and `pnpm exec tsx scripts/desktop/smoke-runtime.ts <unpacked-layer>` for startup.
+
+With a fresh, pre-migrated template built from the same 91 migrations, the archive grew to 69,761,054 bytes and unpacked to 305,695,204 bytes. The extracted layer passed the same HTTP and WebSocket checks. First startup took 8.364 s at 602 MiB idle and restart took 5.811 s at 532 MiB idle. These single runs on a shared machine include template copying but exclude unpacking. Both first-start targets are still missed.
+
+D5 remains provisional. The template reduces initialization work without changing query semantics. It cannot address the observed replay cost. Before accepting D5, compare bundled PostgreSQL under the same load and include the full signed-in shell in the startup and memory measurements.
 
 ### Phase 1 — Release pipeline and self-update
 
-- [ ] `.github/workflows/desktop.yml`: app tarball, NSIS and AppImage builds (matrix `windows-latest`, `ubuntu-latest`), `@electron/rebuild` for node-pty, signed manifest, GitHub Release `desktop-<sha>` plus `desktop-latest`, and pruning to 10.
-- [ ] `apps/desktop/src/update/`: `manifest.ts` (fetch and verify Ed25519), `app-layer.ts` (download, unpack, version dirs, idle swap, health check, rollback, bad-sha list), `shell.ts` (electron-updater wiring), `idle.ts` (turn and terminal activity from the runtime).
-- [ ] Back up the PGlite directory before migrations and restore it on rollback.
-- [ ] `/download` page on main, plus `download/linux.sh`.
-- [ ] Tests: manifest signature (good, bad, wrong key), version selection, idle gate, rollback after failed health, bad-sha skip.
+- [x] `.github/workflows/desktop.yml`: app tarball, NSIS and AppImage builds (matrix `windows-latest`, `ubuntu-latest`), `@electron/rebuild` for node-pty, signed manifest, GitHub Release `desktop-<sha>` plus `desktop-latest`, and pruning to 10.
+- [x] `apps/desktop/src/update/`: `manifest.ts` (fetch and verify Ed25519), `app-layer.ts` (download, unpack, version dirs, idle swap, health check, rollback, bad-sha list), `shell.ts` (electron-updater wiring), `idle.ts` (turn and terminal activity from the runtime).
+- [x] Back up the PGlite directory before migrations and restore it on rollback.
+- [x] `/download` page on main, plus `download/linux.sh`.
+- [x] Tests: manifest signature (good, bad, wrong key), version selection, idle gate, rollback after failed health, bad-sha skip.
 
 ### Phase 2 — Personal devices and zero-setup sign-in
 
-- [ ] Migration: `nodes.kind`, `owner_user_id`, `device_label`. The registry and placement exclude `personal` from workspace placement and second copies ([placement.ts](../../apps/server/src/nodes/placement.ts), [registry.ts](../../apps/server/src/nodes/registry.ts)).
-- [ ] Pairing scope `device-node` in [connect/pairing.ts](../../apps/server/src/connect/pairing.ts). Device-code poll endpoint. Personal-node registration without a join token.
-- [ ] Link handshake fields: `kind`, `protocol`, `appVersion`, `shellVersion`.
-- [ ] Account → Devices page: list, rename, sign out, remote-control default.
+- [x] Migration: `nodes.kind`, `owner_user_id`, `device_label`. The registry and placement exclude `personal` from workspace placement and second copies ([placement.ts](../../apps/server/src/nodes/placement.ts), [registry.ts](../../apps/server/src/nodes/registry.ts)).
+- [x] Pairing scope `device-node` in [connect/pairing.ts](../../apps/server/src/connect/pairing.ts). Device-code poll endpoint. Personal-node registration without a join token.
+- [x] Link handshake fields: `kind`, `protocol`, `appVersion`, `shellVersion`.
+- [x] Account → Devices page: list, rename, sign out, remote-control default.
 - [ ] Account defaults sent to the device on connect: harness, model, appearance, git identity, GitHub link, default workspace.
 - [ ] Credential vault: seal logins to personal nodes, allow cached offline use, refresh write-back with the existing lease.
-- [ ] Tray, autostart and single instance in `apps/desktop`.
+- [x] Tray, autostart and single instance in `apps/desktop`.
 
 ### Phase 3 — Native mode
 
@@ -316,15 +335,15 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
 ### Phase 5 — Remote control of Native projects
 
 - [ ] Per-project toggle, a stub flag on main, and a relay path for thread, files, terminal and git over the node RPC allowlist, with no persistence.
-- [ ] Web: Native projects with remote control appear on the web with an online or offline state.
-- [ ] Audit entries for each remote-control session.
+- [x] Web: Native projects with remote control appear on the web with an online or offline state.
+- [x] Audit entries for each remote-control session.
 
 ### Phase 6 — Windows WSL2, signing and polish
 
 - [ ] WSL2 per project: distro picker, `wsl.exe` runner, path translation, file location choice.
-- [ ] Azure Trusted Signing in `desktop.yml` for the NSIS installer and the executables. Drop the SmartScreen note.
-- [ ] GPU readings in metrics (nvidia-smi or rocm-smi when present).
-- [ ] Docs: `documentation/native.md` (people) and a "Personal devices" section in [nodes.md](../nodes.md) (operators).
+- [x] Azure Trusted Signing in `desktop.yml` for the NSIS installer and the executables. Drop the SmartScreen note.
+- [x] GPU readings in metrics (nvidia-smi or rocm-smi when present).
+- [x] Docs: `documentation/native.md` (people) and a "Personal devices" section in [nodes.md](../nodes.md) (operators).
 
 ## Verification
 
@@ -343,7 +362,7 @@ Example: code on a Linux PC starts as a **Native** project. Turning on **Cloud s
 - **Two-way sync** is the riskiest part. Conflict copies are never deleted automatically, and Detach keeps both sides.
 - **Native modules** (node-pty) per Electron ABI and OS. A rebuild in CI plus the smoke test on both operating systems.
 - **Windows shells:** quoting and path differences break agent tools. Git Bash comes first, and there is a test matrix for path handling.
-- **Unsigned installers:** SmartScreen friction until Phase 6.
+- **Windows release availability:** the signing profile must be configured and valid for the release workflow to succeed.
 - **GitHub limits:** asset downloads are not rate-limited like the API. Never call the API from clients; use the fixed `desktop-latest` asset URLs.
 - **Leaving the personal-node data boundary** (D6): every relay and run checks the project's mode and the workspace membership on main.
 

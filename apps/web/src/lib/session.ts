@@ -174,6 +174,8 @@ export const listWorkspaces = cache(async function listWorkspaces(): Promise<Wor
 });
 
 export interface Project {
+  mode?: "cloud" | "sync" | "native";
+  homeNodeId?: string | null;
   id: string;
   hash: string;
   name: string;

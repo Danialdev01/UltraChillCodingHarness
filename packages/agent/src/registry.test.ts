@@ -241,8 +241,8 @@ describe("use_skill", () => {
   });
 
   it("sits after every tool before it, so adding it moved no other tool", () => {
-    // Only the output tools (plan12) have been appended since.
-    expect(ALL.at(-3)?.name).toBe("use_skill");
+    // Only the output tools (plan12), a run's tools (plan15 L2, L5c) and the evaluator's (L5b) have been appended since.
+    expect(ALL.at(-12)?.name).toBe("use_skill");
   });
 
   it("answers with the skill, and refuses one that is not enabled", async () => {

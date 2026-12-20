@@ -8,7 +8,7 @@ import type { ProfileRef } from "./profile-ref.js";
 import type { ArgvWrapper } from "./child-priority.js";
 import { previewCommand } from "./preview-bindings.js";
 import { commandCwd, findCommand } from "./project-commands.js";
-import { sessionTree } from "./trees.js";
+import { projectRoot, sessionTree } from "./trees.js";
 
 /**
  * A real terminal per tab, running in the project's workspace.
@@ -185,6 +185,7 @@ export interface TerminalOptions {
    * arguments, and the environment that points it at the user's own
    * credential directory. Absent means login terminals are refused.
    */
+  prepareLogin?: (name: "claude" | "codex") => Promise<void>;
   login?: (userId: string, program: Exclude<TerminalProgram, "shell" | "command">, profile?: ProfileRef) => LoginLaunch;
   /**
    * The subject's own account by id, for a sign-in terminal that names one;
@@ -318,7 +319,8 @@ export class TerminalReactor {
             this.onError(error);
           }
         };
-        if (!wantsProfile && !this.options.projectLimit) {
+        const prepare = program === "claude-login" || program === "codex-login" ? this.options.prepareLogin : undefined;
+        if (!wantsProfile && !this.options.projectLimit && !prepare) {
           // Nothing to wait for: opened in this turn of the loop, as before.
           open(undefined, undefined);
           return;
@@ -329,6 +331,10 @@ export class TerminalReactor {
               this.#say(projectId, command.terminalId, "That account is not one of yours, or it was deleted.\r\n");
               return;
             }
+            if (prepare) return prepare(provider).then(() => open(found, perProject), (error: unknown) => {
+              this.#say(projectId, command.terminalId, "Could not prepare " + provider + ". Check npm and your internet connection.\r\n");
+              this.onError(error);
+            });
             open(found, perProject);
           })
           .catch((error: unknown) => this.onError(error));
@@ -803,7 +809,7 @@ export class TerminalReactor {
     // client named a button, nothing more. Read from the main checkout,
     // which is where the app's Manage dialog writes it.
     const command =
-      program === "command" && commandId ? findCommand(join(this.options.workspaceRoot, projectId), commandId) : null;
+      program === "command" && commandId ? findCommand(projectRoot(this.options.workspaceRoot, projectId), commandId) : null;
     if (program === "command" && !command) return null;
 
     // A session's worktree, when it has one. The path is under this
@@ -812,8 +818,8 @@ export class TerminalReactor {
     const tree = sessionHash ? sessionTree(this.options.workspaceRoot, projectId, sessionHash) : null;
     // A workspace on a headless node (plan10 C5): its folders are there, not
     // here; the node checks the path exists when the shell opens.
-    const remote = this.options.isRemote?.(join(this.options.workspaceRoot, projectId)) ?? false;
-    const cwd = tree && (remote || existsSync(join(tree, ".git"))) ? tree : join(this.options.workspaceRoot, projectId);
+    const remote = this.options.isRemote?.(projectRoot(this.options.workspaceRoot, projectId)) ?? false;
+    const cwd = tree && (remote || existsSync(join(tree, ".git"))) ? tree : projectRoot(this.options.workspaceRoot, projectId);
     // The clone reactor usually made this; a project created before it did,
     // or one whose clone failed, still gets a directory to stand in.
     if (!remote) mkdirSync(cwd, { recursive: true });

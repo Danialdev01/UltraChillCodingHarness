@@ -893,7 +893,7 @@ async function record(manager: BrowserManager, scope: BrowserScope, args: Browse
   const recording = new Recording(file, ffmpeg, seconds + (args.action === "clip" ? 5 : 0), () => {
     if (!released) recordingsActive--;
     released = true;
-  });
+  }, tab.page.viewportSize());
   recordings.set(tab, recording);
   try {
     recording.attach(

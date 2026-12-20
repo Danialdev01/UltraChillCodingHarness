@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { threads, turns, type Database } from "@ucch/db";
 import type { DomainEvent, TokenUsage } from "@ucch/protocol";
 import { applyProjection } from "./engine.js";
@@ -42,6 +42,12 @@ export interface RecoveredTurns {
  *   asked it to stop (`cancelling`) or it has been cut off
  *   `MAX_RESTART_CONTINUES` times within `RESTART_WINDOW_MS`.
  *
+ * A subagent's session whose run is still open (`agent_runs.status =
+ * 'running'`) is closed the same way but not listed: its run decides
+ * (`AgentMessaging.recover`, plan15 L3a). A background one is continued
+ * there under the same cap, counted on the run; a foreground one is its
+ * parent's to start again, since the parent's tool call is what ran it.
+ *
  * A turn already closed has nothing to close; its thread is reset all the same.
  */
 export async function recoverInterruptedTurns(
@@ -51,7 +57,15 @@ export async function recoverInterruptedTurns(
   now: () => number = Date.now,
 ): Promise<RecoveredTurns> {
   const stuck = await db
-    .select({ id: threads.id, projectId: threads.projectId, status: threads.status, inflight: threads.inflight, resume: threads.scheduledResume })
+    .select({
+      id: threads.id,
+      projectId: threads.projectId,
+      status: threads.status,
+      inflight: threads.inflight,
+      resume: threads.scheduledResume,
+      // Qualified by hand: Drizzle leaves a one-table select's columns bare.
+      subagentRun: sql<boolean>`exists (select 1 from "agent_runs" r where r."child_thread_id" = "threads"."id" and r."status" = 'running')`,
+    })
     .from(threads)
     .where(inArray(threads.status, ["running", "paused", "cancelling"]));
   const continues: InterruptedThread[] = [];
@@ -84,7 +98,7 @@ export async function recoverInterruptedTurns(
         onError(error);
         return false;
       });
-    if (!stored || cancelled) continue;
+    if (!stored || cancelled || thread.subagentRun) continue;
     const streak = await restartStreak(store, thread.id, now());
     if (streak.attempts >= MAX_RESTART_CONTINUES) {
       gaveUp.push(thread.id);
@@ -103,6 +117,18 @@ export async function recoverInterruptedTurns(
     .where(and(inArray(threads.id, ids), inArray(threads.status, ["idle", "running", "paused", "cancelling", "error"])))
     .returning({ id: threads.id });
   return { reset, continues, gaveUp };
+}
+
+/**
+ * The next restart continue of a subagent's run (plan15 L3a), under the cap
+ * a main session's continues have: `attempts` in a row, the last at
+ * `resumedAt`. A streak whose last continue is older than the window starts
+ * afresh. Null: cut off too often in a row to continue again.
+ */
+export function nextRestartAttempt(run: { attempts: number; resumedAt: Date | null }, now: number): number | null {
+  const fresh = !run.resumedAt || now - run.resumedAt.getTime() > RESTART_WINDOW_MS;
+  const attempts = fresh ? 0 : run.attempts;
+  return attempts >= MAX_RESTART_CONTINUES ? null : attempts + 1;
 }
 
 /**

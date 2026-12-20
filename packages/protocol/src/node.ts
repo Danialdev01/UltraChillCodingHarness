@@ -70,6 +70,12 @@ export const NodeCapacity = z.object({
 export type NodeCapacity = z.infer<typeof NodeCapacity>;
 
 export const NodeMetrics = NodeCapacity.extend({
+  gpus: z.array(z.object({
+    name: z.string().min(1).max(160),
+    utilization: z.number().min(0).max(100),
+    usedBytes: z.number().int().nonnegative(),
+    totalBytes: z.number().int().positive(),
+  })).max(32).optional(),
   /** Requests being served right now. */
   inflight: z.number().int().nonnegative(),
   /** Replication lag per workspace this node is primary for, in journal entries. */
@@ -272,7 +278,91 @@ export const JournalEntry = z.object({
 /** A backup file's name on a node: no folders, always `.ucchws`. */
 export const BackupFileName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.ucchws$/);
 
+/**
+ * One day of a device's Native usage for one model and project (plan14 §4).
+ * `projectKey` is a hash of the project id unless the owner allowed names.
+ */
+export const DeviceUsageRow = z.object({
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  model: z.string().min(1).max(128),
+  projectKey: z.string().min(1).max(128),
+  projectName: z.string().max(200).nullable().optional(),
+  requests: z.number().int().nonnegative(),
+  inputTokens: z.number().nonnegative(),
+  outputTokens: z.number().nonnegative(),
+  cacheReadTokens: z.number().nonnegative(),
+  cacheWriteTokens: z.number().nonnegative(),
+  costUsd: z.number().nonnegative(),
+  timeSpentMs: z.number().nonnegative(),
+  sessions: z.number().int().nonnegative(),
+});
+export type DeviceUsageRow = z.infer<typeof DeviceUsageRow>;
+
+/** What main keeps of a Native project: no code, no threads (plan14 §2). */
+export const NativeProjectStub = z.object({
+  projectId: z.string().uuid(),
+  name: z.string().trim().min(1).max(200),
+  remoteControl: z.boolean(),
+});
+export type NativeProjectStub = z.infer<typeof NativeProjectStub>;
+
+// Only project-scoped operations cross the Native boundary. The desktop must
+// also resolve symlinks within the project and enforce its local opt-in.
+const NativePath = RelPath.refine((path) => !/[:\\]/.test(path) && !path.split("/").some((part) => !part || part === ".."));
+export const NativeRemoteRequest = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("files.list"), path: NativePath }).strict(),
+  z.object({ method: z.literal("files.read"), path: NativePath }).strict(),
+  z.object({ method: z.literal("files.write"), path: NativePath, text: z.string().max(512 * 1024) }).strict(),
+  z.object({ method: z.literal("git.status") }).strict(),
+  z.object({ method: z.literal("git.diff") }).strict(),
+  z.object({ method: z.literal("thread.subscribe"), threadId: z.string().uuid(), cursor: z.string().max(256).optional() }).strict(),
+  z.object({ method: z.literal("terminal.open"), cols: z.number().int().positive().max(1000), rows: z.number().int().positive().max(1000) }).strict(),
+  z.object({ method: z.literal("terminal.input"), data: z.string().max(65536) }).strict(),
+  z.object({ method: z.literal("terminal.read") }).strict(),
+  z.object({ method: z.literal("terminal.close") }).strict(),
+]);
+export type NativeRemoteRequest = z.infer<typeof NativeRemoteRequest>;
+
+// Sync mode (plan14 §3): the shapes of `sync.*`.
+const Sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+/** Project-relative, `/`-separated, never escaping the project. */
+const SyncPath = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((p) => !p.startsWith("/") && !p.split("/").some((s) => s === ".." || s === "" || s === "."), "not a project-relative path");
+const SyncVector = z.record(z.string().max(200), z.number().int().nonnegative());
+export const SyncFileVersion = z.object({ path: SyncPath, vector: SyncVector, sha256: Sha256.nullable(), size: z.number().int().nonnegative().optional(), mtime: z.number().optional() });
+export type SyncFileVersion = z.infer<typeof SyncFileVersion>;
+export const SyncManifest = z.object({ sha256: Sha256, size: z.number().int().nonnegative(), chunks: z.array(z.object({ sha256: Sha256, size: z.number().int().nonnegative() })).max(100_000) });
+const SyncLeaseResult = z.object({
+  ok: z.boolean(),
+  reason: z.string().nullable(),
+  holder: z.string().nullable(),
+  epoch: z.number().int(),
+  leaseUntil: z.number().nullable(),
+  /** The runner must cancel this turn: the person moved the session with Run here / Run on server and confirmed. */
+  cancelTurn: z.string().nullable(),
+});
+export const SyncOutboxEvent = z.object({
+  threadId: z.string().uuid(),
+  localSeq: z.number().int().positive(),
+  originNode: z.string().min(1).max(200),
+  epoch: z.number().int().nonnegative(),
+  turnId: z.string().max(200).nullable(),
+  type: z.string().min(1).max(200),
+  payload: z.unknown(),
+});
+
 export const NODE_METHODS = {
+  "native.remote": {
+    params: z.object({
+      projectId: z.string().uuid(),
+      sessionId: z.string().uuid(),
+      request: z.union([NativeRemoteRequest, z.object({ method: z.literal("session.close") }).strict()]),
+    }).strict(),
+    result: z.object({ data: z.unknown() }),
+  },
   // main → node: files
   "fs.read": { params: z.object({ path: RelPath, offset: z.number().int().nonnegative().optional(), length: z.number().int().positive().optional() }), result: z.object({ size: z.number() }) },
   "fs.write": { params: z.object({ path: RelPath, mode: z.number().int().optional(), append: z.boolean().optional(), mkdirs: z.boolean().optional() }), result: z.object({ size: z.number() }) },
@@ -375,15 +465,80 @@ export const NODE_METHODS = {
    */
   "bridge.connect": { params: z.object({}), result: z.object({}) },
   "creds.writeback": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({ accepted: z.boolean(), version: z.number().int() }) },
+  "device.account": {
+    params: z.object({}),
+    result: z.object({
+      defaults: z.object({
+        owner: z.string(), harness: z.string(), model: z.string(),
+        appearance: z.object({ sidebarMode: z.string() }),
+        git: z.object({ name: z.string(), email: z.string().nullable() }),
+        github: z.object({ linked: z.boolean(), login: z.string().nullable() }),
+        workspaceId: z.string().nullable(),
+      }),
+      credentials: z.array(CredentialRef.extend({ sealed: z.string() })),
+    }),
+  },
   "creds.lease": { params: z.object({ subject: z.string(), provider: z.string(), dirName: z.string() }), result: z.object({ granted: z.boolean(), until: z.number().int(), version: z.number().int() }) },
+  // A personal device's Native usage roll-ups and project stubs (plan14 §4).
+  "usage.upload": { params: z.object({ rows: z.array(DeviceUsageRow).max(5000) }), result: z.object({ stored: z.number().int() }) },
+  "projects.stub": { params: NativeProjectStub, result: z.object({ ok: z.boolean() }) },
+  "projects.unstub": { params: z.object({ projectId: z.string().uuid() }), result: z.object({ ok: z.boolean() }) },
+  /**
+   * Sync mode (plan14 §3), a personal device holding a clone of a `sync`
+   * project. The device runs the sync round (`@ucch/sync` `syncOnce`) with
+   * main as the remote side: it reads main's index, moves bytes as
+   * content-addressed chunks through main's chunk store, and writes main's
+   * files by manifest. Main refuses a write whose vector does not dominate
+   * what main has now (`stale`), so a round that raced a change is redone.
+   */
+  "sync.index": { params: z.object({ projectId: z.string().uuid() }), result: z.object({ files: z.array(SyncFileVersion) }) },
+  "sync.read": { params: z.object({ projectId: z.string().uuid(), path: SyncPath }), result: z.object({ manifest: SyncManifest.nullable() }) },
+  "sync.write": { params: z.object({ projectId: z.string().uuid(), path: SyncPath, version: SyncFileVersion.omit({ path: true }), manifest: SyncManifest.nullable() }), result: z.object({ ok: z.boolean(), reason: z.string().nullable() }) },
+  "sync.record": { params: z.object({ projectId: z.string().uuid(), path: SyncPath, vector: SyncVector }), result: z.object({ ok: z.boolean() }) },
+  /** The end of a round: main refreshes git's index if `.git` changed and lists the conflicts the round filed. */
+  "sync.done": {
+    params: z.object({ projectId: z.string().uuid(), changed: z.array(SyncPath).max(100_000), conflicts: z.array(z.object({ path: SyncPath, conflictPath: SyncPath, nodeId: z.string().max(200), sha256: Sha256 })).max(10_000) }),
+    result: z.object({ ok: z.boolean() }),
+  },
+  "sync.chunks.missing": { params: z.object({ sha256: z.array(Sha256).max(10_000) }), result: z.object({ missing: z.array(Sha256) }) },
+  /** One piece, base64. Pieces are at most 4 MiB. */
+  "sync.chunk.put": { params: z.object({ sha256: Sha256, data: z.string().max(6 * 1024 * 1024) }), result: z.object({ ok: z.boolean() }) },
+  "sync.chunk.get": { params: z.object({ sha256: Sha256 }), result: z.object({ data: z.string().nullable() }) },
+  /** The runner lease of a session: take it, keep it (every 10 s), or hand it back to main. */
+  "sync.lease": {
+    params: z.object({ threadId: z.string().uuid(), op: z.enum(["acquire", "renew", "release"]), epoch: z.number().int().nonnegative().optional() }),
+    result: SyncLeaseResult,
+  },
+  /** The lease holder starts or ends a turn: the boundary where a waiting handover happens. */
+  "sync.turn": { params: z.object({ threadId: z.string().uuid(), epoch: z.number().int().nonnegative(), turnId: z.string().min(1).max(200), phase: z.enum(["started", "ended"]) }), result: SyncLeaseResult },
+  /** The device outbox, uploaded on reconnect; idempotent by `(origin, localSeq)`. */
+  "sync.upload": {
+    params: z.object({ events: z.array(SyncOutboxEvent).max(1000) }),
+    result: z.object({ verdicts: z.array(z.object({ localSeq: z.number().int(), status: z.enum(["accepted", "duplicate", "branch"]), seq: z.number().int(), branchTurnId: z.string().nullable() })) }),
+  },
+  /** The Sync projects this device holds a clone of, where, and the sessions whose lease it holds: what its sync loop works on. */
+  "sync.projects": {
+    params: z.object({}),
+    result: z.object({
+      projects: z.array(z.object({ projectId: z.string().uuid(), localPath: z.string().min(1).max(4096), threads: z.array(z.object({ threadId: z.string().uuid(), epoch: z.number().int().nonnegative(), takenSeq: z.number().int().nonnegative() })) })),
+    }),
+  },
+  /** Messages for a session after `afterSeq`, in seq order: what a runner that was away picks up. */
+  "sync.queue": {
+    params: z.object({ threadId: z.string().uuid(), afterSeq: z.number().int().nonnegative() }),
+    result: z.object({ messages: z.array(z.object({ seq: z.number().int(), text: z.string(), event: z.unknown() })) }),
+  },
 } as const;
 
 export type NodeMethod = keyof typeof NODE_METHODS;
 export type NodeParams<M extends NodeMethod> = z.input<(typeof NODE_METHODS)[M]["params"]>;
 export type NodeResult<M extends NodeMethod> = z.infer<(typeof NODE_METHODS)[M]["result"]>;
 
+/** The `sync.*` methods a personal device calls on main (plan14 §3). */
+export const SYNC_METHODS = ["sync.index", "sync.read", "sync.write", "sync.record", "sync.done", "sync.chunks.missing", "sync.chunk.put", "sync.chunk.get", "sync.lease", "sync.turn", "sync.upload", "sync.queue", "sync.projects"] as const satisfies readonly NodeMethod[];
+
 /** Methods a node calls on main. */
-export const NODE_TO_MAIN: readonly NodeMethod[] = ["bridge.connect", "creds.writeback", "creds.lease"];
+export const NODE_TO_MAIN: readonly NodeMethod[] = ["device.account", "bridge.connect", "creds.writeback", "creds.lease", "usage.upload", "projects.stub", "projects.unstub", ...SYNC_METHODS];
 
 /** Methods only main may call. A node calling one of them is refused. */
 export const MAIN_TO_NODE = new Set<NodeMethod>(

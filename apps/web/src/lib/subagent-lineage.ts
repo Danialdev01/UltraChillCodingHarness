@@ -93,7 +93,7 @@ export function lineageOf(messages: readonly ChatMessage[]): LineageEntry[] {
             description: descriptionOf(call.input),
             model: null,
             summary: null,
-            status: call.result === null ? "running" : call.isError ? "failed" : "completed",
+            status: call.result === null ? (call.unfinished ? "aborted" : "running") : call.isError ? "failed" : "completed",
             toolCalls: null,
             durationMs: call.durationMs,
             costUsd: null,
@@ -328,7 +328,7 @@ export function shellCallsOf(messages: readonly ChatMessage[]): ShellEntry[] {
     for (const part of message.parts) {
       if (part.kind !== "tool" || !isShellCall(part.name)) continue
       const call = part as ToolPart
-      if (call.result !== null) continue
+      if (call.result !== null || call.unfinished) continue
       out.push({
         callId: call.id,
         command: summariseInput(call.input) || call.name,

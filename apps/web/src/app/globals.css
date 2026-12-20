@@ -272,6 +272,18 @@
   html {
     @apply font-sans;
     }
+  /*
+   * A phone gets a smaller root size, which every `rem` follows
+   * (Appearance -> Mobile font size, lib/mobile-font-size.ts). The fallback is
+   * the shipped default; a chosen size arrives as the variable. !important so
+   * it also beats the inline size of Appearance -> Typography: the phone's own
+   * choice is the one for a phone. Keep the width in step with MOBILE_MAX_WIDTH.
+   */
+  @media (max-width: 767px) {
+    html {
+      font-size: var(--mobile-font-size, 14px) !important;
+    }
+  }
 
   /*
    * Tailwind v3's preflight gave buttons `cursor: pointer`; v4's does not, so

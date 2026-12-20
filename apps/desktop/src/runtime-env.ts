@@ -1,0 +1,50 @@
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { LayerInfo, Layout } from "./layout.js";
+
+export async function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address ? done(address.port) : fail(new Error("no port"))));
+    });
+  });
+}
+
+/** Shared by Electron and the packaged-layer smoke test. */
+export function runtimeEnvironment(options: {
+  dir: string;
+  layout: Layout;
+  layer: LayerInfo;
+  shellVersion: string;
+  serverPort: number;
+  webPort: number;
+  encryptionKey: string;
+  secret: string;
+}) {
+  const { dir, layout, layer, shellVersion, serverPort, webPort, encryptionKey, secret } = options;
+  const common = { NODE_ENV: "production", UCCH_NATIVE: "1", UCCH_APP_VERSION: layer.version, UCCH_SHELL_VERSION: shellVersion };
+
+  const web = { ...common, PORT: String(webPort), HOSTNAME: "127.0.0.1" };
+  const server = {
+    ...common,
+    PORT: String(serverPort),
+    HOST: "127.0.0.1",
+    SECRET_KEY: encryptionKey,
+    DATABASE_DRIVER: "pglite",
+    DATABASE_URL: pathToFileURL(layout.db).toString(),
+    MIGRATIONS_DIR: join(dir, "server", "migrations"),
+    WORKSPACE_ROOT: layout.workspaces,
+    CREDS_ROOT: layout.creds,
+    CODE_INDEX_ROOT: join(layout.root, "code-index"),
+    DOC_KIT_DIR: join(dir, "server", "doc-kit"),
+    AGENT_ALLOW_HOST_SHELL: "1",
+    WEB_UPSTREAM: `http://127.0.0.1:${webPort}`,
+    PUBLIC_WEB_ORIGIN: `http://127.0.0.1:${serverPort}`,
+    UCCH_LOCAL_SECRET: secret,
+  };
+  return { web, server };
+}

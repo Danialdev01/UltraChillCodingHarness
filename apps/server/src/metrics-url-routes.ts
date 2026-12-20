@@ -10,7 +10,9 @@ import {
   digestWindow,
   HOUR_RETENTION_MS,
   NAMED_WINDOWS,
+  turnsDigest,
   type MetricsHistory,
+  type TurnsDigest,
   type WindowDigest,
   type WindowName,
 } from "./metrics-history.js";
@@ -238,6 +240,20 @@ export function registerMetricsUrlRoutes(app: FastifyInstance, deps: MetricsUrlR
     if (!userId) return reply;
     reply.header("cache-control", "no-store");
     return deps.store.view();
+  });
+
+  // Settings → Admin → Servers: where agent turns' time went (plan15 Phase 0).
+  app.get("/api/admin/turn-timing", async (request, reply) => {
+    const userId = await admin(request, reply);
+    if (!userId) return reply;
+    reply.header("cache-control", "no-store");
+    const at = now();
+    const pending = deps.history.pending(await deps.registry.snapshot());
+    const windows: Partial<Record<"1h" | "24h", TurnsDigest>> = {};
+    for (const name of ["1h", "24h"] as const) {
+      windows[name] = turnsDigest((await deps.history.range(at - NAMED_WINDOWS[name], at, pending)).data);
+    }
+    return { generatedAt: new Date(at).toISOString(), windows };
   });
 
   app.post("/api/admin/metrics-url/rotate", async (request, reply) => {

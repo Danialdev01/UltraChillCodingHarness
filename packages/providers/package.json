@@ -8,6 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing.ts",
+    "./native-shell": "./src/native-shell.ts",
+    "./cli-tools": "./src/cli-tools.ts",
     "./child-priority": "./src/child-priority.ts",
     "./cli-transcripts": "./src/cli-transcripts.ts"
   },

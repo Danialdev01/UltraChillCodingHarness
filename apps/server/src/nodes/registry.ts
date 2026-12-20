@@ -171,12 +171,23 @@ export class NodeRegistry {
             if (!node || !node.publicKey) return refuse(NODE_CLOSE_REVOKED, "unknown node");
             if (node.status === "revoked") return refuse(NODE_CLOSE_REVOKED, "this node was revoked");
             if (node.status === "disabled" || node.status === "pending") return refuse(NODE_CLOSE_AUTH, `this node is ${node.status}`);
+            // A desktop cannot pass as a server, nor a server as someone's desktop (plan14 §6).
+            if ((frame.kind ?? "server") !== node.kind) return refuse(NODE_CLOSE_AUTH, `this node is registered as ${node.kind}`);
             nodeId = frame.nodeId;
             version = frame.version;
             boxKey = frame.boxKey && frame.boxSig && verifyBoxKey(node.publicKey, frame.nodeId, frame.boxKey, frame.boxSig) ? frame.boxKey : null;
             nonce = randomBytes(32).toString("base64url");
             channel.send({ t: "challenge", nonce });
-            await this.options.store.updateNode(nodeId, { version: frame.version, os: frame.os, arch: frame.arch, hostname: frame.hostname, capabilities: frame.capabilities });
+            await this.options.store.updateNode(nodeId, {
+              version: frame.version,
+              os: frame.os,
+              arch: frame.arch,
+              hostname: frame.hostname,
+              capabilities: frame.capabilities,
+              protocol: frame.protocol,
+              ...(frame.appVersion ? { appVersion: frame.appVersion } : {}),
+              ...(frame.shellVersion ? { shellVersion: frame.shellVersion } : {}),
+            });
             return;
           }
           if (frame.t === "auth" && nonce && nodeId && node && !authed) {
@@ -190,7 +201,7 @@ export class NodeRegistry {
             const now = this.now();
             this.live.set(nodeId, { channel, since: now, lastBeat: now, metrics: null, history: [], lastTouch: 0, version, boxKey });
             const placements = await this.options.store.placementsOn(nodeId);
-            channel.send({ t: "ready", nodeId, name: node.name, placements, mainVersion: this.options.mainVersion, ...(this.options.boxKey ? { mainBoxKey: this.options.boxKey } : {}) });
+            channel.send({ t: "ready", nodeId, name: node.name, placements, mainVersion: this.options.mainVersion, protocol: NODE_PROTOCOL, ...(this.options.boxKey ? { mainBoxKey: this.options.boxKey } : {}) });
             await this.options.store.touchNode(nodeId, { lastSeenAt: new Date(now) });
             this.log(`node ${node.name} (${nodeId}) connected`);
             this.emit({ type: "up", nodeId });

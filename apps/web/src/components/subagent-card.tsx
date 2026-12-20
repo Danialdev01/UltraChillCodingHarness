@@ -46,7 +46,7 @@ export function SubagentGroup({ calls, harness }: { calls: readonly ToolPart[]; 
       n +
       (call.subagents?.length
         ? call.subagents.filter((run) => run.status === "running").length
-        : call.result === null
+        : call.result === null && !call.unfinished
           ? 1
           : 0),
     0,
@@ -114,9 +114,9 @@ function harnessOf(call: ToolPart, parent: string | undefined): string {
 /** `harness`: the provider of the turn the call was made in. */
 export function SubagentCard({ call, harness }: { call: ToolPart; harness?: string }) {
   const runs = call.subagents ?? [];
-  const running = runs.length > 0 ? runs.some((run) => run.status === "running") : call.result === null;
+  const running = runs.length > 0 ? runs.some((run) => run.status === "running") : call.result === null && !call.unfinished;
   const failed = runs.length > 0 ? runs.some((run) => run.status === "failed") : call.isError;
-  const interrupted = runs.some((run) => run.status === "aborted");
+  const interrupted = runs.length > 0 ? runs.some((run) => run.status === "aborted") : Boolean(call.unfinished);
   const agents = [...new Set(runs.map((run) => run.agent))];
   const label = agents.length > 0 ? agents.join(", ") : agentOf(call.input) ?? "subagent";
   const description = runs.length === 1 ? runs[0]!.description : runs.length > 1 ? `${runs.length} tasks` : descriptionOf(call.input);
@@ -156,7 +156,9 @@ export function SubagentCard({ call, harness }: { call: ToolPart; harness?: stri
         {runs.length === 0 ? (
           // The bridge's call: the CLI says nothing of the subagent inside it,
           // so the card has only the call's own answer.
-          call.result === null ? (
+          call.unfinished ? (
+            <p className="text-muted-foreground text-xs">Ended without a result.</p>
+          ) : call.result === null ? (
             <Skeleton className="h-3 w-48" />
           ) : (
             <Result text={call.result} error={call.isError} />

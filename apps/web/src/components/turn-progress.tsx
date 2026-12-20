@@ -13,7 +13,8 @@ import {
   WORD_INTERVAL_MS,
   workingWord,
 } from "@/lib/turn-status"
-import { agentsStillOut, useLineage, type LineageEntry } from "@/lib/subagent-lineage"
+import { useSessionActivity } from "@/lib/session-activity"
+import { useLineage, type LineageEntry } from "@/lib/subagent-lineage"
 
 const STRIP =
   "text-muted-foreground composer-glass mx-3 -mb-2 flex min-w-0 items-center gap-2 rounded-t-xl border border-b-0 px-3 py-1.5 text-xs"
@@ -85,7 +86,7 @@ export function TurnProgress({
       data-testid="turn-progress"
     >
       {out.length > 0 ? (
-        <AgentsOut entries={out}>Waiting on {subagentCount(out.length)}</AgentsOut>
+        <AgentsOut labels={out.map(labelOf)}>Waiting on {subagentCount(out.length)}</AgentsOut>
       ) : (
         <>
           <Loader2Icon className="size-3 shrink-0 animate-spin" aria-hidden />
@@ -162,14 +163,28 @@ export function TurnProgress({
  * "2 subagents still working", in the strip's place once the main agent's
  * turn has ended with background subagents still out. Without it the chat
  * reads as finished -- the answer is marked done and the composer is back to
- * Send -- while the work goes on. Nothing when none are out.
+ * Send -- while the work goes on. Counts a subagent sent on again by a
+ * message (its own session is busy) as the transcript cannot, and a message
+ * still waiting to be delivered. Nothing when none are out.
  */
 export function AgentsProgress({ onStop, stopping }: { onStop: () => void; stopping: boolean }) {
-  const out = agentsStillOut(useLineage())
-  if (out.length === 0) return null
+  const work = useSessionActivity()?.work
+  const agents = work?.agents ?? []
+  const undelivered = work?.undelivered ?? 0
+  if (agents.length === 0 && undelivered === 0) return null
+  if (agents.length === 0) {
+    return (
+      <div className={STRIP} role="status" data-testid="agents-progress">
+        <span className="bg-ucch-active size-1.5 shrink-0 rounded-full motion-safe:animate-pulse" aria-hidden />
+        <span className="text-foreground shrink-0 font-medium">
+          {undelivered} {undelivered === 1 ? "message" : "messages"} waiting to be delivered
+        </span>
+      </div>
+    )
+  }
   return (
     <div className={STRIP} role="status" data-testid="agents-progress">
-      <AgentsOut entries={out}>{subagentCount(out.length)} still working</AgentsOut>
+      <AgentsOut labels={agents.map((agent) => agent.label)}>{subagentCount(agents.length)} still working</AgentsOut>
       <button
         type="button"
         onClick={onStop}
@@ -183,15 +198,17 @@ export function AgentsProgress({ onStop, stopping }: { onStop: () => void; stopp
   )
 }
 
+const labelOf = (entry: LineageEntry) => entry.run.description ?? entry.run.agent
+
 const subagentCount = (n: number) => `${n} ${n === 1 ? "subagent" : "subagents"}`
 
 /** The strip's line about subagents: a live dot, how many, and what they are on. */
-function AgentsOut({ entries, children }: { entries: readonly LineageEntry[]; children: React.ReactNode }) {
+function AgentsOut({ labels, children }: { labels: readonly string[]; children: React.ReactNode }) {
   return (
     <>
       <span className="bg-ucch-active size-1.5 shrink-0 rounded-full motion-safe:animate-pulse" aria-hidden />
       <span className="text-foreground shrink-0 font-medium">{children}</span>
-      <span className="truncate">{entries.map((entry) => entry.run.description ?? entry.run.agent).join(", ")}</span>
+      <span className="truncate">{labels.join(", ")}</span>
     </>
   )
 }

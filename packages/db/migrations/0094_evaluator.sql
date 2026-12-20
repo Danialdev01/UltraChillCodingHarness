@@ -1,0 +1,1 @@
+ALTER TABLE "tool_outputs" ADD COLUMN "exit_code" integer;

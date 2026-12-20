@@ -1,0 +1,38 @@
+# UCCH Native installers (plan14 §6, §7): a per-user one-click NSIS .exe for
+# Windows and an AppImage for Linux, both published to the GitHub release
+# with electron-updater's latest.yml / latest-linux.yml.
+appId: dev.ucch.native
+productName: UCCH
+# Fixed names: the download page links to desktop-latest/<name> without asking the API.
+artifactName: UCCH-${os}-${arch}.${ext}
+directories:
+  output: release
+  buildResources: resources
+files:
+  - dist/**
+  - package.json
+extraResources:
+  # The app layer this shell was built with, installed on first run (layout.ts).
+  - from: app-layer
+    to: app-layer
+    filter: ["**/*"]
+  - from: ../web/src/app/icon-512.png
+    to: icon.png
+npmRebuild: true
+asar: true
+publish:
+  provider: generic
+  url: https://github.com/Danialdev01/UltraChillCodingHarness/releases/download/desktop-latest/
+win:
+  target: [{ target: nsis, arch: [x64] }]
+nsis:
+  artifactName: UCCH-windows-x64-setup.exe
+  oneClick: true
+  perMachine: false
+  allowElevation: false
+  deleteAppDataOnUninstall: false
+linux:
+  target: [{ target: AppImage, arch: [x64] }]
+  artifactName: UCCH-linux-x64.AppImage
+  category: Development
+  executableName: ucch

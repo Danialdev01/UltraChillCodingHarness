@@ -59,7 +59,8 @@ export interface LayerState {
   backupFor: string | null;
 }
 
-const EMPTY: LayerState = { current: null, history: [], bad: [], backupFor: null };
+/** A fresh state each time: the arrays are mutated in place, so they must never be shared. */
+const empty = (): LayerState => ({ current: null, history: [], bad: [], backupFor: null });
 
 export async function sha256File(path: string): Promise<string> {
   const { createReadStream } = await import("node:fs");
@@ -77,7 +78,7 @@ export class AppLayerManager {
   readonly #now: () => number;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #log: Logger;
-  #state: LayerState = { ...EMPTY };
+  #state: LayerState = empty();
   #pending: string | null = null;
   #busy = false;
   #crashes: number[] = [];
@@ -115,7 +116,7 @@ export class AppLayerManager {
         backupFor: typeof saved.backupFor === "string" ? saved.backupFor : null,
       };
     } catch {
-      this.#state = { ...EMPTY };
+      this.#state = empty();
     }
     for (const name of await readdir(layout.versions)) {
       if (name.startsWith(".tmp-")) await rm(join(layout.versions, name), { recursive: true, force: true });

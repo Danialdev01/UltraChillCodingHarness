@@ -410,8 +410,88 @@ export class TurnScheduler {
 
 const MB = 1024 * 1024;
 
-function abortError(): Error {
-  const error = new Error("The turn was cancelled while it waited for a slot.");
+function abortError(message = "The turn was cancelled while it waited for a slot."): Error {
+  const error = new Error(message);
   error.name = "AbortError";
   return error;
+}
+
+interface QueuedCheck {
+  resolve(release: () => void): void;
+  reject(error: Error): void;
+  onAhead?: ((ahead: number) => void) | undefined;
+  /** Last told through `onAhead`; -1 before the first time. */
+  ahead: number;
+  signal?: AbortSignal | undefined;
+  onAbort?: () => void;
+}
+
+/**
+ * The server's one queue for done-gate checks (plan15 Phase 1,
+ * `GATE_MAX_PARALLEL`).
+ *
+ * The turn scheduler only holds back new turns; the typechecks, linters
+ * and tests that running turns start at their end were never queued, so
+ * five turns ending together ran fifteen checks on six cores and every one
+ * of them crawled. Here at most `max` run at once, the rest in the order
+ * they asked, each told how many are ahead whenever that changes.
+ */
+export class CheckQueue {
+  readonly #max: number;
+  #running = 0;
+  readonly #waiting: QueuedCheck[] = [];
+
+  constructor(max: number) {
+    if (!Number.isInteger(max) || max < 1) throw new Error("A check queue needs room for at least one check.");
+    this.#max = max;
+  }
+
+  /**
+   * Resolves with the function that gives the place back, once the check
+   * may run; safe to call twice. Rejects with an `AbortError` if `signal`
+   * aborts first. `onAhead` is never called for a check that starts at once.
+   */
+  acquire(request: { signal?: AbortSignal | undefined; onAhead?: ((ahead: number) => void) | undefined } = {}): Promise<() => void> {
+    if (request.signal?.aborted) return Promise.reject(abortError("The check was cancelled while it waited."));
+    return new Promise((resolve, reject) => {
+      const entry: QueuedCheck = { resolve, reject, onAhead: request.onAhead, ahead: -1, signal: request.signal };
+      this.#waiting.push(entry);
+      if (request.signal) {
+        entry.onAbort = () => {
+          const at = this.#waiting.indexOf(entry);
+          if (at < 0) return;
+          this.#waiting.splice(at, 1);
+          entry.reject(abortError("The check was cancelled while it waited."));
+          this.#pump();
+        };
+        request.signal.addEventListener("abort", entry.onAbort, { once: true });
+      }
+      this.#pump();
+    });
+  }
+
+  /** Checks running and waiting: for the metrics. */
+  stats(): { running: number; waiting: number } {
+    return { running: this.#running, waiting: this.#waiting.length };
+  }
+
+  #pump(): void {
+    while (this.#running < this.#max && this.#waiting.length > 0) {
+      const entry = this.#waiting.shift()!;
+      if (entry.onAbort) entry.signal?.removeEventListener("abort", entry.onAbort);
+      this.#running++;
+      let released = false;
+      entry.resolve(() => {
+        if (released) return;
+        released = true;
+        this.#running--;
+        this.#pump();
+      });
+    }
+    this.#waiting.forEach((entry, ahead) => {
+      if (entry.ahead === ahead) return;
+      entry.ahead = ahead;
+      entry.onAhead?.(ahead);
+    });
+  }
 }

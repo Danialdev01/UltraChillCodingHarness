@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TurnScheduler, type TurnKind, type TurnRequest } from "./turn-scheduler.js";
+import { CheckQueue, TurnScheduler, type TurnKind, type TurnRequest } from "./turn-scheduler.js";
 
 const limits = { cliPerUser: 2, cliTotal: 3, nativeTotal: 2 };
 
@@ -374,5 +374,60 @@ describe("memory pressure admission", () => {
     await settle();
     expect(turn.started).toBe(true);
     expect(() => scheduler.setMemoryPressure({ read: () => null, pauseRatio: 0.7, resumeRatio: 0.8, staleMs: 1, estimatesMb })).toThrow(/ratios/);
+  });
+});
+
+describe("CheckQueue", () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("runs at most its limit at once, the rest in the order they asked", async () => {
+    const queue = new CheckQueue(2);
+    const order: number[] = [];
+    const releases: (() => void)[] = [];
+    const told: Record<number, number[]> = {};
+    for (let i = 0; i < 5; i++) {
+      void queue.acquire({ onAhead: (ahead) => (told[i] ??= []).push(ahead) }).then((release) => {
+        order.push(i);
+        releases.push(release);
+      });
+    }
+    await tick();
+    expect(order).toEqual([0, 1]);
+    expect(queue.stats()).toEqual({ running: 2, waiting: 3 });
+    // Started at once: never told a place.
+    expect(told[0]).toBeUndefined();
+    expect(told[2]).toEqual([0]);
+    expect(told[4]).toEqual([2]);
+    releases[0]!();
+    releases[0]!(); // A second call gives back nothing more.
+    await tick();
+    expect(order).toEqual([0, 1, 2]);
+    expect(told[4]).toEqual([2, 1]);
+    releases[1]!();
+    releases[2]!();
+    await tick();
+    expect(order).toEqual([0, 1, 2, 3, 4]);
+    expect(queue.stats()).toEqual({ running: 2, waiting: 0 });
+  });
+
+  it("drops a check stopped while it waits, and moves the ones behind it up", async () => {
+    const queue = new CheckQueue(1);
+    const first = await queue.acquire();
+    const controller = new AbortController();
+    const stopped = queue.acquire({ signal: controller.signal });
+    const places: number[] = [];
+    let started = false;
+    void queue.acquire({ onAhead: (ahead) => places.push(ahead) }).then(() => (started = true));
+    await tick();
+    expect(places).toEqual([1]);
+    controller.abort();
+    await expect(stopped).rejects.toMatchObject({ name: "AbortError" });
+    expect(places).toEqual([1, 0]);
+    expect(queue.stats()).toEqual({ running: 1, waiting: 1 });
+    first();
+    await tick();
+    expect(started).toBe(true);
+    await expect(queue.acquire({ signal: AbortSignal.abort() })).rejects.toMatchObject({ name: "AbortError" });
+    expect(() => new CheckQueue(0)).toThrow();
   });
 });

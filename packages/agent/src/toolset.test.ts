@@ -144,7 +144,7 @@ describe("deferred tool groups", () => {
   });
 
   it("starts open where the thread has used the group, on any harness", async () => {
-    expect(unusedGroups([used("mcp__omp__db_query")])).toEqual(["documents", "coordination"]);
+    expect(unusedGroups([used("mcp__omp__db_query")])).toEqual(["documents", "coordination", "runs"]);
     const run = await turn([], { history: [used("db_schema")] });
     expect(run.offered(0, "db_")).toHaveLength(3);
     expect(run.offered(0, "ucch_")).toEqual(["ucch_agent", "ucch_sessions"]);

@@ -4,6 +4,7 @@ import { readdir, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { modelKeys, users, workspaces, type Database } from "@ucch/db";
+import { ensureCli } from "./native-tools.js";
 import type { CliProviderId, ProviderId, ReasoningEffort } from "@ucch/protocol";
 import {
   antigravityEnv,
@@ -244,6 +245,8 @@ export class ProviderService {
    * folder, billed to an API key.
    */
   /** Where every login folder lives: `CREDS_ROOT`. */
+  borrowLogin?: import("./native-login.js").BorrowLogin;
+
   get credsRoot(): string {
     return this.config.CREDS_ROOT;
   }
@@ -418,16 +421,27 @@ export class ProviderService {
   async resolve(
     userId: string,
     id: CliProviderId,
-    options: { openrouterKey?: string; ompPreset?: string; profile?: ProfileRef | null } = {},
+    options: { openrouterKey?: string; ompPreset?: string; profile?: ProfileRef | null; launchCwd?: string; onLogin?: (release: () => void) => void } = {},
   ): Promise<{ provider: AgentProvider; ctx: (cwd: string, scope?: { threadId?: string }) => RunContext }> {
     const provider = this.providers[id];
     if (!provider) throw new Error(`The ${id} provider is not available on this server.`);
     if (id === "antigravity" && !this.antigravityEligible(userId)) throw new Error("Antigravity is not available to this account.");
+    if (options.launchCwd && this.config.UCCH_NATIVE && (id === "codex" || id === "claude") &&
+        (id === "codex" ? this.config.CODEX_BIN : this.config.CLAUDE_BIN) === id) {
+      await ensureCli(id, this.config.WORKSPACE_ROOT, options.launchCwd);
+    }
     const env = this.providerEnv(userId, id, {
       ...(id !== "omp" && options.profile ? { profile: options.profile } : {}),
       ...(id === "omp" && options.openrouterKey ? { openrouterKey: options.openrouterKey } : {}),
       ...(id === "omp" && options.ompPreset ? { ompPreset: options.ompPreset } : {}),
     });
+    if (options.onLogin && this.borrowLogin && (id === "claude" || id === "codex") && isDefaultProfile(id, options.profile)) {
+      const login = await this.borrowLogin(userId, id);
+      if (login) {
+        env[id === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"] = login.dir;
+        options.onLogin(login.release);
+      }
+    }
     return {
       provider,
       ctx: (cwd, scope) => {
@@ -489,8 +503,9 @@ export class ProviderService {
 
     const enabled = cliProvidersEnabled(this.config);
     const probe = async (id: CliProviderId): Promise<ProviderHealth & { models?: AgentProvider["models"] }> => {
+      let release: (() => void) | undefined;
       try {
-        const { provider, ctx } = await this.resolve(userId, id);
+        const { provider, ctx } = await this.resolve(userId, id, { onLogin: done => { release = done; } });
         const context = ctx(this.config.WORKSPACE_ROOT);
         const health = await provider.probe(context);
         if (health.installed && health.authenticated && provider.listModels) {
@@ -508,6 +523,8 @@ export class ProviderService {
           authMode: "none",
           error: error instanceof Error ? error.message : String(error),
         };
+      } finally {
+        release?.();
       }
     };
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, rename, rm } from "@ucch/workspace-fs/fs";
 import { delimiter, join } from "node:path";
-import { projectRoot, sessionTreesOf } from "./trees.js";
+import { nativeFolder, setNativeFolder, projectRoot, sessionTreesOf } from "./trees.js";
 import { TurnSnapshots } from "./turn-snapshot.js";
 
 /**
@@ -130,6 +130,7 @@ export async function stopProjectProcesses(
   binDir: string,
   graceMs = 2_000,
 ): Promise<void> {
+  if (nativeFolder(workspaceRoot, projectId)) return; // Other applications can share this cwd.
   const until = Date.now() + graceMs;
   let pids = await projectPids(workspaceRoot, projectId, binDir);
   signalAll(pids, "SIGTERM");
@@ -145,6 +146,8 @@ export async function stopProjectProcesses(
  * folder is tried whatever becomes of the others; returns what went wrong.
  */
 export async function removeProjectFolders(workspaceRoot: string, projectId: string): Promise<unknown[]> {
+  // Forget the mapping before resolving any path for destructive cleanup.
+  setNativeFolder(workspaceRoot, projectId, null);
   const folders = [
     projectRoot(workspaceRoot, projectId),
     sessionTreesOf(workspaceRoot, projectId),

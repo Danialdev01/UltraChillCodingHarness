@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HostExecutor } from "@ucch/agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checksFor, errorLines, formatReport, GATE_REPORT_MAX_BYTES, openItems, runDoneGate, type GateInput } from "./done-gate.js";
+import { CheckQueue } from "./turn-scheduler.js";
 
 const threadId = "abcdef12-0000-4000-8000-000000000000";
 const progress = ".agent/progress/abcdef12.md";
@@ -29,8 +30,11 @@ function start(): GateInput {
     shadow: { dir: shadowDir, tree: git(["write-tree"], env) }, signal: new AbortController().signal,
   };
 }
+/** The report without its information section: what the agent is asked to fix. */
+const work = (report: string | null) => report?.split("\nFor information")[0]!.trimEnd() ?? null;
+const notYours = (report: string | null) => report?.split("\nFor information")[1] ?? "";
 const baselines = () => existsSync(join(root, ".agent/cache/done-gate"))
-  ? readdirSync(join(root, ".agent/cache/done-gate")).filter((n) => n !== ".gitignore") : [];
+  ? readdirSync(join(root, ".agent/cache/done-gate")).filter((n) => n !== ".gitignore" && n !== "results") : [];
 
 beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "done-gate-")));
@@ -90,8 +94,10 @@ describe("runDoneGate", () => {
     expect(await runDoneGate(input)).toBe("");
     await write("a.txt", "bad new\n");
     const report = await runDoneGate(input);
-    expect(report).toContain("a.txt:1:bad new: error");
-    expect(report).not.toContain("bad old");
+    expect(work(report)).toContain("a.txt:1:bad new: error");
+    expect(work(report)).not.toContain("bad old");
+    // Reported, as information (plan15 L5d).
+    expect(notYours(report)).toMatch(/- Check 0: old\.txt:2:bad old: error/);
     expect(baselines()).toEqual([]);
     expect(git(["status", "--porcelain"])).not.toContain("cache");
   });
@@ -120,9 +126,9 @@ describe("runDoneGate", () => {
     await write("dirty.txt", "bad and dirty\nmore\n");
     expect(await runDoneGate(input)).toBe("");
     await write("a.txt", "bad\n");
-    expect(await runDoneGate(input)).toMatch(/- a\.txt:bad error$/);
+    expect(work(await runDoneGate(input))).toMatch(/- a\.txt:bad error$/);
     // A checkpoint this repository does not have is not passed on.
-    expect(await runDoneGate({ ...input, base: "0123456789abcdef" })).toMatch(/- a\.txt:bad error$/);
+    expect(work(await runDoneGate({ ...input, base: "0123456789abcdef" }))).toMatch(/- a\.txt:bad error$/);
   });
 
   it("checks the baseline against its own copy of a workspace package", async () => {
@@ -186,20 +192,21 @@ describe("runDoneGate", () => {
     expect(await runDoneGate(input)).toBe("");
     await write("b/b.txt", "bad new\n");
     const report = await runDoneGate(input);
-    expect(report).toContain("b.txt:bad new error");
-    expect(report).not.toContain("bad old");
+    expect(work(report)).toContain("b.txt:bad new error");
+    expect(work(report)).not.toContain("bad old");
   }, 30_000);
 
   it("runs a baseline once for all of a turn's rounds", async () => {
     await commands({ command: LINT });
     const input = start();
     const exec = vi.spyOn(input.executor, "exec");
+    const checks = () => exec.mock.calls.filter(([argv]) => argv[0] === "bash").length;
     await write("a.txt", "bad one\n");
     await runDoneGate(input);
-    const first = exec.mock.calls.length;
+    const first = checks();
     await write("a.txt", "bad two\n");
     expect(await runDoneGate(input)).toContain("bad two");
-    expect(exec.mock.calls.length - first).toBe(1);
+    expect(checks() - first).toBe(1);
   });
 
   it("stops with the turn and cleans up", async () => {
@@ -219,6 +226,165 @@ describe("runDoneGate", () => {
     expect(report).toContain(`Open in ${progress}`);
     expect(report).toContain("- write tests");
     expect(report).not.toMatch(/done$|no$/m);
+  });
+});
+
+describe("runDoneGate, cheaper (plan15)", () => {
+  const results = () => existsSync(join(root, ".agent/cache/done-gate/results"))
+    ? readdirSync(join(root, ".agent/cache/done-gate/results")).filter((name) => name.endsWith(".json")) : [];
+  /** A new turn from the same tree: its own signal, so nothing is remembered from the last. */
+  const again = (input: GateInput): GateInput => ({ ...input, executor: new HostExecutor(root), signal: new AbortController().signal });
+  const spy = (input: GateInput) => {
+    const exec = vi.spyOn(input.executor, "exec");
+    return {
+      /** Runs in the laid-out copy: what a comparison costs. */
+      baselineRuns: () => exec.mock.calls.filter(([argv, options]) => argv[0] === "bash" && String(options?.cwd ?? "").includes("done-gate")).length,
+      layouts: () => exec.mock.calls.filter(([argv]) => argv.includes("done-gate")).length,
+    };
+  };
+
+  it("keeps a comparison on disk for the next turn from the same tree, and not past a day", async () => {
+    await commands({ command: LINT });
+    await write("old.txt", "bad old\n");
+    const input = start();
+    await write("a.txt", "bad new\n");
+    const first = spy(input);
+    expect(work(await runDoneGate(input))).toContain("a.txt:1:bad new: error");
+    expect([first.layouts(), first.baselineRuns()]).toEqual([1, 1]);
+    expect(results()).toHaveLength(1);
+
+    // Hit: another turn, another session, the same start.
+    const second = again(input);
+    const hit = spy(second);
+    const timings: unknown[] = [];
+    const report = await runDoneGate({ ...second, observe: { check: (timing) => timings.push(timing) } });
+    expect(work(report)).toContain("a.txt:1:bad new: error");
+    expect(work(report)).not.toContain("bad old");
+    expect([hit.layouts(), hit.baselineRuns()]).toEqual([0, 0]);
+    expect(timings).toContainEqual({ label: "Check 0", run: "baseline", seconds: 0, cached: true });
+
+    // Miss: another starting tree.
+    await write("other.txt", "fine\n");
+    const moved = again(start());
+    const miss = spy(moved);
+    await runDoneGate(moved);
+    expect(miss.baselineRuns()).toBe(1);
+    expect(results()).toHaveLength(2);
+
+    // Miss: a day old.
+    const dir = join(root, ".agent/cache/done-gate/results");
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    for (const name of await readdir(dir)) await utimes(join(dir, name), old, old);
+    const stale = again(input);
+    const expired = spy(stale);
+    await runDoneGate(stale);
+    expect(expired.baselineRuns()).toBe(1);
+  }, 30_000);
+
+  it("waits for the copy another turn is laying out instead of making its own", async () => {
+    // {changed} in the command: each turn's comparison is its own, the copy is shared.
+    await commands({ command: `case $PWD in */done-gate/*) sleep 1;; esac; for f in {changed}; do grep -H bad "$f" | sed 's/$/: error/'; done | grep . && exit 1; exit 0` });
+    const input = start();
+    await write("a.txt", "bad\n");
+    await write("b.txt", "bad\n");
+    const one = { ...input, paths: ["a.txt"] };
+    const two = { ...again(input), paths: ["a.txt", "b.txt"] };
+    const [first, second] = [spy(one), spy(two)];
+    const [a, b] = await Promise.all([runDoneGate(one), runDoneGate(two)]);
+    expect(a).toContain("a.txt:bad: error");
+    expect(b).toContain("b.txt:bad: error");
+    expect(first.layouts() + second.layouts()).toBe(1);
+    expect(first.baselineRuns() + second.baselineRuns()).toBe(2);
+    // Removed by the last turn to let go of it.
+    expect(baselines()).toEqual([]);
+  }, 30_000);
+
+  it("runs one comparison for two turns that need the same one at once", async () => {
+    await commands({ command: `case $PWD in */done-gate/*) sleep 1;; esac; ${LINT}` });
+    const input = start();
+    await write("a.txt", "bad\n");
+    const other = again(input);
+    const [first, second] = [spy(input), spy(other)];
+    const [a, b] = await Promise.all([runDoneGate(input), runDoneGate(other)]);
+    expect(a).toContain("a.txt:1:bad: error");
+    expect(b).toBe(a);
+    expect(first.baselineRuns() + second.baselineRuns()).toBe(1);
+  }, 30_000);
+
+  it("fills {changed} and {changedPackages}, quoting paths with spaces", async () => {
+    await write("package.json", JSON.stringify({ name: "root", private: true }));
+    await write("pkgs/my lib/package.json", JSON.stringify({ name: "lib" }));
+    await write("pkgs/my lib/src/it's.ts", "x");
+    await write("pkgs/app/package.json", JSON.stringify({ name: "app" }));
+    await commands(
+      { command: `for f in {changed}; do echo "error: changed [$f]"; done; exit 1` },
+      { command: `for f in {changedPackages}; do echo "error: package [$f]"; done; exit 1` },
+      { cwd: "pkgs/my lib", command: `for f in {changed}; do echo "error: here [$f]"; done; exit 1` },
+    );
+    const input = { ...start(), shadow: undefined, paths: ["pkgs/my lib/src/it's.ts", "pkgs/app/README.md", "a b.txt"] };
+    const report = await runDoneGate(input);
+    expect(report).toContain("error: changed [pkgs/my lib/src/it's.ts]");
+    expect(report).toContain("error: changed [a b.txt]");
+    expect(report).toContain("error: here [src/it's.ts]");
+    expect(report).not.toContain("error: here [a b.txt]");
+    // A root file changed: every package. Without one, the packages and their dependents; a README alone changes none.
+    expect(report).toContain("error: package [--filter=*]");
+    const scoped = await runDoneGate({ ...input, paths: ["pkgs/my lib/src/it's.ts", "pkgs/app/README.md"] });
+    expect(scoped).toContain("error: package [--filter=...{./pkgs/my lib}]");
+    expect(scoped).not.toContain("pkgs/app}");
+  });
+
+  it("skips the every-package run when pnpm stopped at a package the turn changed", async () => {
+    await write("package.json", JSON.stringify({ name: "r", private: true, scripts: { lint: "pnpm -r --workspace-concurrency=1 lint" } }));
+    await write("pnpm-workspace.yaml", "packages:\n  - a\n  - b\n");
+    const lint = (name: string, dependencies = {}) => JSON.stringify({ name, dependencies, scripts: { lint: `! grep -H bad ${name}.txt | sed 's/$/ error/' | grep .` } });
+    await write("a/package.json", lint("a"));
+    await write("b/package.json", lint("b", { a: "workspace:*" }));
+    await write("a/a.txt", "fine\n");
+    await write("b/b.txt", "fine\n");
+    await commands({ command: "pnpm lint" });
+    const input = { ...start(), paths: ["a/a.txt"] };
+    await write("a/a.txt", "bad new\n");
+    const exec = vi.spyOn(input.executor, "exec");
+    const report = await runDoneGate(input);
+    expect(report).toContain("a.txt:bad new error");
+    const bails = exec.mock.calls.filter(([argv]) => argv[0] === "bash" && String(argv[2]).includes("bail=false"));
+    expect(bails).toHaveLength(0);
+  }, 30_000);
+
+  it("reports an uncompared error only in files the turn did not touch as information, and passes", async () => {
+    await commands({ command: "echo 'docs/far.ts:3:1 error: was broken'; exit 1" });
+    const info: string[] = [];
+    const input = { ...start(), shadow: undefined, paths: ["src/near.ts"], observe: { info: (text: string) => info.push(text) } };
+    expect(await runDoneGate(input)).toBe("");
+    expect(info.join("")).toContain("docs/far.ts:3:1 error: was broken");
+    // In a file it changed, or the test of one, it is the turn's.
+    expect(await runDoneGate({ ...input, paths: ["docs/far.ts"] })).toContain("docs/far.ts:3:1 error: was broken");
+    await commands({ command: "echo 'FAIL src/near.test.ts > adds'; exit 1" });
+    expect(await runDoneGate(input)).toContain("FAIL src/near.test.ts > adds");
+  });
+
+  it("waits in the server's queue, saying how many are ahead, and runs at low priority", async () => {
+    await commands({ command: `[ "$(nice)" -ge 10 ] || { echo 'error: not lowered'; exit 1; }` });
+    const queue = new CheckQueue(1);
+    const held = await queue.acquire();
+    const events: string[] = [];
+    const run = runDoneGate({
+      ...start(), queue,
+      observe: { queued: (ahead) => events.push(`queued ${ahead}`), running: () => events.push("running"), check: (t) => events.push(`${t.run} ${t.queuedSeconds! > 0}`) },
+    });
+    await vi.waitFor(() => expect(events).toEqual(["queued 0"]));
+    held();
+    expect(await run).toBe("");
+    expect(events).toEqual(["queued 0", "running", "now true"]);
+  });
+
+  it("names the subagents whose changes it checked", () => {
+    const failure = { check: { label: "Lint", command: "x", cwd: ".", timeoutMs: 1 }, reason: "exit 1", errors: ["a.ts:1 error"] };
+    const report = formatReport([failure], [], { compared: true, progressFile: progress, subagents: [{ label: "Fix the parser", paths: ["src/a.ts", "src/b.ts"] }] });
+    expect(report).toContain("covered your subagents' changes too");
+    expect(report).toContain("- Fix the parser: src/a.ts, src/b.ts");
+    expect(formatReport([], ["x"], { compared: true, progressFile: progress, subagents: [{ label: "S", paths: ["a"] }] })).not.toContain("subagents");
   });
 });
 

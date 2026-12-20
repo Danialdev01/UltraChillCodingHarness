@@ -51,6 +51,7 @@ import {
 import { targetOf } from "@/lib/project-target"
 import { projectPageHref } from "@/lib/sections"
 import type { Project, ProjectSession } from "@/lib/session"
+import { useSessionActivity, type SessionTone } from "@/lib/session-activity"
 import { cn } from "@/lib/utils"
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useProjectEvents, useRealtime } from "@/lib/realtime"
@@ -94,7 +95,8 @@ export function SessionContextCard({
   }
   const lineage = useLineage()
   const shells = useShellCalls()
-  const running = lineage.filter((entry) => entry.run.status === "running").length + shells.length
+  const live = useSessionActivity()?.status.live ?? false
+  const running = lineage.filter((entry) => entry.run.status === "running").length + shells.length + (live ? 1 : 0)
 
   return (
     <>
@@ -194,6 +196,7 @@ function CardBody({
             </button>
           )}
         </div>
+        <SessionStatusRow />
         <Row
           icon={GlobeIcon}
           href={project.previewUrl ?? undefined}
@@ -618,6 +621,49 @@ function lineageTitle(run: LineageEntry["run"]): string {
   ]
     .filter(Boolean)
     .join(" · ")
+}
+
+const STATUS_DOT: Record<SessionTone, string> = {
+  active: "bg-ucch-active",
+  waiting: "bg-warning",
+  success: "bg-success",
+  warning: "bg-warning",
+  danger: "bg-danger",
+  muted: "bg-muted-foreground",
+}
+
+/**
+ * Where the session stands, said once at the top of the card: working,
+ * waiting on its subagents or on the person, done, or done with something
+ * left unanswered. "Done" only when nothing is still out.
+ */
+function SessionStatusRow() {
+  const activity = useSessionActivity()
+  if (!activity) return null
+  const { label, detail, tone, live } = activity.status
+  return (
+    <div className="flex min-w-0 items-start gap-2 px-1.5 py-1.5" role="status" aria-live="polite" data-testid="session-status">
+      <span className="grid h-5 w-4 shrink-0 place-items-center" aria-hidden>
+        <span className={cn("size-2 rounded-full", STATUS_DOT[tone], live && "motion-safe:animate-pulse")} />
+      </span>
+      <span className="flex min-w-0 flex-col">
+        <span
+          className={cn(
+            "leading-5 font-medium",
+            tone === "danger" && "text-destructive",
+            (tone === "warning" || tone === "waiting") && "text-warning",
+          )}
+        >
+          {label}
+        </span>
+        {detail && (
+          <span className="text-muted-foreground line-clamp-2 text-xs" title={detail}>
+            {detail}
+          </span>
+        )}
+      </span>
+    </div>
+  )
 }
 
 function Row({

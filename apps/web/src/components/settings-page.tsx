@@ -6,7 +6,7 @@ import { ComposerGlassSettings } from "@/components/composer-glass-settings"
 import { ContextHandoffSettings } from "@/components/context-handoff-settings"
 import { ChatViewSettings, CreditsVisibilitySettings, WidgetPromptSettings } from "@/components/chat-view-settings"
 import { DefaultSettings } from "@/components/default-settings"
-import { FontSizeSettings, LineHeightSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
+import { FontSizeSettings, LineHeightSettings, MobileFontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
 import { KeybindingSettings } from "@/components/keybinding-settings"
 import { MyUsage } from "@/components/usage/my-usage"
 import { GitProviderSettings } from "@/components/git-provider-settings"
@@ -71,6 +71,7 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
           <SyntaxSettings />
           <ThemePresets />
           <TypographySettings />
+          <MobileFontSizeSettings />
           <FontSizeSettings />
           <LineHeightSettings />
           <TreeFontSizeSettings />

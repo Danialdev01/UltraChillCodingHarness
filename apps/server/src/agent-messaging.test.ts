@@ -124,3 +124,86 @@ it("recovers interrupted child ownership without restarting its task", async () 
     expect.objectContaining({ type: "agent.subagent_finished", subagentId: "run", status: "failed", result: expect.stringContaining("not automatically restarted") }),
   ]));
 });
+
+describe("restart recovery of subagent runs (plan15 L3a)", () => {
+  const started: DomainEvent = { type: "agent.subagent_started", threadId: THREAD, turnId: ID, subagentId: "run", parentToolUseId: null, agent: "Claude Code", description: "Write the parser", model: null, childThreadId: OTHER, background: true };
+  const NOW = Date.parse("2026-12-20T06:00:00.000Z");
+
+  it("continues a background run on its own session and tells the parent it resumed, not failed", async () => {
+    const { service, events, dispatch } = setup([[{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 0, resumedAt: null }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
+    const resume = vi.fn(async () => true);
+    await service.recover({ resume, now: () => NOW });
+    expect(resume).toHaveBeenCalledWith(expect.objectContaining({ id: "run", parentThreadId: THREAD, childThreadId: OTHER, projectId: PROJECT, turnId: ID, description: "Write the parser", attempts: 1 }));
+    expect(events).toEqual([{ type: "agent.subagent_resumed", threadId: THREAD, subagentId: "run", childThreadId: OTHER, attempts: 1, at: new Date(NOW).toISOString() }]);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("counts on from the run's last continue inside the window", async () => {
+    const { service } = setup([[{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 2, resumedAt: new Date(NOW - 60_000) }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
+    const resume = vi.fn(async () => true);
+    await service.recover({ resume, now: () => NOW });
+    expect(resume).toHaveBeenCalledWith(expect.objectContaining({ attempts: 3, firstAttemptAt: new Date(NOW - 60_000).toISOString() }));
+  });
+
+  it("fails a background run only after the restart-continue cap", async () => {
+    const { service, events } = setup([[{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 3, resumedAt: new Date(NOW - 60_000) }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
+    const resume = vi.fn(async () => true);
+    await service.recover({ resume, now: () => NOW });
+    expect(resume).not.toHaveBeenCalled();
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "turn.dequeued", threadId: OTHER }),
+      expect.objectContaining({ type: "agent.subagent_finished", subagentId: "run", turnId: ID, status: "failed", result: expect.stringContaining("4 times within 30 minutes") }),
+    ]));
+    expect(events.some((event) => event.type === "agent.subagent_resumed")).toBe(false);
+  });
+
+  it("fails a run it could not continue, and leaves a foreground run to its parent's turn", async () => {
+    // The foreground one first: the background one's notice to its parent reads rows of its own.
+    const runs = [
+      { id: "fg", parentThreadId: THREAD, childThreadId: SENDER, background: false, attempts: 0, resumedAt: null },
+      { id: "bg", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 0, resumedAt: null },
+    ];
+    const { service, events } = setup([runs, [{ id: THREAD, projectId: PROJECT }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
+    const resume = vi.fn(async () => false);
+    await service.recover({ resume, now: () => NOW });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledWith(expect.objectContaining({ id: "bg" }));
+    const finished = events.filter((event) => event.type === "agent.subagent_finished");
+    expect(finished).toEqual([
+      expect.objectContaining({ subagentId: "fg", status: "failed", result: expect.stringContaining("parent's turn continues") }),
+      expect.objectContaining({ subagentId: "bg", status: "failed" }),
+    ]);
+  });
+});
+
+describe("delivery at an open usage limit (plan15 L3b)", () => {
+  const TURN = "77777777-7777-4777-8777-777777777777";
+  it("keeps messages queued while the recipient's limit is still open, and delivers once a turn has started since", async () => {
+    const limited: DomainEvent[] = [
+      { type: "turn.started", threadId: THREAD, turnId: TURN },
+      { type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "You've hit your usage limit", limit: true },
+    ];
+    const messages = [{ message: { id: ID, fromThreadId: OTHER, text: "Result", depth: 0, credentialUserId: USER } }];
+    const { service, dispatch } = setup([[source()], [source()], messages, []], limited);
+    service.requestDelivery(THREAD);
+    await tick();
+    expect(dispatch).not.toHaveBeenCalled();
+    // The switch, the resume or the person's next message opened a turn.
+    limited.push({ type: "turn.started", threadId: THREAD, turnId: ID });
+    service.requestDelivery(THREAD);
+    await tick();
+    expect(dispatch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: "thread.send", threadId: THREAD, agentMessageIds: [ID] }));
+  });
+
+  it("holds a paused thread's inbox until it is resumed", async () => {
+    const { service, selects } = setup([[source()], []]);
+    service.pause(THREAD);
+    service.requestDelivery(THREAD);
+    await tick();
+    expect(selects).not.toHaveBeenCalled();
+    service.resume(THREAD);
+    service.requestDelivery(THREAD);
+    await tick();
+    expect(selects).toHaveBeenCalled();
+  });
+});

@@ -8,7 +8,22 @@ export class RunPausedError extends Error {
   readonly code = "EBUSY";
 }
 
+/**
+ * A turn asked to start on main while a personal device holds the
+ * session's runner lease (plan14 §3): deliver it to that device instead.
+ */
+export class RunElsewhereError extends Error {
+  readonly code = "EREMOTE";
+  constructor(readonly nodeId: string) {
+    super(`this session runs on device ${nodeId}`);
+  }
+}
+
+/** Where a session's turns run: null for main, else the lease holder's node id. */
+export type RunnerLookup = (threadId: string) => Promise<{ holder: string | null }>;
+
 export class RunGate {
+  private runnerLookup: RunnerLookup | null = null;
   private readonly active = new Map<string, number>();
   private readonly paused = new Map<string, string>();
   private readonly idle = new Map<string, Set<() => void>>();
@@ -31,6 +46,26 @@ export class RunGate {
       for (const wake of this.idle.get(workspaceId) ?? []) wake();
       this.idle.delete(workspaceId);
     };
+  }
+
+  /** Sync mode's lease lookup (`SyncService.runnerFor`). Without one every turn runs on main. */
+  setRunnerLookup(lookup: RunnerLookup | null): void {
+    this.runnerLookup = lookup;
+  }
+
+  /** Where a session's next turn runs: null for main, else the device holding its lease. */
+  async routeTurn(threadId: string): Promise<string | null> {
+    return this.runnerLookup ? (await this.runnerLookup(threadId)).holder : null;
+  }
+
+  /**
+   * Starts a turn of a session on main: refused with `RunElsewhereError` when
+   * a device holds the session's lease, then gated like any run.
+   */
+  async enterTurn(workspaceId: string, threadId: string): Promise<() => void> {
+    const holder = await this.routeTurn(threadId);
+    if (holder !== null) throw new RunElsewhereError(holder);
+    return this.enter(workspaceId);
   }
 
   count(workspaceId: string): number {

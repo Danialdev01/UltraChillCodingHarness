@@ -42,6 +42,10 @@ export interface MainLinkOptions {
   onRevoked: () => Promise<void>;
   log?: (message: string) => void;
   fetch?: typeof fetch;
+  /** What a desktop adds to its hello (plan14 §6): `personal`, and its app and shell versions. */
+  hello?: { kind?: "server" | "personal"; appVersion?: string | null; shellVersion?: string | null };
+  /** Main's protocol from its `ready` frame: a newer one means the desktop updates before syncing. */
+  onMainProtocol?: (protocol: number) => void;
   /** Backoff bounds, for tests. */
   minDelayMs?: number;
   maxDelayMs?: number;
@@ -140,6 +144,7 @@ export class MainLink {
           this.current = channel;
           this.log(`connected to main as "${frame.name}"`);
           this.options.onReady({ nodeId: frame.nodeId, name: frame.name, placements: frame.placements, mainBoxKey: frame.mainBoxKey ?? null }, channel);
+          if (frame.protocol !== undefined) this.options.onMainProtocol?.(frame.protocol);
         }
       },
       onClose: (code, reason) => {
@@ -157,7 +162,7 @@ export class MainLink {
     });
 
     socket.on("open", () => {
-      channel.send({ t: "hello", nodeId, protocol: NODE_PROTOCOL, version: NODE_VERSION, os: nodeOs(), arch: arch(), hostname: hostname(), capabilities: this.options.capabilities, boxKey: this.options.identity.box.publicKey, boxSig: signBoxKey(this.options.identity, nodeId) });
+      channel.send({ t: "hello", nodeId, protocol: NODE_PROTOCOL, version: NODE_VERSION, os: nodeOs(), arch: arch(), hostname: hostname(), capabilities: this.options.capabilities, boxKey: this.options.identity.box.publicKey, boxSig: signBoxKey(this.options.identity, nodeId), ...helloExtras(this.options.hello) });
     });
     socket.on("error", (e) => this.log(`link error: ${e.message}`));
   }
@@ -173,4 +178,14 @@ export class MainLink {
     const delay = MainLink.backoff(this.attempt++, this.options.minDelayMs, this.options.maxDelayMs);
     this.timer = setTimeout(() => this.connect(), delay);
   }
+}
+
+/** The optional hello fields, only those that are set: a container's hello is unchanged. */
+export function helloExtras(hello: MainLinkOptions["hello"]): { kind?: "server" | "personal"; appVersion?: string; shellVersion?: string } {
+  if (!hello) return {};
+  return {
+    ...(hello.kind && hello.kind !== "server" ? { kind: hello.kind } : {}),
+    ...(hello.appVersion ? { appVersion: hello.appVersion } : {}),
+    ...(hello.shellVersion ? { shellVersion: hello.shellVersion } : {}),
+  };
 }

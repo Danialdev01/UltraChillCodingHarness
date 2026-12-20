@@ -11,6 +11,8 @@ export class TurnChecks {
   #pending?: Promise<string | null> | undefined;
   #result: CheckResult | undefined;
   #finished = false;
+  /** Subagents' changes this turn's gate answers for, by child thread. */
+  readonly #adopted = new Map<string, { label: string; paths: string[] }>();
 
   constructor(
     readonly threadId: string,
@@ -19,8 +21,35 @@ export class TurnChecks {
     readonly diagnose: (paths: string[]) => Promise<string>,
     private readonly onError: (error: unknown) => void,
     rounds = 0,
+    /** The tree the turn works in: a subagent's changes are only this gate's when made in the same one. */
+    readonly tree?: string,
   ) {
     this.#rounds = rounds;
+  }
+
+  /** Whether the turn can still take on a subagent's changes: it has not ended or reached its last check. */
+  get open(): boolean {
+    return !this.#finished && !this.signal.aborted;
+  }
+
+  /**
+   * A subagent's changes, for this turn's gate to cover (plan15 Phase 2,
+   * parent-gated): the child skips its own gate, and a parent that starts
+   * three subagents runs one gate rather than four. False when this turn
+   * can no longer check them, and the child should check its own.
+   */
+  adopt(childThreadId: string, label: string, paths: string[]): boolean {
+    if (!this.open) return false;
+    const known = this.#adopted.get(childThreadId)?.paths ?? [];
+    this.#adopted.set(childThreadId, { label, paths: [...new Set([...known, ...paths])] });
+    // The tree moved on since a passing check.
+    this.invalidate();
+    return true;
+  }
+
+  /** The subagents' changes taken on so far, by who made them. */
+  get adopted(): { label: string; paths: string[] }[] {
+    return [...this.#adopted.values()];
   }
 
   #run(): Promise<string | null> {

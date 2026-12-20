@@ -1,5 +1,7 @@
 "use client";
 
+import { ProjectDevices } from "./project-devices";
+import { useShell } from "@/lib/workspace-context";
 import { AttachmentThumb, thumbKindOf } from "@/components/attachment-thumb";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type Ref } from "react";
 import {
@@ -161,6 +163,7 @@ import { AntigravityQuotaIndicator } from "@/components/antigravity-settings";
 import { ChoicePromptCard } from "@/components/choice-prompt";
 import { PausedBySidebar, PausedCard, ResumeCard } from "@/components/resume-card";
 import { useProjectSessions } from "@/lib/project-sessions";
+import { describeOutstanding, outstandingWork, publishSessionActivity, sessionStatus } from "@/lib/session-activity";
 import {
   billingLabel,
   fetchProjectAccounts,
@@ -411,7 +414,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * subscription that is already open (`openThread`), and an open file the
    * model rewrote is reread underneath the editor.
    */
-  const { noteChanged, tree, setMode: setView } = useFilesPanel();
+  const { workspaces } = useShell();
+  const { noteChanged, tree, setMode: setView, openFile } = useFilesPanel();
   const noteChangedRef = useRef(noteChanged);
   noteChangedRef.current = noteChanged;
 
@@ -1162,7 +1166,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     frozen,
   } = useMemo(() => overlayLive(settled, liveTurns), [settled, liveTurns]);
   // A subagent's session links back to the one that started it.
-  const { sessions: projectSessions } = useProjectSessions(session?.parentThreadId ? project : null);
+  // Every session of the project: a subagent's links back to its parent, and
+  // a parent reads its children's own status -- a child sent on again by a
+  // message is working although its run in this transcript says it failed.
+  const { sessions: projectSessions } = useProjectSessions(project);
   const parentSession = session?.parentThreadId ? projectSessions?.find((s) => s.id === session.parentThreadId) : undefined;
   // A switch rebinds the session: the next message goes to the new harness.
   const switchedTo = useMemo(() => messages.findLast((m) => m.switched)?.switched?.to ?? null, [messages]);
@@ -1291,14 +1298,39 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   );
 
   // The thread's subagents and shell calls, for the session card beside the chat.
+  const lineage = useMemo(() => lineageOf(messages), [messages]);
   useEffect(() => {
-    publishLineage(lineageOf(messages));
+    publishLineage(lineage);
     publishShellCalls(shellCallsOf(messages));
-  }, [messages]);
+  }, [lineage, messages]);
+  // Whether the session has really finished: no subagent still out, no
+  // message waiting for delivery, no call left without a result. The newest
+  // answer's footer and the session card both read it.
+  const work = useMemo(
+    () => outstandingWork({ threadId, messages, lineage, sessions: projectSessions }),
+    [threadId, messages, lineage, projectSessions],
+  );
+  const outstanding = describeOutstanding(work);
+  const newestTurn = useMemo(() => messages.findLastIndex((m) => m.role === "assistant" && Boolean(m.turnId)), [messages]);
+  const sessionStatusView = useMemo(
+    () =>
+      sessionStatus({
+        running: running || sending || Boolean(compacting),
+        awaitingInput: prompts.length > 0,
+        paused: Boolean(frozen || scheduledResume),
+        messages,
+        work,
+      }),
+    [running, sending, compacting, prompts.length, frozen, scheduledResume, messages, work],
+  );
+  useEffect(() => {
+    publishSessionActivity(threadId ? { status: sessionStatusView, work } : null);
+  }, [threadId, sessionStatusView, work]);
   useEffect(
     () => () => {
       publishLineage([]);
       publishShellCalls([]);
+      publishSessionActivity(null);
     },
     [],
   );
@@ -2891,6 +2923,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         else void addFiles(e.dataTransfer.files);
       }}
     >
+      <ProjectDevices key={project.hash} project={project} threadId={threadId ?? undefined} running={running || sending} openFile={openFile} workspaces={workspaces} />
       {/* Over everything, and deaf to the pointer so the drag events keep
           landing on the panel underneath rather than on the overlay. */}
       {dragging && (
@@ -3000,6 +3033,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   neighbours={neighbours.get(i)}
                   onJump={jumpTo}
                   viewMode={viewMode}
+                  outstanding={firstDrawn + drawn === newestTurn ? outstanding : null}
                 />
                 );
               })}
@@ -4083,6 +4117,7 @@ const Message = memo(function Message({
   neighbours,
   onJump,
   viewMode,
+  outstanding = null,
 }: {
   ref: Ref<HTMLDivElement>;
   /** On a prompt: the rail's anchor for its turn. */
@@ -4097,6 +4132,8 @@ const Message = memo(function Message({
   onJump: (index: number) => void;
   /** "transcript": every step inline, CLI-style (Settings → Preferences). */
   viewMode: ChatViewMode;
+  /** On the newest answer: what the session still has out, so it does not read as done. */
+  outstanding?: string | null;
 }) {
   if (message.deliberation) return <div ref={ref}><DeliberationRow state={message.deliberation} /></div>;
   if (message.fromReviewer) return <div ref={ref}><ReviewerMessage message={message} /></div>;
@@ -4400,7 +4437,7 @@ const Message = memo(function Message({
       {!message.streaming && message.turnId && (
         <MessageFooter
           turnId={message.turnId}
-          timing={describeTiming(message)}
+          timing={describeTiming(message, undefined, outstanding)}
           billing={message.provider ? billingLabel(message.provider) : null}
           rating={rating}
           onRate={onRate}
@@ -4962,7 +4999,7 @@ function MessageFooter({
 function ToolRow({ call }: { call: ToolPart }) {
   // A call that spawned subagents draws as their card (solution §6.3).
   if (isSubagentCall(call.name) || call.subagents) return <SubagentCard call={call} />;
-  const running = call.result === null;
+  const running = call.result === null && !call.unfinished;
   const duration = formatDuration(call.durationMs);
   const summary = summariseInput(call.input);
   const media = browserMediaOf(call.name, call.result, call.isError);
@@ -4986,6 +5023,7 @@ function ToolRow({ call }: { call: ToolPart }) {
             )
           ) : (
             <>
+              {call.unfinished && <span className="text-warning">no result</span>}
               {call.isError && <span className="text-destructive">failed</span>}
               {duration && <span className="text-muted-foreground tabular-nums">{duration}</span>}
             </>

@@ -1,0 +1,152 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeviceSyncLoop, type SyncProjectsResult } from "./sync-loop.js";
+
+const P = "11111111-1111-4111-8111-111111111111";
+const T = "22222222-2222-4222-8222-222222222222";
+const EMPTY_REPORT = { pulled: [], pushed: [], conflicts: [], recorded: 0, uploadedBytes: 0 };
+
+/** Main over the link, as a fake: answers each `sync.*` call from `answers` and records it. */
+function fakeMain(answers: Partial<Record<string, (params: Record<string, unknown>) => unknown>>) {
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
+  const call = async (method: string, params: Record<string, unknown>) => {
+    calls.push({ method, params });
+    const answer = answers[method];
+    if (!answer) throw new Error(`unexpected ${method}`);
+    return answer(params);
+  };
+  return { call, calls, of: (method: string) => calls.filter((c) => c.method === method) };
+}
+
+const projects = (threads: SyncProjectsResult[number]["threads"] = []): { projects: SyncProjectsResult } => ({ projects: [{ projectId: P, localPath: "/home/me/p", threads }] });
+
+describe("DeviceSyncLoop", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ucch-sync-loop-"));
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("runs a file round every 15 s when idle and every 2 s while a turn runs, and stops on link down", async () => {
+    vi.useFakeTimers();
+    const main = fakeMain({ "sync.projects": () => projects() });
+    const loop = new DeviceSyncLoop({ nodeId: () => "d1", stateDir: dir });
+    const round = vi.spyOn(loop, "syncProject").mockResolvedValue(EMPTY_REPORT);
+    await loop.start(main.call);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(round).toHaveBeenCalledTimes(1);
+    expect(round).toHaveBeenLastCalledWith(main.call, P, "/home/me/p");
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(round).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(round).toHaveBeenCalledTimes(2);
+
+    loop.setTurnActive(T, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(round).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(round).toHaveBeenCalledTimes(6);
+
+    loop.setTurnActive(T, false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const idle = round.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(round).toHaveBeenCalledTimes(idle);
+
+    loop.stop();
+    const callsAtStop = main.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(round).toHaveBeenCalledTimes(idle);
+    expect(main.calls.length).toBe(callsAtStop);
+  });
+
+  it("renews each held lease every 10 s, drops one main refuses, and passes on a turn to cancel", async () => {
+    vi.useFakeTimers();
+    let held = true;
+    let renewals = 0;
+    const main = fakeMain({
+      "sync.projects": () => projects(held ? [{ threadId: T, epoch: 1, takenSeq: 0 }] : []),
+      "sync.queue": () => ({ messages: [] }),
+      "sync.lease": () => {
+        renewals++;
+        if (renewals === 1) return { ok: true, reason: null, holder: "d1", epoch: 1, leaseUntil: 0, cancelTurn: null };
+        held = false;
+        return { ok: false, reason: "not-holder", holder: null, epoch: 2, leaseUntil: null, cancelTurn: "dt" };
+      },
+    });
+    const cancelled: string[][] = [];
+    const loop = new DeviceSyncLoop({ nodeId: () => "d1", stateDir: dir, onCancelTurn: (threadId, turnId) => void cancelled.push([threadId, turnId]) });
+    vi.spyOn(loop, "syncProject").mockResolvedValue(EMPTY_REPORT);
+    await loop.start(main.call);
+    expect(main.of("sync.lease")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(main.of("sync.lease").map((c) => c.params)).toEqual([{ threadId: T, op: "renew", epoch: 1 }]);
+    expect(loop.held()).toEqual([{ threadId: T, epoch: 1 }]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(main.of("sync.lease")).toHaveLength(2);
+    expect(cancelled).toEqual([[T, "dt"]]);
+    expect(loop.held()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    // Main no longer lists it: nothing more to renew.
+    expect(main.of("sync.lease")).toHaveLength(2);
+    loop.stop();
+  });
+
+  it("keeps the outbox across a restart and uploads it on reconnect", async () => {
+    const offline = new DeviceSyncLoop({ nodeId: () => "d1", stateDir: dir });
+    await offline.load();
+    await offline.record({ threadId: T, epoch: 1, turnId: "dt", type: "agent.message", payload: { n: 1 } });
+    await offline.record({ threadId: T, epoch: 1, turnId: "dt", type: "agent.message", payload: { n: 2 } });
+    await offline.flush();
+
+    const loop = new DeviceSyncLoop({ nodeId: () => "d1", stateDir: dir, renewMs: 3_600_000, idleMs: 3_600_000 });
+    await loop.load();
+    expect(loop.queued).toBe(2);
+    const main = fakeMain({
+      "sync.projects": () => ({ projects: [] }),
+      "sync.upload": (params) => ({ verdicts: (params.events as { localSeq: number }[]).map((e, i) => ({ localSeq: e.localSeq, status: "accepted", seq: 10 + i, branchTurnId: null })) }),
+    });
+    await loop.start(main.call);
+    loop.stop();
+    await loop.flush();
+    expect(main.of("sync.upload")).toHaveLength(1);
+    expect((main.of("sync.upload")[0]!.params.events as { localSeq: number; originNode: string }[]).map((e) => [e.localSeq, e.originNode])).toEqual([[1, "d1"], [2, "d1"]]);
+    expect(loop.queued).toBe(0);
+    const saved = JSON.parse(await readFile(join(dir, "sync", "outbox.json"), "utf8")) as { pending: unknown[]; nextLocalSeq: number };
+    expect(saved).toMatchObject({ pending: [], nextLocalSeq: 3 });
+  });
+
+  it("takes waiting messages on reconnect in seq order, after a cursor that survives a restart", async () => {
+    const queue = [
+      { seq: 4, text: "one", event: {} },
+      { seq: 7, text: "two", event: {} },
+    ];
+    const main = fakeMain({
+      "sync.projects": () => projects([{ threadId: T, epoch: 1, takenSeq: 3 }]),
+      "sync.queue": (params) => ({ messages: queue.filter((m) => m.seq > (params.afterSeq as number)) }),
+    });
+    const got: { threadId: string; seqs: number[] }[] = [];
+    const options = { nodeId: () => "d1", stateDir: dir, renewMs: 3_600_000, idleMs: 3_600_000, onMessages: (threadId: string, messages: { seq: number }[]) => void got.push({ threadId, seqs: messages.map((m) => m.seq) }) };
+    const first = new DeviceSyncLoop(options);
+    vi.spyOn(first, "syncProject").mockResolvedValue(EMPTY_REPORT);
+    await first.load();
+    await first.start(main.call);
+    first.stop();
+    await first.flush();
+    expect(main.of("sync.queue")[0]!.params).toEqual({ threadId: T, afterSeq: 3 });
+    expect(got).toEqual([{ threadId: T, seqs: [4, 7] }]);
+
+    const again = new DeviceSyncLoop(options);
+    vi.spyOn(again, "syncProject").mockResolvedValue(EMPTY_REPORT);
+    await again.load();
+    await again.start(main.call);
+    again.stop();
+    expect(main.of("sync.queue")[1]!.params).toEqual({ threadId: T, afterSeq: 7 });
+    expect(got).toHaveLength(1);
+  });
+});

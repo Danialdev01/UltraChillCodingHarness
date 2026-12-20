@@ -142,6 +142,7 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
                     className="hover:text-ucch-active block truncate font-medium"
                   >
                     {project.name}
+                    {project.mode && <span className="text-muted-foreground ml-2 text-xs font-normal capitalize">{project.mode}</span>}
                   </TransitionLink>
                   <span className="text-muted-foreground block truncate text-xs">
                     {shortRepo(project.repoUrl)}

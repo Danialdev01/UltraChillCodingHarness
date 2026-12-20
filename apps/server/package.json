@@ -29,6 +29,7 @@
     "@ucch/node-link": "workspace:*",
     "@ucch/protocol": "workspace:*",
     "@ucch/providers": "workspace:*",
+    "@ucch/sync": "workspace:*",
     "@ucch/workspace-fs": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",

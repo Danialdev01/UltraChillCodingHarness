@@ -54,6 +54,13 @@ Code: `apps/server/src/metrics-url-routes.ts` (store and routes),
         "overall": { "LCP": { "samples": 40, "p75": 1800 }, "INP": { … }, "CLS": { "samples": 40, "p75": 0.02 } },
         "byRoute": [{ "name": "LCP", "route": "/[workspace]/p/[project]/[session]", "samples": 20, "p75": 2100 }]
       },
+      "turns": {                                                               // agent turns (plan15 Phase 0)
+        "time": { "model": { "count": 12, "p50Seconds": 40, "p90Seconds": 160, "meanSeconds": 61, "totalSeconds": 732 }, "tools": { … }, "gate": { … } },
+        "gateChecks": [{ "run": "baseline", "scope": "typecheck", "count": 3, "p50Seconds": 14, … }],  // run: now | every_package | setup | baseline
+        "gateQueue": { "count": 20, "p50Seconds": 0, "p90Seconds": 12, … },  // waits for GATE_MAX_PARALLEL
+        "cpuLoad": { "admit": { "samples": 12, "p50": 0.8, "p90": 1.4 }, "gate_check": { … } },
+        "baselines": { "run": 2, "disk": 5, "shared": 1, "shared_copy": 1 }
+      },
       "histograms": { "engine_wait_seconds": { … }, "gc_pause_seconds": { … }, … },
       "counters": { "ws_bytes_out_total": 1.2e7, … }
     }
@@ -64,6 +71,32 @@ Code: `apps/server/src/metrics-url-routes.ts` (store and routes),
 Times are milliseconds unless a field ends in `Seconds`. CLS has no unit.
 Percentiles are estimated from histogram buckets, as Prometheus's
 `histogram_quantile` does, so they're only as precise as the buckets.
+
+## Agent turn time
+
+`turns` shows where agent turns spend their time (plan15 Phase 0). Settings → Admin → Servers →
+*Agent turn time* shows the same figures for the last hour and the last 24 hours
+(`GET /api/admin/turn-timing`, server admins only).
+
+- `time`: each turn's wall time from `turn.started` to its end, split into waiting on
+  the model, running tools and the done gate (`turn_time_seconds{provider,part}`).
+  A moment when the gate and a tool both run counts as gate time. A moment when
+  several tools run counts once.
+- `gateChecks`: each done-gate check run (`done_gate_check_seconds{scope,run}`). `now` is
+  the tree as the turn left it, `every_package` is the rerun without pnpm's bail,
+  `setup` lays out the turn's starting tree, and `baseline` is the check run in that tree.
+- `gateQueue`: time checks waited for the server-wide check queue (`done_gate_queue_seconds`).
+  The gauge `done_gate_checks{state}` shows how many checks are running and waiting now.
+- `cpuLoad`: the 1-minute load average per core when a turn got its slot (`admit`)
+  and when a check started (`gate_check`). A value of 1 means every core is busy.
+- `baselines`: where comparisons came from (`done_gate_baselines_total{source}`).
+  `run` means the check ran in the copy, `disk` means the on-disk result cache answered,
+  `shared` means another turn was running the same comparison, and `shared_copy` means
+  another turn's copy was reused.
+
+Each turn's own split is also stored on its `agent.turn_completed` event as `timing`:
+`modelSeconds`, `toolSeconds`, `gateSeconds`, `admitLoad`, and `checks`, which lists
+each check run's seconds, queue wait and load.
 
 ## How history is kept
 

@@ -47,6 +47,8 @@ describe("readBridgeConfig", () => {
       codeIndex: false,
       images: false,
       skills: false,
+      runs: false,
+      evaluator: false,
     });
   });
 
@@ -74,6 +76,8 @@ describe("readBridgeConfig", () => {
       codeIndex: false,
       images: false,
       skills: false,
+      runs: false,
+      evaluator: false,
     });
   });
 

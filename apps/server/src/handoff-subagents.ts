@@ -1,3 +1,5 @@
+import { and, eq } from "drizzle-orm";
+import { agentRuns, type Database } from "@ucch/db";
 import { isSubscription, subagentModel, type CatalogueModel, type DomainEvent, type ProviderId } from "@ucch/protocol";
 import { harnessLabel } from "./choices.js";
 import { maskSecrets } from "./log-redact.js";
@@ -16,6 +18,34 @@ export interface SubagentHandover {
   models?: readonly CatalogueModel[] | undefined;
   /** The child sessions still running: the server carries those on itself. */
   running: ReadonlySet<string>;
+}
+
+/** The most random delay added to a resume at a usage limit's reset (plan15 L3b). */
+export const LIMIT_RESUME_JITTER_MS = 60_000;
+
+/**
+ * When a session waiting out a usage limit goes on: the reset, plus up to
+ * `LIMIT_RESUME_JITTER_MS` at random, so sessions limited together do not
+ * all start at once against a plan that has only just reset.
+ */
+export function limitResumeAt(reset: string, random: () => number = Math.random): string {
+  return new Date(Date.parse(reset) + Math.floor(Math.min(Math.max(random(), 0), 0.999_999) * LIMIT_RESUME_JITTER_MS)).toISOString();
+}
+
+/**
+ * The `ucch_agent` runs still open -- of one parent, or (no parent) every
+ * one: which children a switch's brief names as still running, and which a
+ * restart has to continue or fail (`AgentMessaging.recover`, plan15 L3a).
+ */
+export function openSubagentRuns(db: Database, filter: { parentThreadId?: string; background?: boolean } = {}) {
+  return db
+    .select()
+    .from(agentRuns)
+    .where(and(
+      eq(agentRuns.status, "running"),
+      filter.parentThreadId ? eq(agentRuns.parentThreadId, filter.parentThreadId) : undefined,
+      filter.background !== undefined ? eq(agentRuns.background, filter.background) : undefined,
+    ));
 }
 
 /**

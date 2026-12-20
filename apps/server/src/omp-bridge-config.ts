@@ -46,6 +46,10 @@ export interface BridgeServerInput {
   skills?: boolean;
   /** `output_search` and `output_read` (plan12), answered by the server the same way. */
   outputs?: boolean;
+  /** A run's `run_*` tools (plan15 L2), answered by the server the same way. */
+  runs?: boolean;
+  /** A run evaluator's own tools (plan15 L5b): `run_feature_verdict`, `run_evidence_command`. */
+  evaluator?: boolean;
   /** The worktree the CLI works in; every call runs there. */
   worktree: string;
   /** The server's scheduler socket and this turn's token for it (`BridgeLeases`). */
@@ -85,6 +89,8 @@ export function bridgeServer(input: BridgeServerInput): BridgeServer {
       ...(input.images ? { UCCH_BRIDGE_IMAGES: "1" } : {}),
       ...(input.skills ? { UCCH_BRIDGE_SKILLS: "1" } : {}),
       ...(input.outputs ? { UCCH_BRIDGE_OUTPUTS: "1" } : {}),
+      ...(input.runs ? { UCCH_BRIDGE_RUNS: "1" } : {}),
+      ...(input.evaluator ? { UCCH_BRIDGE_EVALUATOR: "1" } : {}),
       ...(input.subagents ? { UCCH_BRIDGE_SUBAGENTS: "1" } : {}),
       UCCH_WORKTREE: input.worktree,
       UCCH_SCHEDULER_SOCK: input.schedulerSock,

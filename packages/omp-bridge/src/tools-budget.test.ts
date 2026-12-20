@@ -29,6 +29,10 @@ const FIXTURES: Record<string, NodeJS.ProcessEnv> = {
   search_and_query: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_CODE_INDEX: "1", UCCH_BRIDGE_KNOWLEDGE: "1" },
   // The two output tools alone (plan12): they must stay under 400 tokens.
   outputs: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_OUTPUTS: "1" },
+  // A run's seven tools alone (plan15 L2, L5c), deferred behind ToolSearch on Claude Code.
+  runs: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_RUNS: "1" },
+  // A run evaluator's two tools alone (plan15 L5b): only in its session.
+  evaluator: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_EVALUATOR: "1" },
 };
 
 const clients: Client[] = [];

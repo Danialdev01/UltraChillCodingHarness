@@ -1,4 +1,5 @@
 "use client";
+import { OpenNativeFolder } from "./open-native-folder";
 
 import * as React from "react";
 import {
@@ -687,6 +688,7 @@ export function NewProjectDialog({
         </FormDialogFooter>
       }
     >
+            <OpenNativeFolder workspaceId={workspaceId} disabled={busy} onOpened={(hash) => { onOpenChange(false); router.push(hrefOf(hash)); }} />
             <OptionTabs
               value={source}
               onChange={(value) => {

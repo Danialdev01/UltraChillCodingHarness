@@ -29,6 +29,7 @@ import { webFetch, webSearch } from "./tools/web.js";
 import { showWidget } from "./tools/widget.js";
 import { imageGenerate } from "./tools/images.js";
 import { useSkill } from "./tools/skills.js";
+import { EVALUATOR_TOOLS, evaluatorTools, RUN_TOOLS, runTools } from "./tools/runs.js";
 
 /**
  * Every tool, in the one order that exists.
@@ -102,6 +103,12 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // above; offered only where the server binds the store
   // (`RegistryOptions.outputs`), on every preset.
   ...outputTools,
+  // A run's feature list (plan15 L2). At the end for the reason above;
+  // offered only on a run's turns (`RegistryOptions.runs`).
+  ...runTools,
+  // A run evaluator's verdict and evidence (plan15 L5b): only in its session
+  // (`RegistryOptions.evaluator`).
+  ...evaluatorTools,
 ]);
 
 /**
@@ -183,7 +190,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}:${deferredGroups(options).map((group) => group.name).join()}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}:${Boolean(options.runs)}:${Boolean(options.evaluator)}:${deferredGroups(options).map((group) => group.name).join()}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -236,7 +243,7 @@ const DOCUMENTATION_ONLY: readonly string[] = [
 /** Everything a documentation turn has beside the read tools and its own. */
 const DOCUMENTATION_WRITES: readonly string[] = ["write_file", "edit_file", "delete_file", "attach_upload", "image_generate"];
 
-export type ToolGroupName = "browser" | "database" | "documents" | "coordination";
+export type ToolGroupName = "browser" | "database" | "documents" | "coordination" | "runs";
 
 /**
  * Tools a turn starts without (plan13 D.3): only the group's entry tools are
@@ -268,6 +275,8 @@ const TOOL_GROUPS: readonly ToolGroup[] = [
     entries: ["ucch_agent", "ucch_sessions"],
     tools: coordinationTools.map((tool) => tool.name),
   },
+  // The list first: the rest of a run's tools act on what it shows.
+  { name: "runs", label: "run", entries: ["run_status"], tools: RUN_TOOLS },
 ];
 
 /** The groups still at their entry tools. The browser's state is its own option. */
@@ -385,6 +394,18 @@ export interface RegistryOptions {
    * marker that only says something is missing.
    */
   outputs?: OutputStore;
+  /**
+   * The turn is a run's (plan15 L2): the `run_*` tools are offered, on
+   * every preset but `minimal` (`readonly` keeps `run_status`). They ride
+   * `coordination`, which answers them, so they need it too.
+   */
+  runs?: boolean;
+  /**
+   * The turn is a run evaluator's (plan15 L5b): `run_feature_verdict` and
+   * `run_evidence_command` are offered, on any preset but `minimal` (an
+   * evaluator's is `readonly`). They ride `coordination` too.
+   */
+  evaluator?: boolean;
 }
 
 /** `RegistryOptions.browser`, with the old boolean read as "full". */
@@ -423,6 +444,11 @@ export function selectPreset(
         return preset === "standard" || preset === "ptc" || preset === "documentation";
       }
       if (OUTPUT_TOOL_NAMES.includes(tool.name)) return Boolean(options.outputs);
+      if (EVALUATOR_TOOLS.includes(tool.name)) return Boolean(options.evaluator && options.coordination) && preset !== "minimal";
+      if (RUN_TOOLS.includes(tool.name)) {
+        if (!options.runs || !options.coordination || preset === "minimal") return false;
+        return preset !== "readonly" || tool.permission === "read";
+      }
       if (CODE_INDEX_TOOL_NAMES.includes(tool.name)) return Boolean(options.codeIndex) && preset !== "minimal";
       if (DB_TOOL_NAMES.includes(tool.name)) return Boolean(options.database) && preset !== "minimal";
       // A read that only the person's own instructions answer: every preset but `minimal`.

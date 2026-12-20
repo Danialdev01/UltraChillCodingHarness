@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Database } from "@ucch/db";
 import type { DomainEvent } from "@ucch/protocol";
 import type { EventStore } from "./eventstore.js";
-import { MAX_RESTART_CONTINUES, recoverInterruptedTurns } from "./restart-recovery.js";
+import { MAX_RESTART_CONTINUES, nextRestartAttempt, recoverInterruptedTurns, RESTART_WINDOW_MS } from "./restart-recovery.js";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const T1 = "22222222-2222-4222-8222-222222222222";
@@ -128,5 +128,33 @@ describe("recoverInterruptedTurns", () => {
     expect(appended).toEqual([]);
     expect(result.continues).toEqual([]);
     expect(updates).toContainEqual({ status: "idle" });
+  });
+
+  it("closes a subagent session whose run is still open, but leaves its continue to the run (plan15 L3a)", async () => {
+    const { db, updates } = fakeDb([
+      [{ id: T1, projectId: PROJECT, status: "running", inflight: null, resume: null, subagentRun: true }],
+      [{ id: TURN1, stopReason: null, error: null }],
+    ]);
+    const { store, appended } = fakeStore();
+    const result = await recoverInterruptedTurns(db, store, () => {}, () => NOW);
+    expect(appended).toEqual([[expect.objectContaining({ type: "agent.turn_completed", stopReason: "interrupted" })]]);
+    expect(result.continues).toEqual([]);
+    expect(result.gaveUp).toEqual([]);
+    expect(updates).toContainEqual({ status: "idle" });
+  });
+});
+
+describe("nextRestartAttempt (a subagent run's restart continues, plan15 L3a)", () => {
+  const recent = new Date(NOW - 5 * 60_000);
+  it("counts continues in a row under the cap a main session has", () => {
+    expect(nextRestartAttempt({ attempts: 0, resumedAt: null }, NOW)).toBe(1);
+    expect(nextRestartAttempt({ attempts: 1, resumedAt: recent }, NOW)).toBe(2);
+    expect(nextRestartAttempt({ attempts: MAX_RESTART_CONTINUES - 1, resumedAt: recent }, NOW)).toBe(MAX_RESTART_CONTINUES);
+  });
+  it("gives up at the cap within the window", () => {
+    expect(nextRestartAttempt({ attempts: MAX_RESTART_CONTINUES, resumedAt: recent }, NOW)).toBeNull();
+  });
+  it("starts afresh once the last continue is older than the window", () => {
+    expect(nextRestartAttempt({ attempts: MAX_RESTART_CONTINUES, resumedAt: new Date(NOW - RESTART_WINDOW_MS - 1) }, NOW)).toBe(1);
   });
 });

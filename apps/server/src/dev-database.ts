@@ -428,6 +428,8 @@ export async function migrateLegacyFolder(dir: string): Promise<void> {
   const info = await lstat(legacy).catch(() => null);
   if (!info?.isDirectory()) return;
 
+  // Native worktrees are live checkouts with Git metadata pointing here.
+  if (await present(join(legacy, "worktrees"))) return;
   const target = join(dir, AGENT_DIR);
   await refuseLink(target);
   if (!(await present(target))) {

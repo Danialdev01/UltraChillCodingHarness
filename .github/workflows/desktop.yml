@@ -1,0 +1,211 @@
+# UCCH Native releases (plan14 §6). After CI passes on main, every commit is
+# built for Windows and Linux and published to GitHub Releases:
+#
+#   desktop-<sha12>   the app-layer tarballs, the installers, electron-updater's
+#                     latest.yml / latest-linux.yml, and the signed manifest
+#   desktop-latest    a rolling release with the same assets: clients fetch
+#                     its fixed asset URLs, never the API (plan14 D4)
+#
+# Releases older than the newest 10 are deleted. The manifest is signed with
+# the Ed25519 release key (secret DESKTOP_RELEASE_KEY; its public half,
+# variable DESKTOP_RELEASE_PUBLIC_KEY, is built into the shell). Make a pair
+# with `pnpm exec tsx scripts/desktop/sign-manifest.ts --keygen`.
+name: Desktop
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: desktop
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  VERSION: 0.${{ github.run_number }}.0
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: windows-latest
+            platform: win32-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      # App layer: the same bundles the Docker image ships, deployed with
+      # production node_modules for this OS.
+      - name: Build server, web and headless
+        env:
+          NEXT_PUBLIC_WS_ORIGIN: ''
+          NEXT_PUBLIC_BUILD_ID: ${{ env.SHA }}
+        run: |
+          (cd apps/server && node build.mjs)
+          (cd apps/headless && node build.mjs)
+          pnpm --filter @ucch/web build
+          pnpm --filter @ucch/server --prod deploy --legacy out/server
+          rm -rf out/server/src out/server/dist
+          cp -r apps/server/dist out/server/dist
+          cp -r packages/db/migrations out/server/migrations
+          cp -r packages/agent/doc-kit out/server/doc-kit
+          pnpm --filter @ucch/headless --prod deploy --legacy out/headless
+          rm -rf out/headless/src out/headless/dist
+          cp -r apps/headless/dist out/headless/dist
+
+      # node-pty and other native modules, for Electron's ABI.
+      - name: Rebuild native modules for Electron
+        run: |
+          ELECTRON=$(node -p "require('./apps/desktop/node_modules/electron/package.json').version")
+          for dir in out/server out/headless; do
+            npx --yes @electron/rebuild --version "$ELECTRON" --module-dir "$dir" --force
+          done
+
+      - name: Pack the app layer
+        run: |
+          pnpm exec tsx scripts/desktop/pack-app-layer.ts \
+            --sha "$SHA" --version "$VERSION" --platform "${{ matrix.platform }}" \
+            --server out/server --web apps/web/.next/standalone --headless out/headless \
+            --out dist-desktop
+          mkdir -p apps/desktop/app-layer
+          cp "dist-desktop/app-$SHA-${{ matrix.platform }}.tar.gz" apps/desktop/app-layer/app-layer.tar.gz
+          cp dist-desktop/app-layer.json apps/desktop/app-layer/app-layer.json
+
+      - name: Build the shell
+        working-directory: apps/desktop
+        env:
+          UCCH_DEFAULT_MAIN: ${{ vars.UCCH_DEFAULT_MAIN }}
+          UCCH_RELEASE_REPO: ${{ github.repository }}
+          DESKTOP_RELEASE_PUBLIC_KEY: ${{ vars.DESKTOP_RELEASE_PUBLIC_KEY }}
+        run: |
+          : "${DESKTOP_RELEASE_PUBLIC_KEY:?Configure the release verification key before packaging}"
+          : "${UCCH_DEFAULT_MAIN:?Configure the public main server origin before packaging}"
+          npm pkg set version="$VERSION"
+          node -e 'const fs = require("node:fs"); const file = "electron-builder.yml"; fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("Danialdev01/UltraChillCodingHarness", process.env.GITHUB_REPOSITORY))'
+          node build.mjs
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: |
+          pnpm exec electron-builder --config electron-builder.yml --publish never
+          cp release/*.AppImage release/latest-linux.yml ../../dist-desktop/
+
+      - name: Sign and verify Windows installer and application
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          pnpm exec electron-builder --config electron-builder.windows.cjs --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($path in @('release/UCCH-windows-x64-setup.exe', 'release/win-unpacked/UCCH.exe')) {
+            $signature = Get-AuthenticodeSignature -FilePath $path
+            if ($signature.Status -ne 'Valid') { throw "Invalid signature on $path" }
+          }
+          Copy-Item release/*.exe,release/latest.yml ../../dist-desktop/ -ErrorAction Stop
+
+      - name: Windows runtime smoke test
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $process = Start-Process apps/desktop/release/win-unpacked/UCCH.exe -ArgumentList '--smoke' -PassThru -Wait
+          exit $process.ExitCode
+
+      # CI smoke (plan14 Verification): runtime up, migrations applied, /health OK, exit.
+      - name: Smoke test
+        if: matrix.platform == 'linux-x64'
+        run: |
+          sudo apt-get install -y xvfb >/dev/null
+          APP=$(ls apps/desktop/release/*.AppImage | head -1)
+          chmod +x "$APP"
+          xvfb-run "$APP" --appimage-extract-and-run --no-sandbox --smoke
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: |
+            dist-desktop/app-*.tar.gz
+            dist-desktop/app-*.tar.gz.json
+            dist-desktop/*.exe
+            dist-desktop/*.AppImage
+            dist-desktop/latest*.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @ucch/desktop...
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-desktop
+          merge-multiple: true
+
+      - name: Sign the manifest
+        env:
+          DESKTOP_RELEASE_KEY: ${{ secrets.DESKTOP_RELEASE_KEY }}
+          DESKTOP_RELEASE_PUBLIC_KEY: ${{ vars.DESKTOP_RELEASE_PUBLIC_KEY }}
+        run: |
+          echo "{\"sha\":\"$SHA\",\"version\":\"$VERSION\"}" > dist-desktop/app-layer.json
+          pnpm exec tsx scripts/desktop/sign-manifest.ts --dir dist-desktop --sha "$SHA" --version "$VERSION" --shell-min "$(node -p "require('./apps/desktop/package.json').ucchShellMin ?? '0.1.0'")" --protocol 1
+
+      - name: Publish desktop-<sha> and move desktop-latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="desktop-${SHA:0:12}"
+          FILES=(dist-desktop/manifest.json dist-desktop/manifest.json.sig dist-desktop/app-*.tar.gz dist-desktop/*.exe dist-desktop/*.AppImage dist-desktop/latest*.yml)
+          gh release create "$TAG" "${FILES[@]}" --target "$SHA" --title "UCCH Native $VERSION" --notes "Build of $SHA." --latest=false
+          gh release view desktop-latest >/dev/null 2>&1 || gh release create desktop-latest --title "UCCH Native (latest)" --notes "Always the newest build." --latest
+          gh release upload desktop-latest "${FILES[@]}" --clobber
+          # Drop assets of earlier builds from the rolling release.
+          KEEP=$(printf '%s\n' "${FILES[@]}" | xargs -n1 basename)
+          gh release view desktop-latest --json assets -q '.assets[].name' | while read -r name; do
+            grep -qxF "$name" <<<"$KEEP" || gh release delete-asset desktop-latest "$name" -y
+          done
+
+      - name: Keep the newest 10 builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release list --limit 200 --json tagName,createdAt -q '[.[] | select(.tagName | startswith("desktop-") and . != "desktop-latest")] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' \
+            | while read -r tag; do gh release delete "$tag" --cleanup-tag -y; done

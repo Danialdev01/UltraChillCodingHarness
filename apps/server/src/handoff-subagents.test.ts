@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DomainEvent } from "@ucch/protocol";
-import { subagentsToRecreate } from "./handoff-subagents.js";
+import { LIMIT_RESUME_JITTER_MS, limitResumeAt, subagentsToRecreate } from "./handoff-subagents.js";
 
 const threadId = "44444444-4444-4444-8444-444444444444";
 const EARLIER = "11111111-1111-4111-8111-111111111111";
@@ -46,5 +46,25 @@ describe("subagentsToRecreate", () => {
       turn(TURN), started("a", "Done"), finished("a", "completed"), started("r", "Reviewer", { deliberationId: CHILD }), finished("r", "aborted"),
     ];
     expect(subagentsToRecreate(events, codex)).toBeNull();
+  });
+});
+
+describe("limitResumeAt (plan15 L3b)", () => {
+  const reset = "2026-12-20T06:00:00.000Z";
+  it("resumes at the reset plus up to a minute at random, never before it", () => {
+    expect(limitResumeAt(reset, () => 0)).toBe(reset);
+    expect(limitResumeAt(reset, () => 0.5)).toBe("2026-12-20T06:00:30.000Z");
+    const latest = Date.parse(limitResumeAt(reset, () => 1));
+    expect(latest - Date.parse(reset)).toBeLessThan(LIMIT_RESUME_JITTER_MS);
+    expect(LIMIT_RESUME_JITTER_MS).toBe(60_000);
+  });
+  it("spreads sessions limited together over the minute", () => {
+    const times = new Set(Array.from({ length: 20 }, () => limitResumeAt(reset)));
+    expect(times.size).toBeGreaterThan(1);
+    for (const at of times) {
+      const delay = Date.parse(at) - Date.parse(reset);
+      expect(delay).toBeGreaterThanOrEqual(0);
+      expect(delay).toBeLessThan(LIMIT_RESUME_JITTER_MS);
+    }
   });
 });

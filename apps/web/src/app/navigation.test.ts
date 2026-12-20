@@ -42,6 +42,7 @@ const OUTSIDE: Record<string, string> = {
   "dev/themes/page.tsx": "a developer's swatch page, not part of the app",
   "pair/page.tsx": "static, and opened from a pairing link on another device rather than navigated to",
   "approve-device/page.tsx": "static, and reached by a full load after a sign-in the approval gate holds",
+  "download/page.tsx": "static, and opened from a link by people who have not signed in on this computer",
 }
 
 describe("loading boundaries", () => {

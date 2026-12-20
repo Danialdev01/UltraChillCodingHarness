@@ -9,11 +9,43 @@ import { isAbsolute, join, relative, sep } from "node:path";
  * project rather than inside it, so it never shows in the project's own
  * `git status`, the way `.uploads` stays out of every tree.
  *
+ * A Native project instead uses the selected directory and keeps its
+ * worktrees inside .ucch/worktrees. Its mapping is restored from PGlite.
+ *
  * Every id here is a uuid or a hash from the database, never caller text, so
  * none of these can climb out of the root.
  */
+type NativeFolder = { path: string; distro: string | null };
+const folders = new Map<string, Map<string, NativeFolder>>();
+
+export function setNativeFolder(root: string, id: string, folder: NativeFolder | null): void {
+  if (!folder) {
+    folders.get(root)?.delete(id);
+    return;
+  }
+  if (!isAbsolute(folder.path)) throw new Error("Expected an absolute native folder");
+  if (!folders.has(root)) folders.set(root, new Map());
+  folders.get(root)!.set(id, folder);
+}
+
+export function nativeFolder(root: string, id: string) {
+  return folders.get(root)?.get(id);
+}
+
+function nativeOwner(root: string, path: string) {
+  let match: string | undefined;
+  let length = -1;
+  for (const [id, folder] of folders.get(root) ?? []) {
+    const rel = relative(folder.path, path);
+    if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) || folder.path.length <= length) continue;
+    match = id;
+    length = folder.path.length;
+  }
+  return match;
+}
+
 export function projectRoot(workspaceRoot: string, projectId: string): string {
-  return join(workspaceRoot, projectId);
+  return nativeFolder(workspaceRoot, projectId)?.path ?? join(workspaceRoot, projectId);
 }
 
 const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,6 +56,8 @@ const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * path outside it, a folder that is not named by a project id.
  */
 export function projectIdOfPath(workspaceRoot: string, path: string): string | null {
+  const idNative = nativeOwner(workspaceRoot, path);
+  if (idNative) return idNative;
   const rel = relative(workspaceRoot, path);
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
   const parts = rel.split(sep);
@@ -33,6 +67,8 @@ export function projectIdOfPath(workspaceRoot: string, path: string): string | n
 
 /** Every session worktree a project has, removed with the project. */
 export function sessionTreesOf(workspaceRoot: string, projectId: string): string {
+  const folder = nativeFolder(workspaceRoot, projectId);
+  if (folder) return join(folder.path, ".ucch", "worktrees");
   return join(workspaceRoot, ".worktrees", projectId);
 }
 
@@ -107,6 +143,8 @@ export function treeFor(workspaceRoot: string, projectId: string, thread?: TreeT
 export type PathOwner = { kind: "project" | "workspace" | "kbase"; id: string };
 
 export function ownerOfPath(workspaceRoot: string, path: string): PathOwner | null {
+  const idNative = nativeOwner(workspaceRoot, path);
+  if (idNative) return { kind: "project", id: idNative };
   const rel = relative(workspaceRoot, path);
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
   const parts = rel.split(sep);

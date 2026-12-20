@@ -26,6 +26,10 @@ import type { ServerResourceSettings } from "@ucch/protocol";
  *      every turn has a call open, the stop waits up to `toolWaitMs` for one
  *      to finish.
  *   Under the resume line again, memory-frozen turns thaw, oldest first.
+ * - **Admission** (`cpuAdmission`, on by default, whatever `enabled` says):
+ *   while CPU stays at its limit for `sustainSeconds` and an agent turn is
+ *   running, new turns wait (`holding`, `holdReason` "cpu") until CPU is
+ *   back under its resume line (plan15 Phase 1).
  * Pure policy: readings, clock and turns are injected, and a turn's
  * `freeze`, `thaw` and `checkpointStop` do the work and record it.
  */
@@ -103,6 +107,9 @@ export class ResourceGovernor {
   #lastReclaimAt = Number.NEGATIVE_INFINITY;
   #hardSince: number | null = null;
   #holding = false;
+  /** CPU over its limit since (for admission), and whether new turns are held for it. */
+  #admissionOverSince: number | null = null;
+  #cpuHolding = false;
 
   constructor(options: ResourceGovernorOptions) {
     this.#options = options;
@@ -151,17 +158,21 @@ export class ResourceGovernor {
   /** New turns wait: memory or CPU is at its limit, or turns are frozen. */
   get holding(): boolean {
     const settings = this.#options.settings();
-    if (!settings.enabled) return false;
-    return this.#holding || this.#frozen().length > 0;
+    const cpu = settings.cpuAdmission && this.#cpuHolding;
+    if (!settings.enabled) return cpu;
+    return this.#holding || this.#frozen().length > 0 || cpu;
   }
 
   /**
-   * Why new turns are held, for the queued thread's message: CPU when a turn
-   * is frozen for it and memory is not over, otherwise memory.
+   * Why new turns are held, for the queued thread's message: memory when it
+   * is over, CPU when CPU holds them or a turn is frozen for it, otherwise
+   * memory.
    */
   get holdReason(): "cpu" | "memory" {
-    if (this.#holding) return "memory";
-    return this.#frozen("cpu").length > 0 ? "cpu" : "memory";
+    const settings = this.#options.settings();
+    if (settings.enabled && this.#holding) return "memory";
+    if (settings.cpuAdmission && this.#cpuHolding) return "cpu";
+    return settings.enabled && this.#frozen("cpu").length > 0 ? "cpu" : "memory";
   }
 
   /** How many turns are frozen. */
@@ -191,6 +202,7 @@ export class ResourceGovernor {
   tick(): void {
     const settings = this.#options.settings();
     const now = this.#now();
+    this.#admission(settings, now);
     if (!settings.enabled) {
       // Limits switched off: nothing stays frozen.
       for (const entry of this.#frozen()) this.#thaw(entry, "limits off");
@@ -208,6 +220,30 @@ export class ResourceGovernor {
         this.#stop(entry, entry.frozenFor ?? "cpu", "frozen too long");
       }
     }
+  }
+
+  /**
+   * New turns held while CPU stays at its limit and a turn is running: with
+   * none running there is nothing of the agents' to slow down, so a person's
+   * own build never keeps the first turn out. A stale reading holds nothing.
+   */
+  #admission(settings: ServerResourceSettings, now: number): void {
+    const cpu = this.#fresh(this.#options.readings.cpu());
+    if (!settings.cpuAdmission || !cpu || this.#turns.size === 0) {
+      this.#admissionOverSince = null;
+      this.#cpuHolding = false;
+      return;
+    }
+    if (cpu.percent >= settings.cpuLimitPercent) {
+      this.#admissionOverSince ??= now;
+      if (!this.#cpuHolding && now - this.#admissionOverSince >= settings.sustainSeconds * 1000) {
+        this.#cpuHolding = true;
+        this.#options.log?.("holding new agent turns: CPU at its limit", { cpuPercent: Math.round(cpu.percent), limit: settings.cpuLimitPercent });
+      }
+      return;
+    }
+    this.#admissionOverSince = null;
+    if (this.#cpuHolding && cpu.percent < resumeThreshold(settings.cpuLimitPercent, settings.resumeMarginPercent)) this.#cpuHolding = false;
   }
 
   #cpu(settings: ServerResourceSettings, now: number): void {

@@ -464,7 +464,14 @@ export type InflightText = z.infer<typeof InflightText>;
 const TurnDequeued = z.object({
   type: z.literal("turn.dequeued"),
   threadId: z.string().uuid(),
-  reason: z.enum(["error", "cancelled", "restart"]),
+  /**
+   * `device`: a Sync project's session whose runner lease a personal device
+   * holds (plan14 §3). The message stays in the log, and that device picks
+   * it up through `sync.queue` and runs it there; `nodeId`/`nodeName` say which.
+   */
+  reason: z.enum(["error", "cancelled", "restart", "device"]),
+  nodeId: z.string().max(200).optional(),
+  nodeName: z.string().max(200).optional(),
 });
 
 /**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asideQuestion, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt } from "./slash-commands.js";
+import { runGoal, asideQuestion, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt } from "./slash-commands.js";
 
 describe("finding the command at the caret", () => {
   it("reads the name, then the argument after a space", () => {
@@ -47,6 +47,21 @@ describe("/btw", () => {
     expect(asideQuestion("/btw ")).toBeNull();
     expect(asideQuestion("/btwx hi")).toBeNull();
     expect(asideQuestion("ask /btw hi")).toBeNull();
+  });
+});
+
+describe("/run", () => {
+  it("is listed, and takes its goal as free text", () => {
+    expect(matchCommands(SLASH_COMMANDS, "ru")).toEqual([expect.objectContaining({ name: "run", takesArg: "goal" })]);
+  });
+
+  it("reads the goal out of the draft, and nothing else", () => {
+    expect(runGoal("/run ship the desktop app")).toBe("ship the desktop app");
+    expect(runGoal("/run  two\nlines ")).toBe("two\nlines");
+    expect(runGoal("/run")).toBeNull();
+    expect(runGoal("/run ")).toBeNull();
+    expect(runGoal("/running late")).toBeNull();
+    expect(runGoal("please /run it")).toBeNull();
   });
 });
 

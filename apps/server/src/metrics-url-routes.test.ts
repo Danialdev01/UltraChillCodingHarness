@@ -100,6 +100,15 @@ describe("the live-metrics URL", () => {
     expect((await server.inject({ url: second })).statusCode).toBe(404);
   });
 
+  it("tells a server admin where agent turns' time went", async () => {
+    const { server } = await setup();
+    const body = (await server.inject({ url: "/api/admin/turn-timing" })).json();
+    expect(Object.keys(body.windows)).toEqual(["1h", "24h"]);
+    expect(body.windows["1h"].time.model.count).toBe(0);
+    const denied = await setup({ admin: false });
+    expect((await denied.server.inject({ url: "/api/admin/turn-timing" })).statusCode).toBe(403);
+  });
+
   it("is managed by server admins only", async () => {
     const { server } = await setup({ admin: false });
     expect((await server.inject({ url: "/api/admin/metrics-url" })).statusCode).toBe(403);

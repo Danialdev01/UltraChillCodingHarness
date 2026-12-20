@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { CHECKOUT_BRIDGE_BIN, IMAGE_BRIDGE_BIN, cliProvidersEnabled, loadConfig, logLevel, resolveBridgeBin, shellPluginEnabled, webOrigin } from "./config.js";
+import { describe, expect, it, vi } from "vitest";
+import { CHECKOUT_BRIDGE_BIN, IMAGE_BRIDGE_BIN, cliProvidersEnabled, defaultCliTotal, defaultGateParallel, loadConfig, readHostCapacity, logLevel, resolveBridgeBin, shellPluginEnabled, webOrigin } from "./config.js";
 
 const base = {
   DATABASE_URL: "postgres://u:p@localhost:5432/ucch",
@@ -71,10 +71,44 @@ describe("provider configuration", () => {
   });
 
   it("caps the turns running on the whole server", () => {
-    expect(load().AGENT_MAX_CONCURRENT_TOTAL).toBe(5);
+    expect(load().AGENT_MAX_CONCURRENT_TOTAL).toBeGreaterThanOrEqual(1);
     expect(load().AGENT_MAX_NATIVE_TOTAL).toBe(32);
     expect(load({ AGENT_MAX_CONCURRENT_TOTAL: "8" }).AGENT_MAX_CONCURRENT_TOTAL).toBe(8);
     expect(() => load({ AGENT_MAX_NATIVE_TOTAL: "0" })).toThrow(/NATIVE_TOTAL/);
+  });
+
+  // plan15 Phase 1: sized for memory alone, five turns crowded six cores.
+  it("derives the turn and gate-check limits from memory and cores, unless set", () => {
+    const GB = 1024 ** 3;
+    const on = (cores: number, memoryGb: number, over: Record<string, string> = {}) =>
+      loadConfig({ ...base, ...over }, () => ({ cores, memoryBytes: memoryGb * GB }));
+    // 7 GB holds five turns; six cores leave five beside the checks.
+    expect(on(6, 7).AGENT_MAX_CONCURRENT_TOTAL).toBe(5);
+    // Memory to spare: the cores decide.
+    expect(on(6, 11).AGENT_MAX_CONCURRENT_TOTAL).toBe(5);
+    expect(on(16, 64).AGENT_MAX_CONCURRENT_TOTAL).toBe(15);
+    // Cores to spare: memory decides.
+    expect(on(16, 7).AGENT_MAX_CONCURRENT_TOTAL).toBe(5);
+    // Never none.
+    expect(on(1, 2).AGENT_MAX_CONCURRENT_TOTAL).toBe(1);
+    expect(on(6, 7).GATE_MAX_PARALLEL).toBe(3);
+    expect(on(1, 7).GATE_MAX_PARALLEL).toBe(1);
+    expect(on(5, 7).GATE_MAX_PARALLEL).toBe(2);
+    // An explicit setting wins, and the machine is not read for it.
+    const host = vi.fn(() => ({ cores: 2, memoryBytes: 2 * GB }));
+    const set = loadConfig({ ...base, AGENT_MAX_CONCURRENT_TOTAL: "9", GATE_MAX_PARALLEL: "4" }, host);
+    expect([set.AGENT_MAX_CONCURRENT_TOTAL, set.GATE_MAX_PARALLEL]).toEqual([9, 4]);
+    expect(host).not.toHaveBeenCalled();
+    expect(on(2, 2, { GATE_MAX_PARALLEL: "6" }).GATE_MAX_PARALLEL).toBe(6);
+    expect(() => load({ GATE_MAX_PARALLEL: "0" })).toThrow(/GATE_MAX_PARALLEL/);
+  });
+
+  it("reads this machine's capacity", () => {
+    const host = readHostCapacity();
+    expect(host.cores).toBeGreaterThanOrEqual(1);
+    expect(host.memoryBytes).toBeGreaterThan(0);
+    expect(defaultCliTotal(host)).toBeGreaterThanOrEqual(1);
+    expect(defaultGateParallel(host)).toBeGreaterThanOrEqual(1);
   });
 
   it("talks to OpenRouter unless pointed at a mock", () => {

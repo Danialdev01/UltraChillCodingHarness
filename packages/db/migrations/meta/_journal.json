@@ -631,6 +631,20 @@
       "when": 1797562116479,
       "tag": "0089_personal_devices",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797686163220,
+      "tag": "0090_native_usage_stubs",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797734056647,
+      "tag": "0091_sync_mode",
+      "breakpoints": true
     }
   ]
 }

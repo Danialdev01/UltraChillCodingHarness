@@ -5,6 +5,8 @@ import type { Principal } from "./auth.js";
 import type { EngineResult } from "./engine.js";
 import { applyProjection } from "./engine.js";
 import type { EventStore } from "./eventstore.js";
+import { openSubagentRuns } from "./handoff-subagents.js";
+import { nextRestartAttempt, RESTART_WINDOW_MS } from "./restart-recovery.js";
 import { exchangesOf, recentExchanges } from "./thread-transcript.js";
 
 export const COLLABORATION_GUIDE = [
@@ -15,6 +17,20 @@ export const COLLABORATION_GUIDE = [
 ].join("\n");
 
 type SessionTarget = typeof threads.$inferSelect & { projectName: string; projectHash: string };
+
+/** A background subagent run a restart cut off, to continue on its own session. */
+export interface RecoveredRun {
+  id: string;
+  parentThreadId: string;
+  childThreadId: string;
+  projectId: string;
+  /** The parent's turn its card belongs to. */
+  turnId: string;
+  description: string;
+  /** Restart continues in a row, this one included. */
+  attempts: number;
+  firstAttemptAt: string;
+}
 
 /** All callers are bound to a server-authenticated session, never to a tool argument. */
 export class AgentMessaging {
@@ -173,6 +189,10 @@ export class AgentMessaging {
       const target = await this.#session(threadId);
       // Settled sessions reopen through the normal send path.
       if (target.thread.agentMessagesPaused || !["idle", "error"].includes(target.thread.status)) return;
+      // A usage limit still open (no turn since): a turn now would fail on
+      // it at once. The messages wait for the switch, the resume or the
+      // person's next message (plan15 L3b); `requested` stays set.
+      if (limitStillOpen((await this.store.threadHistory(threadId)).map(({ event }) => event))) return;
       const rows = await this.db.select({ message: agentMessages }).from(agentMessages)
         .innerJoin(users, and(eq(users.id, agentMessages.credentialUserId), isNull(users.suspendedAt)))
         .innerJoin(workspaceMembers, and(
@@ -204,21 +224,66 @@ export class AgentMessaging {
     if ("error" in outcome) this.onError(new Error(outcome.error));
   }
 
-  async recover(): Promise<void> {
-    const interrupted = await this.db.select().from(agentRuns).where(eq(agentRuns.status, "running"));
+  /**
+   * After a restart: the subagent runs the previous process left open, then
+   * the inbox. A background run is continued on its own session (`resume`:
+   * its CLI session id kept, pointed at its progress file) and its parent
+   * told `agent.subagent_resumed`, until `MAX_RESTART_CONTINUES` in a row
+   * within `RESTART_WINDOW_MS` (plan15 L3a); only then is it failed. A
+   * foreground run is failed: its parent's turn continues, and the parent's
+   * tool call is what starts it again.
+   */
+  async recover(options: { resume?: (run: RecoveredRun) => Promise<boolean>; now?: () => number } = {}): Promise<void> {
+    const now = options.now ?? Date.now;
+    const interrupted = await openSubagentRuns(this.db);
     for (const run of interrupted) {
       const [thread] = await this.db.select().from(threads).where(eq(threads.id, run.parentThreadId)).limit(1);
       if (!thread) continue;
+      const started = (await this.store.threadHistory(run.parentThreadId))
+        .map(({ event }) => event)
+        .findLast((event) => event.type === "agent.subagent_started" && event.subagentId === run.id);
+      const turnId = started?.type === "agent.subagent_started" ? started.turnId : "00000000-0000-4000-8000-000000000000";
+      const attempt = run.background && options.resume ? nextRestartAttempt(run, now()) : null;
+      if (attempt !== null && options.resume) {
+        const at = new Date(now()).toISOString();
+        const resumed = await options.resume({
+          id: run.id, parentThreadId: run.parentThreadId, childThreadId: run.childThreadId, projectId: thread.projectId, turnId,
+          description: started?.type === "agent.subagent_started" ? started.description ?? started.agent : "subagent",
+          attempts: attempt, firstAttemptAt: attempt > 1 && run.resumedAt ? run.resumedAt.toISOString() : at,
+        }).catch((error: unknown) => { this.onError(error); return false; });
+        if (resumed) {
+          const events: DomainEvent[] = [{ type: "agent.subagent_resumed", threadId: run.parentThreadId, subagentId: run.id, childThreadId: run.childThreadId, attempts: attempt, at }];
+          await this.store.append({ projectId: thread.projectId, threadId: thread.id }, events, (tx) => applyProjection(tx, events, null));
+          continue;
+        }
+      }
       const dequeued: DomainEvent[] = [{ type: "turn.dequeued", threadId: run.childThreadId, reason: "error" }];
       await this.store.append({ projectId: thread.projectId, threadId: run.childThreadId }, dequeued, (tx) => applyProjection(tx, dequeued, null));
-      const events: DomainEvent[] = [{ type: "agent.subagent_finished", threadId: run.parentThreadId, turnId: "00000000-0000-4000-8000-000000000000", subagentId: run.id,
-        status: "failed", result: "Interrupted by server restart; not automatically restarted." }];
+      const why = !run.background
+        ? "Interrupted by server restart; not automatically restarted: its parent's turn continues, and starts it again if still needed."
+        : options.resume && attempt === null
+          ? `Interrupted by server restart ${run.attempts + 1} times within ${RESTART_WINDOW_MS / 60_000} minutes; not restarted again.`
+          : "Interrupted by server restart; not automatically restarted.";
+      const events: DomainEvent[] = [{ type: "agent.subagent_finished", threadId: run.parentThreadId, turnId, subagentId: run.id, status: "failed", result: why }];
       await this.store.append({ projectId: thread.projectId, threadId: thread.id }, events, (tx) => applyProjection(tx, events, null));
-      if (run.background) await this.notify(run.parentThreadId, run.childThreadId, `Agent ${run.childThreadId} was interrupted by server restart. Inspect its transcript before continuing.`);
+      if (run.background) await this.notify(run.parentThreadId, run.childThreadId, `Agent ${run.childThreadId} was interrupted by server restart and not continued (${why}) Inspect its transcript before continuing.`);
     }
     const pending = await this.db.selectDistinct({ threadId: agentMessages.threadId }).from(agentMessages).where(isNull(agentMessages.deliveredAt));
     for (const row of pending) { this.requested.add(row.threadId); await this.deliver(row.threadId).catch(this.onError); }
   }
+}
+
+/**
+ * Whether a thread's latest turn is the one that failed on a usage limit:
+ * false once another turn has started, which overtakes the limit card.
+ */
+export function limitStillOpen(events: readonly DomainEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type === "agent.turn_failed" && event.limit) return true;
+    if (event.type === "turn.started") return false;
+  }
+  return false;
 }
 
 /** Bound context and bridge results, without splitting a message or skipping a cursor. */

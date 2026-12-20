@@ -1,3 +1,4 @@
+import { createGpuSampler } from "./gpu.js";
 import { execFile } from "node:child_process";
 import { statfs, writeFile } from "node:fs/promises";
 import { arch, cpus, freemem, loadavg, platform, release, totalmem, uptime } from "node:os";
@@ -29,9 +30,13 @@ export function createCpuSampler(readCpus = cpus): () => number | undefined {
   };
 }
 
+const sampleGpus = createGpuSampler();
+
 export async function readMetrics(dataDir: string, extra: { runs: number; inflight: number; journalLag?: Record<string, number>; cpuPercent?: number }): Promise<NodeMetrics> {
   const fs = await statfs(dataDir).catch(() => null);
+  const gpus = sampleGpus();
   return {
+    ...(gpus.length ? { gpus } : {}),
     diskTotal: fs ? Number(fs.blocks) * Number(fs.bsize) : 0,
     diskFree: fs ? Number(fs.bavail) * Number(fs.bsize) : 0,
     memTotal: totalmem(),

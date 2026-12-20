@@ -362,8 +362,16 @@ describe("PreviewGateway", () => {
   // proxy has to find either without being told which.
   it("reaches a dev server bound only to IPv6 loopback", async () => {
     const v6 = createServer((_req, res) => res.end("v6"));
-    await new Promise<void>((r) => v6.listen(0, "::1", r));
-    const port = (v6.address() as AddressInfo).port;
+    // IPv6 can be assigned the port of an existing IPv4 fixture. The
+    // gateway correctly prefers IPv4, so establish the IPv6-only precondition.
+    let port: number;
+    for (let attempt = 0; ; attempt++) {
+      await new Promise<void>((resolve) => v6.listen(0, "::1", resolve));
+      port = (v6.address() as AddressInfo).port;
+      if (!(await PreviewGateway.probe(port, "127.0.0.1"))) break;
+      await new Promise((resolve) => v6.close(resolve));
+      if (attempt === 9) throw new Error("Could not allocate an IPv6-only test port");
+    }
     projects.set(HASH, { id: "proj-1", userId: "user-1", previewPort: port });
     gateway.invalidate(HASH);
     try {

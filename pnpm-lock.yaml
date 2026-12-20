@@ -95,6 +95,9 @@ importers:
       '@ucch/providers':
         specifier: workspace:*
         version: link:../../packages/providers
+      '@ucch/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
       '@ucch/workspace-fs':
         specifier: workspace:*
         version: link:../../packages/workspace-fs
@@ -159,6 +162,9 @@ importers:
       '@ucch/providers':
         specifier: workspace:*
         version: link:../../packages/providers
+      '@ucch/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
       '@ucch/workspace-fs':
         specifier: workspace:*
         version: link:../../packages/workspace-fs

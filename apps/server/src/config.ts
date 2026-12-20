@@ -11,6 +11,7 @@ import { z } from "zod";
 const Env = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3001),
+  UCCH_NATIVE: z.literal("1").optional(),
   HOST: z.string().default("0.0.0.0"),
 
   DATABASE_URL: z.string().url(),
@@ -720,7 +721,11 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
   // not, and starting in that state would produce a server nobody can enter.
   const hasGithub = Boolean(config.GITHUB_CLIENT_ID && config.GITHUB_CLIENT_SECRET);
   const hasDefaultUser = Boolean(config.DEFAULT_USER_EMAIL && config.DEFAULT_USER_PASSWORD);
-  if (!config.DEV_AUTH_BYPASS && !hasGithub && !hasDefaultUser) {
+  if (config.UCCH_NATIVE && (config.HOST !== "127.0.0.1" || source.DATABASE_DRIVER !== "pglite" ||
+      !/^[A-Za-z0-9_-]{43}$/.test(source.UCCH_LOCAL_SECRET ?? ""))) {
+    throw new Error("UCCH Native requires 127.0.0.1, PGlite and a 32-byte launch secret");
+  }
+  if (!config.UCCH_NATIVE && !config.DEV_AUTH_BYPASS && !hasGithub && !hasDefaultUser) {
     throw new Error(
       "no authentication method configured: set GITHUB_CLIENT_ID/SECRET, or DEFAULT_USER_EMAIL/PASSWORD, or DEV_AUTH_BYPASS",
     );

@@ -4,20 +4,33 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (1)
+## Inbox (2)
 
-### redesign the Session starter section.
+### Fix the task is not running but it says its running.
 
-<!-- task:7056a5f6-df1b-4199-b11f-48ec5fde6553 -->
-- stage: inbox · status: idle · updated: 2026-12-18T02:30:00.845Z
+<!-- task:faa4efee-80c3-4a35-a80f-85f27abe6d15 -->
+- stage: inbox · status: idle · updated: 2026-12-20T03:16:06.262Z
 
-make it so that its divided by Starter Time. So for each starter time the user will choose the time then there is a select option for the day of the week then there is a select option on which ai provider should be included.
+If the device running the application resource limit is reached. set the status as queued. make it yellow like pause but set it as queued.
+
+References:
+
+- ![ArcoLinux_2026-12-20_11-13-40.png](references/todo/faa4efee-80c3-4a35-a80f-85f27abe6d15/ArcoLinux_2026-12-20_11-13-40.png)
+
+### Fix inside the ai provider section the layout is broken.
+
+<!-- task:fee447c4-8a97-416f-9302-ad663fca7010 -->
+- stage: inbox · status: idle · updated: 2026-12-18T07:58:31.726Z
+
+References:
+
+- ![ArcoLinux_2026-12-18_15-57-59.png](references/todo/fee447c4-8a97-416f-9302-ad663fca7010/ArcoLinux_2026-12-18_15-57-59.png)
 
 ## Planned (0)
 
 _Nothing here._
 
-## In progress (5)
+## In progress (6)
 
 ### fix the chat section says the ai harness reached its limit but it inside the sidebar info chat section says it still have and i checked inside the official claude code web it says it still have.
 
@@ -76,6 +89,13 @@ From the image, it looks like inside the main chat section the ultrabrain is don
 References:
 
 - ![ArcoLinux_2026-12-15_16-42-11.png](references/todo/ffb381e4-1d7d-4037-baa4-99a80e88686b/ArcoLinux_2026-12-15_16-42-11.png)
+
+### redesign the Session starter section.
+
+<!-- task:7056a5f6-df1b-4199-b11f-48ec5fde6553 -->
+- stage: in_progress · status: idle · updated: 2026-12-18T03:38:24.488Z
+
+make it so that its divided by Starter Time. So for each starter time the user will choose the time then there is a select option for the day of the week then there is a select option on which ai provider should be included.
 
 ## In review (0)
 

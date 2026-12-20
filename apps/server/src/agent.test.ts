@@ -382,7 +382,7 @@ describe("steering a turn", () => {
    * A CLI turn that runs until `finish` is called, against a database that
    * answers the turn's selects in order and every later one with the thread.
    */
-  async function steerable(options: { takesInput: boolean; governor?: unknown; finishesAnyway?: boolean }) {
+  async function steerable(options: { takesInput: boolean; governor?: unknown; finishesAnyway?: boolean; tool?: Promise<void> }) {
     const root = await mkdtemp(join(tmpdir(), "ucch-agent-"));
     const steered: string[] = [];
     let finish = () => {};
@@ -394,6 +394,11 @@ describe("steering a turn", () => {
         provider: {
           run: (input: { turnId: string }) => ({
             events: (async function* () {
+              if (options.tool) {
+                yield { type: "agent.tool_use", threadId: THREAD, turnId: input.turnId, toolUseId: "tool-1", name: "Bash", input: {} } as DomainEvent;
+                await options.tool;
+                yield { type: "agent.tool_result", threadId: THREAD, turnId: input.turnId, toolUseId: "tool-1", content: "ok", isError: false } as DomainEvent;
+              }
               await done;
               yield { ...completed(input.turnId), ...(interrupted && !options.finishesAnyway ? { stopReason: "cancelled" } : {}) };
             })(),
@@ -457,6 +462,28 @@ describe("steering a turn", () => {
       expect(t.appended.flat().find((event) => event.type === "agent.turn_completed")).toMatchObject({ stopReason });
       expect(t.appended.flat().filter((event) => event.type === "thread.resume_scheduled")).toHaveLength(continues);
     } finally {
+      await t.agent.killAll();
+      await t.cleanup();
+    }
+  });
+
+  it("drains on shutdown: waits for an open tool call to end, then reports the turn left running (plan15 L3d)", async () => {
+    let toolDone = () => {};
+    const tool = new Promise<void>((resolve) => (toolDone = resolve));
+    const t = await steerable({ takesInput: false, tool });
+    try {
+      expect(await t.agent.drain(50)).toEqual({ running: [], atBoundary: true });
+      t.agent.react(claude, [message]);
+      await t.until((events) => events.some((event) => event.type === "agent.tool_use"));
+      // Out of time with the command still open: not at a boundary.
+      expect(await t.agent.drain(50)).toEqual({ running: [THREAD], atBoundary: false });
+      setTimeout(toolDone, 100);
+      const started = Date.now();
+      // The command ends within the window: the drain returns then, not at its deadline.
+      expect(await t.agent.drain(10_000)).toEqual({ running: [THREAD], atBoundary: true });
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      t.finish();
       await t.agent.killAll();
       await t.cleanup();
     }
@@ -1719,13 +1746,13 @@ describe("automatic switch on a usage limit (OM4.6)", () => {
    * asked: the workspace's agent settings for the handoff's read, otherwise
    * the turn's own rows in order.
    */
-  function limitReactor(agentSettings: unknown, log: DomainEvent[] = [], later: unknown[][] = [], cards?: unknown) {
+  function limitReactor(agentSettings: unknown, log: DomainEvent[] = [], later: unknown[][] = [], cards?: unknown, parentThreadId: string | null = null) {
     const rows: unknown[][] = [[{ ...thread, provider: "claude", providerSessionId: "s1" }], [{ stack: null }], [owner], [person], ...later];
     const select = (fields?: Record<string, unknown>) => {
       const next = () =>
         Promise.resolve(
           fields && "agent" in fields
-            ? [{ agent: agentSettings, projectId: PROJECT, parentThreadId: null, createdByUserId: USER, credentialSource: null }]
+            ? [{ agent: agentSettings, projectId: PROJECT, parentThreadId, createdByUserId: USER, credentialSource: null }]
             : // The owner's skills (`enabledSkills`): none, and out of the turn's own rows.
               fields && "description" in fields && "name" in fields
               ? []
@@ -1792,6 +1819,69 @@ describe("automatic switch on a usage limit (OM4.6)", () => {
       { type: "thread.switch_harness", threadId: THREAD, targetProvider: "codex", message: "Add the retry test", reason: "limit", auto: true },
     ]);
     expect(run.errors).toEqual([]);
+  });
+
+  describe("a subagent's session no tool call is running (plan15 L3b)", () => {
+    const PARENT = "99999999-9999-4999-8999-999999999999";
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("gets the same chain: the workspace fallback, without a card", async () => {
+      const run = limitReactor(on, [], [], undefined, PARENT);
+      run.agent.react(ask, [asked], principal);
+      await settled(run);
+      for (let i = 0; i < 20 && run.dispatched.length === 0; i++) await settle();
+      expect(run.dispatched).toEqual([
+        { type: "thread.switch_harness", threadId: THREAD, targetProvider: "codex", message: "Add the retry test", reason: "limit", auto: true },
+      ]);
+      expect(run.appended.flat().some((e) => e.type === "agent.choice_requested")).toBe(false);
+    });
+
+    it("with nothing left, waits for the reset by itself (plus up to a minute), holds its inbox and tells its parent", async () => {
+      // Before the reset the recorded limit names (1793498784 s).
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-11-01T00:00:00.000Z"));
+      const run = limitReactor({}, [], [[owner], [person]], undefined, PARENT);
+      const notes: [string, string, string][] = [];
+      const messaging = run.agent.messaging!;
+      messaging.notify = async (parent, child, text) => { notes.push([parent, child, text]); };
+      run.agent.react(ask, [asked], principal);
+      await settled(run);
+      const scheduled = () => run.appended.flat().find((e) => e.type === "thread.resume_scheduled");
+      for (let i = 0; i < 40 && notes.length === 0; i++) await settle();
+      const resume = scheduled();
+      expect(resume).toMatchObject({ type: "thread.resume_scheduled", threadId: THREAD, provider: "claude", reason: "limit", turn: { message: "Add the retry test" } });
+      if (resume?.type !== "thread.resume_scheduled") throw new Error("no resume");
+      const delay = Date.parse(resume.at) - 1_793_498_784_000;
+      expect(delay).toBeGreaterThanOrEqual(0);
+      expect(delay).toBeLessThan(60_000);
+      expect(run.appended.flat().some((e) => e.type === "agent.choice_requested")).toBe(false);
+      expect(run.dispatched).toEqual([]);
+      expect(notes).toEqual([[PARENT, THREAD, expect.stringContaining("carries on by itself")]]);
+      // Held: a delivery now reads nothing; the resume lets it go.
+      const db = (messaging as unknown as { db: { select: (...args: unknown[]) => unknown } }).db;
+      const select = vi.spyOn(db, "select");
+      messaging.requestDelivery(THREAD);
+      await settle();
+      expect(select).not.toHaveBeenCalled();
+      messaging.resume(THREAD);
+      messaging.requestDelivery(THREAD);
+      await settle();
+      expect(select).toHaveBeenCalled();
+      await run.agent.killAll();
+    });
+
+    it("with nothing left and no reset known, ends and tells its parent instead of asking", async () => {
+      const run = limitReactor({}, [], [[owner], [person]], undefined, PARENT);
+      const notes: string[] = [];
+      run.agent.messaging!.notify = async (_parent, _child, text) => { notes.push(text); };
+      run.agent.react(ask, [asked], principal);
+      await settled(run);
+      for (let i = 0; i < 40 && notes.length === 0; i++) await settle();
+      expect(notes).toEqual([expect.stringContaining("when it resets is not known")]);
+      expect(run.appended.flat().some((e) => e.type === "agent.choice_requested" || e.type === "thread.resume_scheduled")).toBe(false);
+    });
   });
 
   describe("with more than one account", () => {
@@ -2259,6 +2349,36 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     expect(check).toHaveBeenCalledWith(expect.objectContaining({ paths: ["index.ts"], threadId: THREAD }));
     expect(run.appended.flat()).toContainEqual(expect.objectContaining({ type: "agent.turn_completed", gate: { rounds: 1, passed: true } }));
     expect(await run.agent.collaboration({ threadId: THREAD, turnId: run.seen[0]!.input.turnId }, "done_gate", {})).toEqual({ text: "" });
+  });
+
+  it("records where the turn's time went, the gate's queue position and what was not the turn's to fix (plan15)", async () => {
+    const workspace = join(root, "workspaces", PROJECT);
+    await mkdir(workspace, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    const check = vi.fn<NonNullable<AgentOptions["verification"]>["run"]>(async (input) => {
+      input.observe?.queued?.(2);
+      input.observe?.running?.();
+      input.observe?.check?.({ label: "Lint", run: "now", seconds: 1.5, queuedSeconds: 0.2, load: 0.8 });
+      input.observe?.info?.("- Lint: old.ts:1 error");
+      return "";
+    });
+    const run = bridgeReactor(keyed, {}, false, "omp", thread, {
+      duringTurn: () => writeFile(join(workspace, "index.ts"), "edited"),
+      verification: { run: check, diagnose: async () => "" },
+    });
+    await turn(run, { ...ask, provider: "omp" });
+    const events = run.appended.flat();
+    expect(events.filter((e) => e.type === "agent.checks_progress").map((e) => [e.stage, e.ahead])).toEqual([
+      ["queued", 2], ["running", undefined], ["done", undefined],
+    ]);
+    const end = events.find((e) => e.type === "agent.turn_completed")!;
+    expect(end).toMatchObject({
+      gate: { rounds: 0, passed: true, info: "- Lint: old.ts:1 error" },
+      timing: {
+        modelSeconds: expect.any(Number), toolSeconds: 0, gateSeconds: expect.any(Number), admitLoad: expect.any(Number),
+        checks: [{ label: "Lint", run: "now", seconds: 1.5, queuedSeconds: 0.2, load: 0.8 }],
+      },
+    });
   });
 
   it("sends a failed report back where no stop hook runs, and checks the follow-up from the first turn's start", async () => {

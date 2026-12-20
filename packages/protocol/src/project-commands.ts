@@ -44,6 +44,11 @@ export const ProjectCommand = z.object({
   scope: ProjectCheckScope.optional(),
   /** A check's time limit; `PROJECT_CHECK_TIMEOUT_SECONDS` when absent. */
   timeoutSeconds: z.number().int().min(1).max(PROJECT_CHECK_TIMEOUT_MAX_SECONDS).optional(),
+  /**
+   * The project's smoke test (plan15 L1): each run session runs it first,
+   * and fixes it before anything else when it fails. The first one marked wins.
+   */
+  smoke: z.boolean().optional(),
 });
 export type ProjectCommand = z.infer<typeof ProjectCommand>;
 

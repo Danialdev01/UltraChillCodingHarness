@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { boxKeyFromPem, boxKeyMessage, boxKeyToPem, newBoxKeyPair, type BoxKeyPair } from "@ucch/node-link";
@@ -30,27 +30,43 @@ export function rawPublicKey(key: KeyObject): string {
   return Buffer.from(der.subarray(der.length - 32)).toString("base64");
 }
 
-export async function loadOrCreateIdentity(dir: string): Promise<NodeIdentity> {
+/**
+ * `injected`: the desktop keeps its device key in the OS keychain
+ * (plan14 §1, Electron safeStorage) and hands it to the runtime it starts,
+ * so the key is never written here in the clear; the node id it signed in
+ * with comes the same way.
+ */
+export async function loadOrCreateIdentity(dir: string, injected?: { privateKeyPem: string; nodeId: string | null }): Promise<NodeIdentity> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700).catch(() => {});
   let privateKey: KeyObject;
-  const pem = await readFile(join(dir, KEY_FILE), "utf8").catch(() => null);
+  const pem = injected?.privateKeyPem ?? (await readFile(join(dir, KEY_FILE), "utf8").catch(() => null));
   if (pem) privateKey = createPrivateKey(pem);
   else {
     privateKey = generateKeyPairSync("ed25519").privateKey;
     await writeFile(join(dir, KEY_FILE), privateKey.export({ format: "pem", type: "pkcs8" }) as string, { mode: 0o600 });
   }
-  const boxPem = await readFile(join(dir, BOX_FILE), "utf8").catch(() => null);
+  // The desktop signing key comes from Electron safeStorage. Bind the
+  // encrypted box key to that key and this grant, even on the same computer.
+  const passphrase = injected ? createHash("sha256").update(injected.privateKeyPem).update(injected.nodeId ?? "").digest() : null;
+  const path = join(dir, passphrase ? "desktop-box.pem" : BOX_FILE);
+  const boxPem = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
   let box: BoxKeyPair;
-  if (boxPem) box = boxKeyFromPem(boxPem);
-  else {
+  if (boxPem) {
+    const pem = passphrase ? createPrivateKey({ key: boxPem, passphrase }).export({ type: "pkcs8", format: "pem" }).toString() : boxPem;
+    box = boxKeyFromPem(pem);
+  } else {
     box = newBoxKeyPair();
-    await writeFile(join(dir, BOX_FILE), boxKeyToPem(box), { mode: 0o600 });
+    const pem = passphrase ? box.privateKey.export({ format: "pem", type: "pkcs8", cipher: "aes-256-cbc", passphrase }) : boxKeyToPem(box);
+    await writeFile(path, pem, { mode: 0o600, flag: "wx" });
   }
   const saved = await readFile(join(dir, ID_FILE), "utf8")
     .then((t) => JSON.parse(t) as { nodeId?: string })
     .catch(() => ({}) as { nodeId?: string });
-  return { privateKey, publicKey: rawPublicKey(privateKey), nodeId: saved.nodeId ?? null, box };
+  return { privateKey, publicKey: rawPublicKey(privateKey), nodeId: injected ? injected.nodeId : (saved.nodeId ?? null), box };
 }
 
 export async function saveNodeId(dir: string, nodeId: string): Promise<void> {

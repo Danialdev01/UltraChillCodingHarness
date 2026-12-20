@@ -60,6 +60,9 @@ const NativeEnv = z.object({
   UCCH_APP_VERSION: z.string().trim().min(1).max(64).optional(),
   /** The Electron shell's version. */
   UCCH_SHELL_VERSION: z.string().trim().min(1).max(64).optional(),
+  /** The device key (PKCS#8 PEM) the desktop keeps in the OS keychain, and the node id it signed in as. */
+  UCCH_NODE_KEY_PEM: z.string().trim().min(1).optional(),
+  UCCH_NODE_ID: z.string().trim().min(1).max(64).optional(),
 });
 
 export type NodeKind = "server" | "personal";
@@ -100,6 +103,8 @@ export interface NodeConfig {
   toolsDir?: string;
   /** Where the OMP bridge relay listens: a named pipe on Windows. Default `<runDir>/scheduler.sock`. */
   bridgeSocket?: string;
+  /** The desktop's keychain-held key and node id (plan14 §1), used instead of `identity/`. */
+  injectedIdentity?: { privateKeyPem: string; nodeId: string | null };
 }
 
 /** What the desktop shell passes when it starts the runtime in-process. */
@@ -215,6 +220,7 @@ function nativeConfig(e: z.infer<typeof Env>, n: z.infer<typeof NativeEnv>, rawD
     shellVersion: native.shellVersion ?? n.UCCH_SHELL_VERSION ?? null,
     toolsDir: p.join(dataDir, "tools"),
     bridgeSocket: nativeBridgeSocket(dataDir, runDir, platform),
+    ...(n.UCCH_NODE_KEY_PEM ? { injectedIdentity: { privateKeyPem: n.UCCH_NODE_KEY_PEM.replace(/\\n/g, "\n"), nodeId: n.UCCH_NODE_ID ?? null } } : {}),
   };
 }
 

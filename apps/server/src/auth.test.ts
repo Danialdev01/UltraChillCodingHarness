@@ -284,3 +284,14 @@ describe("the session cache", () => {
     expect(await cached.resolveSession("token")).toBeNull();
   });
 });
+
+it("requires a one-use socket ticket even for a launch-authenticated desktop", async () => {
+  const desktop = new AuthService(null as never, { ...config, UCCH_NATIVE: "1" });
+  const principal = await desktop.resolveSession(undefined);
+  expect(principal).toMatchObject({ userId: DEV_USER_ID, sessionId: "desktop" });
+  expect(await desktop.sessionActive("foreign")).toBe(false);
+  expect(await desktop.redeemTicket("forged")).toBeNull();
+  const { ticket } = desktop.issueTicket(principal!);
+  expect(await desktop.redeemTicket(ticket)).toEqual(principal);
+  expect(await desktop.redeemTicket(ticket)).toBeNull();
+});

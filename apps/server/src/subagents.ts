@@ -187,6 +187,10 @@ export class SubagentRunner {
   readonly #running = new Map<string, RunningSubagent[]>();
   /** `subject:provider` → until when that harness is passed over, after a usage limit. */
   readonly #limited = new Map<string, number>();
+  /** Subagents `adopt` follows, by session: ends one that cannot go on (its limit, with nothing to wait for). */
+  readonly #adopted = new Map<string, (error: string) => void>();
+  /** The server is going down: what it stops is not the subagents' failure. */
+  #closing = false;
   constructor(private readonly deps: SubagentDeps) {}
 
   cancel(threadId: string): void {
@@ -198,7 +202,107 @@ export class SubagentRunner {
     return new Set([...this.active].filter(([, run]) => run.parentThreadId === parentThreadId && run.background && !run.controller.signal.aborted).map(([childId]) => childId));
   }
 
-  shutdown(): void { for (const run of this.active.values()) run.controller.abort(); }
+  shutdown(): void {
+    this.#closing = true;
+    for (const run of this.active.values()) run.controller.abort();
+  }
+
+  /**
+   * A background subagent a restart cut off, continued on its own session
+   * (`AgentMessaging.recover`, plan15 L3a): there is no tool call's promise
+   * left to wait on, so its session is followed on the bus instead, across
+   * the restart continue and any governor pause or limit hand-off, to the
+   * turn that ends it. Then its card closes (`agent.subagent_finished`,
+   * which also closes its `agent_runs` row) and its parent is told, as for
+   * one this process started. Counted in `running`, so a switch's brief
+   * names it as still running, and stopped with its parent.
+   */
+  adopt(run: { id: string; parentThreadId: string; childThreadId: string; projectId: string; turnId: string; description: string; subject: string }): void {
+    const { parentThreadId, childThreadId: childId } = run;
+    if (this.active.has(childId)) return;
+    const controller = new AbortController();
+    this.active.set(childId, { parentThreadId, controller, background: true });
+    this.deps.allowAllFor(childId);
+    this.deps.manage?.(childId);
+    const started = Date.now();
+    const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
+    let costUsd = 0;
+    let toolCalls = 0;
+    let reply = "";
+    let done = false;
+    const finish = (status: "completed" | "failed" | "aborted", result: string) => {
+      if (done) return;
+      done = true;
+      unsubscribe();
+      this.#adopted.delete(childId);
+      this.active.delete(childId);
+      controller.abort();
+      this.deps.release?.(childId);
+      const events: DomainEvent[] = [{
+        type: "agent.subagent_finished", threadId: parentThreadId, turnId: run.turnId, subagentId: run.id, status,
+        result: result.slice(0, RESULT_CHARS), usage, costUsd, toolCalls, durationMs: Date.now() - started,
+      }];
+      void this.deps.store
+        .append({ projectId: run.projectId, threadId: parentThreadId }, events, (tx) => applyProjection(tx, events, null))
+        .then(() => this.deps.notify?.(parentThreadId, childId,
+          `Agent ${childId} (${run.description}) ${status === "completed" ? "completed" : status === "aborted" ? "was stopped" : "failed"} after a server restart continued it:\n${result}`))
+        .catch(this.deps.onError);
+    };
+    const unsubscribe = this.deps.bus.subscribe({ name: "thread", threadId: childId }, ({ event }) => {
+      switch (event.type) {
+        case "agent.text_delta":
+          reply += event.text;
+          break;
+        case "agent.tool_use":
+          reply = "";
+          toolCalls += 1;
+          break;
+        case "agent.turn_completed":
+          addUsage(usage, event.usage);
+          costUsd += event.costUsd ?? 0;
+          // Paused for resources, or cut off again: a continue follows.
+          if (event.stopReason === "paused" || event.stopReason === "interrupted") break;
+          if (event.stopReason === "cancelled") finish("aborted", "Stopped.");
+          else finish("completed", reply.trim());
+          break;
+        case "agent.turn_failed":
+          // A usage limit hands its session on, or arms its resume
+          // (`#handOffOnLimit`); `fail` ends it when nothing can.
+          if (!event.limit) finish("failed", event.error);
+          break;
+        case "turn.dequeued":
+          if (event.reason === "cancelled") finish("aborted", "Stopped.");
+          break;
+        case "thread.resume_cancelled":
+          finish("failed", event.error ? `its continue could not be sent: ${event.error}` : "its continue was cancelled");
+          break;
+      }
+    });
+    controller.signal.addEventListener("abort", () => {
+      // The server going down leaves the run open for the next one to continue.
+      if (done || this.#closing) return;
+      void this.deps.dispatch({ userId: run.subject, sessionId: "subagent", scopes: ["exec"], internal: true }, { type: "thread.cancel", threadId: childId }).catch(this.deps.onError);
+      finish("aborted", "Stopped.");
+    }, { once: true });
+    this.#adopted.set(childId, (error) => finish("failed", error));
+  }
+
+  /**
+   * Whether this process runs the subagent on that session: a tool call's,
+   * which deals with its own usage limits, or one it adopted after a restart.
+   */
+  runs(childThreadId: string): { adopted: boolean } | null {
+    if (!this.active.has(childThreadId)) return null;
+    return { adopted: this.#adopted.has(childThreadId) };
+  }
+
+  /** Ends an adopted subagent that cannot go on, as failed. False when none is adopted on that session. */
+  fail(childThreadId: string, error: string): boolean {
+    const end = this.#adopted.get(childThreadId);
+    if (!end) return false;
+    end(error);
+    return true;
+  }
 
 
   /**
@@ -792,6 +896,9 @@ export class SubagentRunner {
           on.onTool(event.name);
           break;
         case "agent.turn_completed":
+          // Stopped by the governor for CPU or memory: not its end, nor its
+          // answer. Its continue runs on the same session (plan15 L3c).
+          if (event.stopReason === "paused") break;
           settle(
             event.stopReason === "cancelled"
               ? { kind: "cancelled" }
@@ -806,6 +913,9 @@ export class SubagentRunner {
           break;
         case "thread.harness_switch_failed":
           settle({ kind: "failed", error: `the subagent could not switch harness: ${event.error}` });
+          break;
+        case "thread.resume_cancelled":
+          settle({ kind: "failed", error: event.error ? `the subagent's continue could not be sent: ${event.error}` : "the subagent's continue was cancelled" });
           break;
       }
     });

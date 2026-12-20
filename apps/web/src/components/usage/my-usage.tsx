@@ -11,6 +11,7 @@ import { aliasMap, RANGE_LABELS } from "@/lib/usage-dashboard"
 import { fetchMyUsageReport } from "@/lib/workspace-api"
 
 import { UsageAreaChart } from "./usage-area-chart"
+import { DeviceUsage } from "./device-usage"
 import { UsageHistory } from "./usage-history"
 import { SegmentedTabs } from "./usage-parts"
 
@@ -65,6 +66,7 @@ export function MyUsage() {
         />
       )}
 
+      <DeviceUsage range={range} />
       <UsageHistory scope={ME} names={names} />
     </div>
   )

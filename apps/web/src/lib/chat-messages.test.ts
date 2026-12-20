@@ -87,6 +87,24 @@ const toolTurn: DomainEvent[] = [
   },
 ];
 
+describe("a call its turn never answered", () => {
+  const started = toolTurn.slice(0, 4);
+  const completed = toolTurn[toolTurn.length - 1]!;
+
+  it("stops spinning once the turn has ended, marked as ended without a result", () => {
+    const { messages } = log(...started, completed);
+    const call = messages[1]!.parts.find((part) => part.kind === "tool");
+    expect(call).toMatchObject({ result: null, unfinished: true });
+  });
+
+  it("is still running while the turn is open", () => {
+    const { messages } = log(...started);
+    const call = messages[1]!.parts.find((part) => part.kind === "tool");
+    expect(call).toMatchObject({ result: null });
+    expect(call).not.toHaveProperty("unfinished");
+  });
+});
+
 describe("toMessages", () => {
   it("puts the tool call inside the assistant bubble, between the two answers", () => {
     const { messages, running } = log(...toolTurn);
@@ -650,6 +668,13 @@ describe("turn timing", () => {
     expect(ended("paused")).toBe("paused 6:42 PM");
     expect(ended("interrupted")).toBe("cut off 6:42 PM");
     expect(ended("cancelled")).toBe("stopped 6:42 PM");
+    // The newest turn replied, but the session still has work out: not "done".
+    expect(describeTiming({ startedAt: null, completedAt: done }, "en-US", "1 subagent still working")).toBe(
+      "replied 6:42 PM · 1 subagent still working",
+    );
+    expect(describeTiming({ startedAt: null, completedAt: done, stopReason: "cancelled" }, "en-US", "1 subagent still working")).toBe(
+      "stopped 6:42 PM · 1 subagent still working",
+    );
     expect(describeTiming({ startedAt: 1, completedAt: null })).toBeNull();
     expect(describeTiming({ startedAt: null, completedAt: null })).toBeNull();
   });

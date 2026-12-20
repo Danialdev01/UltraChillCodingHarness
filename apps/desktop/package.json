@@ -8,7 +8,9 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "bash ../../scripts/typecheck.sh",
-    "typecheck:tsc": "tsc --noEmit"
+    "typecheck:tsc": "tsc --noEmit",
+    "dist": "node build.mjs && electron-builder --config electron-builder.yml --publish never",
+    "start": "node build.mjs && electron ."
   },
   "dependencies": {
     "@ucch/sync": "workspace:*",

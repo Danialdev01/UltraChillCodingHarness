@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ReportingRunMap } from "./native-shell.js";
 import { pullRefsOf } from "./pull-mentions.js";
 import { TurnChecks } from "./turn-checks.js";
 import { followupOf, type FollowupRequest, type FollowupTurn } from "./session-queue.js";
@@ -116,7 +117,7 @@ import { ensureProjectInfo, readProjectKnowledge } from "./dev-database.js";
 import type { ProviderService } from "./providers.js";
 import { ANTIGRAVITY_UNAVAILABLE } from "./decide.js";
 import { applyProjection, readingOf, type ReviewResult } from "./engine.js";
-import { treeFor, worktreeIdOf } from "./trees.js";
+import { projectRoot, treeFor, worktreeIdOf } from "./trees.js";
 import { TurnSnapshots } from "./turn-snapshot.js";
 import type { Principal } from "./auth.js";
 import type { EngineResult } from "./engine.js";
@@ -344,6 +345,13 @@ export interface AgentOptions {
    */
   dispatch?: (principal: Principal, command: Command) => Promise<EngineResult>;
   /**
+   * Sync mode's runner lease (plan14 §3, `SyncService`). Asked only for a
+   * `sync` project's turns: a session a personal device holds is not run
+   * here, and main's own turns are recorded so a handover waits for their
+   * boundary. Absent, or any other project: turns run as always.
+   */
+  sync?: SyncTurnGate;
+  /**
    * The OMP bridge (solution §10), offered to a Claude Code or Codex turn
    * when its workspace turns it on (`agent_settings.ompBridge`). Absent: never.
    */
@@ -414,8 +422,18 @@ interface TurnOptions {
 interface TurnReport {
   /** It reached its own end: whatever asked it to stop came too late. */
   finished?: boolean;
+  /** A Sync project's turn main recorded in the session's lease: its end is recorded too. */
+  syncTurn?: boolean;
   turnId?: string;
   end?: "completed" | "cancelled" | "failed";
+}
+
+/** What a turn asks of sync mode's runner lease (`SyncService`). */
+export interface SyncTurnGate {
+  /** Refused (`ok: false`) with the device in `holder` when one holds the session. */
+  mainTurnStarted(threadId: string, turnId: string, alive?: (turnId: string) => boolean): Promise<{ ok: boolean; reason: string | null; holder: string | null }>;
+  mainTurnEnded(threadId: string, turnId: string): Promise<unknown>;
+  deviceName(nodeId: string): Promise<string | null>;
 }
 
 /** A turn that stopped on a usage limit: whose, and when it resets if the CLI said. */
@@ -627,7 +645,8 @@ export class AgentTurnReactor {
    * hook that reaches in here and stops the run. Cleared in `finally`, so a
    * finished turn never leaves a controller behind for the next one to abort.
    */
-  readonly #running = new Map<string, AbortController>();
+  /** Reports turn start and end to the UCCH Native shell idle gate (plan14 §6); a plain Map elsewhere. */
+  readonly #running = new ReportingRunMap<AbortController>();
 
   /** CLI runs in flight, to kill on shutdown. */
   readonly #cliRuns = new Set<AgentRun>();
@@ -709,6 +728,8 @@ export class AgentTurnReactor {
    * call id, so it is matched here by its task (`#claimCall`).
    */
   readonly #checks = new Map<string, TurnChecks>();
+  /** A Sync project's turn running here, per thread, as its lease records it. */
+  readonly #syncTurns = new Map<string, string>();
   readonly #spawnCalls = new Map<string, { turnId: string; calls: { toolUseId: string; task: string | null }[] }>();
 
   constructor(
@@ -1431,13 +1452,7 @@ export class AgentTurnReactor {
    */
   react(command: Command, batch: readonly DomainEvent[], principal?: Principal): void {
     if (command.type === "thread.cancel") {
-      // The loop notices between tool calls and unwinds itself; a tool
-      // already dispatched still records its result rather than vanishing.
-      this.messaging?.pause(command.threadId);
-      this.#reviewer?.running.cancelThread(command.threadId, "user");
-      this.#council?.running.cancelThread(command.threadId, "user");
-      this.#subagents?.cancel(command.threadId);
-      this.#running.get(command.threadId)?.abort();
+      this.#cancelThread(command.threadId);
       return;
     }
 
@@ -1551,6 +1566,69 @@ export class AgentTurnReactor {
         principal,
       ).catch(this.onError);
     }
+  }
+
+  /** Stops a thread's turn as the stop button does. */
+  #cancelThread(threadId: string): void {
+    // The loop notices between tool calls and unwinds itself; a tool
+    // already dispatched still records its result rather than vanishing.
+    this.messaging?.pause(threadId);
+    this.#reviewer?.running.cancelThread(threadId, "user");
+    this.#council?.running.cancelThread(threadId, "user");
+    this.#subagents?.cancel(threadId);
+    this.#running.get(threadId)?.abort();
+  }
+
+  /**
+   * A forced **Run here** moved a Sync session's lease off main mid-turn
+   * (`SyncServiceDeps.onLease`, a `cancel-turn` for main): stops that turn
+   * as the stop button would. False when main is not running that turn.
+   */
+  cancelSyncTurn(threadId: string, turnId: string): boolean {
+    if (this.#syncTurns.get(threadId) !== turnId) return false;
+    this.#cancelThread(threadId);
+    return true;
+  }
+
+  /**
+   * **Run on server** for a turn a device left interrupted
+   * (`SyncRouteDeps.rerun`): the request it was answering, the session's
+   * last message, is sent again here as `userId`, through the same
+   * dispatch a scheduled resume uses. False when there is nothing to send.
+   */
+  async rerunOnServer(threadId: string, turnId: string, userId: string): Promise<boolean> {
+    const dispatch = this.options.dispatch;
+    if (!dispatch) return false;
+    const history = await this.store.threadHistory(threadId);
+    const asks = sinceCleared(history.map((row) => row.event)).filter(
+      (event): event is Extract<DomainEvent, { type: "user.message" }> => event.type === "user.message" && !event.subagentId,
+    );
+    const last = asks.at(-1);
+    if (!last) return false;
+    const result = await dispatch(
+      { userId, sessionId: "sync-rerun", scopes: ["exec"], internal: true },
+      {
+        type: "thread.send",
+        threadId,
+        text: `The turn that ran on a device (${turnId}) was interrupted before it finished. Run this request again here, from where the files are now:\n\n${last.text}`,
+      },
+    );
+    if (!result.ok) throw new Error(`could not rerun the interrupted turn: ${result.message}`);
+    return true;
+  }
+
+  /**
+   * Where a Sync project's turn runs: null when main records it in the
+   * session's lease and runs it, else the device that holds the session.
+   */
+  async #syncTurnStart(sync: SyncTurnGate, threadId: string, turnId: string): Promise<{ nodeId: string; name: string | null } | null> {
+    const view = await sync.mainTurnStarted(threadId, turnId, (running) => this.#syncTurns.get(threadId) === running);
+    if (view.ok) {
+      this.#syncTurns.set(threadId, turnId);
+      return null;
+    }
+    if (view.holder !== null) return { nodeId: view.holder, name: await sync.deviceName(view.holder).catch(() => null) };
+    throw new Error(`the session's runner lease refused a turn on the server (${view.reason ?? "unknown"}); try again`);
   }
 
   /**
@@ -1725,6 +1803,11 @@ export class AgentTurnReactor {
       }
       reached = true;
     } finally {
+      // The lease's turn boundary, on every way out: a handover waiting on it happens now.
+      if (report.syncTurn && report.turnId) {
+        if (this.#syncTurns.get(threadId) === report.turnId) this.#syncTurns.delete(threadId);
+        await this.options.sync?.mainTurnEnded(threadId, report.turnId).catch(this.onError);
+      }
       // Only if it is still ours: a turn that overran its own cancellation
       // must not clear a controller the next turn has already registered.
       if (this.#running.get(threadId) === controller) this.#running.delete(threadId);
@@ -2772,7 +2855,7 @@ export class AgentTurnReactor {
     };
 
     let project:
-      | { stack: string | null; agent?: unknown; ompTrusted?: boolean; doneGate?: boolean; workspaceId?: string; hash?: string; previewPort?: number | null; previewStaticDir?: string | null }
+      | { stack: string | null; agent?: unknown; ompTrusted?: boolean; doneGate?: boolean; workspaceId?: string; hash?: string; previewPort?: number | null; previewStaticDir?: string | null; location?: string }
       | undefined;
     let owner: TurnOwner | null;
     try {
@@ -2788,6 +2871,7 @@ export class AgentTurnReactor {
           hash: projects.hash,
           previewPort: projects.previewPort,
           previewStaticDir: projects.previewStaticDir,
+          location: projects.location,
         })
         .from(projects)
         .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
@@ -2810,6 +2894,31 @@ export class AgentTurnReactor {
     }
     const turnId = namedTurnId ?? randomUUID();
     report.turnId = turnId;
+    // Sync mode (plan14 §3): a device holding the session runs its turns. The
+    // message stays in the log, where the device takes it through
+    // `sync.queue`; the chat says where it went. Other projects never ask.
+    const sync = project.location === "sync" ? this.options.sync : undefined;
+    if (sync) {
+      let runner: { nodeId: string; name: string | null } | null;
+      try {
+        runner = await this.#syncTurnStart(sync, threadId, turnId);
+      } catch (error) {
+        await dequeue("error");
+        throw error;
+      }
+      if (runner) {
+        const routed: DomainEvent = {
+          type: "turn.dequeued",
+          threadId,
+          reason: "device",
+          nodeId: runner.nodeId,
+          ...(runner.name ? { nodeName: runner.name.slice(0, 200) } : {}),
+        };
+        await this.store.append({ projectId: thread.projectId, threadId }, [routed], (tx) => applyProjection(tx, [routed], null));
+        return;
+      }
+      report.syncTurn = true;
+    }
     const target = { projectId: thread.projectId, threadId };
     // Where this turn's `ucch_agent` calls wait to be matched (`#claimCall`).
     const spawnCalls = { turnId, calls: [] as { toolUseId: string; task: string | null }[] };
@@ -4604,6 +4713,7 @@ export class AgentTurnReactor {
     // the message that says where to add one.
     const openrouterKey = provider === "omp" ? this.#decryptKey(input.owner.openrouterKeyEncrypted) : undefined;
 
+    let releaseLogin: (() => void) | undefined;
     let run: AgentRun | undefined;
     let overlay: { dispose(): Promise<void> } | undefined;
     let recall: OpenedMemory | undefined;
@@ -4782,6 +4892,8 @@ export class AgentTurnReactor {
       // too, to keep a documentation turn's writes under docs/.
       const preset: OmpPreset = input.mode === "research" || input.mode === "documentation" ? input.mode : "standard";
       const resolved = await this.options.providers.resolve(input.ownerId, provider, {
+        launchCwd: input.workspace,
+        onLogin: done => { releaseLogin = done; },
         ...(openrouterKey ? { openrouterKey, ompPreset: preset } : {}),
         ...(input.profile ? { profile: input.profile } : {}),
       });
@@ -4990,6 +5102,7 @@ export class AgentTurnReactor {
         void this.#retainAnswer({ ...input, answer }).catch(this.onError);
       }
     } finally {
+      releaseLogin?.();
       if (run) {
         this.#cliRuns.delete(run);
         this.#cliRunOwners.delete(run);
@@ -5485,7 +5598,7 @@ export class AgentTurnReactor {
     if (!owner) throw new Error("project not found");
     const apiKey = this.#decryptKey(owner.openrouterKeyEncrypted);
     const model = resolveModel(undefined, owner.defaultModel, this.options.defaultModel);
-    const workspace = join(this.options.workspaceRoot, input.projectId);
+    const workspace = projectRoot(this.options.workspaceRoot, input.projectId);
     await this.#prepareWorkspace(workspace);
 
     const threadId = randomUUID();

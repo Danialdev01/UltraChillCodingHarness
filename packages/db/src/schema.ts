@@ -547,6 +547,11 @@ export const projects = pgTable(
     homeNodeId: text("home_node_id").references((): AnyPgColumn => nodes.id, { onDelete: "set null" }),
     /** A `native` project may be driven from the web through main's relay (plan14 D8). Off until its owner turns it on. */
     remoteControl: boolean("remote_control").notNull().default(false),
+    /**
+     * Set when a `sync` project was detached to a device (plan14 §2): main's
+     * copy is kept until 30 days after this, then deleted.
+     */
+    syncArchivedAt: timestamp("sync_archived_at", { withTimezone: true }),
     lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -695,6 +700,16 @@ export const threads = pgTable(
     runnerNodeId: text("runner_node_id").references((): AnyPgColumn => nodes.id, { onDelete: "set null" }),
     runnerLeaseUntil: timestamp("runner_lease_until", { withTimezone: true }),
     runnerEpoch: integer("runner_epoch").notNull().default(0),
+    /**
+     * The rest of the lease (`@ucch/sync` `LeaseState`): the turn the holder
+     * runs, a handover waiting for the turn boundary, and a turn interrupted
+     * when a device's lease lapsed under it.
+     */
+    runnerState: jsonb("runner_state").$type<{
+      runningTurn: string | null;
+      pending: { to: string | null; requestedAt: number } | null;
+      interrupted: { turnId: string; nodeId: string; at: number } | null;
+    }>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2085,6 +2100,8 @@ export const projectFileVersions = pgTable(
     /** The content's sha256 (hex); empty for a deleted file. */
     sha256: text("sha256").notNull().default(""),
     size: bigint("size", { mode: "number" }).notNull().default(0),
+    /** The writer's mtime (ms), carried so a pull keeps it. */
+    mtime: bigint("mtime", { mode: "number" }),
     deleted: boolean("deleted").notNull().default(false),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -2093,6 +2110,113 @@ export const projectFileVersions = pgTable(
     // A device's pull: what changed in a project since it last looked.
     index("project_file_versions_updated_idx").on(t.projectId, t.updatedAt),
   ],
+);
+
+/**
+ * Files a Sync project kept from both sides of a concurrent edit (plan14 §3):
+ * main's content stayed at `path`, the other side's was saved at
+ * `conflict_path` (`.ucch-conflicts/<time>/<path>`). Listed in the project
+ * header and the Placement view until resolved (keep mine, keep theirs,
+ * discard).
+ */
+export const syncConflicts = pgTable(
+  "sync_conflicts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    conflictPath: text("conflict_path").notNull(),
+    /** Whose copy lost: a device's node id, or `local` for main. No foreign key, so the record outlives the device. */
+    nodeId: text("node_id").notNull(),
+    sha256: text("sha256").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    /** `mine`, `theirs` or `discard`. */
+    resolution: text("resolution"),
+  },
+  (t) => [
+    uniqueIndex("sync_conflicts_copy_idx").on(t.projectId, t.conflictPath),
+    index("sync_conflicts_open_idx").on(t.projectId).where(sql`${t.resolvedAt} is null`),
+  ],
+);
+
+/**
+ * Events a device uploaded from its outbox (plan14 §3), keyed by
+ * `(origin_node_id, local_seq)` so a re-upload gets the seq it got the first
+ * time. `branch_turn_id` is set for events filed as a branch turn ("ran
+ * offline on <device>") because the device no longer held the lease.
+ */
+export const syncEventUploads = pgTable(
+  "sync_event_uploads",
+  {
+    originNodeId: text("origin_node_id").notNull(),
+    localSeq: bigint("local_seq", { mode: "number" }).notNull(),
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => threads.id, { onDelete: "cascade" }),
+    /** The seq main gave it; null only between the claim and the append in one upload. */
+    seq: integer("seq"),
+    epoch: integer("epoch").notNull(),
+    branchTurnId: text("branch_turn_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.originNodeId, t.localSeq] }), index("sync_event_uploads_thread_idx").on(t.threadId, t.seq)],
+);
+
+/**
+ * Usage a UCCH Native device recorded for its Native projects (plan14 §4),
+ * uploaded as daily roll-ups over the node link. One row per device, day,
+ * model and project key; a re-upload replaces the row, so uploading the same
+ * roll-up twice counts it once. `project_key` is a hash of the project
+ * unless the owner allowed names (`project_name`).
+ */
+export const deviceUsageDays = pgTable(
+  "device_usage_days",
+  {
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => nodes.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The UTC calendar day. */
+    day: date("day", { mode: "string" }).notNull(),
+    model: text("model").notNull(),
+    projectKey: text("project_key").notNull(),
+    projectName: text("project_name"),
+    requests: integer("requests").notNull().default(0),
+    inputTokens: doublePrecision("input_tokens").notNull().default(0),
+    outputTokens: doublePrecision("output_tokens").notNull().default(0),
+    cacheReadTokens: doublePrecision("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: doublePrecision("cache_write_tokens").notNull().default(0),
+    costUsd: doublePrecision("cost_usd").notNull().default(0),
+    timeSpentMs: doublePrecision("time_spent_ms").notNull().default(0),
+    sessions: integer("sessions").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.nodeId, t.day, t.model, t.projectKey] }), index("device_usage_days_user_day_idx").on(t.userId, t.day)],
+);
+
+/**
+ * What main knows of a Native project (plan14 §2, §4): its id on the device,
+ * its name and whether it may be driven from the web. No code, no threads.
+ */
+export const nativeProjectStubs = pgTable(
+  "native_project_stubs",
+  {
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => nodes.id, { onDelete: "cascade" }),
+    /** The project's id in the device's own database. */
+    projectId: uuid("project_id").notNull(),
+    name: text("name").notNull(),
+    remoteControl: boolean("remote_control").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.nodeId, t.projectId] })],
 );
 
 /** A one-time token that lets one machine join as a node. Only its hash is kept. */

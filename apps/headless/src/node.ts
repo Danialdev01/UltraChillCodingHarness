@@ -1,11 +1,14 @@
+import { sign } from "node:crypto";
 import { mkdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Handlers, LinkChannel } from "@ucch/node-link";
 import { MAIN_TO_NODE, NODE_HEARTBEAT_MS } from "@ucch/protocol";
 import { fsHandlers, watchHandlers } from "@ucch/workspace-fs";
 import { BridgeRelay } from "./bridge-relay.js";
-import type { NodeConfig } from "./config.js";
+import { helloFields, isNative, type NodeConfig } from "./config.js";
+import { fromShell, toShell } from "./shell-port.js";
 import { forgetNodeId, loadOrCreateIdentity, saveNodeId, type NodeIdentity } from "./identity.js";
+import { desktopLogin } from "./services/desktop-login.js";
 import { NodeCredentials } from "./services/creds.js";
 import { MainLink, NODE_VERSION } from "./link.js";
 import { gitHandlers } from "./services/git.js";
@@ -15,6 +18,9 @@ import { createCpuSampler, readMetrics, nodeHandlers, UPDATE_TRIGGER } from "./s
 import { procHandlers, type CredentialMaterialiser } from "./services/proc.js";
 import { ptyHandlers, type PtySpawn } from "./services/pty.js";
 import { PlacementState } from "./state.js";
+import { UsageOutbox, UsageUploader } from "./services/usage-outbox.js";
+import { DeviceSyncLoop } from "./services/sync-loop.js";
+import type { UsageDay } from "@ucch/protocol";
 import { HostProcessHost } from "@ucch/providers";
 import { probePriorityTools, unwrapped, wrapperFor, type ArgvWrapper } from "@ucch/providers/child-priority";
 
@@ -51,6 +57,13 @@ export class HeadlessNode {
   /** Main's box key for this connection: write-backs are sealed for it. */
   mainBoxKey: string | null = null;
   readonly creds: NodeCredentials;
+  private closeLogins?: () => Promise<void>;
+  /** Native usage roll-ups waiting for main (plan14 §4); only a personal node uploads. */
+  readonly usage: UsageUploader;
+  private closeUsage?: () => void;
+  private usageSecret?: string;
+  /** Sync mode's rounds, leases, outbox and chat queue (plan14 §3); only a personal node runs it. */
+  readonly sync: DeviceSyncLoop;
 
   constructor(
     readonly config: NodeConfig,
@@ -60,6 +73,8 @@ export class HeadlessNode {
     this.log = options.log ?? ((m) => console.log(`[ucch-node] ${m}`));
     this.creds = new NodeCredentials({
       cacheDir: config.credsCacheDir,
+      personal: config.kind === "personal",
+      retryAccount: (channel) => this.retryAccount(channel),
       liveDir: join(config.runDir, "creds"),
       sessionsDir: join(config.stateDir, "cli-sessions"),
       root: config.workspaceRoot,
@@ -68,6 +83,42 @@ export class HeadlessNode {
       channel: () => this.channel,
       log: this.log,
     });
+    this.usage = new UsageUploader(new UsageOutbox(join(config.stateDir, "usage-outbox.json"), { onChange: () => this.postLinkState() }), {
+      upload: () => {
+        const channel = this.channel;
+        return channel && config.kind === "personal" ? (rows) => channel.call("usage.upload", { rows }) : null;
+      },
+      // Keyed by the device's own key: main cannot map a project key back to a project.
+      rollUp: () => (this.identity ? { secret: (this.usageSecret ??= sign(null, Buffer.from("ucch usage project key"), this.identity.privateKey).toString("hex")) } : null),
+      log: this.log,
+    });
+    this.sync = new DeviceSyncLoop({
+      nodeId: () => this.link?.id ?? this.identity?.nodeId ?? null,
+      stateDir: config.stateDir,
+      // The local runner (the desktop's own server) takes these through the shell.
+      onMessages: (threadId, messages) => toShell({ type: "sync-messages", threadId, messages }),
+      onCancelTurn: (threadId, turnId) => toShell({ type: "sync-cancel-turn", threadId, turnId }),
+      log: this.log,
+    });
+  }
+
+  /** Starts the sync loop on a channel that just came up (personal devices only). */
+  startSync(channel: LinkChannel): void {
+    if (this.config.kind !== "personal") return;
+    void this.sync.start((method, params) => channel.call(method as never, params as never));
+  }
+
+  /** Tells the desktop shell whether main is reachable and what waits to upload. */
+  postLinkState(): void {
+    if (this.config.kind !== "personal") return;
+    const outbox = this.usage.outbox.status();
+    toShell({ type: "link-state", online: this.channel !== null, queuedUsage: outbox.queued, outboxFull: outbox.full });
+  }
+
+  /** The local server's usage records for some days (`usage-days` from the shell). */
+  async reportUsage(days: readonly UsageDay[]): Promise<void> {
+    if (this.config.kind !== "personal") return;
+    await this.usage.report(days);
   }
 
   /** Refuses to run on a container's throwaway layer: the node's data must survive a restart. */
@@ -146,7 +197,18 @@ export class HeadlessNode {
     // Logins decrypted before a crash: nothing uses them now.
     await rm(join(this.config.runDir, "creds"), { recursive: true, force: true });
     await this.placements.load();
-    const identity = (this.identity = await loadOrCreateIdentity(this.config.identityDir));
+    const identity = (this.identity = await loadOrCreateIdentity(this.config.identityDir, this.config.injectedIdentity));
+    if (this.config.kind === "personal") {
+      this.closeLogins = desktopLogin(this.creds);
+      await this.usage.outbox.load();
+      await this.sync.load();
+      this.closeUsage = fromShell((message) => {
+        const m = message as { type?: string; days?: unknown; threadId?: unknown };
+        if (m?.type === "usage-days" && Array.isArray(m.days)) void this.reportUsage(m.days as UsageDay[]).catch((e: unknown) => this.log(`usage roll-up: ${(e as Error).message}`));
+        // A turn running here: file rounds every 2 s until it ends.
+        if ((m?.type === "turn-start" || m?.type === "turn-end") && typeof m.threadId === "string") this.sync.setTurnActive(m.threadId, m.type === "turn-start");
+      });
+    }
     const handlers = this.handlers();
     this.link = new MainLink({
       mainUrl: this.config.mainUrl,
@@ -154,6 +216,13 @@ export class HeadlessNode {
       identity,
       joinToken: this.config.joinToken,
       capabilities: CAPABILITIES,
+      ...(isNative(this.config)
+        ? {
+            hello: helloFields(this.config),
+            // The desktop shell listens on the utility-process port and updates before syncing (plan14 §6).
+            onMainProtocol: (protocol: number) => toShell({ type: "main-protocol", protocol }),
+          }
+        : {}),
       channel: {
         handlers,
         serves: MAIN_TO_NODE,
@@ -164,14 +233,25 @@ export class HeadlessNode {
       onReady: (info, channel) => {
         this.placements.replaceAll(info.placements);
         this.mainBoxKey = info.mainBoxKey;
+        if (this.config.kind === "personal") {
+          void this.syncAccount(channel);
+          void this.usage.kick();
+          this.startSync(channel);
+          this.postLinkState();
+        }
         void this.heartbeat(channel);
       },
-      onDown: () => this.log("lost the link to main; retrying"),
+      onDown: () => {
+        this.log("lost the link to main; retrying");
+        this.sync.stop();
+        this.postLinkState();
+      },
       onRevoked: async () => {
         await rm(join(this.config.runDir, "creds"), { recursive: true, force: true });
         await rm(this.config.credsCacheDir, { recursive: true, force: true });
         await mkdir(this.config.credsCacheDir, { recursive: true, mode: 0o700 });
         await forgetNodeId(this.config.identityDir);
+        if (this.config.kind === "personal") toShell({ type: "device-revoked" });
       },
       log: this.log,
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
@@ -188,6 +268,25 @@ export class HeadlessNode {
     await this.link.start();
   }
 
+  private async syncAccount(channel: LinkChannel): Promise<void> {
+    try {
+      const defaults = await this.creds.syncAccount(channel);
+      if (this.channel === channel) toShell({ type: "device-account", defaults });
+    } catch (error) {
+      this.log("device account sync: " + (error as Error).message);
+      this.retryAccount(channel);
+    }
+  }
+
+  private accountRetry?: NodeJS.Timeout;
+  private retryAccount(channel: LinkChannel): void {
+    clearTimeout(this.accountRetry);
+    this.accountRetry = setTimeout(() => {
+      if (this.channel === channel) void this.syncAccount(channel);
+    }, 60_000);
+    this.accountRetry.unref();
+  }
+
   async heartbeat(channel: LinkChannel): Promise<void> {
     channel.heartbeat(await readMetrics(this.config.workspaceRoot, {
       runs: this.proc?.running() ?? 0,
@@ -198,6 +297,11 @@ export class HeadlessNode {
 
   async stop(): Promise<void> {
     if (this.beat) clearInterval(this.beat);
+    await this.closeLogins?.();
+    this.closeUsage?.();
+    this.usage.stop();
+    this.sync.stop();
+    await this.sync.flush();
     this.watches?.close();
     this.link?.stop();
     await this.relay?.close();

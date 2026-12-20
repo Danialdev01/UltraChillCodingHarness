@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { NodeCallError, credentialAad, open, seal, type BoxKeyPair, type Handlers, type LinkChannel } from "@ucch/node-link";
-import { NODE_PATH_TOKENS, type CredentialFile, type CredentialRef } from "@ucch/protocol";
+import { NODE_METHODS, NODE_PATH_TOKENS, type CredentialFile, type CredentialRef } from "@ucch/protocol";
 import { cliTranscriptExists } from "@ucch/providers/cli-transcripts";
 import type { CredentialMaterialiser } from "./proc.js";
 
@@ -31,6 +31,8 @@ const WRITEBACK_FILE_MAX = 4 * 1024 * 1024;
 
 export interface CredsOptions {
   cacheDir: string;
+  personal?: boolean;
+  retryAccount?: (channel: LinkChannel) => void;
   /** Where logins are decrypted: tmpfs, 0700. */
   liveDir: string;
   /** Where CLI transcripts persist across runs. */
@@ -95,22 +97,49 @@ export class NodeCredentials implements CredentialMaterialiser {
     return versions.length ? Math.max(...versions) : null;
   }
 
+  private async storeBundle(p: CredentialRef & { sealed: string }): Promise<void> {
+    const box = this.options.box();
+    if (!box) throw new NodeCallError("EUNSUPPORTED", "this node has no box key");
+    // Refuse a bundle this node cannot open now rather than at the next run.
+    open(p.sealed, box, credentialAad(p));
+    const dir = this.cachePath(p);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const tmp = join(dir, `.${p.version}.tmp`);
+    await writeFile(tmp, p.sealed, { mode: 0o600 });
+    await rename(tmp, join(dir, `${p.version}.sealed`));
+    for (const name of await readdir(dir)) {
+      if (name !== "pending.json" && name !== `${p.version}.sealed`) await rm(join(dir, name), { force: true });
+    }
+    await writeFile(join(dir, "ref.json"), JSON.stringify({ subject: p.subject, provider: p.provider, dirName: p.dirName }), { mode: 0o600 });
+  }
+
+  /** A reconnect must upload offline refreshes before replacing the cache. */
+  async syncAccount(channel: LinkChannel) {
+    const request = async () => NODE_METHODS["device.account"].result.parse(await channel.call("device.account", {}));
+    let account = await request();
+    let refreshed = false;
+    for (const provider of ["claude", "codex"]) {
+      const key = { subject: account.defaults.owner, provider, dirName: provider };
+      if (!account.credentials.some(c => c.provider === provider)) {
+        await this.locked(keyOf(key), () => rm(this.cachePath(key), { recursive: true, force: true }));
+      } else if (await this.pending(key)) {
+        if (!(await this.flushPending(key))) throw new Error("waiting for login refresh lease or current bundle");
+        refreshed = true;
+      }
+    }
+    if (refreshed) account = await request();
+    for (const credential of account.credentials) {
+      await this.locked(keyOf(credential), async () => {
+        if (!(await this.pending(credential))) await this.storeBundle(credential);
+      });
+    }
+    return account.defaults;
+  }
+
   handlers(): Handlers {
     return {
       "creds.put": async (p: CredentialRef & { sealed: string }) => {
-        const box = this.options.box();
-        if (!box) throw new NodeCallError("EUNSUPPORTED", "this node has no box key");
-        // Refuse a bundle this node cannot open now rather than at the next run.
-        open(p.sealed, box, credentialAad(p));
-        const dir = this.cachePath(p);
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        const tmp = join(dir, `.${p.version}.tmp`);
-        await writeFile(tmp, p.sealed, { mode: 0o600 });
-        await rename(tmp, join(dir, `${p.version}.sealed`));
-        for (const name of await readdir(dir)) {
-          if (name !== `${p.version}.sealed`) await rm(join(dir, name), { force: true });
-        }
-        await writeFile(join(dir, "ref.json"), JSON.stringify({ subject: p.subject, provider: p.provider, dirName: p.dirName }), { mode: 0o600 });
+        await this.locked(keyOf(p), () => this.storeBundle(p));
         return {};
       },
       "creds.transcript": async (p: Key & { sessionId: string; cwd?: string }) => {
@@ -140,6 +169,8 @@ export class NodeCredentials implements CredentialMaterialiser {
   private async decrypt(ref: CredentialRef): Promise<CredentialFile[]> {
     const box = this.options.box();
     if (!box) throw new NodeCallError("EUNSUPPORTED", "this node has no box key");
+    const pending = this.options.personal ? await this.pending(ref) : null;
+    if (pending && pending.version === ref.version) return JSON.parse(open(pending.sealed, box, credentialAad(ref)).toString("utf8")) as CredentialFile[];
     const sealed = await readFile(join(this.cachePath(ref), `${ref.version}.sealed`), "utf8").catch(() => null);
     if (!sealed) throw new NodeCallError("ENOENT", `login ${ref.provider} v${ref.version} is not cached on this node`);
     return JSON.parse(open(sealed, box, credentialAad(ref)).toString("utf8")) as CredentialFile[];
@@ -214,9 +245,64 @@ export class NodeCredentials implements CredentialMaterialiser {
     return out;
   }
 
+  private async pending(key: Key): Promise<(CredentialRef & { sealed: string }) | null> {
+    const data = await readFile(join(this.cachePath(key), "pending.json"), "utf8").catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "ENOENT") throw e;
+      return null;
+    });
+    return data ? JSON.parse(data) as CredentialRef & { sealed: string } : null;
+  }
+
+  async flushPending(key: Key): Promise<boolean> {
+    return this.locked(keyOf(key), () => this.flush(key));
+  }
+
+  private async flush(key: Key): Promise<boolean> {
+    const pending = await this.pending(key);
+    if (!pending) return true;
+    const channel = this.options.channel();
+    const main = this.options.mainBoxKey();
+    const box = this.options.box();
+    if (!channel || !main || !box || this.live.has(keyOf(key))) return false;
+    const { sealed, ...ref } = pending;
+    const bytes = open(sealed, box, credentialAad(ref));
+    const lease = await channel.call("creds.lease", { subject: ref.subject, provider: ref.provider, dirName: ref.dirName });
+    if (!lease.granted) return false;
+    const result = await channel.call("creds.writeback", { ...ref, sealed: seal(bytes, main, credentialAad(ref)) });
+    const dir = this.cachePath(key);
+    if (result.accepted) {
+      const updated = { ...ref, version: result.version };
+      await writeFile(join(dir, ".updated.tmp"), seal(bytes, box.publicKey, credentialAad(updated)), { mode: 0o600 });
+      await rename(join(dir, ".updated.tmp"), join(dir, String(result.version) + ".sealed"));
+    }
+    if (!result.accepted || result.version !== ref.version) await rm(join(dir, String(ref.version) + ".sealed"), { force: true });
+    await rm(join(dir, "pending.json"), { force: true });
+    return result.accepted;
+  }
+
   private async writeBack(current: Live): Promise<void> {
     const files = await this.changed(current);
     if (files.length === 0) return;
+    if (this.options.personal) {
+      const { ref } = current;
+      const login = files.filter(f => f.path === (ref.provider === "claude" ? ".credentials.json" : "auth.json"));
+      const box = this.options.box();
+      if (!login.length || !box) return;
+      const sealed = seal(Buffer.from(JSON.stringify(login)), box.publicKey, credentialAad(ref));
+      const dir = this.cachePath(ref);
+      await writeFile(join(dir, ".pending.tmp"), JSON.stringify({ ...ref, sealed }), { mode: 0o600 });
+      await rename(join(dir, ".pending.tmp"), join(dir, "pending.json"));
+      const channel = this.options.channel();
+      if (channel) {
+        let complete = false;
+        try {
+          complete = await this.flush(ref);
+        } finally {
+          if (!complete) this.options.retryAccount?.(channel);
+        }
+      }
+      return;
+    }
     const channel = this.options.channel();
     const mainKey = this.options.mainBoxKey();
     if (!channel || !mainKey) throw new Error("not connected to main");

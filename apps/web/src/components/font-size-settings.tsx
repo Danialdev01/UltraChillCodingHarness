@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ALargeSmallIcon, ChevronDownIcon, ChevronsUpDownIcon, FolderTreeIcon, MinusIcon, PlusIcon, RotateCcwIcon } from "lucide-react"
+import { ALargeSmallIcon, ChevronDownIcon, ChevronsUpDownIcon, FolderTreeIcon, MinusIcon, PlusIcon, RotateCcwIcon, SmartphoneIcon } from "lucide-react"
 
 import { FileTypeIcon } from "@/components/file-type-icon"
 import { Button } from "@/components/ui/button"
@@ -17,6 +17,7 @@ import {
   writeEditorLineHeight,
 } from "@/lib/editor-line-height"
 import type { FontSizePreference } from "@/lib/font-size-preference"
+import { MOBILE_FONT_SIZE, applyMobileFontSize } from "@/lib/mobile-font-size"
 import { TREE_FONT_SIZE, treeMetrics } from "@/lib/tree-font-size"
 import { SettingsSection } from "@/components/layout/settings-section"
 
@@ -263,6 +264,28 @@ export function LineHeightSettings() {
         {"function answer() {\n  return compute(42)\n}"}
       </pre>
     </SettingsSection>
+  )
+}
+
+/**
+ * The size the whole interface renders at on a phone. Applied to the page as
+ * it changes, so the section itself shrinks with the stepper -- which is the
+ * preview.
+ */
+export function MobileFontSizeSettings() {
+  React.useEffect(() => MOBILE_FONT_SIZE.watch((px) => applyMobileFontSize(px)), [])
+  return (
+    <FontSizeSection
+      preference={MOBILE_FONT_SIZE}
+      icon={SmartphoneIcon}
+      title="Mobile font size"
+      description="How large the interface renders on a phone or any screen narrower than 768 pixels, in pixels. It replaces the interface size above on those screens and does nothing on a wider one."
+      preview={(size) => (
+        <p aria-hidden className="text-muted-foreground mt-4 rounded-md border px-3 py-2" style={{ fontSize: `${size}px` }}>
+          The quick brown fox jumps over the lazy dog.
+        </p>
+      )}
+    />
   )
 }
 

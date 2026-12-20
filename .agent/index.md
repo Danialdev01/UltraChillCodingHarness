@@ -26,11 +26,17 @@ See [AI integration](../documentation/ref/ai-integration.md) for subscription lo
 [Subscription auth](../documentation/ref/auth.md) explains how Claude Code and Codex logins work: folders, sign-in terminals, accounts, vendor rules and a port to another app.
 [Plan 12](../documentation/plan/plan12.md) tracks tool-output capture and usage measurements. With TOOL_OUTPUT_CAPTURE enabled, native turns store large results in Postgres. Claude uses a verified hook or the ucch-capture wrapper. Codex uses the wrapper. Retrieve hidden lines with output_search and output_read. EFFORT_BY_INTENT stays off pending replay results.
 The done gate runs a project's checks before a run that edited code ends, for up to 2 repair rounds (`apps/server/src/done-gate.ts`, `turn-checks.ts`; off per project in Manage → Preferences). Mark a command with `"check": true` in `.agent/commands.json` (optional `scope`, `timeoutSeconds`) to choose the checks; otherwise pnpm projects get typecheck, lint and changed Vitest tests. It also reports open `- [ ]` items in the session's progress file. Native turns start with deferred tool groups (`packages/agent/src/registry.ts`).
+This checkout keeps typecheck and lint enabled and gives changed Vitest tests 900 seconds in a clean environment. The Test changed files button compares against HEAD when run manually.
 At a usage limit a session or subagent moves to the person's other account of that provider by itself, then the workspace fallback, then one card asks (`#handOffOnLimit` in `agent.ts`, `subagents.ts`, `handoff-subagents.ts`; documentation/spec.md §8).
 In this container run tests with a clean environment: `env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 pnpm exec vitest run <files>`. The inherited host settings (`OMP_BIN`, `ALLOW_FILE_REPOS`, `CLAUDE_CONFIG_DIR`) cause false failures.
 [Plan 13](../documentation/plan/plan13.md) ranks tools and skills for code quality, tokens and agent performance: done gate, post-edit diagnostics, Knip/dependency-cruiser/jscpd/ast-grep/Stryker, starter skills.
 [Plan 14](../documentation/plan/plan14.md) plans UCCH Native: an Electron desktop app (Windows, Arch AppImage) with Cloud, Sync and Native project modes, personal-device nodes, and silent self-updates from GitHub Releases on every push to main.
+UCCH Native (plan 14) so far: desktop sign-in at `/pair?device=` (`apps/server/src/nodes/device-routes.ts`), Settings → Account → Desktop apps, `/download`, `.github/workflows/desktop.yml` (needs secret `DESKTOP_RELEASE_KEY` and variable `DESKTOP_RELEASE_PUBLIC_KEY`, made with `pnpm exec tsx scripts/desktop/sign-manifest.ts --keygen`). Progress and open items: `.agent/progress/75db0d9b.md`.
+See [desktop setup](../documentation/native.md) and [personal devices](../documentation/nodes.md#personal-devices) for release signing, GPU metrics and recovery. Continued implementation and verification are tracked in .agent/progress/1e3faff0.md.
+Sync mode turns (plan 14 §3): for a `sync` project, `agent.ts` asks `AgentOptions.sync` (the SyncService) at turn start. When a device holds the session, the message is not run on main; it appends `turn.dequeued` with reason `device`, and the device collects the message through `sync.queue`. Main's own turns record their start and end in the lease. The device side is `apps/headless/src/services/sync-loop.ts` (`sync.projects`, file rounds every 2 s or 15 s, lease renewal every 10 s, and an outbox plus queue cursors under `<stateDir>/sync/`).
+The desktop packer creates a fresh PGlite template from the staged migrations. The shell copies it only when the local database is absent. See Plan 14 Phase 0 for measured Linux startup and the outstanding D5 performance gate.
 `pnpm exec tsx scripts/repo-map-trial.ts` measures pinned replay prompt coverage offline. Pass a saved code_architecture output for comparison or --pairs for replay inputs.
+[Plan 15](../documentation/plan/plan15.md) addresses slow subagents and commands. The fixes are CPU-side, since a GPU does not help agent speed: measure turn time, a shared queue and lower priority for done-gate checks, CPU-aware admission, shared comparison results on disk, gating subagent edits in the parent, and checks scoped to changed files. Its second half designs runs that last for hours: a Run above turns (`runs` table, RunDriver), a feature list only the harness or evaluator marks passing, subagents and limits that resume instead of failing, and a separate read-only evaluator.
 Settings → Skills offers four optional starter skills from `apps/server/src/starter-skills/` through the existing SKILL.md import.
 
 ## Project previews
@@ -111,13 +117,19 @@ date by the harness.
 - `env.val`: the project's environment variables, values encrypted with the project key; managed from the app's Environment Variables section -- do not edit or try to decrypt it
 - `index.md`: this file: what the project is and what is in this folder
 - `notes/`: the Knowledge section as editable Markdown, synchronized with the app; preserve ucch frontmatter and ucch-node rich blocks
+- `progress/0de320b8.md`
 - `progress/11b54798.md`
+- `progress/1a8b4c8b.md`
+- `progress/1e3faff0.md`
+- `progress/3310b0c9.md`
+- `progress/3554c540.md`
 - `progress/3712ebca.md`
 - `progress/3a8017f1.md`
 - `progress/3ac9a4e2.md`
 - `progress/3ca18acc.md`
 - `progress/3d21bc6b.md`
 - `progress/50431268.md`
+- `progress/59ed42d4.md`
 - `progress/5a823f6a.md`
 - `progress/5aae611f.md`
 - `progress/5d092d7a.md`
@@ -125,6 +137,8 @@ date by the harness.
 - `progress/718f7326.md`
 - `progress/71cfd4de.md`
 - `progress/722ede34.md`
+- `progress/75db0d9b.md`
+- `progress/77418760.md`
 - `progress/775f97db.md`
 - `progress/86134dd9.md`
 - `progress/86825816.md`
@@ -134,10 +148,14 @@ date by the harness.
 - `progress/b07b3d37.md`
 - `progress/b0aadcb2.md`
 - `progress/bbfb876d.md`
+- `progress/c4d56897.md`
+- `progress/c67388bc.md`
 - `progress/ce455c45.md`
+- `progress/d26d2e05.md`
 - `progress/d5a8edda.md`
 - `progress/f8a28add.md`
 - `references/todo/`: images and files attached to the todos in `todo.md`, one folder per task; generated -- read, do not edit
 - `session/`: per-session scratch, never committed: browser screenshots (`session/shots/`), recordings and captures, and chat attachments (`session/attachments/`); a session's files are deleted with it
 - `todo.md`: the planned work: every task on the app's Tasks board by stage, with its description and attachments; generated -- read, do not edit
+- `v6-77418760.log`
 <!-- agent:files:end -->

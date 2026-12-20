@@ -91,6 +91,30 @@ describe("digestWindow", () => {
     expect(digest.webVitals.overall.LCP!.samples).toBe(1);
   });
 
+  it("splits agent turns' time by part, gate checks by run, and the load by moment (plan15)", async () => {
+    const registry = new Registry();
+    const buckets = [1, 10, 100];
+    const time = registry.histogram("turn_time_seconds", "Turns", buckets, ["provider", "part"]);
+    time.observe({ provider: "claude", part: "model" }, 50);
+    time.observe({ provider: "codex", part: "model" }, 70);
+    time.observe({ provider: "claude", part: "gate" }, 5);
+    const checks = registry.histogram("done_gate_check_seconds", "Checks", buckets, ["scope", "run"]);
+    checks.observe({ scope: "lint", run: "now" }, 3);
+    checks.observe({ scope: "lint", run: "baseline" }, 40);
+    registry.histogram("done_gate_queue_seconds", "Queue", buckets).observe(undefined, 2);
+    registry.histogram("cpu_load_per_core", "Load", [0.5, 1, 2], ["moment"]).observe({ moment: "admit" }, 0.8);
+    registry.counter("done_gate_baselines_total", "Baselines", ["source"]).inc({ source: "disk" }, 3);
+    const digest = digestWindow(diffSnapshots(null, await registry.snapshot()), { name: "boot", since: null, until: new Date(0), periods: 0 });
+    expect(digest.turns.time.model).toMatchObject({ count: 2, totalSeconds: 120, meanSeconds: 60 });
+    expect(digest.turns.time.gate).toMatchObject({ count: 1, totalSeconds: 5 });
+    expect(digest.turns.time.tools).toMatchObject({ count: 0, p50Seconds: null });
+    expect(digest.turns.gateChecks.map((c) => [c.run, c.scope, c.totalSeconds])).toEqual([["baseline", "lint", 40], ["now", "lint", 3]]);
+    expect(digest.turns.gateQueue).toMatchObject({ count: 1, totalSeconds: 2 });
+    expect(digest.turns.cpuLoad.admit.samples).toBe(1);
+    expect(digest.turns.cpuLoad.gate_check).toEqual({ samples: 0, p50: null, p90: null });
+    expect(digest.turns.baselines).toEqual({ disk: 3 });
+  });
+
   it("names gauge series by their labels", async () => {
     const registry = new Registry();
     registry.gauge("depth", "Depth", ["queue"]).set({ queue: "clone" }, 3);

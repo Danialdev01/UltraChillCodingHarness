@@ -248,9 +248,10 @@ export function describeCall(call: InterruptedCall, max = 200): string {
  * off by the limit reads to the model as one the person rejected, so it is
  * named here: it is often what used the memory (a command that forks
  * itself, a runaway build), and running it again unchanged only stops the
- * turn again.
+ * turn again. `progressFile`, when given, is named outright: a subagent's
+ * continue points it at its own (plan15 L3a).
  */
-export function continueMessage(reason: "memory" | "cpu" | "restart", interrupted?: InterruptedCall): string {
+export function continueMessage(reason: "memory" | "cpu" | "restart", interrupted?: InterruptedCall, progressFile?: string): string {
   const resource = reason === "memory" ? "memory" : "CPU";
   const why =
     reason === "restart"
@@ -260,7 +261,10 @@ export function continueMessage(reason: "memory" | "cpu" | "restart", interrupte
     interrupted && reason !== "restart"
       ? ` Your ${describeCall(interrupted)} call was still running when the turn was stopped, so its result says it was rejected; the person did not reject it. It may be what used the ${resource}: find out why (a process that keeps spawning itself, a build or install using too much) before running it again, and do not run it again unchanged.`
       : "";
-  return `${why}${call} Carry on from where you stopped. If this session has a progress file (see <runtime_info>), read it and continue from the first unticked step; do not redo finished work.`;
+  const progress = progressFile
+    ? `Read your progress file, ${progressFile}, if it exists, and continue from the first unticked step; do not redo finished work.`
+    : "If this session has a progress file (see <runtime_info>), read it and continue from the first unticked step; do not redo finished work.";
+  return `${why}${call} Carry on from where you stopped. ${progress}`;
 }
 
 /** Each harness's name, as the runtime info says it. */

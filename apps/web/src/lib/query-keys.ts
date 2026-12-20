@@ -64,6 +64,8 @@ export const qk = {
   adminUsers: { all: ["admin-users"] as const },
   /** The account's signed-in devices, waiting ones included (Settings → Account → Devices). */
   devices: { all: ["devices"] as const },
+  /** The account's UCCH Native desktops (Settings → Account → Desktop apps). */
+  deviceNodes: { all: ["device-nodes"] as const },
   /** The account's personal API keys (Settings → API access). */
   personalApiKeys: { all: ["personal-api-keys"] as const },
   /** The account's skills (Settings → Skills); one with its body for the editor. */

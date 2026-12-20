@@ -27,7 +27,7 @@ import { GitError, runGit, safeRepoUrl } from "./git-exec.js";
 /** New files counted line by line, at most; more are counted as files only. */
 const MAX_COUNTED_NEW_FILES = 400;
 const MAX_COUNTED_FILE_BYTES = 2 * 1024 * 1024;
-import type { TreeTarget } from "./trees.js";
+import { projectRoot, type TreeTarget } from "./trees.js";
 
 /** The most changed files a status carries; a vendored tree can have far more. */
 const MAX_STATUS_FILES = 2000;
@@ -82,7 +82,7 @@ export class GitService {
    * session's worktree, already resolved by the caller through `treeFor`.
    */
   dir(target: GitTarget): string {
-    return typeof target === "string" ? join(this.workspaceRoot, target) : target.tree;
+    return typeof target === "string" ? projectRoot(this.workspaceRoot, target) : target.tree;
   }
 
   /** Whether the project directory is a repository at all. */

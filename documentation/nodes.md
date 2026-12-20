@@ -342,3 +342,22 @@ expire, it shows **Sign in again** on main, once for every server.
 | A scheduled backup failed | The owner's activity names why. A server target that is offline is retried at the next slot. |
 | Import says the file is damaged | The download or copy was cut off; the checksums did not match. Download it again. |
 | Import says the passphrase is wrong | Nothing was created. Try again, or import without one and add secrets by hand. |
+
+## Personal devices
+
+[UCCH Native](native.md) pairs a personal node with one account through a browser approval. Personal nodes are excluded from general workspace placement. Do not enroll a laptop as a shared server to work around a pairing failure. Check the account, server origin, device status and compatible protocol version first.
+
+Revoke a lost device through **Settings → Account → Desktop apps**. Revocation prevents future authenticated connections. It cannot remotely erase an offline filesystem.
+
+Heartbeats can include an optional `gpus` array. Each entry reports the name, utilization in percent and used and total video memory in bytes. Missing tools, unsupported counters and the first sample can leave the field absent. The sampler uses NVIDIA and ROCm command-line tools when installed.
+
+### Desktop releases
+
+The Desktop workflow builds the shell and app layer after CI succeeds on main. Configure GitHub Actions before publishing.
+
+- Set `UCCH_DEFAULT_MAIN` to the public HTTPS server origin.
+- Run `pnpm exec tsx scripts/desktop/sign-manifest.ts --keygen` in a private terminal. Store the private key as the `DESKTOP_RELEASE_KEY` secret and the public key as the `DESKTOP_RELEASE_PUBLIC_KEY` variable. Keep the same key across releases.
+- Give the signing identity access to the Azure signing certificate profile. Configure secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. Set variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` and `AZURE_SIGNING_PUBLISHER` to match the profile.
+- Check both platform jobs before distributing installers. Windows requires valid Authenticode signatures on the installer and UCCH.exe. Both jobs run the packaged app with `--smoke`. The publish job depends on both succeeding.
+
+Use a separate test repository for release drills. Install the first build, run a session, publish a second build and confirm the swap waits until the session finishes. Test rollback with a deliberately unhealthy build and disposable data. Verify the previous version starts and the test thread is still readable. Never point production clients at the drill repository.

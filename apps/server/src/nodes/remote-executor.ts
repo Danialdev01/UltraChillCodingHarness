@@ -1,3 +1,4 @@
+import { EmbeddedExecutor } from "./embedded-executor.js";
 import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, resolve as resolvePath, sep } from "node:path";
 import { ExecInterruptedError, HostExecutor, type ExecOptions, type ExecResult, type Executor, type HostExecutorOptions } from "@ucch/agent";
@@ -76,7 +77,8 @@ export class RoutedExecutor implements Executor {
     root: string,
     private readonly options: HostExecutorOptions = {},
   ) {
-    this.local = new HostExecutor(root, options);
+    const Local = process.env.UCCH_NATIVE === "1" ? EmbeddedExecutor : HostExecutor;
+    this.local = new Local(root, options);
   }
 
   root(): string {

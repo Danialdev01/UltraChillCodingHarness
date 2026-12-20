@@ -57,11 +57,13 @@ Because a browser can't set headers on a WebSocket handshake, the client exchang
 
 When you run `php artisan serve` in a project, that port becomes publicly reachable at its own subdomain:
 
-| URL                        | What it is                            |
-| -------------------------- | ------------------------------------- |
+
+| URL                      | What it is                            |
+| ------------------------ | ------------------------------------- |
 | `ucch.danialirfan.dev`   | the web app                           |
 | `p3000-{projectHash}...` | port 3000 of that project's container |
 | `pv-{previewHash}...`    | a published, frozen preview           |
+
 
 The obvious alternative — `/{hash}/port:3000/...` — breaks every target framework. Laravel emits `/build/app.css`, Vite emits `/@vite/client`, Next.js emits `/_next/static/...`; all absolute, all missing the prefix. HMR sockets are built from `location.origin`, and SPA routers destroy the prefix on the first client-side navigation. Making that work needs an HTML-rewriting proxy plus per-framework base-path hacks, and still leaks. Subdomains remove the problem entirely, and isolate cookies per project as a bonus.
 
@@ -100,15 +102,17 @@ Beside Research in the **+** menu (or `/documentation`) is **Documentation**: a 
 
 The model writes content and the templates own layout. A new document is Markdown with `type:` in its front matter (`report`, `spec`, `api-reference`, `proposal`, `runbook`, `memo`). Each type is a preset over one Typst template in `packages/agent/doc-kit/templates/base.typ`, so the model never sets margins, fonts or colours. The turn gets typed tools instead of a shell:
 
-| tool | does |
-|---|---|
-| `doc_read` | text, headings, tables and figures of a .pdf/.docx/.doc, with paragraph anchors |
-| `doc_inspect` | renders pages (or pulls out embedded figures) and asks a vision model (`DOC_VISION_MODEL`) a question, or reviews layout against a fixed rubric |
-| `doc_edit` | in-place .docx edits that keep the document's styles; PDF forms, pages and metadata |
-| `doc_render` | Markdown → Pandoc → Typst → PDF (or .docx/.html); ` ```mermaid `, ` ```dot ` and ` ```vega-lite ` fences become figures |
-| `doc_diagram`, `doc_chart` | one diagram or chart to SVG/PNG, cached by content |
-| `doc_check` | the deterministic checks: page budget, embedded fonts, links, overflow, captions, outline |
-| `doc_skill` | loads one of the skills in `doc-kit/skills/` (planning, style, rendering, diagrams, charts, layout QA, citations, accessibility, editing) |
+
+| tool                       | does                                                                                                                                            |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `doc_read`                 | text, headings, tables and figures of a .pdf/.docx/.doc, with paragraph anchors                                                                 |
+| `doc_inspect`              | renders pages (or pulls out embedded figures) and asks a vision model (`DOC_VISION_MODEL`) a question, or reviews layout against a fixed rubric |
+| `doc_edit`                 | in-place .docx edits that keep the document's styles; PDF forms, pages and metadata                                                             |
+| `doc_render`               | Markdown → Pandoc → Typst → PDF (or .docx/.html); ````mermaid`, ````dot` and ````vega-lite` fences become figures                               |
+| `doc_diagram`, `doc_chart` | one diagram or chart to SVG/PNG, cached by content                                                                                              |
+| `doc_check`                | the deterministic checks: page budget, embedded fonts, links, overflow, captions, outline                                                       |
+| `doc_skill`                | loads one of the skills in `doc-kit/skills/` (planning, style, rendering, diagrams, charts, layout QA, citations, accessibility, editing)       |
+
 
 A new document runs render → `doc_check` → `doc_inspect` → patch → re-render, with at most two review rounds. Three failed renders of one file stop the repair loop. On **Claude Code or Codex**, the message is handed over with the same rules and the scripts' paths, for the CLI to run with its own shell.
 
@@ -126,21 +130,23 @@ Running `DOC_PYTHON=… pnpm test` also runs the scripts' own tests, which are s
 
 Every project gets a code index, so an agent finds code with fewer tokens and fewer greps ([`plan7.md`](documentation/plan/plan7.md)). The index is [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) (CBM): a static binary that parses the code with tree-sitter into a symbol and call graph in SQLite. All four harnesses get the same seven read-only tools. They run beside `grep` and `read`, never instead of them:
 
-| tool | does |
-|---|---|
-| `code_search` | symbols by name or pattern, and text in the code: `file:line`, kind, qualified name, signature |
-| `code_symbol` | one symbol's source, with its callers and callees |
-| `code_outline` | a file's or folder's symbols, without reading it |
-| `code_trace` | the call or data-flow path from or to a symbol (depth ≤ 5) |
-| `code_architecture` | the project's map: entry points, modules, communities |
-| `code_impact` | the callers (and tests) a change to these files or symbols reaches |
-| `code_links` | in a project workspace, the links between its projects: which screen of the mobile app calls `GET /users/{id}`, and which API handler serves it |
+
+| tool                | does                                                                                                                                            |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_search`       | symbols by name or pattern, and text in the code: `file:line`, kind, qualified name, signature                                                  |
+| `code_symbol`       | one symbol's source, with its callers and callees                                                                                               |
+| `code_outline`      | a file's or folder's symbols, without reading it                                                                                                |
+| `code_trace`        | the call or data-flow path from or to a symbol (depth ≤ 5)                                                                                      |
+| `code_architecture` | the project's map: entry points, modules, communities                                                                                           |
+| `code_impact`       | the callers (and tests) a change to these files or symbols reaches                                                                              |
+| `code_links`        | in a project workspace, the links between its projects: which screen of the mobile app calls `GET /users/{id}`, and which API handler serves it |
+
 
 - **One client, the server.** The server is CBM's only client. It runs one MCP session and one daemon, private to `CODE_INDEX_ROOT`, with an explicit environment: no credentials, no real home, and a `curl` stub that keeps CBM's update check on the machine. Agents never talk to CBM. Native gets the tools from its registry, Claude Code and Codex through the OMP bridge, and OMP as host tools. The server answers every call.
 - **Isolation.** A session sees only its own workspace's projects. A `project` argument is a project *name* from that workspace. Every path in an answer must be inside that project, and every cross-project link must have both ends in the workspace.
 - **What is indexed.** Each project's main checkout, never a session worktree. Files the session has changed are marked in the answers ("read the file for current code"), and `code_search` also greps those files. The index never hides the agent's own edits.
 - **When.** A project is indexed when it is cloned. It is reindexed when its default branch moves (a check every 5 minutes, and after a session settles), or when someone presses **Reindex**. A failed reindex leaves the previous index serving.
-- **Settings.** **Workspace settings → Harness subscription → Code index** has the switches (index this workspace, link its projects), each project's state and a Reindex button, plus the **Project links** panel. Switching a workspace's index off deletes its indexes. **Settings → Admin → Usage & resources → Code index** has the server's switch, the memory, file, time and concurrency limits, the mode, the per-harness switches, the disk use and the job queue. The session header shows whether the index is ready.
+- **Settings.** **Workspace settings → Harness subscription → Code index** has the switches (index this workspace, link its projects), each project's state and a Reindex button, plus the **Project links** panel. Switching a workspace's index off deletes its indexes. **Settings → Admin → Usage &amp; resources → Code index** has the server's switch, the memory, file, time and concurrency limits, the mode, the per-harness switches, the disk use and the job queue. The session header shows whether the index is ready.
 - **Measuring it.** The usage report compares turns with and without the tools per harness: tokens, tool calls, Read/Grep/Glob calls, errors and cost. `npx tsx scripts/code-index-ab.ts run` runs a fixed task set both ways (see its header).
 
 The image pins the binary (`CBM_VERSION`, `CBM_SHA256`). Locally, put `codebase-memory-mcp` on the `PATH`, or set `CODE_INDEX_BIN`, and set `CODE_INDEX_ROOT` to a directory you own. Without the binary, the feature reports "unavailable" and nothing else changes.
@@ -166,7 +172,7 @@ corepack enable && pnpm dev:up
 3. starts PostgreSQL on `localhost:55432` and a dev MySQL on `localhost:53306` (user/password `dev`) from [`docker-compose.dev.yml`](docker-compose.dev.yml) and waits until they are healthy (if you already have the older `ucch-pg-dev` container, it starts that one instead of the compose PostgreSQL, so your data stays);
 4. runs the API server (:3001) and the web UI (:3000) with hot reload. Migrations apply on server boot.
 
-Open **http://localhost:3000**. Ctrl-C stops the app; `pnpm dev:down` stops the database too.
+Open [**http://localhost:3000**](http://localhost:3000). Ctrl-C stops the app; `pnpm dev:down` stops the database too.
 
 **Inside a UCCH project container** (no Docker, the host owns 3000/3002/3100, and the shell inherits the host's production settings), use `pnpm dev:nested` instead ([`scripts/dev-nested.sh`](scripts/dev-nested.sh)): it drops the inherited variables, loads `.env`, and runs the server on :4001 serving the UI from `next dev` on :4000, with collab on :4002. Preview port 4001.
 
@@ -176,10 +182,12 @@ The defaults in `.env.development.example` are for local work; `.env.example` is
 
 The server seeds a default account on first boot:
 
-|                    |                                 |
-| ------------------ | ------------------------------- |
+
+|              |                               |
+| ------------ | ----------------------------- |
 | **Email**    | `danialirfan@danialirfan.dev` |
 | **Password** | `danialdev`                   |
+
 
 Set by `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD`. The account is only created when that email is unused, so restarting never resets a password you have changed — and **changing the password means editing it in the database, not in `.env`.** Change it before exposing the server.
 
@@ -219,18 +227,20 @@ Two different things share the word "preview":
 
 UCCH deploys as **one container**: a Dokploy **Application** that Dokploy builds from the [`Dockerfile`](Dockerfile), with one port, one volume and one click to deploy. Inside it, [s6-overlay](https://github.com/just-containers/s6-overlay) starts and supervises:
 
-| Service | What it is | Where |
-| --- | --- | --- |
-| `server` | API, WebSocket, terminals, agent workers, **and the public port**: it serves `/api` and `/ws` itself and streams everything else to the UI ([`web-proxy.ts`](apps/server/src/web-proxy.ts)) | `0.0.0.0:3000` |
-| `web` | Next.js UI (standalone build) | `127.0.0.1:3100` |
-| `postgres` | PostgreSQL 16: the harness's own data (database `ucch`) and a `dev` user for your projects. Skipped when `DATABASE_URL` is set | `127.0.0.1:5432` |
-| `mysql` | MariaDB for projects' MySQL dev databases, **only with `ENABLE_MYSQL=true`** | `127.0.0.1:3306` |
+
+| Service    | What it is                                                                                                                                                                                  | Where            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `server`   | API, WebSocket, terminals, agent workers, **and the public port**: it serves `/api` and `/ws` itself and streams everything else to the UI ([`web-proxy.ts`](apps/server/src/web-proxy.ts)) | `0.0.0.0:3000`   |
+| `web`      | Next.js UI (standalone build)                                                                                                                                                               | `127.0.0.1:3100` |
+| `postgres` | PostgreSQL 16: the harness's own data (database `ucch`) and a `dev` user for your projects. Skipped when `DATABASE_URL` is set                                                              | `127.0.0.1:5432` |
+| `mysql`    | MariaDB for projects' MySQL dev databases, **only with `ENABLE_MYSQL=true`**                                                                                                                | `127.0.0.1:3306` |
+
 
 Everything stateful lives under **`/data`**: `postgres/`, `mysql/`, `workspaces/` (project files), `creds/` (CLI logins), `secrets/` (generated passwords and keys) and `backups/`. You don't generate passwords, wire services together or write Traefik config.
 
 ### 1. Before you start
 
-- An **x86_64** VPS with Dokploy installed (`curl -sSL https://dokploy.com/install.sh | sh`), ports 80 and 443 open. 2 vCPU / 4 GB RAM is comfortable (the build compiles Next.js). ARM hosts are not supported: the image downloads amd64 builds of pandoc, typst, s6-overlay and OMP, and the build stops early on anything else.
+- An **x86\_64** VPS with Dokploy installed (`curl -sSL https://dokploy.com/install.sh | sh`), ports 80 and 443 open. 2 vCPU / 4 GB RAM is comfortable (the build compiles Next.js). ARM hosts are not supported: the image downloads amd64 builds of pandoc, typst, s6-overlay and OMP, and the build stops early on anything else.
 - A domain for UCCH, e.g. `ucch.example.com`, with a DNS **A record** pointing at the VPS. For live previews also add `*.ucch.example.com` (see [Live previews](#live-previews-optional-one-time)). On Cloudflare, set both to **DNS only** (grey cloud).
 - This repository on GitHub (or any Git URL Dokploy can reach).
 
@@ -238,12 +248,12 @@ Everything stateful lives under **`/data`**: `postgres/`, `mysql/`, `workspaces/
 
 1. **Projects → Create Project** → `ucch`.
 2. Inside it: **Create Service → Application**. **Provider**: this repository, branch `main`. **Build Type**: **Dockerfile**, path `Dockerfile`, context `.`. The last stage, `app`, is the default; leave **Docker Build Stage** empty or set it to `app`.
-   Optional **Build-time Arguments**, compiled into the image (changing one needs a rebuild, not a restart): `NEXT_PUBLIC_TLDRAW_LICENSE_KEY` (tldraw's licence, for the notes whiteboard and the Design board; required on an https domain, where tldraw hides the board a few seconds after it opens without one. tldraw.dev offers a free hobby key for non-commercial use), `BUILD_ID` (any build name, e.g. a commit sha: open tabs offer to reload when it changes), `NEXT_PUBLIC_PWA=1` (the service worker).
+ Optional **Build-time Arguments**, compiled into the image (changing one needs a rebuild, not a restart): `NEXT_PUBLIC_TLDRAW_LICENSE_KEY` (tldraw's licence, for the notes whiteboard and the Design board; required on an https domain, where tldraw hides the board a few seconds after it opens without one. tldraw.dev offers a free hobby key for non-commercial use), `BUILD_ID` (any build name, e.g. a commit sha: open tabs offer to reload when it changes), `NEXT_PUBLIC_PWA=1` (the service worker).
 3. **Environment**: paste [`.env.example`](.env.example) and set **`ROOT_DOMAIN`**. That is the only required value. Setting `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD` for your first login is recommended.
 4. **Domains**: add `ROOT_DOMAIN` → container port **3000**, HTTPS on, certificate Let's Encrypt.
 5. **Advanced → Volumes**: a volume mounted at **`/data`**.
 6. **Advanced → Swarm Settings → Update Config**: set **`Order` to `stop-first`**. **This matters**: the default start-first rollout would run two containers, so two PostgreSQL servers, on one data directory, and corrupt it.
-7. **Deploy**. The first build takes ~10 minutes; later ones reuse BuildKit's cache. Turn on **Auto Deploy** (or add Dokploy's webhook to the GitHub repository) to deploy on every push to `main`.
+7. **Deploy**. The first build takes \~10 minutes; later ones reuse BuildKit's cache. Turn on **Auto Deploy** (or add Dokploy's webhook to the GitHub repository) to deploy on every push to `main`.
 
 `docker build .` builds the same image anywhere else.
 
@@ -290,10 +300,12 @@ On every start, [`init-secrets`](deploy/s6/scripts/init-secrets) makes sure `sec
 
 Your projects (their terminals, dev servers and agents run inside the container) reach the databases on loopback. Use the `dev` user, never the harness's own `ucch` database. The `dev` user can't even connect to it.
 
-| Engine | Host | Port | User | Password | Default DB |
-| --- | --- | --- | --- | --- | --- |
-| PostgreSQL | `127.0.0.1` | 5432 | `dev` | in each project's `.env` | `dev` |
-| MySQL (with `ENABLE_MYSQL=true`) | `127.0.0.1` | 3306 | `dev` | same | `dev` |
+
+| Engine                           | Host        | Port | User  | Password                 | Default DB |
+| -------------------------------- | ----------- | ---- | ----- | ------------------------ | ---------- |
+| PostgreSQL                       | `127.0.0.1` | 5432 | `dev` | in each project's `.env` | `dev`      |
+| MySQL (with `ENABLE_MYSQL=true`) | `127.0.0.1` | 3306 | `dev` | same                     | `dev`      |
+
 
 The `dev` user may create as many databases as you like on both servers; add them in the UI under **Database → New connection**. Nothing is published outside the container; `psql` and `mysql` clients are installed for the terminal. To use database servers of your own instead, set `DEV_POSTGRES_URL` / `DEV_MYSQL_URL` (and `DATABASE_URL` for the harness itself); the embedded engines then stay off.
 
@@ -305,30 +317,32 @@ The `dev` user may create as many databases as you like on both servers; add the
 
 **Runtime settings.** Each has a default for an 8 GB VPS and is set in the application's environment:
 
-| Variable | Default | What it is |
-|---|---|---|
-| `SERVER_HEAP_MB` / `WEB_HEAP_MB` | `1536` / `1024` | The server's and the web app's heap limits, given to `node` as `--max-old-space-size` (never through `NODE_OPTIONS`, which would reach users' shells). About twice the peak under load; set too low, the process restarts in a loop. |
-| `COLLAB_HEAP_MB` / `COLLAB_MAX_DOCS` | `512` / `200` | The collab service's heap limit, and how many documents it holds open at once; past that, opening another is refused until one unloads (30 s after its last editor leaves). |
-| `COLLAB_PORT` | `3002` | The collab service's loopback port. The server passes `/collab` to it, at `COLLAB_UPSTREAM` (`http://127.0.0.1:3002`). |
-| `DB_POOL_MAX` | `20` | Database connections the server opens at most. |
-| `ENGINE_MAX_PARALLEL` | `8` | Commands handled at once, each on a different project. At most `DB_POOL_MAX − 4`, or the server refuses to start. |
-| `LOG_LEVEL` | `info` (`debug` outside production) | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
-| `LOG_SLOW_MS` | `1000` | Requests are not logged one by one: only those slower than this, and every 5xx. `/metrics` counts them all. |
-| `CHILD_OOM_ADJ` / `CHILD_NICE` | `800` / `10` | What everything the server starts for someone (CLIs, the agent's tool calls, dev servers) runs with: an `oom_score_adj` (higher is killed sooner) and a `nice` value, plus the lowest best-effort I/O priority. Terminals, and so what you run in them, get at most `500` and `5`. The server and PostgreSQL keep `0`, so a runaway dev server is killed first. Without `choom`, `nice` or `ionice` children run at the server's own priority, and the log says so. |
-| `PG_SHARED_BUFFERS` | `512MB` | On a 2–4 GB VPS, `256MB`. |
-| `PG_EFFECTIVE_CACHE_SIZE` | `3GB` | A planner hint; on a 2–4 GB VPS, `768MB`. |
-| `PG_WORK_MEM` | `8MB` | Per sort or hash, per connection. |
-| `PG_MAINTENANCE_WORK_MEM` | `128MB` | Index builds and vacuum. |
-| `PG_MAX_CONNECTIONS` | `200` | Shared with the projects' dev servers. |
-| `PG_RANDOM_PAGE_COST` / `PG_EFFECTIVE_IO_CONCURRENCY` | `1.1` / `200` | For an SSD. |
-| `PG_JIT` | `off` | Short queries pay JIT's start-up for nothing. |
-| `PG_WAL_COMPRESSION` / `PG_MAX_WAL_SIZE` / `PG_CHECKPOINT_COMPLETION_TARGET` | `on` / `2GB` / `0.9` | Fewer, smoother checkpoints. |
-| `PG_IDLE_IN_TRANSACTION_TIMEOUT` | `5min` | A transaction left open this long (a stuck dev server's) is ended. |
-| `RUNTIMES_ROOT` | `runtimes` beside `CREDS_ROOT` | Where per-project PHP, Composer, Node, Bun, .NET and Rust versions are downloaded and linked. |
-| `RUNTIMES_AUTO_INSTALL` | `true` | Download the version a project's `.agent/runtimes.json` asks for when it is missing (and PHP at boot). Off, only the Environment tab's Install downloads. |
-| `FRAMEWORK_SCAFFOLD` | `on` | Let the New Project dialog generate a framework's starter (`composer create-project`, `create-next-app`, `dotnet new`, `cargo init`, …). Set `off` without outbound registry access. |
-| `PEER_REVIEW_MAX_COST_USD` | `2.00` | The most one `@reviewer` run may spend across its reviewers; past it the run is stopped and its card says so. |
-| `COUNCIL_MAX_COST_USD` | `5.00` | The most one `@council` may spend across its members and rounds. |
+
+| Variable                                                                     | Default                             | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SERVER_HEAP_MB` / `WEB_HEAP_MB`                                             | `1536` / `1024`                     | The server's and the web app's heap limits, given to `node` as `--max-old-space-size` (never through `NODE_OPTIONS`, which would reach users' shells). About twice the peak under load; set too low, the process restarts in a loop.                                                                                                                                                                                                                                |
+| `COLLAB_HEAP_MB` / `COLLAB_MAX_DOCS`                                         | `512` / `200`                       | The collab service's heap limit, and how many documents it holds open at once; past that, opening another is refused until one unloads (30 s after its last editor leaves).                                                                                                                                                                                                                                                                                         |
+| `COLLAB_PORT`                                                                | `3002`                              | The collab service's loopback port. The server passes `/collab` to it, at `COLLAB_UPSTREAM` (`http://127.0.0.1:3002`).                                                                                                                                                                                                                                                                                                                                              |
+| `DB_POOL_MAX`                                                                | `20`                                | Database connections the server opens at most.                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `ENGINE_MAX_PARALLEL`                                                        | `8`                                 | Commands handled at once, each on a different project. At most `DB_POOL_MAX − 4`, or the server refuses to start.                                                                                                                                                                                                                                                                                                                                                   |
+| `LOG_LEVEL`                                                                  | `info` (`debug` outside production) | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`.                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `LOG_SLOW_MS`                                                                | `1000`                              | Requests are not logged one by one: only those slower than this, and every 5xx. `/metrics` counts them all.                                                                                                                                                                                                                                                                                                                                                         |
+| `CHILD_OOM_ADJ` / `CHILD_NICE`                                               | `800` / `10`                        | What everything the server starts for someone (CLIs, the agent's tool calls, dev servers) runs with: an `oom_score_adj` (higher is killed sooner) and a `nice` value, plus the lowest best-effort I/O priority. Terminals, and so what you run in them, get at most `500` and `5`. The server and PostgreSQL keep `0`, so a runaway dev server is killed first. Without `choom`, `nice` or `ionice` children run at the server's own priority, and the log says so. |
+| `PG_SHARED_BUFFERS`                                                          | `512MB`                             | On a 2–4 GB VPS, `256MB`.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `PG_EFFECTIVE_CACHE_SIZE`                                                    | `3GB`                               | A planner hint; on a 2–4 GB VPS, `768MB`.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `PG_WORK_MEM`                                                                | `8MB`                               | Per sort or hash, per connection.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `PG_MAINTENANCE_WORK_MEM`                                                    | `128MB`                             | Index builds and vacuum.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `PG_MAX_CONNECTIONS`                                                         | `200`                               | Shared with the projects' dev servers.                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `PG_RANDOM_PAGE_COST` / `PG_EFFECTIVE_IO_CONCURRENCY`                        | `1.1` / `200`                       | For an SSD.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `PG_JIT`                                                                     | `off`                               | Short queries pay JIT's start-up for nothing.                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `PG_WAL_COMPRESSION` / `PG_MAX_WAL_SIZE` / `PG_CHECKPOINT_COMPLETION_TARGET` | `on` / `2GB` / `0.9`                | Fewer, smoother checkpoints.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `PG_IDLE_IN_TRANSACTION_TIMEOUT`                                             | `5min`                              | A transaction left open this long (a stuck dev server's) is ended.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `RUNTIMES_ROOT`                                                              | `runtimes` beside `CREDS_ROOT`      | Where per-project PHP, Composer, Node, Bun, .NET and Rust versions are downloaded and linked.                                                                                                                                                                                                                                                                                                                                                                       |
+| `RUNTIMES_AUTO_INSTALL`                                                      | `true`                              | Download the version a project's `.agent/runtimes.json` asks for when it is missing (and PHP at boot). Off, only the Environment tab's Install downloads.                                                                                                                                                                                                                                                                                                           |
+| `FRAMEWORK_SCAFFOLD`                                                         | `on`                                | Let the New Project dialog generate a framework's starter (`composer create-project`, `create-next-app`, `dotnet new`, `cargo init`, …). Set `off` without outbound registry access.                                                                                                                                                                                                                                                                                |
+| `PEER_REVIEW_MAX_COST_USD`                                                   | `2.00`                              | The most one `@reviewer` run may spend across its reviewers; past it the run is stopped and its card says so.                                                                                                                                                                                                                                                                                                                                                       |
+| `COUNCIL_MAX_COST_USD`                                                       | `5.00`                              | The most one `@council` may spend across its members and rounds.                                                                                                                                                                                                                                                                                                                                                                                                    |
+
 
 **Alerts.** The server watches itself and logs at error when the container has used more than 85% of its memory limit for 2 minutes, the event loop's p99 has been above 200 ms or the engine queue's wait p99 above 500 ms for a minute, or the kernel OOM-killed a process. Set `ALERT_WEBHOOK_URL` to also have each POSTed as JSON, the message in `text`, to [ntfy](https://ntfy.sh) or a Slack-compatible webhook. Each condition alerts at most once per 15 minutes. Prometheus and Grafana scraping `/metrics` stay optional.
 
@@ -370,38 +384,34 @@ With Cloudflare:
 1. Cloudflare → **My Profile → API Tokens → Create Token → Edit zone DNS**, limited to your zone.
 2. Dokploy → **Settings → Web Server → Traefik → Environment**: add `CF_DNS_API_TOKEN=<token>`.
 3. Same place, **File System → `traefik.yml`**: next to the existing `letsencrypt` resolver add
-
    ```yaml
-   certificatesResolvers:
-     letsencrypt-dns:
-       acme:
-         email: you@example.com
-         storage: /etc/dokploy/traefik/dynamic/acme-dns.json
-         dnsChallenge:
-           provider: cloudflare
+    certificatesResolvers:
+      letsencrypt-dns:
+        acme:
+          email: you@example.com
+          storage: /etc/dokploy/traefik/dynamic/acme-dns.json
+          dnsChallenge:
+            provider: cloudflare
    ```
-
 4. Route the preview hosts to the application. If your Dokploy version accepts a wildcard domain, add `*.<ROOT_DOMAIN>` → port 3000 with the `letsencrypt-dns` resolver. Otherwise add a file under **File System → `dynamic/`**, e.g. `ucch-previews.yml`, with the application's service name from its **General** tab:
-
    ```yaml
-   http:
-     routers:
-       ucch-previews:
-         rule: HostRegexp(`^p[0-9]+-[a-z0-9]{12}\.ucch\.example\.com$`)
-         entryPoints: [websecure]
-         service: ucch-previews
-         tls:
-           certResolver: letsencrypt-dns
-           domains:
-             - main: ucch.example.com
-               sans: ["*.ucch.example.com"]
-     services:
-       ucch-previews:
-         loadBalancer:
-           servers:
-             - url: http://<application service name>:3000
+    http:
+      routers:
+        ucch-previews:
+          rule: HostRegexp(`^p[0-9]+-[a-z0-9]{12}\.ucch\.example\.com$`)
+          entryPoints: [websecure]
+          service: ucch-previews
+          tls:
+            certResolver: letsencrypt-dns
+            domains:
+              - main: ucch.example.com
+                sans: ["*.ucch.example.com"]
+      services:
+        ucch-previews:
+          loadBalancer:
+            servers:
+              - url: http://<application service name>:3000
    ```
-
 5. **Restart Traefik**. After a minute: `curl -vI https://anything.ucch.example.com 2>&1 | grep -i issuer` shows Let's Encrypt.
 
 Other DNS providers work the same way with their own [Traefik provider name](https://doc.traefik.io/traefik/https/acme/#providers) and token variable.
@@ -443,45 +453,42 @@ Stop with `docker compose down` (add `-v` to wipe all data).
 **Needs:** `omp` (18.14.1, the version UCCH pins) on the `PATH` and an OpenRouter key. Every call is billed to that key, and Claude Code itself stays on your subscription.
 
 1. Build the bridge. This writes one self-contained file, `packages/omp-bridge/dist/omp-bridge.mjs`:
-
    ```bash
-   pnpm --filter @ucch/omp-bridge build
+    pnpm --filter @ucch/omp-bridge build
    ```
-
 2. Name the two models the tools use, in an OMP overlay. Most tools run on `smol`; `omp_debug` runs on `default`. Any OpenRouter ids will do:
-
    ```bash
-   mkdir -p ~/.config/ucch
-   cat > ~/.config/ucch/omp-bridge.yml <<'YAML'
-   modelRoles:
-     default: openrouter/anthropic/claude-sonnet-4.5
-     smol: openrouter/google/gemini-3.8-flash
-   YAML
+    mkdir -p ~/.config/ucch
+    cat > ~/.config/ucch/omp-bridge.yml <<'YAML'
+    modelRoles:
+      default: openrouter/anthropic/claude-sonnet-4.5
+      smol: openrouter/google/gemini-3.8-flash
+    YAML
    ```
-
 3. Add it to Claude Code, for every project (`-s user`). Run this from the repository root so `$PWD` is right. The `--` ends Claude's options; `-e` would take the words after it otherwise.
-
    ```bash
-   claude mcp add -s user omp \
-     -e OPENROUTER_API_KEY=sk-or-... \
-     -e UCCH_OMP_OVERLAY="$HOME/.config/ucch/omp-bridge.yml" \
-     -- node "$PWD/packages/omp-bridge/dist/omp-bridge.mjs"
+    claude mcp add -s user omp \
+      -e OPENROUTER_API_KEY=sk-or-... \
+      -e UCCH_OMP_OVERLAY="$HOME/.config/ucch/omp-bridge.yml" \
+      -- node "$PWD/packages/omp-bridge/dist/omp-bridge.mjs"
    ```
 
 Start `claude` in a project and `/mcp` lists `omp`. The bridge works in the directory Claude Code was started in. Claude Code asks before each `omp_*` call unless you allow it.
 
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `OPENROUTER_API_KEY` | none (required) | The key every call is billed to. It is the only credential the bridge's `omp` gets: any other key in the environment is dropped, and a call that would still see one is refused. |
-| `UCCH_OMP_OVERLAY` | none | An OMP config overlay passed with `--config`. It must name `modelRoles` `default` and `smol` unless your own OMP config already does. |
-| `UCCH_OMP_BIN` | `omp` on the `PATH` | Which `omp` to run. |
-| `UCCH_OMP_AGENT_DIR` | OMP's own (`~/.omp/agent`) | `PI_CODING_AGENT_DIR` for the calls. |
-| `UCCH_WORKTREE` | Claude Code's directory | Where the calls run. |
-| `UCCH_OMP_TRUSTED` | off | `1` turns on the language server and debugger (`omp_symbols`, `omp_rename`, `omp_debug`, and `lsp` in subagents). Set it only for repositories you trust: a repository's own LSP and debug-adapter config is a command OMP runs. |
-| `UCCH_OMP_MEMORY` | off | `1` offers `omp_recall` / `omp_retain`. It needs mnemopi memory in the overlay ([`spec.md` §8](documentation/spec.md#8-context-compaction-handoff-and-memory)). |
-| `UCCH_OMP_WEB_SEARCH` | off | `1` lets a scout use OMP's `web_search`. It needs a search provider set up in OMP. |
-| `UCCH_BRIDGE_MAX_SECONDS` | `300` | `--max-time` for each call. |
-| `UCCH_BRIDGE_MAX_CALLS` | `12` | Calls per bridge process. In a personal session that is per Claude Code session. |
+
+| Variable                  | Default                    | What it does                                                                                                                                                                                                                     |
+| ------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENROUTER_API_KEY`      | none (required)            | The key every call is billed to. It is the only credential the bridge's `omp` gets: any other key in the environment is dropped, and a call that would still see one is refused.                                                 |
+| `UCCH_OMP_OVERLAY`        | none                       | An OMP config overlay passed with `--config`. It must name `modelRoles` `default` and `smol` unless your own OMP config already does.                                                                                            |
+| `UCCH_OMP_BIN`            | `omp` on the `PATH`        | Which `omp` to run.                                                                                                                                                                                                              |
+| `UCCH_OMP_AGENT_DIR`      | OMP's own (`~/.omp/agent`) | `PI_CODING_AGENT_DIR` for the calls.                                                                                                                                                                                             |
+| `UCCH_WORKTREE`           | Claude Code's directory    | Where the calls run.                                                                                                                                                                                                             |
+| `UCCH_OMP_TRUSTED`        | off                        | `1` turns on the language server and debugger (`omp_symbols`, `omp_rename`, `omp_debug`, and `lsp` in subagents). Set it only for repositories you trust: a repository's own LSP and debug-adapter config is a command OMP runs. |
+| `UCCH_OMP_MEMORY`         | off                        | `1` offers `omp_recall` / `omp_retain`. It needs mnemopi memory in the overlay ([`spec.md` §8](documentation/spec.md#8-context-compaction-handoff-and-memory)).                                                                  |
+| `UCCH_OMP_WEB_SEARCH`     | off                        | `1` lets a scout use OMP's `web_search`. It needs a search provider set up in OMP.                                                                                                                                               |
+| `UCCH_BRIDGE_MAX_SECONDS` | `300`                      | `--max-time` for each call.                                                                                                                                                                                                      |
+| `UCCH_BRIDGE_MAX_CALLS`   | `12`                       | Calls per bridge process. In a personal session that is per Claude Code session.                                                                                                                                                 |
+
 
 Outside UCCH there is no scheduler to take a slot from: `UCCH_SCHEDULER_SOCK` stays unset, and only the call budget applies.
 

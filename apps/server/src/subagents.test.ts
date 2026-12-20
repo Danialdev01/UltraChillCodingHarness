@@ -94,7 +94,7 @@ function runner(turns: DomainEvent[][], overrides: Partial<SubagentDeps> = {}, e
     },
     ...overrides,
   });
-  return { run, onParent, commands, choices, allowed };
+  return { run, onParent, commands, choices, allowed, emit: play };
 }
 
 const reply = (text: string): DomainEvent[] => [
@@ -381,5 +381,76 @@ describe("startManaged", () => {
   it("says why a model cannot run", async () => {
     const { run } = runner([]);
     expect(await run.startManaged({ ...request, model: "nonesuch-9", signal: new AbortController().signal })).toMatchObject({ error: expect.any(String) });
+  });
+});
+
+describe("SubagentRunner across pauses and restarts (plan15 L3a, L3c)", () => {
+  const paused: DomainEvent[] = [
+    { type: "agent.text_delta", threadId: CHILD, turnId: TURN, text: "Half way" },
+    { type: "agent.turn_completed", threadId: CHILD, turnId: TURN, stopReason: "paused", usage, costUsd: 0.01 },
+  ];
+
+  it("waits through a governor stop for the continue, rather than taking the paused turn as its answer", async () => {
+    const { run, onParent, emit } = runner([paused]);
+    let outcome: unknown = null;
+    const done = run.spawn(PARENT, USER, { description: "Dev", task: "Build it" }, new AbortController().signal).then((o) => (outcome = o));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(outcome).toBeNull();
+    expect(onParent.some((e) => e.type === "agent.subagent_finished")).toBe(false);
+    // The continue `scheduleContinue(…, "cpu")` sends, on the same session.
+    emit(reply("Built it after the pause."));
+    expect(await done).toEqual({ text: "Built it after the pause." });
+    expect(onParent.at(-1)).toMatchObject({ type: "agent.subagent_finished", status: "completed" });
+  });
+
+  it("follows a run a restart cut off to its end, closes its card and tells its parent", async () => {
+    const notes: string[] = [];
+    const managed: string[] = [];
+    const { run, onParent, emit, allowed } = runner([], {
+      notify: async (_parent, _child, text) => { notes.push(text); },
+      manage: (id) => managed.push(id),
+      release: (id) => managed.push(`released:${id}`),
+    });
+    run.adopt({ id: "sub-1", parentThreadId: PARENT, childThreadId: CHILD, projectId: PROJECT, turnId: TURN, description: "Write the parser", subject: USER });
+    // Named as still running in a switch's brief, and its inbox held while it works.
+    expect(run.running(PARENT)).toEqual(new Set([CHILD]));
+    expect(run.runs(CHILD)).toEqual({ adopted: true });
+    expect(allowed).toEqual([CHILD]);
+    expect(managed).toEqual([CHILD]);
+    // Paused once more on the way, then done.
+    emit(paused);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onParent).toEqual([]);
+    emit(reply("Parser written."));
+    const deadline = Date.now() + 2_000;
+    while (notes.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    expect(onParent).toEqual([expect.objectContaining({ type: "agent.subagent_finished", threadId: PARENT, turnId: TURN, subagentId: "sub-1", status: "completed", result: "Parser written.", toolCalls: 1 })]);
+    expect(notes[0]).toContain("(Write the parser) completed after a server restart continued it:\nParser written.");
+    expect(run.running(PARENT)).toEqual(new Set());
+    expect(managed).toEqual([CHILD, `released:${CHILD}`]);
+  });
+
+  it("ends an adopted run that cannot go on as failed, and one its parent stops as stopped", async () => {
+    const { run, onParent, commands } = runner([]);
+    run.adopt({ id: "sub-1", parentThreadId: PARENT, childThreadId: CHILD, projectId: PROJECT, turnId: TURN, description: "x", subject: USER });
+    expect(run.fail(CHILD, "no reset known")).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onParent).toEqual([expect.objectContaining({ type: "agent.subagent_finished", status: "failed", result: "no reset known" })]);
+    expect(run.fail(CHILD, "again")).toBe(false);
+
+    run.adopt({ id: "sub-2", parentThreadId: PARENT, childThreadId: CHILD, projectId: PROJECT, turnId: TURN, description: "x", subject: USER });
+    run.cancel(PARENT);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(commands).toContainEqual({ type: "thread.cancel", threadId: CHILD });
+    expect(onParent.at(-1)).toMatchObject({ subagentId: "sub-2", status: "aborted" });
+  });
+
+  it("leaves an adopted run open when the server shuts down, for the next boot to continue", async () => {
+    const { run, onParent, commands } = runner([]);
+    run.adopt({ id: "sub-1", parentThreadId: PARENT, childThreadId: CHILD, projectId: PROJECT, turnId: TURN, description: "x", subject: USER });
+    run.shutdown();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onParent).toEqual([]);
+    expect(commands).toEqual([]);
   });
 });

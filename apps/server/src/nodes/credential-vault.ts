@@ -300,6 +300,11 @@ export class CredentialVault {
     return { files, row };
   }
 
+  requireLease(nodeId: string, key: Key): void {
+    const held = this.leases.get(this.id(key));
+    if (!held || held.nodeId !== nodeId || held.until <= this.now()) throw new NodeCallError("EUNSUPPORTED", "refresh lease required");
+  }
+
   /** Takes the refresh lease for `nodeId`, if free. */
   lease(nodeId: string, key: Key): { granted: boolean; until: number } {
     const now = this.now();
@@ -370,12 +375,17 @@ export class CredentialVault {
   }
 
   /** `creds.writeback` from a node: the files its runs changed, sealed for main. */
-  async writeback(nodeId: string, p: CredentialRef & { sealed: string }): Promise<{ accepted: boolean; version: number }> {
+  async writeback(nodeId: string, p: CredentialRef & { sealed: string }, personal = false): Promise<{ accepted: boolean; version: number }> {
     if (NEVER_SYNCED.has(p.provider)) return { accepted: false, version: 0 };
     const key: Key = { subject: p.subject, provider: p.provider, dirName: p.dirName };
     const incoming = (JSON.parse(open(p.sealed, this.box, credentialAad(p)).toString("utf8")) as CredentialFile[]).filter((f) => allowed(WRITEBACK[p.provider] ?? [], f.path));
     const result = await this.locked(key, async () => {
       const { files, row } = await this.refresh(key);
+      if (personal) {
+        this.requireLease(nodeId, key);
+        const path = p.provider === "claude" ? ".credentials.json" : "auth.json";
+        if (!files.some(f => f.path === path) || incoming.some(f => f.path !== path)) return { accepted: false, version: row.version };
+      }
       if (incoming.length === 0) return { accepted: false, version: row.version };
       const merged = new Map(files.map((f) => [f.path, f]));
       for (const f of incoming) merged.set(f.path, f);
@@ -389,7 +399,7 @@ export class CredentialVault {
         if (!path.startsWith(dir + sep)) continue;
         await mkdir(dirname(path), { recursive: true, mode: 0o700 });
         const tmp = `${path}.ucch-${process.pid}.tmp`;
-        await writeFile(tmp, Buffer.from(f.data, "base64"), { mode: f.mode ?? 0o600 });
+        await writeFile(tmp, Buffer.from(f.data, "base64"), { mode: 0o600 });
         await rename(tmp, path);
       }
       const after = await this.refresh(key);
