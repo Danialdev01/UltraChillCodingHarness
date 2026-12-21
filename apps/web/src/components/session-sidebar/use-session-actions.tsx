@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import { ArchiveIcon, ArchiveRestoreIcon, CheckIcon, CopyIcon, PencilIcon, PinIcon, PinOffIcon, Trash2Icon } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
@@ -20,6 +21,7 @@ import { qk } from "@/lib/query-keys"
 import { useRealtime, useToast } from "@/lib/realtime"
 import { projectHref, projectSessionHashFromPath } from "@/lib/sections"
 import type { Project, Workspace } from "@/lib/session"
+import { dropRow, patchSessions, settleRow } from "@/lib/session-rows"
 import type { SessionStatus, SidebarSession } from "@/lib/session-sidebar"
 import { useInvalidate } from "@/lib/use-invalidate"
 import { useNewSession } from "@/lib/use-new-session"
@@ -52,6 +54,7 @@ export function useSessionActions({
   const router = useTransitionRouter()
   const toast = useToast()
   const invalidate = useInvalidate()
+  const queryClient = useQueryClient()
   const { client } = useRealtime()
   const newQuickSession = useNewSession(workspace.id)
 
@@ -107,9 +110,16 @@ export function useSessionActions({
     router.push(projectHref(ws, "project", project.hash, created.hash))
   }
 
+  /** Takes a deleted session's card out at once; the lists are read again after. */
+  const dropCard = (session: SidebarSession) => patchSessions(queryClient, dropRow((row) => row.id === session.id))
+
   async function settle(session: SidebarSession) {
     if (sessionWorkspace) {
       await settleWorkspaceSession(session.project.hash)
+      patchSessions(
+        queryClient,
+        settleRow((row) => row.id === session.id, { state: "settled", baseBranch: session.project.baseBranch ?? null, mergeCommitSha: null }),
+      )
       toast({ title: `Settled ${session.title}` })
       invalidate(qk.sessions.all, qk.project(session.project.hash))
       return
@@ -117,6 +127,8 @@ export function useSessionActions({
     let result
     try {
       result = await settleProjectSession(session.project.hash, session.hash ?? "")
+      if (result.removed) dropCard(session)
+      else patchSessions(queryClient, settleRow((row) => row.id === session.id, { ...result, state: "settled" }))
     } finally {
       // Settled or failed, the row changed.
       invalidate(qk.sessions.all, qk.git.all)
@@ -160,12 +172,14 @@ export function useSessionActions({
   async function remove(session: SidebarSession) {
     if (sessionWorkspace) {
       const { leftFiles } = await deleteSettledSession(session.project.hash)
+      dropCard(session)
       toast({ title: `Deleted ${session.title}`, description: leftFiles ? "Some of its files could not be removed." : undefined })
       invalidate(qk.projects.all, qk.sessions.all, qk.bootstrap())
       if (isActive(session)) router.push(`/${ws}`)
       return
     }
     await settleProjectSession(session.project.hash, session.hash ?? "", { discard: true })
+    dropCard(session)
     toast({ title: `Deleted ${session.title}` })
     invalidate(qk.sessions.all, qk.git.all)
     if (isActive(session)) router.push(projectHref(ws, "project", session.project.hash))
@@ -174,13 +188,14 @@ export function useSessionActions({
   /** Removes a project session without committing: its changes go with its worktree and branch. */
   async function discard(session: SidebarSession) {
     await settleProjectSession(session.project.hash, session.hash ?? "", { discard: true })
+    dropCard(session)
     toast({ title: `Settled ${session.title}`, description: "Its changes were not committed." })
     invalidate(qk.sessions.all)
     if (isActive(session)) router.push(projectHref(ws, "project", session.project.hash))
   }
 
   function actionsFor(session: SidebarSession, status: SessionStatus): (SessionAction | "separator")[] {
-    const working = status === "running" || status === "waiting_input"
+    const working = status === "queued" || status === "running" || status === "waiting_input"
     const archived = Boolean(session.archivedAt)
     const out: (SessionAction | "separator")[] = []
     if (canWrite) {

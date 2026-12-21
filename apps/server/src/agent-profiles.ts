@@ -276,6 +276,24 @@ export class AgentProfiles {
     return at;
   }
 
+  /**
+   * The CLI says the account has room again before the time kept for it: the
+   * vendor reset early, the plan was raised, or the five hours were a guess.
+   */
+  async clearLimited(subject: string, provider: ProfileProvider, profile?: ProfileRef | null): Promise<void> {
+    await this.db
+      .update(agentProfiles)
+      .set({ limitResetsAt: null, limitEstimated: false })
+      .where(
+        and(
+          eq(agentProfiles.subject, subject),
+          eq(agentProfiles.provider, provider),
+          eq(agentProfiles.dirName, profile?.dirName ?? provider),
+          isNotNull(agentProfiles.limitResetsAt),
+        ),
+      );
+  }
+
   /** Sets, or with null turns off, an account's session timer; `value` is already checked (`cleanWarmup`). */
   async setSessionTimer(row: AgentProfile, value: { cron: string; timezone: string } | null): Promise<AgentProfile> {
     if (!isWarmupProvider(row.provider)) throw new ProfileError("forbidden", "This account has no session timer.");

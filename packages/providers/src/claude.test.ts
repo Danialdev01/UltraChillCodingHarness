@@ -148,20 +148,6 @@ describe("claudeArgv", () => {
     expect(argv.join(" ")).toContain("--model sonnet");
   });
 
-  it("allows the read-only rules it is handed unasked under Normal alone", () => {
-    const readRules = ["Bash(node /srv/mwg/modern-web.mjs:*)"];
-    const normal = claudeArgv({ bin: "claude", caps, readRules });
-    const at = normal.indexOf("--allowedTools");
-    expect(normal.slice(at, at + 2)).toEqual(["--allowedTools", "Bash(node /srv/mwg/modern-web.mjs:*)"]);
-    // Beside the bridge's reads, under the one flag.
-    const both = claudeArgv({ bin: "claude", caps, readRules, mcpConfigPath: "/c/run/t.mcp.json" });
-    expect(both.filter((arg) => arg === "--allowedTools")).toHaveLength(1);
-    expect(both.at(both.indexOf("--allowedTools") + 1 + OMP_BRIDGE_READ_TOOLS.length)).toBe("Bash(node /srv/mwg/modern-web.mjs:*)");
-    for (const permissionMode of ["strict", "allow_all"] as const) {
-      expect(claudeArgv({ bin: "claude", caps, readRules, permissionMode }).join(" "), permissionMode).not.toContain("allowedTools");
-    }
-  });
-
   describe("with the OMP bridge (solution §10.3)", () => {
     // The argv every turn ran with before the bridge: with it off, nothing changes.
     it("is unchanged with the bridge off", () => {
@@ -1220,6 +1206,10 @@ describe("Claude Code's usage outside a turn", () => {
       { id: "weekly", usedPercent: 100, resetsAt: null, minutes: 10080 },
     ] });
     expect(claudeUsageRateLimits({ rate_limits: null })).toEqual({ windows: [], limited: false });
+    // One model's own weekly limit, spent, does not stop the plan.
+    expect(claudeUsageRateLimits({ rate_limits: { five_hour: { utilization: 5 }, seven_day_opus: { utilization: 100 } } })).toMatchObject({
+      limited: false, windows: [{ id: "session" }, { id: "weekly", model: "opus", usedPercent: 100 }],
+    });
   });
 
   it("prefers the precise figure to the rounded one (2.1.318)", async () => {

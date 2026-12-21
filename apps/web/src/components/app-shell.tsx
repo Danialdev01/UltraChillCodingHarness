@@ -86,7 +86,10 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
             <FilesPanelProvider>
               <ResourcesPanelProvider>
               <AppSidebar />
-              <SidebarInset className="min-h-0 overflow-hidden">
+              {/* overflow-clip, not hidden: a hidden box can still be scrolled by focus
+                  or scrollIntoView, which shifted the whole page and left it blank below.
+                  The page scrolls inside .ucch-page; <main> itself never should. */}
+              <SidebarInset className="min-h-0 overflow-clip">
                 <AppHeader />
                 {/* The right-hand column -- the file tree or the search results -- is
                     a flex sibling of the page rather than an overlay, so opening it

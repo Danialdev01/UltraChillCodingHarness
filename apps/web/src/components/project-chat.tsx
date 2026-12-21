@@ -1330,12 +1330,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     () =>
       sessionStatus({
         running: running || sending || Boolean(compacting),
+        queued: queuedAhead !== null && !turnRunning,
         awaitingInput: prompts.length > 0,
         paused: Boolean(frozen || scheduledResume),
         messages,
         work,
       }),
-    [running, sending, compacting, prompts.length, frozen, scheduledResume, messages, work],
+    [running, turnRunning, queuedAhead, sending, compacting, prompts.length, frozen, scheduledResume, messages, work],
   );
   useEffect(() => {
     publishSessionActivity(threadId ? { status: sessionStatusView, work } : null);

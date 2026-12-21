@@ -42,11 +42,7 @@ enforces the mechanical parts.
   Opacity and translate only, started after commit, off under reduced motion.
   Mark a page's content column `data-page-column` and it rises on entry and
   glides aside for the side panel. Never animate width. Never wait for an exit.
-- **Skeletons wait 120 ms before showing** (`.ucch-skeleton`), so a fast switch
-  never flashes one.
-- **Switching workspace is optimistic.** The shell and dashboard, with the
-  cached projects in its table, switch together while the new workspace loads
-  (`useShellPathname`, `WorkspacePage`). Shell components read the open workspace
+- **Switching workspace is optimistic.** Shell components read the open workspace
   and its lists from `useShell()`, never from layout props.
 - **Client components waiting on their first fetch render a skeleton.** Track
   "loaded" separately from "empty", so the empty state ("No tasks yet") never
@@ -54,18 +50,10 @@ enforces the mechanical parts.
   (`TreeRowsSkeleton`, `ListRowsSkeleton`, `CodeLinesSkeleton`,
   `TableRowsSkeleton`, …) or `ui/skeleton`. A route's `loading.tsx` and the
   component's own pending state should draw the same skeleton.
-- **Spinners are for actions in flight only:** save/submit buttons, a search
-  query running, refreshing data that is already on screen, the agent's turn.
-- **Every click paints a skeleton in the same frame** (viewport prefetch to
-  `loading.tsx`). Content is instant for the recent projects whose data the
-  persisted cache holds; others show their skeleton until their data arrives.
-  Never pre-render pages in the background. What is loaded ahead is data:
-  `lib/warmup.ts` plans it within a small budget (the recent projects' lists,
-  their sessions lists, one file tree), `lib/preload.ts` fetches it once the
-  shell is idle (`components/route-warmup.tsx`) along with the code-split
-  editors (`CHUNKS`), and hovering a project in the sidebar fetches that
-  project's lists. A new per-project list belongs in
-  `lib/queries/project-data.ts`, read through that in the view; a new large
-  `dynamic()` import belongs in `CHUNKS`. Do not warm modules that import
-  global CSS.
+- **Spinners are for actions in flight only:** saving, searching, refreshing data
+  already on screen, the agent's turn.
+- **Preload data, never pages.** `lib/warmup.ts` plans it within a small budget and
+  `lib/preload.ts` fetches it. A new per-project list belongs in
+  `lib/queries/project-data.ts`; a new large `dynamic()` import belongs in `CHUNKS`.
+  Do not warm modules that import global CSS.
 - `next dev` does not prefetch, so judge speed on `npm run build && npm start`.

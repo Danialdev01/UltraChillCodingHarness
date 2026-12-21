@@ -6,6 +6,7 @@ import { CheckIcon, CopyIcon, EyeIcon, EyeOffIcon, Loader2Icon, PowerOffIcon, Ro
 
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Switch } from "@/components/ui/switch"
 
 import { UsageCard } from "./usage-parts"
 
@@ -13,11 +14,13 @@ import { UsageCard } from "./usage-parts"
  * Admin → Servers: the live-metrics URL (apps/server/src/metrics-url-routes.ts).
  * A secret address that serves the server's request, query and real-user
  * timings as JSON, for handing to an agent or a dashboard. Made, rotated and
- * turned off here; rotating retires the old address at once.
+ * turned off here; rotating retires the old address at once. The switch adds
+ * the logs, the database and the system's state, read-only.
  */
 
 interface MetricsUrlView {
   enabled: boolean
+  access: "metrics" | "full"
   path: string | null
   revealable: boolean
   createdAt: string | null
@@ -26,8 +29,12 @@ interface MetricsUrlView {
 
 const KEY = ["admin", "metrics-url"] as const
 
-async function call(method: "GET" | "POST" | "DELETE", url: string): Promise<MetricsUrlView> {
-  const response = await fetch(url, { method, credentials: "include" })
+async function call(method: "GET" | "POST" | "DELETE", url: string, body?: object): Promise<MetricsUrlView> {
+  const response = await fetch(url, {
+    method,
+    credentials: "include",
+    ...(body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}),
+  })
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: string }
     throw new Error(body.error ?? "Something went wrong.")
@@ -37,7 +44,27 @@ async function call(method: "GET" | "POST" | "DELETE", url: string): Promise<Met
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
 
-type Confirm = "rotate" | "disable" | null
+type Action = "rotate" | "disable" | "open"
+type Confirm = Action | null
+
+const CONFIRM: Record<Action, { title: string; description: string; button: string }> = {
+  rotate: {
+    title: "Rotate the metrics URL?",
+    description: "A new URL is made and the current one stops working straight away. Anything using it needs the new one.",
+    button: "Rotate",
+  },
+  disable: {
+    title: "Turn off the metrics URL?",
+    description: "The current URL stops working straight away. You can create a new one later.",
+    button: "Turn off",
+  },
+  open: {
+    title: "Include logs and production data?",
+    description:
+      "Anyone with this URL can then read the server's logs and every account's data on this server: names, emails, projects and conversations. Nothing can be changed through it, and passwords, keys and tokens are left out. If you have shared the URL before, rotate it first.",
+    button: "Include them",
+  },
+}
 
 export function MetricsUrlCard() {
   const client = useQueryClient()
@@ -64,16 +91,21 @@ export function MetricsUrlCard() {
     },
   })
 
+  const access = useMutation({
+    mutationFn: (next: MetricsUrlView["access"]) => call("POST", "/api/admin/metrics-url/access", { access: next }),
+    onSuccess: (view) => client.setQueryData(KEY, view),
+  })
+
   const view = query.data
   const path = fresh ?? view?.path ?? null
   const url = path && typeof window !== "undefined" ? `${window.location.origin}${path}` : null
-  const busy = rotate.isPending || disable.isPending
-  const error = rotate.error ?? disable.error ?? query.error
+  const busy = rotate.isPending || disable.isPending || access.isPending
+  const error = rotate.error ?? disable.error ?? access.error ?? query.error
 
   return (
     <UsageCard
       title="Live metrics URL"
-      description="A private address that serves this server's request, database and page-load timings as JSON. Give it to an agent to look at live performance. Anyone with it can read these numbers, but no names, projects or content."
+      description="A private address that serves this server's request, database and page-load timings as JSON. Give it to an agent to find what is slow or broken. With logs and production data off, it shows no names, projects or content."
     >
       {query.isPending ? (
         <p className="text-muted-foreground flex items-center gap-2 text-sm">
@@ -117,6 +149,25 @@ export function MetricsUrlCard() {
           {fresh && !view.revealable && (
             <p className="text-warning text-[13px]">Copy it now: without SECRET_KEY it cannot be shown again.</p>
           )}
+          <div className="flex items-start justify-between gap-4 border-y py-3">
+            <div className="min-w-0">
+              <p id="metrics-access" className="text-sm font-medium">
+                Logs and production data
+              </p>
+              <p id="metrics-access-about" className="text-muted-foreground text-[13px]">
+                {view.access === "full"
+                  ? "On. The URL also serves /logs, /errors, /data and /system, read-only. It lists how to use them."
+                  : "Off. Turn on to let an agent also read logs, errors, database tables and system state."}
+              </p>
+            </div>
+            <Switch
+              checked={view.access === "full"}
+              disabled={busy}
+              onCheckedChange={(on) => (on ? setConfirm("open") : access.mutate("metrics"))}
+              aria-labelledby="metrics-access"
+              aria-describedby="metrics-access-about"
+            />
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-muted-foreground text-[12px]">
               {view.rotatedAt ? `Made ${dateFormat.format(new Date(view.rotatedAt))}. ` : ""}
@@ -145,12 +196,8 @@ export function MetricsUrlCard() {
       <Dialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{confirm === "rotate" ? "Rotate the metrics URL?" : "Turn off the metrics URL?"}</DialogTitle>
-            <DialogDescription>
-              {confirm === "rotate"
-                ? "A new URL is made and the current one stops working straight away. Anything using it needs the new one."
-                : "The current URL stops working straight away. You can create a new one later."}
-            </DialogDescription>
+            <DialogTitle>{confirm && CONFIRM[confirm].title}</DialogTitle>
+            <DialogDescription>{confirm && CONFIRM[confirm].description}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirm(null)}>
@@ -162,10 +209,11 @@ export function MetricsUrlCard() {
                 const action = confirm
                 setConfirm(null)
                 if (action === "rotate") rotate.mutate()
-                else disable.mutate()
+                else if (action === "open") access.mutate("full")
+                else if (action === "disable") disable.mutate()
               }}
             >
-              {confirm === "rotate" ? "Rotate" : "Turn off"}
+              {confirm && CONFIRM[confirm].button}
             </Button>
           </DialogFooter>
         </DialogContent>

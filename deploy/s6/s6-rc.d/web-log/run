@@ -1,0 +1,6 @@
+#!/command/with-contenv bash
+# Keeps web's output in /data/logs/web for the live-metrics URL
+# (apps/server/src/metrics-logs.ts), and passes it on to the container's log
+# unchanged. Up to 5 files of 10 MB, each line prefixed with its time.
+set -euo pipefail
+exec s6-setuidgid node s6-log -b 1 n4 s10000000 T "${LOG_DIR:-${DATA_DIR:-/data}/logs}/web"

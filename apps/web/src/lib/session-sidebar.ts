@@ -65,7 +65,12 @@ export interface WorkspaceSessions {
 
 export type SidebarMode = "sessions" | "projects"
 
-export type SessionStatus = "idle" | "running" | "paused" | "waiting_input" | "settled" | "error" | "archived"
+/**
+ * `queued`: a message was sent but its turn has not started, because it waits
+ * for a slot (the server's CPU, memory or agent limits, or the account's).
+ * Nothing runs yet, so it is not shown as running.
+ */
+export type SessionStatus = "idle" | "queued" | "running" | "paused" | "waiting_input" | "settled" | "error" | "archived"
 
 /** What this tab has heard about a session's turn since the list was read. */
 export type LiveTurnState = "queued" | "running" | "waiting" | "paused" | "done" | "failed" | "idle"
@@ -80,7 +85,10 @@ export function statusOf(session: SidebarSession, live?: LiveTurnState): Session
   if (session.archivedAt) return "archived"
   const agentsOut = (session.activeAgents ?? 0) > 0
   switch (live) {
+    // A send claims the thread before its turn starts; the turn may then
+    // wait for a slot. `turn.started` moves it on to running.
     case "queued":
+      return "queued"
     case "running":
       return "running"
     case "waiting":
@@ -96,7 +104,8 @@ export function statusOf(session: SidebarSession, live?: LiveTurnState): Session
   }
   // Frozen for the server's limits, or waiting to continue after them or a restart.
   if (session.status === "paused" || session.pausedFor) return "paused"
-  if (session.status === "running" || session.status === "queued" || session.status === "cancelling") return "running"
+  if (session.status === "queued") return "queued"
+  if (session.status === "running" || session.status === "cancelling") return "running"
   if (agentsOut) return "running"
   if (session.status === "error" || session.lastTurn === "failed") return "error"
   if (session.lastTurn === "done") return "settled"

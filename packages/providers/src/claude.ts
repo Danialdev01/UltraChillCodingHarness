@@ -165,12 +165,6 @@ export function claudeArgv(input: {
   noWeb?: boolean;
   /** Folders outside the working directory it may read (`--add-dir`). */
   readDirs?: readonly string[];
-  /**
-   * Permission rules for tools that only read, allowed unasked under Normal
-   * like the bridge's reads: the Modern Web Guidance CLI and the guide
-   * files it writes (`Bash(<command>:*)`, `Read(//tmp/…)`).
-   */
-  readRules?: readonly string[];
 }): string[] {
   const argv = [
     input.bin,
@@ -219,7 +213,6 @@ export function claudeArgv(input: {
     argv.push("--mcp-config", input.mcpConfigPath, "--strict-mcp-config");
     if (normal) allowed.push(...OMP_BRIDGE_READ_TOOLS.map(ompBridgeToolName));
   }
-  if (normal) allowed.push(...(input.readRules ?? []));
   if (allowed.length > 0) argv.push("--allowedTools", ...allowed);
   const heldBack = [
     ...(input.readOnly ? CLAUDE_PLAN_HELD_BACK : []),
@@ -1393,8 +1386,8 @@ const epochIso = (seconds: unknown) =>
 /**
  * A `rate_limit_event` as the usage the CLI reported: the plan's two
  * windows, 0-100, and when the limit in question resets. The CLI's own
- * reading of its own account -- the only usage figure the harness has for
- * Claude, since it never asks Anthropic with the login's token.
+ * reading of its own account: the harness never asks Anthropic with the
+ * login's token.
  */
 export function claudeRateLimit(info: ClaudeRateLimitInfo): {
   status: string;
@@ -1429,7 +1422,12 @@ interface ClaudeUsageWindow {
 export function claudeUsageRateLimits(response: unknown): ProviderRateLimits {
   const limits = (response as { rate_limits?: Record<string, ClaudeUsageWindow | null> | null } | null)?.rate_limits;
   const windows: ProviderRateLimits["windows"] = [];
-  for (const [key, id, minutes] of [["five_hour", "session", 300], ["seven_day", "weekly", 7 * 24 * 60]] as const) {
+  for (const [key, id, minutes, model] of [
+    ["five_hour", "session", 300, undefined],
+    ["seven_day", "weekly", 7 * 24 * 60, undefined],
+    ["seven_day_opus", "weekly", 7 * 24 * 60, "opus"],
+    ["seven_day_sonnet", "weekly", 7 * 24 * 60, "sonnet"],
+  ] as const) {
     const window = limits?.[key];
     const used = [window?.utilization_precise, window?.utilization].find((v): v is number => typeof v === "number" && Number.isFinite(v));
     if (used === undefined) continue;
@@ -1439,9 +1437,11 @@ export function claudeUsageRateLimits(response: unknown): ProviderRateLimits {
       usedPercent: Math.min(100, Math.max(0, used)),
       resetsAt: Number.isNaN(at) ? null : new Date(at).toISOString(),
       minutes,
+      ...(model ? { model } : {}),
     });
   }
-  return { windows, limited: windows.some((w) => w.usedPercent >= 100) };
+  // A model's own limit stops that model, not the plan.
+  return { windows, limited: windows.some((w) => !w.model && w.usedPercent >= 100) };
 }
 
 /**
@@ -1567,11 +1567,7 @@ export class ClaudeProvider implements AgentProvider {
   readonly models = CLAUDE_MODELS;
   #caps: ClaudeCapabilities | null = null;
 
-  /** `readRules`: permission rules for tools that only read, allowed unasked under Normal (`claudeArgv`). */
-  constructor(
-    private readonly bin: string,
-    private readonly readRules: readonly string[] = [],
-  ) {}
+  constructor(private readonly bin: string) {}
 
   async probe(ctx: RunContext): Promise<ProviderHealth> {
     const { caps, ...health } = await probeClaude(ctx, this.bin);
@@ -1678,7 +1674,6 @@ export class ClaudeProvider implements AgentProvider {
           ...(input.readOnly ? { readOnly: true } : {}),
           ...(input.noWeb ? { noWeb: true } : {}),
           ...(input.readDirs?.length ? { readDirs: input.readDirs } : {}),
-          ...(this.readRules.length ? { readRules: this.readRules } : {}),
           caps,
         }),
         stdin: `${JSON.stringify(userLine(prompt, input.images))}\n`,

@@ -104,8 +104,9 @@ export function usageBlock(quota: SessionQuota, now = new Date()): { reason: str
     if (quota.provider === "claude") return null;
     return { reason: `${quota.provider} usage could not be read`, next: later };
   }
-  const over = quota.windows.find((w) => w.usedPercent >= TASK_AUTO_RUN_USAGE_LIMIT);
-  if (!over) return null;
+  // A limit on one model alone does not hold the others.
+  const over = quota.windows.find((w) => !w.model && w.usedPercent >= TASK_AUTO_RUN_USAGE_LIMIT);
+  if (!over) return quota.limited ? { reason: `${quota.provider} says its usage limit is reached`, next: later } : null;
   const resets = over.resetsAt ? new Date(over.resetsAt) : null;
   const next = resets && resets > now ? resets : later;
   return {

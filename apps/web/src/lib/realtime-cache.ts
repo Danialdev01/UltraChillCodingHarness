@@ -4,6 +4,7 @@ import type { QueryKey } from "@tanstack/react-query"
 
 import { removeRow, upsertRow } from "./field-edit"
 import { qk } from "./query-keys"
+import { dropRow, settleRow } from "./session-rows"
 
 /**
  * What a realtime event makes stale in the client cache: the one place an
@@ -110,9 +111,14 @@ export function cacheEffect(event: DomainEvent): CacheEffect {
     // Turn edges reach every member's tab at once: their bootstrap refetch,
     // for the project list's counts and dots, waits and spreads out.
     case "thread.created":
+      return { invalidate: [qk.sessions.all], deferred: [qk.bootstrap()] }
+    // A turn's end also moves its account's usage.
     case "agent.turn_completed":
     case "agent.turn_failed":
-      return { invalidate: [qk.sessions.all], deferred: [qk.bootstrap()] }
+      return { invalidate: [qk.sessions.all], deferred: [qk.bootstrap(), qk.quotas.all] }
+    // The CLI reported the plan's usage mid-turn: the meters follow it.
+    case "agent.rate_limit":
+      return { invalidate: [], deferred: [qk.quotas.all] }
     // The same edges for every project in the workspace, open here or not:
     // the sidebar's counts and dots. A project open here hears the turn's
     // own events too; the sink folds the two into one refetch.
@@ -122,8 +128,17 @@ export function cacheEffect(event: DomainEvent): CacheEffect {
     // A message that never became a turn: the session's status is idle again.
     case "turn.dequeued":
       return { invalidate: [qk.sessions.all] }
+    // Moved to Settled, or gone, in the lists at once; then they read again.
     case "thread.removed":
+      return {
+        invalidate: [qk.sessions.all, qk.bootstrap()],
+        patch: [{ key: qk.sessions.all, update: dropRow((row) => row.id === event.threadId) }],
+      }
     case "thread.settled":
+      return {
+        invalidate: [qk.sessions.all, qk.bootstrap()],
+        patch: [{ key: qk.sessions.all, update: settleRow((row) => row.id === event.threadId, event) }],
+      }
     case "thread.worktree_ready":
     case "thread.worktree_failed":
       return { invalidate: [qk.sessions.all, qk.bootstrap()] }

@@ -15,7 +15,7 @@ const HINTS: Record<BoardStage, string> = {
   planned: "Ready to be worked on",
   in_progress: "Being worked on",
   in_review: "Waiting for a person to check",
-  done: "Marked done by a person",
+  done: "Marked done by a person. Archived after a week",
 }
 
 /** The stages only an agent's pipeline puts its task in. */

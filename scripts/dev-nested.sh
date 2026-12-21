@@ -24,7 +24,7 @@ if [ ! -f .env ]; then
 fi
 
 # The host harness's settings, which must not reach the nested one.
-unset NODE_ENV PORT HOST WEB_UPSTREAM WEB_STATIC_DIR MIGRATIONS_DIR DATA_DIR \
+unset NODE_ENV PORT HOST WEB_UPSTREAM WEB_STATIC_DIR MIGRATIONS_DIR DATA_DIR TASK_LOG_FILE LOG_DIR \
   WORKSPACE_ROOT CREDS_ROOT RUNTIMES_ROOT CODE_INDEX_ROOT DOC_KIT_DIR \
   ROOT_DOMAIN PUBLIC_SCHEME ENABLE_MYSQL AGENT_ALLOW_HOST_SHELL CODEX_SANDBOX \
   GITHUB_ALLOWED_ORGS GITHUB_ALLOWED_USERS BUILD_ID PG_SHARED_BUFFERS \
@@ -45,13 +45,20 @@ if [ ! -f "$bridge" ] || [ -n "$(find packages/omp-bridge/src packages/protocol/
   pnpm --filter @ucch/omp-bridge build
 fi
 
+# Each service's output, also kept where the live-metrics URL reads it
+# (apps/server/src/metrics-logs.ts). Started afresh each run: nothing rotates it here.
+export LOG_DIR="${LOG_DIR:-$(dirname "$WORKSPACE_ROOT")/logs}"
+mkdir -p "$LOG_DIR"/{server,web,collab}
+LOG_DIR=$(cd "$LOG_DIR" && pwd)
+keep() { tee "$LOG_DIR/$1/current"; }
+
 pids=()
 cleanup() { trap - INT TERM EXIT; kill "${pids[@]}" 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup INT TERM EXIT
 
-(cd apps/server && exec npx tsx watch src/index.ts) & pids+=($!)
-(cd apps/server && exec npx tsx watch src/collab.ts) & pids+=($!)
-(cd apps/web && exec npx next dev --webpack -p "${WEB_PORT:-4000}") & pids+=($!)
+(cd apps/server && exec npx tsx watch src/index.ts) > >(keep server) 2>&1 & pids+=($!)
+(cd apps/server && exec npx tsx watch src/collab.ts) > >(keep collab) 2>&1 & pids+=($!)
+(cd apps/web && exec npx next dev --webpack -p "${WEB_PORT:-4000}") > >(keep web) 2>&1 & pids+=($!)
 
 echo "[dev-nested] server :$PORT (open this one), web :${WEB_PORT:-4000}, collab :${COLLAB_PORT:-3002}"
 wait -n

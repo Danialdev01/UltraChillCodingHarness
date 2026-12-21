@@ -13,8 +13,11 @@ metrics, find what is slow".
   encrypted so the page can show it again; without `SECRET_KEY` the URL is shown once.
 - **A wrong secret** gets the same 404 as any missing page. Requests are limited
   to 30 a minute per address, and log lines mask the secret (`log-redact.ts`).
-- **What it reveals:** route patterns (`/api/projects/:hash/...`), SQL text without its
+- **What it reveals on its own:** route patterns (`/api/projects/:hash/...`), SQL text without its
   parameters, gauge values. It doesn't reveal names, workspaces, projects or content.
+- **Logs and production data** is a switch on the same card, off until an admin turns it on
+  (`metrics_url.access` in the activity log). It adds the pages below. Rotating keeps the choice;
+  turning the URL off resets it.
 
 Code: `apps/server/src/metrics-url-routes.ts` (store and routes),
 `apps/server/src/metrics-history.ts` (snapshots, roll-up, digest),
@@ -28,6 +31,46 @@ Code: `apps/server/src/metrics-url-routes.ts` (store and routes),
 | `?window=5m\|1h\|24h\|boot` | that window only |
 | `?since=<ISO>&until=<ISO>` | `windows.custom` for that range (up to 14 days back; `until` defaults to now) |
 | `?format=prom` | the Prometheus text, as `/metrics` gives it (since boot) |
+
+## Logs, errors, data and system
+
+With *Logs and production data* on, these pages open under the URL. All are `GET`, read-only and
+limited to 120 requests a minute per address. The digest's `more` field describes them, so an agent
+given only the URL can find its way. With the switch off they answer 403.
+
+| Page | Returns |
+| --- | --- |
+| `/errors` | The last 24 hours (`since`, `until`): log errors grouped by message, failed turns by error and model, turns by stop reason, projects and worktrees in an error state |
+| `/logs` | Log entries, newest first. `service=server,web,collab,postgres`, `level=warn` (that and worse), `q=text`, `since`, `until`, `limit` (1000). Page back with `until=<nextUntil>`. `container=<name>` gives a Docker container's output |
+| `/data` | Every table: columns, size, approximate rows, and what is withheld |
+| `/data/<table>` | Rows. `where=column.op.value` (repeatable), `select`, `order=column.asc`, `limit` (500), `offset`, `full=1` for uncut text. Totals with `group`, `sum`, `avg`, `min`, `max` or `count=1` |
+| `/system` | Host, disk, process, why the last process ended, configuration, Docker containers, and Postgres: table sizes, unused indexes, running and blocked queries, costliest statements |
+
+`op` is one of `eq ne gt gte lt lte in contains null notnull`. `column>key` reads inside JSON
+(`usage>inputTokens`), and `group=created_at:day` groups by time (`minute` to `month`). For example:
+
+```
+/data/turns?where=error.notnull&limit=20
+/data/turns?group=model,created_at:day&sum=cost_usd,tool_errors&order=sum_cost_usd.desc
+/data/events?where=thread_id.eq.<id>&order=seq.asc&limit=200
+```
+
+**This includes people's conversations and email addresses**, from every account on the server.
+
+**Credentials are left out** (`metrics-data.ts`): columns that hold one (`*_encrypted`, password and token
+hashes) cannot be read, filtered, sorted or grouped by; JSON keys that name one are replaced; and text
+passes through `maskSecrets`. The last is by appearance, so a password someone typed into a chat as plain
+words is not recognised. `metrics-data.test.ts` lists every column with a credential-like name that is
+shown: a new one fails the test until it is hidden or accepted. There is no free SQL, since a query
+someone else wrote cannot be masked reliably. Queries run in a read-only transaction with a 5 second limit.
+
+**Where logs come from.** In the image, each service's output goes through `s6-log`
+(`deploy/s6/s6-rc.d/<service>-log`): on to the container's log as before, and into `/data/logs/<service>/`
+(`LOG_DIR`), up to five files of 10 MB per service. History starts with the first deploy that has this.
+Postgres logs slow statements without their parameters. `pnpm dev:nested` keeps the current run's output
+in `.dev-data/logs`.
+
+Code: `metrics-logs.ts`, `metrics-data.ts`, `metrics-system.ts` in `apps/server/src/`.
 
 ## The digest
 

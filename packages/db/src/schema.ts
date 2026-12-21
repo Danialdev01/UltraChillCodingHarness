@@ -1417,6 +1417,10 @@ export const projectTasks = pgTable(
     threadId: uuid("thread_id").references(() => threads.id, { onDelete: "set null" }),
     attempts: integer("attempts").notNull().default(0),
     lastError: text("last_error"),
+    /** When it was put in Done; null in every other stage. An edit in Done does not change it. */
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    /** When it left the board for the completed-tasks log (`task-archive.ts`). */
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1425,6 +1429,9 @@ export const projectTasks = pgTable(
     index("project_tasks_creator_idx").on(t.createdByUserId, t.stage),
     index("project_tasks_assignee_idx").on(t.assigneeUserId, t.stage),
     index("project_tasks_workspace_idx").on(t.workspaceId, t.stage, t.position),
+    index("project_tasks_archive_idx")
+      .on(t.completedAt)
+      .where(sql`${t.stage} = 'done' and ${t.archivedAt} is null`),
     index("project_tasks_due_idx")
       .on(t.stage, t.nextCheckAt)
       .where(sql`${t.assigneeKind} = 'agent'`),

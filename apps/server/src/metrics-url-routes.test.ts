@@ -39,6 +39,10 @@ async function setup(options: { admin?: boolean; secretKey?: string } = {}) {
   });
   registerMetricsUrlRoutes(server, {
     store,
+    db,
+    logs: { read: async (query) => ({ entries: [{ time: null, service: "server" as const, level: query.level, message: query.text ?? "" }], nextUntil: null, missing: [], truncated: false }) },
+    containerLogs: async (id) => `${id} up\nDB_PASSWORD=hunter22`,
+    system: async () => ({ host: {} }),
     history,
     registry,
     bootId: "b",
@@ -123,6 +127,47 @@ describe("the live-metrics URL", () => {
     expect(JSON.stringify(stored())).not.toContain(made.path.split("/")[1]);
     expect((await server.inject({ url: "/api/admin/metrics-url" })).json()).toMatchObject({ enabled: true, path: null, revealable: false });
     expect((await server.inject({ url: made.path })).statusCode).toBe(200);
+  });
+
+  it("keeps logs and production data closed until an admin opens them", async () => {
+    const { server, audits } = await setup();
+    const open = (access: string) => server.inject({ method: "POST", url: "/api/admin/metrics-url/access", payload: { access } });
+    expect((await open("full")).statusCode).toBe(409);
+    const { path } = (await server.inject({ method: "POST", url: "/api/admin/metrics-url/rotate" })).json();
+    for (const page of ["logs", "errors", "data", "data/users", "system"]) {
+      expect((await server.inject({ url: `${path}/${page}` })).statusCode).toBe(403);
+      expect((await server.inject({ url: `/${"A".repeat(43)}/metric/${page}` })).statusCode).toBe(404);
+    }
+    expect((await server.inject({ url: path })).json().more).toContain("are off");
+
+    expect((await open("everything")).statusCode).toBe(400);
+    expect((await open("full")).json()).toMatchObject({ enabled: true, access: "full", path });
+    expect(audits).toContain("metrics_url.access");
+    expect((await server.inject({ url: path })).json().more["/logs"]).toBeTruthy();
+    expect((await server.inject({ url: `${path}/system` })).json()).toEqual({ host: {} });
+    expect((await server.inject({ url: `${path}/logs?level=warn&q=boom` })).json().entries[0]).toMatchObject({ level: "warn", message: "boom" });
+    expect((await server.inject({ url: `${path}/logs?level=loud` })).statusCode).toBe(400);
+    expect((await server.inject({ url: `${path}/logs?service=mail` })).statusCode).toBe(400);
+    expect((await server.inject({ url: `${path}/logs?container=app` })).json().lines).toEqual(["app up", "DB_PASSWORD=<redacted>"]);
+    expect((await server.inject({ method: "POST", url: `${path}/data/users` })).statusCode).toBe(404);
+
+    // Rotating keeps the choice; turning the URL off forgets it.
+    expect((await server.inject({ method: "POST", url: "/api/admin/metrics-url/rotate" })).json().access).toBe("full");
+    await server.inject({ method: "DELETE", url: "/api/admin/metrics-url" });
+    expect((await server.inject({ method: "POST", url: "/api/admin/metrics-url/rotate" })).json().access).toBe("metrics");
+  });
+
+  it("lets only an admin open them", async () => {
+    const { server } = await setup({ admin: false });
+    expect((await server.inject({ method: "POST", url: "/api/admin/metrics-url/access", payload: { access: "full" } })).statusCode).toBe(403);
+  });
+
+  it("claims the pages under the URL from the web app, and only those", async () => {
+    const { store } = await setup();
+    const { path } = await store.rotate();
+    expect(store.matches(`${path}/data/turns`)).toBe(true);
+    expect(store.matches(`${path}s`)).toBe(false);
+    expect(store.matches(`/${"A".repeat(43)}/metric/data`)).toBe(false);
   });
 
   it("is masked in log text", () => {

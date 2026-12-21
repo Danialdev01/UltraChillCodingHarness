@@ -13,6 +13,7 @@ import {
 } from "@/lib/agent-activity"
 import { UcchClient, type ClientEvent } from "@/lib/client"
 import { cacheEffect, cacheSink } from "@/lib/realtime-cache"
+import { patchCached } from "@/lib/session-rows"
 import { TAB_ID, installTabHeader } from "@/lib/tab-id"
 import { useActiveWorkspace } from "@/lib/workspace-context"
 
@@ -295,7 +296,7 @@ function CacheBridge({ client }: { client: UcchClient | null }) {
     const offReconnect = client.onReconnect(() => void queryClient.invalidateQueries())
     const off = client.onEvent(({ event }) => {
       const effect = cacheEffect(event)
-      for (const { key, update } of effect.patch ?? []) queryClient.setQueriesData({ queryKey: key }, update)
+      for (const { key, update } of effect.patch ?? []) patchCached(queryClient, key, update)
       sink.push(effect)
     })
     return () => {

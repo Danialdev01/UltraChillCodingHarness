@@ -8,6 +8,8 @@
 # as the server: the database, and SECRET_KEY, from which the two derive
 # the secret they share.
 set -euo pipefail
+# Both streams, so collab-log keeps the errors too.
+exec 2>&1
 data=${DATA_DIR:-/data}
 secrets=$data/secrets
 

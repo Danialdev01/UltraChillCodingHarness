@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { staleFields } from "./field-guard.js";
 import {
   notes,
@@ -65,6 +65,13 @@ export interface TaskProgress {
   nextCheckAt?: Date | null;
 }
 
+/** A task leaving the board for the completed-tasks log. */
+export interface ArchivedTask {
+  task: Task;
+  completedAt: string;
+  archivedAt: string;
+}
+
 export type TaskWriteOutcome = { task: Task } | { conflict: Task } | null;
 
 /**
@@ -74,8 +81,11 @@ export type TaskWriteOutcome = { task: Task } | { conflict: Task } | null;
  */
 export type TaskView = "inbox" | "planned" | "ongoing";
 
-/** How long a Done task stays on the Planned board. */
-export const DONE_VISIBLE_DAYS = 14;
+/** How long a Done task stays on the board before it is archived to the log (`task-archive.ts`). */
+export const DONE_VISIBLE_DAYS = 7;
+
+/** How many tasks one archive transaction takes, so none holds its locks for long. */
+const ARCHIVE_BATCH = 100;
 
 /** How much of the Documentation pages the agent is handed, at most. */
 export const DOCS_DIGEST_MAX = 20_000;
@@ -133,9 +143,9 @@ export class TasksService {
     return row ? toTask(row) : null;
   }
 
-  /** Every task of a project, for `.agent/todo.md`. */
+  /** Every task of a project that is not archived, for `.agent/todo.md`. */
   async list(projectId: string): Promise<Task[]> {
-    return this.#where(eq(projectTasks.projectId, projectId));
+    return this.#where(and(eq(projectTasks.projectId, projectId), isNull(projectTasks.archivedAt)));
   }
 
   /**
@@ -169,7 +179,7 @@ export class TasksService {
         projectId ? eq(projectTasks.projectId, projectId) : undefined,
         // Somebody's unplanned ideas are theirs: shown to them alone.
         or(ne(projectTasks.stage, "inbox"), eq(projectTasks.createdByUserId, userId)),
-        or(ne(projectTasks.stage, "done"), gte(projectTasks.updatedAt, this.#doneSince())),
+        isNull(projectTasks.archivedAt),
         ne(projectTasks.stage, "canceled"),
       ),
     );
@@ -196,15 +206,50 @@ export class TasksService {
     return { open: Number(row?.open ?? 0), due: Number(row?.due ?? 0) };
   }
 
-  #doneSince(): Date {
-    return new Date(Date.now() - DONE_VISIBLE_DAYS * 24 * 60 * 60 * 1000);
+  #onBoard(): SQL {
+    return and(
+      inArray(projectTasks.stage, ["planned", "in_progress", "in_review", "done"]),
+      isNull(projectTasks.archivedAt),
+    )!;
   }
 
-  #onBoard(): SQL {
-    return or(
-      inArray(projectTasks.stage, ["planned", "in_progress", "in_review"]),
-      and(eq(projectTasks.stage, "done"), gte(projectTasks.updatedAt, this.#doneSince())),
-    )!;
+  /**
+   * Archives the tasks that have been Done for `DONE_VISIBLE_DAYS`, oldest
+   * first, one batch per call. `store` gets them before they are marked: if
+   * it throws, the whole batch stays on the board for the next try. The rows
+   * are locked meanwhile, so one being moved back out of Done is not archived.
+   */
+  async archiveDone(now: Date, store: (tasks: ArchivedTask[]) => Promise<void>): Promise<ArchivedTask[]> {
+    const cutoff = new Date(now.getTime() - DONE_VISIBLE_DAYS * 24 * 60 * 60 * 1000);
+    return this.db.transaction(async (tx) => {
+      const due = await tx
+        .select({ id: projectTasks.id, completedAt: projectTasks.completedAt })
+        .from(projectTasks)
+        .where(
+          and(eq(projectTasks.stage, "done"), isNull(projectTasks.archivedAt), lte(projectTasks.completedAt, cutoff)),
+        )
+        .orderBy(asc(projectTasks.completedAt))
+        .limit(ARCHIVE_BATCH)
+        .for("update", { skipLocked: true });
+      if (due.length === 0) return [];
+      const ids = due.map((row) => row.id);
+      const rows = await tx
+        .select(COLUMNS)
+        .from(projectTasks)
+        .leftJoin(workspaces, eq(workspaces.id, projectTasks.workspaceId))
+        .leftJoin(projects, eq(projects.id, projectTasks.projectId))
+        .leftJoin(users, eq(users.id, projectTasks.assigneeUserId))
+        .where(inArray(projectTasks.id, ids))
+        .orderBy(asc(projectTasks.completedAt));
+      const archived = rows.map((row) => ({
+        task: toTask(row),
+        completedAt: row.task.completedAt!.toISOString(),
+        archivedAt: now.toISOString(),
+      }));
+      await tx.update(projectTasks).set({ archivedAt: now }).where(inArray(projectTasks.id, ids));
+      await store(archived);
+      return archived;
+    });
   }
 
   /** A new idea at the top of its writer's Inbox. */
@@ -310,6 +355,7 @@ export class TasksService {
         waitingReason: null,
         // Planned anew: the scheduler looks at it straight away.
         nextCheckAt: stage === "planned" ? new Date() : null,
+        ...completionColumns(stage),
         updatedAt: new Date(),
       })
       .where(eq(projectTasks.id, taskId))
@@ -332,7 +378,12 @@ export class TasksService {
     const position = progress.stage !== undefined ? await this.#bottomOf(progress.stage) : undefined;
     const rows = await this.db
       .update(projectTasks)
-      .set({ ...progress, ...(position !== undefined && { position }), updatedAt: new Date() })
+      .set({
+        ...progress,
+        ...(position !== undefined && { position }),
+        ...(progress.stage !== undefined && completionColumns(progress.stage)),
+        updatedAt: new Date(),
+      })
       .where(eq(projectTasks.id, taskId))
       .returning({ id: projectTasks.id });
     return rows.length > 0 ? this.get(taskId) : null;
@@ -429,6 +480,11 @@ export class TasksService {
       .where(eq(projectTasks.stage, stage));
     return Number(slot?.next ?? 0);
   }
+}
+
+/** Entering Done starts its week on the board; any other stage takes the task back out of the archive. */
+function completionColumns(stage: TaskStage): Pick<typeof projectTasks.$inferInsert, "completedAt" | "archivedAt"> {
+  return { completedAt: stage === "done" ? new Date() : null, archivedAt: null };
 }
 
 function assigneeColumns(assignee: TaskAssignee | null, actorId: string): Partial<typeof projectTasks.$inferInsert> {

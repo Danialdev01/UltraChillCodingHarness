@@ -25,7 +25,7 @@ const HARNESS_OPTIONS: { id: FilterHarness; name: string }[] = [
   { id: "unknown", name: "Not started" },
 ]
 
-const STATUS_OPTIONS: FilterStatus[] = ["running", "waiting_input", "settled", "error", "idle"]
+const STATUS_OPTIONS: FilterStatus[] = ["running", "queued", "waiting_input", "settled", "error", "idle"]
 
 /**
  * What the list keeps: harness, status, project, who started it, and

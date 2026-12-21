@@ -83,7 +83,8 @@ describe("statusOf", () => {
     expect(statusOf(session({ lastTurn: "stopped" }))).toBe("idle")
     expect(statusOf(session({ lastTurn: "failed" }))).toBe("error")
     expect(statusOf(session({ status: "error" }))).toBe("error")
-    expect(statusOf(session({ status: "queued" }))).toBe("running")
+    // Sent but not started (waiting for a slot): queued, not running.
+    expect(statusOf(session({ status: "queued" }))).toBe("queued")
     expect(statusOf(session({ status: "running", lastTurn: "done" }))).toBe("running")
     expect(statusOf(session({ archivedAt: "2026-11-01T00:00:00Z", status: "running" }))).toBe("archived")
   })
@@ -100,6 +101,8 @@ describe("statusOf", () => {
   it("prefers what it heard live", () => {
     const s = session({ lastTurn: "done" })
     expect(statusOf(s, "running")).toBe("running")
+    expect(statusOf(s, "queued")).toBe("queued")
+    expect(statusOf(session({ status: "queued" }), "running")).toBe("running")
     expect(statusOf(s, "waiting")).toBe("waiting_input")
     expect(statusOf(s, "failed")).toBe("error")
     expect(statusOf(session(), "done")).toBe("settled")

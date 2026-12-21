@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { routeOf } from "@ucch/workspace-fs";
 import { readdir, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
@@ -28,7 +28,6 @@ import { AntigravityQuotaTracker, SubscriptionQuotaService, type AntigravityRefr
 export { isDefaultProfile, profileKey, type ProfileRef };
 import { terminalEnv } from "./terminals.js";
 import { refreshHostPath } from "./host-path.js";
-import { WEB_GUIDANCE_SKILL, webGuidanceFor } from "./web-guidance.js";
 
 /**
  * Everything the CLI providers need from the server and must not reach for
@@ -138,7 +137,10 @@ export class ProviderService {
         : await this.profileHealth(subject, id, profile!);
       return card.authenticated && card.authMode !== "api-key";
     },
+    hasRoom: (subject, id, profile) => this.onRoom?.(subject, id, profile),
   });
+  /** Told when an account's CLI says it has room, so a limit kept on the account is lifted. */
+  onRoom?: (subject: string, id: "claude" | "codex", profile?: ProfileRef | null) => void;
 
   /** The Antigravity pilot's settings, read once: changing them takes a restart. */
   readonly antigravity: AntigravityPilot;
@@ -273,16 +275,7 @@ export class ProviderService {
       for (const sub of ["antigravity-acp", "discovery"]) mkdirSync(join(dir, sub), { recursive: true, mode: 0o700 });
       return dir;
     }
-    // Chrome's Modern Web Guidance as a user-scope skill, which each CLI
-    // loads although it ignores the repository's own (`web-guidance.ts`).
-    // Claude Code's and Codex's `skills/` sit in their config folder, OMP's
-    // in its agent folder.
-    const guidance = webGuidanceFor(this.config);
-    if (guidance) {
-      const skillDir = join(dir, ...(id === "omp" ? ["agent"] : []), "skills", WEB_GUIDANCE_SKILL);
-      mkdirSync(skillDir, { recursive: true, mode: 0o700 });
-      writeIfChanged(join(skillDir, "SKILL.md"), guidance.skill);
-    }
+    removeSeededSkill(join(dir, ...(id === "omp" ? ["agent"] : []), "skills", "modern-web-guidance"));
     if (id === "codex") {
       // The default `auto` store tries the OS keyring first, and a server
       // process has none; without this the login succeeds and vanishes.
@@ -759,6 +752,22 @@ export class ProviderService {
       ? []
       : await this.db.select({ keyId: modelKeys.id }).from(modelKeys).where(eq(modelKeys.userId, subject)).limit(1);
     return { ...row, named: Boolean(named[0]?.keyId) };
+  }
+}
+
+/**
+ * Takes back the Modern Web Guidance skill that servers up to December 2026
+ * wrote into every login folder. Only that copy, known by the line UCCH put
+ * in it: one the person installed themselves stays.
+ */
+function removeSeededSkill(dir: string): void {
+  try {
+    const file = join(dir, "SKILL.md");
+    if (!readFileSync(file, "utf8").includes("installed locally and pinned by UCCH")) return;
+    rmSync(file);
+    rmdirSync(dir);
+  } catch {
+    // Not there, or the person keeps other files beside it.
   }
 }
 

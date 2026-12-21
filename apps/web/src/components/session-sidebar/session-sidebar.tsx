@@ -142,7 +142,7 @@ export function SessionSidebar({
   // sight while it works. The rest go to the Settled and Archived dropdowns.
   const working = (s: SidebarSession) => {
     const status = statusFor({ ...s, archivedAt: null })
-    return status === "running" || status === "waiting_input"
+    return status === "queued" || status === "running" || status === "waiting_input"
   }
   const visible = matching.filter((s) => working(s) || (!s.archivedAt && s.settleState !== "settled"))
   const settled = sortSessions(matching.filter((s) => !working(s) && !s.archivedAt && s.settleState === "settled"))

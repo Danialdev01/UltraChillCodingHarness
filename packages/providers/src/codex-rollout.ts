@@ -51,6 +51,8 @@ export interface CodexRolloutReading {
   windowTokens: number | null;
   /** A `compacted` line was read, and the size after it when a reading followed. */
   compactions: { tokensAfter: number | null }[];
+  /** The plan's usage as last written, raw (`codexRolloutRateLimit`); one model's separate allowance is skipped. */
+  rateLimits?: unknown;
 }
 
 function count(value: unknown): number {
@@ -67,7 +69,7 @@ function tokenCount(raw: unknown): CodexTokenCount | null {
 
 /** Folds one rollout line into a reading. Lines that are not JSON, or not about tokens, change nothing. */
 export function foldRolloutLine(reading: CodexRolloutReading, line: string): void {
-  let record: { type?: unknown; payload?: { type?: unknown; info?: Record<string, unknown> | null } };
+  let record: { type?: unknown; payload?: { type?: unknown; info?: Record<string, unknown> | null; rate_limits?: { limit_id?: unknown } | null } };
   try {
     record = JSON.parse(line);
   } catch {
@@ -78,6 +80,9 @@ export function foldRolloutLine(reading: CodexRolloutReading, line: string): voi
     return;
   }
   if (record?.type !== "event_msg" || record.payload?.type !== "token_count") return;
+  // Written even when `info` is null, as before a turn's first call.
+  const limits = record.payload.rate_limits;
+  if (limits && (typeof limits.limit_id !== "string" || limits.limit_id === "codex")) reading.rateLimits = limits;
   const info = record.payload.info;
   if (!info) return;
   const last = tokenCount(info.last_token_usage);

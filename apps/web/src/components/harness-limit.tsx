@@ -11,17 +11,19 @@ import { qk } from "@/lib/query-keys"
 import {
   formatPercent,
   formatResetsIn,
+  formatStale,
+  primaryWindow,
+  QUOTA_POLL_MS,
+  quotaPollMs,
   quotaTone,
-  type QuotaWindow,
+  settleQuota,
   type SessionQuota,
   type SessionQuotas,
 } from "@/lib/quotas"
 import { settingsPageHref } from "@/lib/sections"
+import { useQuotaNow } from "@/lib/use-quota-now"
 import { cn } from "@/lib/utils"
 import { TransitionLink } from "@/lib/view-transitions"
-
-/** The server caches both answers for a minute; asking more often hears the same thing. */
-const POLL_MS = 60_000
 
 /**
  * The harness's own limit, under the context bar in the session card.
@@ -81,7 +83,7 @@ async function fetchSessionQuota(threadId: string, provider: string, profileId: 
 
 /** The Default account's meter: what the rail shows, and a task's agent runs on. */
 function DefaultAccountLimit({ provider }: { provider: "claude" | "codex" }) {
-  const { data, isPending } = useQuery({ queryKey: qk.quotas.all, queryFn: fetchQuotas, refetchInterval: POLL_MS })
+  const { data, isPending } = useQuery({ queryKey: qk.quotas.all, queryFn: fetchQuotas, refetchInterval: ({ state }) => quotaPollMs([state.data?.[provider]]) })
   return <SubscriptionLimit provider={provider} quota={data?.[provider]} isPending={isPending} account={null} />
 }
 
@@ -98,9 +100,10 @@ function SessionAccountLimit({
   const { data, isPending, isError, error } = useQuery({
     queryKey: qk.quotas.thread(threadId, provider, profileId),
     queryFn: () => fetchSessionQuota(threadId, provider, profileId),
-    refetchInterval: POLL_MS,
+    refetchInterval: ({ state }) => quotaPollMs([state.data?.quota]),
   })
-  const quota: SessionQuota | undefined = isError
+  // A failed poll keeps the reading it had.
+  const quota: SessionQuota | undefined = isError && !data
     ? { provider, status: "unavailable", error: error instanceof Error ? error.message : String(error) }
     : data?.quota
   // Named only when it is not the Default: with one account, the name says nothing.
@@ -110,7 +113,7 @@ function SessionAccountLimit({
 
 function SubscriptionLimit({
   provider,
-  quota,
+  quota: reading,
   isPending,
   account,
 }: {
@@ -121,18 +124,23 @@ function SubscriptionLimit({
   account: string | null
 }) {
   const name = provider === "claude" ? "Claude Code" : "Codex"
-  const session = quota?.status === "ok" ? (quota.windows.find((w) => w.id === "session") ?? null) : null
-  const weekly = quota?.status === "ok" ? (quota.windows.find((w) => w.id === "weekly") ?? null) : null
-  const shown: QuotaWindow | null = session ?? weekly
+  const now = useQuotaNow()
+  const quota = reading && settleQuota(reading, now)
+  const limited = quota?.status === "ok" && quota.limited === true
+  const shown = quota ? primaryWindow(quota) : null
+  const others = quota?.status === "ok" ? quota.windows.filter((w) => w !== shown) : []
+  const label = shown && shown.id !== "session" ? shown.label : "Session"
   const percent = shown?.usedPercent ?? null
-  const tone = quotaTone(percent)
+  const tone = limited ? "full" : quotaTone(percent)
   // Quiet until it matters, as the card's other meters: grey, then amber, then red.
   const fill = tone === "full" ? "bg-destructive" : tone === "warn" ? "bg-warning" : "bg-muted-foreground"
-  const resets = shown ? formatResetsIn(shown.resetsAt) : ""
+  const resets = shown ? formatResetsIn(shown.resetsAt, now) : ""
   const title = [
     `${name}${account ? ` (${account})` : ""} ${shown?.label ?? "session"}${percent === null ? "" : `: ${formatPercent(percent)} used`}`,
     resets,
-    weekly && shown !== weekly ? `Weekly: ${formatPercent(weekly.usedPercent)} used` : "",
+    limited ? "limit reached" : "",
+    ...others.map((w) => `${w.label}: ${formatPercent(w.usedPercent)} used`),
+    formatStale(quota, now),
   ]
     .filter(Boolean)
     .join(" · ")
@@ -142,11 +150,11 @@ function SubscriptionLimit({
       {/* One line, as the card's Context, CPU, Memory and Disk rows: label, bar, figure. */}
       <div className="flex h-8 min-w-0 items-center gap-3 px-1.5">
         <span className="text-muted-foreground w-16 shrink-0 truncate text-xs">
-          {shown?.id === "weekly" ? "Weekly" : "Session"}
+          {label}
         </span>
         <span
           role="meter"
-          aria-label={`${name}${account ? ` (${account})` : ""} ${shown?.id === "weekly" ? "weekly" : "session"} limit`}
+          aria-label={`${name}${account ? ` (${account})` : ""} ${label.toLowerCase()} limit`}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuetext={percent === null ? "not measured" : `${formatPercent(percent)} used${resets ? `, ${resets}` : ""}`}
@@ -178,6 +186,11 @@ function SubscriptionLimit({
           )}
         </span>
       </div>
+      {(limited || formatStale(quota, now)) && (
+        <span className="text-text-subtle px-1.5 pb-1.5 text-2xs leading-snug">
+          {[limited ? `${name} says its limit is reached` : "", formatStale(quota, now)].filter(Boolean).join(" · ")}
+        </span>
+      )}
       {quota?.status === "unavailable" && quota.error && (
         <span className="text-text-subtle px-1.5 pb-1.5 text-2xs leading-snug">{quota.error}</span>
       )}
@@ -189,7 +202,7 @@ function KeyCreditsLimit({ keyId }: { keyId: string }) {
   const { data, isPending, isError } = useQuery({
     queryKey: qk.quotas.credits(keyId),
     queryFn: () => fetchKeyCredits(keyId),
-    refetchInterval: POLL_MS,
+    refetchInterval: QUOTA_POLL_MS,
   })
   const autoHidden = useCreditsAutoHidden()
   // The eye's choice, until the preference changes; before either is read, hidden.

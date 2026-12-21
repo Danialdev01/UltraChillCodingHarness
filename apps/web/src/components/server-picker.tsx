@@ -60,7 +60,9 @@ export function ServerCard({ choice, selected, onSelect, name }: { choice: Serve
   return (
     <label
       className={cn(
-        "flex cursor-pointer flex-col gap-1.5 rounded-lg border p-2.5",
+        // relative keeps the sr-only radio inside the card, so focusing it
+        // scrolls the card into view rather than an overflow-hidden ancestor.
+        "relative flex cursor-pointer flex-col gap-1.5 rounded-lg border p-2.5",
         selected ? "border-(--fd-accent) bg-(--fd-hover)" : "border-(--fd-border) hover:border-(--fd-border-hover)",
         disabled && "cursor-not-allowed",
       )}

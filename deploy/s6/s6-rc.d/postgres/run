@@ -12,6 +12,8 @@
 # from the event log. The `postgres` superuser has no password and is
 # reachable only through the local socket as the `postgres` OS user.
 set -euo pipefail
+# Both streams, so postgres-log keeps the errors too.
+exec 2>&1
 
 if [ -n "${DATABASE_URL:-}" ]; then
   echo "[postgres] DATABASE_URL is set; the embedded server stays off" >&2
@@ -63,6 +65,9 @@ fi
 # platform-run container gets only 64 MB of and cannot be told otherwise.
 # Ready once it answers on the address the server connects to.
 #
+# Slow statements are logged without their parameters: those hold password
+# hashes and people's messages, and the log is kept where `node` can read it.
+#
 # pg_stat_statements is what scripts/pg-top.sh reads. The extension is not
 # "trusted", so the superuser creates it, on every boot because it is
 # idempotent and an existing volume predates it; `pg_read_all_stats` lets
@@ -95,6 +100,7 @@ exec 3>&- s6-setuidgid postgres "$bin/postgres" -D "$data" \
   -c idle_in_transaction_session_timeout="${PG_IDLE_IN_TRANSACTION_TIMEOUT:-5min}" \
   -c dynamic_shared_memory_type=sysv \
   -c log_min_messages=warning \
+  -c log_parameter_max_length=0 \
   -c shared_preload_libraries=pg_stat_statements \
   -c pg_stat_statements.track=top \
   -c pg_stat_statements.max=5000 \

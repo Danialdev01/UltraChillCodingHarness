@@ -127,6 +127,8 @@ export interface SessionStatusView {
  */
 export function sessionStatus(input: {
   running: boolean
+  /** The sent message still waits for a slot: nothing runs yet. */
+  queued?: boolean
   awaitingInput: boolean
   paused: boolean
   messages: readonly ChatMessage[]
@@ -135,6 +137,7 @@ export function sessionStatus(input: {
   const { work } = input
   const outstanding = describeOutstanding(work)
   if (input.awaitingInput) return { label: "Needs your answer", detail: "The agent is waiting on a prompt below.", tone: "waiting", live: true }
+  if (input.queued) return { label: "Queued", detail: "It starts by itself once the server has room.", tone: "waiting", live: false }
   if (input.running) return { label: "Working", detail: outstanding, tone: "active", live: true }
   if (input.paused) return { label: "Paused", detail: "It continues by itself.", tone: "waiting", live: false }
   if (work.agents.length) return { label: `Waiting on ${plural(work.agents.length, "subagent")}`, detail: work.agents.map((agent) => agent.label).join(", "), tone: "active", live: true }

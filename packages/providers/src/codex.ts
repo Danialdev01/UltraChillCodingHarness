@@ -116,7 +116,12 @@ interface CodexRateWindow {
 
 /** `account/rateLimits/read`'s answer as windows: a day or longer is the weekly one. */
 export function codexRateLimits(result: unknown): ProviderRateLimits {
-  const limits = (result as { rateLimits?: { primary?: CodexRateWindow | null; secondary?: CodexRateWindow | null; rateLimitReachedType?: unknown } } | null)?.rateLimits;
+  const answer = result as {
+    rateLimits?: { primary?: CodexRateWindow | null; secondary?: CodexRateWindow | null; rateLimitReachedType?: unknown };
+    /** 0.177: the backend's own word on whether plan usage goes through; percentages do not say it. */
+    ordinaryUsageAllowed?: boolean | null;
+  } | null;
+  const limits = answer?.rateLimits;
   const windows: ProviderRateLimits["windows"] = [];
   for (const window of [limits?.primary, limits?.secondary]) {
     if (typeof window?.usedPercent !== "number" || !Number.isFinite(window.usedPercent)) continue;
@@ -131,7 +136,33 @@ export function codexRateLimits(result: unknown): ProviderRateLimits {
       ...(minutes !== undefined ? { minutes } : {}),
     });
   }
-  return { windows, limited: limits?.rateLimitReachedType != null };
+  const allowed = answer?.ordinaryUsageAllowed;
+  return { windows, limited: limits?.rateLimitReachedType != null || allowed === false ? true : allowed === true ? false : null };
+}
+
+/**
+ * The `rate_limits` of a rollout's `token_count` line, which Codex writes
+ * after each model call, as `agent.rate_limit` carries it. Null for the
+ * separate allowance of one model (`limit_id` other than `codex`), which is
+ * not the plan's, and when it names no window.
+ */
+export function codexRolloutRateLimit(raw: unknown): Pick<Extract<DomainEvent, { type: "agent.rate_limit" }>, "status" | "resetsAt" | "windows"> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const limits = raw as Record<string, unknown>;
+  if (typeof limits.limit_id === "string" && limits.limit_id !== "codex") return null;
+  const window = (value: unknown): CodexRateWindow | null => {
+    if (!value || typeof value !== "object") return null;
+    const w = value as Record<string, unknown>;
+    const n = (v: unknown) => (typeof v === "number" ? v : undefined);
+    return { usedPercent: n(w.used_percent), windowDurationMins: n(w.window_minutes), resetsAt: n(w.resets_at) };
+  };
+  const { windows, limited } = codexRateLimits({
+    rateLimits: { primary: window(limits.primary), secondary: window(limits.secondary), rateLimitReachedType: limits.rate_limit_reached_type },
+  });
+  if (windows.length === 0) return null;
+  // Every spent window has to have room again, so the last to reset decides.
+  const resets = limited ? windows.flatMap((w) => (w.usedPercent >= 100 && w.resetsAt ? [w.resetsAt] : [])) : [];
+  return { status: limited ? "rejected" : "allowed", resetsAt: resets.sort().at(-1) ?? null, windows };
 }
 
 /**
@@ -806,6 +837,15 @@ export function withCodexContext(
   // The meter during the turn: Codex writes each call's `token_count` to
   // its rollout as it goes, and `exec --json` prints none of them.
   const tail = new RolloutTail(() => codexRollout(input.ctx.env.CODEX_HOME, sessionId() ?? input.resumeToken), { path: previous, offset });
+  // The plan's usage, sent on when it moved.
+  let limitsSent = "";
+  const limitsOf = (raw: unknown): DomainEvent[] => {
+    const limits = codexRolloutRateLimit(raw);
+    const key = limits ? JSON.stringify(limits) : limitsSent;
+    if (!limits || key === limitsSent) return [];
+    limitsSent = key;
+    return [{ type: "agent.rate_limit", ...ids, provider: "codex", ...limits }];
+  };
   const live = async (): Promise<DomainEvent | null> => {
     if (!(await tail.poll())) return null;
     const last = tail.reading.last;
@@ -850,6 +890,7 @@ export function withCodexContext(
               lastPoll = now();
               const reading = await live().catch(() => null);
               if (reading) yield reading;
+              yield* limitsOf(tail.reading.rateLimits);
               if (next === null) continue;
             }
             if (next.done) {
@@ -868,6 +909,7 @@ export function withCodexContext(
         const read = rollout ? await readCodexRollout(rollout, rollout === previous ? offset : 0) : null;
         const reading = read?.reading;
         const windowTokens = reading?.windowTokens ?? cliContextWindow("codex", input.model ?? null);
+        yield* limitsOf(reading?.rateLimits);
         for (const compaction of reading?.compactions ?? []) {
           yield {
             type: "context.injected",

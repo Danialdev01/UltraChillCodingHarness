@@ -101,6 +101,7 @@ describe("sessionStatus", () => {
   it("puts a question for the person first, then work under way", () => {
     expect(sessionStatus({ ...idle, awaitingInput: true, running: true, messages: [], work: none }).label).toBe("Needs your answer");
     expect(sessionStatus({ ...idle, running: true, messages: [], work: none }).label).toBe("Working");
+    expect(sessionStatus({ ...idle, running: true, queued: true, messages: [], work: none })).toMatchObject({ label: "Queued", tone: "waiting", live: false });
   });
 
   it("tells failed, stopped and cut-off turns apart", () => {

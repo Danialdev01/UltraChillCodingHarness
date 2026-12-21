@@ -96,8 +96,12 @@ describe("turn edges", () => {
     for (const type of ["thread.created", "agent.turn_completed", "agent.turn_failed"]) {
       const effect = cacheEffect(ev({ type, projectId: P }))
       expect(effect.invalidate).toEqual([["sessions"]])
-      expect(effect.deferred?.map(prefixOf)).toEqual([["bootstrap"]])
+      expect(effect.deferred?.map(prefixOf)).toEqual(type === "thread.created" ? [["bootstrap"]] : [["bootstrap"], ["quotas"]])
     }
+  })
+
+  it("read the usage meters again when the CLI reports the plan's usage", () => {
+    expect(cacheEffect(ev({ type: "agent.rate_limit", projectId: P }))).toEqual({ invalidate: [], deferred: [["quotas"]] })
   })
 
   it("reach the sidebar from the workspace's activity, ends only", () => {

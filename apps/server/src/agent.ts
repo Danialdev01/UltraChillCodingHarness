@@ -7,7 +7,7 @@ import { cpuLoad, TurnClock } from "./turn-timing.js";
 import { followupOf, type FollowupRequest, type FollowupTurn } from "./session-queue.js";
 import { RoutedExecutor } from "./nodes/remote-executor.js";
 import { contextAllowed, isDefaultRow, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
-import type { SessionQuota } from "./quotas.js";
+import { quotaSpent, type SessionQuota } from "./quotas.js";
 import type { ProfileRef } from "./profile-ref.js";
 import { mkdir, readdir, stat } from "@ucch/workspace-fs/fs";
 import { delimiter, dirname, join } from "node:path";
@@ -270,11 +270,6 @@ export interface AgentOptions {
    * vision model -- for a turn sent in documentation mode.
    */
   documents: DocumentsBackends;
-  /**
-   * The Modern Web Guidance CLI (`web-guidance.ts`) every harness is told to
-   * consult before web UI work. Absent, no turn mentions it.
-   */
-  webGuidance?: string | null;
   /**
    * The public address of a project's preview (`projectUrl`), for the
    * person: a turn whose dev server is up is told it beside the loopback
@@ -1036,7 +1031,9 @@ export class AgentTurnReactor {
       // The account its parent runs on; another of the person's once that is spent.
       const account = parentThreadId ? await this.#accountReading(parentThreadId, subject, provider) : null;
       const quota = await this.options.providers?.quotas.get(subject, provider, account?.profile);
-      const windows = quota?.status === "ok" ? quota.windows.filter((w) => !w.model || model?.toLowerCase().includes(w.model)) : [];
+      const windows = quota?.status === "ok"
+        ? quota.windows.filter((w) => !w.model || model?.toLowerCase().includes(w.model)).map((w) => (quota.limited ? { ...w, usedPercent: 100 } : w))
+        : [];
       return { ...h, ...(account?.moved ? { profileId: account.profile.id } : {}), usable: h.usable && cards?.[provider].authMode !== "api-key",
         quota: { status: quota?.status ?? "unavailable", ...(quota?.status === "ok" ? { checkedAt: quota.checkedAt } : {}), ...(windows.length ? { usedPercent: Math.max(...windows.map((w) => w.usedPercent)) } : {}) },
         ...(windows.length ? { usedPercent: Math.max(...windows.map((w) => w.usedPercent)) } : {}),
@@ -1058,7 +1055,7 @@ export class AgentTurnReactor {
       const own = await this.#profileFor(parent.projectId, parent.owner, parent.profileId, provider);
       if (!own) return null;
       const quota = await this.options.providers?.quotas.get(subject, provider, toRef(own));
-      const spent = toView(own).limitedUntil !== null || (quota?.status === "ok" && quota.windows.some((w) => w.id !== "spend" && !w.model && w.usedPercent >= 99));
+      const spent = toView(own).limitedUntil !== null || (quota !== undefined && quotaSpent(quota));
       const free = spent ? await this.#freeAccount(parentThreadId, subject, provider) : null;
       return free ? { profile: { id: free.id, dirName: free.dirName }, moved: true } : { profile: toRef(own), moved: false };
     } catch (error) {
@@ -2959,8 +2956,9 @@ export class AgentTurnReactor {
         const quota = view.authStatus === "signed_in" && quotas
           ? await withTimeout(quotas.get(owner.id, provider, toRef(row)), ACCOUNT_QUOTA_MS).catch(() => null)
           : null;
-        const windows = quota?.status === "ok" ? quota.windows.filter((w) => w.id !== "spend") : null;
-        return { id: row.id, dirName: row.dirName, label: row.label, blocker: accountBlocker(view, project?.requiredContext, windows) };
+        const windows = quota?.status === "ok" ? quota.windows.filter((w) => w.id !== "spend" && !w.model) : null;
+        const blocker = accountBlocker(view, project?.requiredContext, windows) ?? (quota && quotaSpent(quota) ? "Its usage limit is used up" : null);
+        return { id: row.id, dirName: row.dirName, label: row.label, blocker };
       }),
     );
   }
@@ -3179,6 +3177,8 @@ export class AgentTurnReactor {
       if (batch.length === 0) return Promise.resolve([]);
       if (batch.some((event) => event.type === "agent.turn_failed" && event.limit)) {
         limited = true;
+        // Before anything asks what room is left: the kept reading missed this.
+        if (owner && (runsOn === "claude" || runsOn === "codex")) this.options.providers?.quotas?.refused?.(owner.id, runsOn, profile);
         if (profile && this.options.profiles) {
           const at = limitResetsAt ? new Date(limitResetsAt) : null;
           void this.options.profiles.markLimited(profile.id, at && !Number.isNaN(at.getTime()) ? at : null).catch(this.onError);
@@ -3197,12 +3197,14 @@ export class AgentTurnReactor {
         if (event.type === "agent.turn_completed") report.end = event.stopReason === "cancelled" ? "cancelled" : "completed";
         if (event.type === "agent.turn_failed") report.end = "failed";
         if (event.type === "agent.subagent_finished") subagentsTotal.inc({ provider: runsOn, status: event.status });
-        // The CLI's own usage reading: the meters' only source for Claude.
+        // The CLI's own usage reading, which moves the meters during a turn.
         if (event.type === "agent.rate_limit" && owner) {
           // An allowed reading's reset is only its window's (often the
           // weekly one, days off), not when a limit lifts.
           if (event.resetsAt && event.status === "rejected") limitResetsAt = event.resetsAt;
-          if (event.provider === "claude") this.options.providers?.quotas?.record(owner.id, event.windows, profile);
+          if (event.provider === "claude" || event.provider === "codex") {
+            this.options.providers?.quotas?.record(owner.id, event.provider, event.windows, profile, event.provider === "codex" && event.status === "rejected");
+          }
         }
         if (event.type === "agent.tool_use" && isUcchAgentTool(event.name)) {
           const task = (event.input as { task?: unknown } | null)?.task;
@@ -3847,7 +3849,6 @@ export class AgentTurnReactor {
           ...(mode === "design" ? [designInstructions(await listDesigns(workspace))] : []),
         ].filter(Boolean).join("\n\n") || undefined,
         stack: project.stack,
-        ...(this.options.webGuidance ? { webGuidance: this.options.webGuidance } : {}),
         ...(live ? { preview: previewNote(live, nativeBrowser !== false) } : {}),
         // The preset and the mode travel together: each mode's prompt
         // describes its own tools, and only its preset offers them. A plan
@@ -5108,7 +5109,6 @@ export class AgentTurnReactor {
         outputTools: outputTools && Boolean(bridge),
         captureWrapper,
         threadId: input.threadId,
-        webGuidance: this.options.webGuidance ?? null,
         // OMP has the browser as host tools; Claude Code and Codex on the bridge.
         preview: input.preview
           ? previewNote(input.preview, !input.sealed && (provider === "omp" ? this.#browserOn(input.agentSettings) : Boolean(browserTools && bridge)))

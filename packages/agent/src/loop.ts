@@ -61,8 +61,6 @@ export interface TurnInput {
   stack: string | null;
   preset: ToolPreset;
   registry: RegistryOptions;
-  /** The Modern Web Guidance CLI; the prompt names it when the turn has `bash`. */
-  webGuidance?: string;
   /** The live preview note (`previewNote`): goes last in the prompt, uncached. */
   preview?: string | null;
   /**
@@ -227,10 +225,6 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
         // registry exactly when the rules that teach it are in the prompt.
         widgets: input.registry.widgets ?? true,
         threadId,
-        // Only where the turn has a shell to run it from.
-        ...(input.webGuidance && !input.toolset && toolsFor(input.preset, input.registry).some((tool) => tool.name === "bash")
-          ? { webGuidance: input.webGuidance }
-          : {}),
         ...(input.preview ? { preview: input.preview } : {}),
         signal,
       });

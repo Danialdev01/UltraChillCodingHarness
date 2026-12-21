@@ -406,7 +406,10 @@ function Chip({
     <label
       title={title}
       className={cn(
-        "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs select-none transition-colors",
+        // relative: the sr-only checkbox is absolutely positioned, so it must sit
+        // inside the chip. Otherwise its box lands on <main>, and focusing it
+        // scrolls <main> (overflow hidden) instead of the page, cutting off the view.
+        "relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs select-none transition-colors",
         "has-focus-visible:ring-ring/50 has-focus-visible:ring-[3px] has-disabled:pointer-events-none has-disabled:opacity-60",
         checked ? "border-foreground/80 bg-foreground text-background" : "bg-background text-muted-foreground hover:text-foreground",
       )}

@@ -1,7 +1,7 @@
 import type { TextPart } from "./completion.js";
 import { DOCUMENTATION_RULES } from "./documents.js";
 import type { Executor } from "./executor.js";
-import { LONG_TASK_RULES, progressFileFor, WEB_GUIDANCE_RULES, webGuidanceLine, WIDGET_PROMPT } from "@ucch/protocol/plain";
+import { LONG_TASK_RULES, progressFileFor, WIDGET_PROMPT } from "@ucch/protocol/plain";
 
 /** The `context.injected` sources this assembles, in prompt order. */
 export type ContextSource = "system_prompt" | "project_context" | "agents_md" | "file_tree";
@@ -27,11 +27,6 @@ export interface PromptInput {
   widgets?: boolean;
   /** The thread: names its progress file for long tasks (plan6 §5). Absent: no rule, no file. */
   threadId?: string;
-  /**
-   * The Modern Web Guidance CLI (`WEB_GUIDANCE_RULES`), for a turn whose
-   * tools include `bash` to run it. Absent: no rule.
-   */
-  webGuidance?: string;
   /**
    * The live preview note (`previewNote`), when the project's dev server is
    * serving. Volatile: it goes last, after the file tree, with no cache mark.
@@ -116,13 +111,6 @@ export async function buildPrompt(input: PromptInput): Promise<{
   if (input.mode === "documentation") parts.push({ source: "system_prompt", content: DOCUMENTATION_RULES });
   // Fixed text too, and on unless the workspace turned widgets off.
   if (input.widgets !== false) parts.push({ source: "system_prompt", content: WIDGET_PROMPT });
-  // The server's own path, the same on every turn, so it holds the prefix.
-  if (input.webGuidance) {
-    parts.push({
-      source: "system_prompt",
-      content: `${WEB_GUIDANCE_RULES}\n\n<runtime_info>\n${webGuidanceLine(input.webGuidance)}\n</runtime_info>`,
-    });
-  }
   // The rule alone, which is the same text in every session, ahead of the
   // project's context so the context's cache mark holds. This thread's own
   // path is in the volatile tail below: in here it would differ per session

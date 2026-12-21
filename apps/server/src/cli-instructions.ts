@@ -18,7 +18,6 @@ import {
   UCCH_SUBAGENT_RULES,
   UCCH_WORKING_RULES,
   VISUAL_CHECK_RULES,
-  WEB_GUIDANCE_RULES,
   WIDGET_PROMPT,
   type CliProviderId,
   type MessageMode,
@@ -164,8 +163,6 @@ export interface CliInstructionsInput {
   codeIndexMap?: string | null;
   /** The thread: names its progress file (plan6 §5). */
   threadId?: string;
-  /** The Modern Web Guidance CLI (`web-guidance.ts`), or null when it is not installed. */
-  webGuidance?: string | null;
   /**
    * The live preview note (`previewNote`), or null when nothing serves.
    * OMP gets it in its runtime info, rebuilt every turn; Claude Code and
@@ -199,13 +196,8 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
     ...(input.model ? { model: input.model } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
     ...(input.threadId && !input.planDraft ? { progressFile: progressFileFor(input.threadId) } : {}),
-    ...(input.webGuidance ? { webGuidance: input.webGuidance } : {}),
     ...(input.provider === "omp" && input.preview ? { preview: input.preview } : {}),
   });
-  // Every CLI has a shell to run it from: only an install without it goes without.
-  // How it should look, beside how to build it: the design rules go with
-  // the web guidance, on every install.
-  const webGuidance = input.webGuidance ? `${WEB_GUIDANCE_RULES}\n\n${DESIGN_QUALITY_RULES}` : DESIGN_QUALITY_RULES;
   // Looking at the result needs the browser; a plan draft builds nothing.
   const visualCheck = input.browserTools && !input.planDraft ? VISUAL_CHECK_RULES : null;
   // Only with a file to keep: the rule points at the path in the runtime info.
@@ -229,7 +221,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.imageTools ? IMAGE_TOOL_GUIDE : null,
       outputGuide,
       input.skillTools ? (input.skills ?? null) : null,
-      webGuidance,
+      DESIGN_QUALITY_RULES,
       visualCheck,
       tokenRules,
       widgetRules,
@@ -251,7 +243,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   }
 
   const knowledge = input.knowledge ? limitSection(input.knowledge.trimEnd(), MAX_CLI_KNOWLEDGE_BYTES) : null;
-  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null, tokenRules, webGuidance, visualCheck]
+  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null, tokenRules, DESIGN_QUALITY_RULES, visualCheck]
     .filter((part): part is string => Boolean(part))
     .join("\n\n");
   const guide = bridge

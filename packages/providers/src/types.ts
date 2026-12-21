@@ -268,9 +268,9 @@ export class RateLimitsAuthError extends Error {
 
 /** A plan's usage windows, 0-100, as the CLI reported them. */
 export interface ProviderRateLimits {
-  windows: { id: "session" | "weekly"; usedPercent: number; resetsAt: string | null; minutes?: number }[];
-  /** The CLI says the plan's limit is reached. */
-  limited: boolean;
+  windows: { id: "session" | "weekly"; usedPercent: number; resetsAt: string | null; minutes?: number; /** The limit is on this model's use alone. */ model?: "opus" | "sonnet" }[];
+  /** The CLI says the plan's limit is reached; null when it does not say either way. */
+  limited: boolean | null;
 }
 
 export interface AgentProvider {

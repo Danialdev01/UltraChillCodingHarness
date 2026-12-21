@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,6 @@ import { FakeProcessHost, stdout } from "@ucch/providers/testing";
 import { loadConfig } from "./config.js";
 import { ProviderService } from "./providers.js";
 import { terminalEnv } from "./terminals.js";
-import { webGuidanceFor } from "./web-guidance.js";
 
 const USER = "11111111-1111-1111-1111-111111111111";
 const SECRET = "ab".repeat(32);
@@ -89,15 +88,22 @@ describe("credential directories", () => {
     expect(await readFile(svc.ompGuardHook(USER), "utf8")).toBe(ompGuardHookSource());
   });
 
-  // Chrome's Modern Web Guidance, where each CLI looks for its user's own skills.
-  it("seed the Modern Web Guidance skill into each CLI's user skills folder, pointed at the local CLI", async () => {
+  it("take back the web guidance skill UCCH once seeded, and leave the person's own", async () => {
     const svc = service(new FakeProcessHost([]));
-    const guidance = webGuidanceFor({})!;
     for (const [id, sub] of [["claude", []], ["codex", []], ["omp", ["agent"]]] as const) {
-      const dir = svc.ensureCredsDir(USER, id);
-      const skill = await readFile(join(dir, ...sub, "skills", "modern-web-guidance", "SKILL.md"), "utf8");
-      expect(skill, id).toBe(guidance.skill);
-      expect(skill, id).toContain(`${guidance.command} search`);
+      const skills = join(svc.ensureCredsDir(USER, id), ...sub, "skills");
+      const [seeded, other] = [join(skills, "modern-web-guidance"), join(skills, "mine")];
+      for (const dir of [seeded, other]) await mkdir(dir, { recursive: true });
+      await writeFile(join(seeded, "SKILL.md"), "- The CLI is installed locally and pinned by UCCH: run it.\n");
+      await writeFile(join(other, "SKILL.md"), "mine\n");
+      svc.ensureCredsDir(USER, id);
+      expect(existsSync(seeded), id).toBe(false);
+      expect(existsSync(other), id).toBe(true);
+      // The same name, installed by the person: theirs.
+      await mkdir(seeded);
+      await writeFile(join(seeded, "SKILL.md"), "npx modern-web-guidance\n");
+      svc.ensureCredsDir(USER, id);
+      expect(existsSync(join(seeded, "SKILL.md")), id).toBe(true);
     }
   });
 
@@ -425,12 +431,12 @@ describe("subscription accounts (profiles)", () => {
 
   it("keep each account's Claude usage reading apart", async () => {
     const svc = service(new FakeProcessHost([]));
-    svc.quotas.record(USER, [{ id: "session", usedPercent: 40, resetsAt: null }], WORK);
+    svc.quotas.record(USER, "claude", [{ id: "session", usedPercent: 40, resetsAt: null }, { id: "weekly", usedPercent: 10, resetsAt: null }], WORK);
     const work = await svc.quotas.get(USER, "claude", WORK);
-    expect(work).toMatchObject({ status: "ok", windows: [{ usedPercent: 40 }] });
-    svc.quotas.record(USER, [{ id: "session", usedPercent: 90, resetsAt: null }]);
-    expect(await svc.quotas.get(USER, "claude", WORK)).toMatchObject({ windows: [{ usedPercent: 40 }] });
-    expect(await svc.quotas.get(USER, "claude")).toMatchObject({ windows: [{ usedPercent: 90 }] });
+    expect(work).toMatchObject({ status: "ok", windows: [{ usedPercent: 40 }, {}] });
+    svc.quotas.record(USER, "claude", [{ id: "session", usedPercent: 90, resetsAt: null }, { id: "weekly", usedPercent: 10, resetsAt: null }]);
+    expect(await svc.quotas.get(USER, "claude", WORK)).toMatchObject({ windows: [{ usedPercent: 40 }, {}] });
+    expect(await svc.quotas.get(USER, "claude")).toMatchObject({ windows: [{ usedPercent: 90 }, {}] });
     // Forgetting the subject forgets every account of it.
     svc.invalidate(USER);
     expect((await svc.quotas.get(USER, "claude", WORK)).status).not.toBe("ok");

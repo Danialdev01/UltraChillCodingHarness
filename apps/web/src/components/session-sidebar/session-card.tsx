@@ -9,6 +9,7 @@ import {
   GitBranchIcon,
   GitMergeIcon,
   HardDriveIcon,
+  HourglassIcon,
   MoreHorizontalIcon,
   PauseIcon,
   PinIcon,
@@ -279,7 +280,7 @@ function ActionItems({ actions }: { actions: readonly (SessionAction | "separato
  * takes this corner, so the status steps aside rather than sitting under it.
  */
 function StatusColumn({ status, time, hideOnHover }: { status: SessionStatus; time: string; hideOnHover: boolean }) {
-  const live = status === "running" || status === "paused" || status === "waiting_input" || status === "error"
+  const live = status === "queued" || status === "running" || status === "paused" || status === "waiting_input" || status === "error"
   return (
     <span
       className={cn(
@@ -303,6 +304,7 @@ function StatusColumn({ status, time, hideOnHover }: { status: SessionStatus; ti
 
 const STATUS_TEXT: Record<SessionStatus, string> = {
   idle: "",
+  queued: "Queued",
   running: "Running",
   paused: "Paused",
   waiting_input: "Needs input",
@@ -326,12 +328,18 @@ export function StatusBadge({ status }: { status: SessionStatus }) {
       className={cn(
         "flex items-center gap-1",
         status === "running" && "text-success",
-        (status === "paused" || status === "waiting_input") && "text-warning",
+        (status === "queued" || status === "paused" || status === "waiting_input") && "text-warning",
         status === "error" && "text-destructive",
       )}
       aria-hidden
     >
-      {status === "paused" ? <PauseIcon className="size-3" /> : <StatusDot status={status} />}
+      {status === "paused" ? (
+        <PauseIcon className="size-3" />
+      ) : status === "queued" ? (
+        <HourglassIcon className="size-3" />
+      ) : (
+        <StatusDot status={status} />
+      )}
       {STATUS_TEXT[status]}
     </span>
   )

@@ -94,6 +94,10 @@ const Env = z.object({
   WORKSPACE_ROOT: z.string().default("/srv/ucch/workspaces"),
   /** Where workspace backups kept on main go (plan10 H4); `/data/workspace-backups` in the image. Default: `workspace-backups` beside WORKSPACE_ROOT. */
   BACKUP_DIR: z.string().optional(),
+  /** Where tasks go a week after they are Done, one JSON object per line (`task-archive.ts`). Default: `logs/completed-tasks.log` beside WORKSPACE_ROOT. */
+  TASK_LOG_FILE: z.string().min(1).optional(),
+  /** Where the services' logs are kept, one folder each, for the live-metrics URL (`metrics-logs.ts`). Default: `logs` beside WORKSPACE_ROOT. */
+  LOG_DIR: z.string().min(1).optional(),
   /** The largest `.ucchws` an import accepts. */
   IMPORT_MAX_BYTES: z.coerce.number().int().positive().default(20 * 1024 ** 3),
 
@@ -172,12 +176,6 @@ const Env = z.object({
    * `doc_inspect`, billed to the person's own key like search.
    */
   DOC_KIT_DIR: z.string().optional(),
-  /**
-   * Chrome's Modern Web Guidance skill folder (`web-guidance.ts`): found in
-   * the server's own `modern-web-guidance` dependency unless moved. Every
-   * harness is pointed at its CLI; missing, none is.
-   */
-  WEB_GUIDANCE_DIR: z.string().optional(),
   DOC_PYTHON: z.string().default("python3"),
   DOC_VISION_MODEL: z.string().default("google/gemini-3.8-flash"),
   /**

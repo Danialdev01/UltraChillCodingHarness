@@ -40,13 +40,11 @@ export function createProviders(options: {
   codexSandbox?: CodexSandboxPolicy;
   /** `CODEX_TRANSPORT`; defaults to the app server where it can stand in for exec. */
   codexTransport?: CodexTransport;
-  /** Permission rules for tools that only read, which Claude Code runs unasked under Normal. */
-  claudeReadRules?: readonly string[];
   /** The Antigravity pilot's executable; absent, there is no Antigravity provider. */
   antigravity?: { bin: string; sandbox?: boolean };
 }): CliProviders {
   return {
-    claude: new ClaudeProvider(options.claudeBin, options.claudeReadRules),
+    claude: new ClaudeProvider(options.claudeBin),
     codex: new CodexProvider(options.codexBin, options.isRepo, options.codexSandbox, options.codexTransport),
     ...(options.ompBin ? { omp: new OmpProvider(options.ompBin) } : {}),
     ...(options.antigravity

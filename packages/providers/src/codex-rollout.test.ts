@@ -133,6 +133,26 @@ describe("withCodexContext", () => {
     expect(events.at(-1)?.type).toBe("agent.turn_completed");
   });
 
+  it("sends the plan's usage once each time it moves, even before the first call's tokens", async () => {
+    const first = await upTo(19);
+    const { base, path } = await home(first.text);
+    const input: ProviderRunInput = { ...ids, ctx: { cwd: base, env: { CODEX_HOME: base }, host: new FakeProcessHost([]) }, prompt: "again", resumeToken: SESSION, model: "gpt-6.1-sol" };
+    const line = (used_percent: number, limit_id = "codex") =>
+      `${JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: null, rate_limits: { limit_id, primary: { used_percent, window_minutes: 300, resets_at: 1794647687 } } } })}\n`;
+    const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 80));
+    const run = withCodexContext(input, () => fakeRun([], async () => {
+      await appendFile(path, line(12));
+      await pause();
+      await appendFile(path, line(12) + line(90, "codex_other"));
+      await pause();
+      await appendFile(path, line(14));
+    }), () => SESSION, Date.now, 20);
+    const events: DomainEvent[] = [];
+    for await (const event of run.events) events.push(event);
+    const limits = events.filter((e) => e.type === "agent.rate_limit");
+    expect(limits.map((e) => [e.provider, e.windows[0]?.usedPercent])).toEqual([["codex", 12], ["codex", 14]]);
+  });
+
   it("sends the turn's last-call reading and its own usage ahead of its end", async () => {
     const first = await upTo(19);
     const both = await upTo(29);

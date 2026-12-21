@@ -203,7 +203,7 @@ There is deliberately no push tool: agents may commit, only people push.
 
 **Environment variables.** Kept in `.agent/env.val`, committed with the project. Values are encrypted under a key derived from the project key, which is optional, set up in the new project dialog or under Manage, and never stored. The section is enabled once a key exists, and a value is only shown to someone who enters the key in the app. Names, tags and urls stay readable in the file, so anyone who can read the repository can read them. A public site never serves the file.
 
-**Quota rail.** The sidebar shows a bar each for Claude Code, Codex and OpenRouter: percent used and when it resets, read from the vendors, cached for a minute (`GET /api/account/quotas`, `/api/account/openrouter/quota`).
+**Quota rail.** The sidebar shows a bar each for Claude Code, Codex and OpenRouter: percent used and when it resets, read from the vendors, cached for a minute (`GET /api/account/quotas`, `/api/account/openrouter/quota`). Claude Code and Codex readings are kept per provider and account. They are read again as soon as a window resets, after a turn is refused for its limit, and as a running turn reports its usage (Claude's `rate_limit_event`, the `rate_limits` in Codex's rollout). A window past its reset reads 0%, and a reading kept from before a failed ask says when it was checked. The bar shows the session window, or the weekly one when that is over 90% and fuller. A limit noted on an account is lifted early when its CLI says there is room.
 
 ---
 
@@ -394,6 +394,8 @@ The dialog shows "Listening" / "Nothing on port" live.
 4. **Passed** → Done. **Failed** → `needs_input`: the person answers why (`POST …/tasks/:id/feedback`), and the next round gets the verdict and the answer. An error → `failed`, with a Retry button (`POST …/retry`).
 
 **Automation** (`PUT …/task-settings`): "Auto Run Tasks" moves Idea cards to Research on chosen weekdays at a time in a timezone (`task-scheduler.ts`). A run missed by a restart still starts within a grace window.
+
+**Archive** (`task-archive.ts`). A task that has been in Done for 7 days leaves the board and `.agent/todo.md`. Checked at start and hourly. Its title, description, project and completion time are appended to `logs/completed-tasks.log` beside `WORKSPACE_ROOT` (`TASK_LOG_FILE` to change it), one JSON object per line, and recorded in the Activity log as `task.archive`. The week counts from entering Done (`completed_at`): edits do not restart it, moving the task out and back does. The row is kept with `archived_at` set.
 
 **Conflicts.** Edits are optimistic and per-field. The server refuses only when a field you changed was changed by someone else meanwhile (`field-guard.ts`).
 

@@ -483,7 +483,7 @@ describe("codexRateLimits", () => {
       primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1794647687 },
       secondary: { usedPercent: 133, windowDurationMins: 10080, resetsAt: 1794834602 },
       rateLimitReachedType: null,
-    } })).toEqual({
+    }, ordinaryUsageAllowed: true })).toEqual({
       limited: false,
       windows: [
         { id: "session", usedPercent: 12, resetsAt: new Date(1794647687 * 1000).toISOString(), minutes: 300 },
@@ -491,7 +491,27 @@ describe("codexRateLimits", () => {
       ],
     });
     expect(codexRateLimits({ rateLimits: { primary: { usedPercent: 100 }, rateLimitReachedType: "primary" } }).limited).toBe(true);
-    expect(codexRateLimits(null)).toEqual({ windows: [], limited: false });
+    expect(codexRateLimits({ rateLimits: { primary: { usedPercent: 40 } }, ordinaryUsageAllowed: false }).limited).toBe(true);
+    // An older CLI does not say whether requests go through.
+    expect(codexRateLimits(null)).toEqual({ windows: [], limited: null });
+  });
+
+  it("reads the plan's usage from a rollout's token_count, and leaves out one model's own allowance", async () => {
+    const { codexRolloutRateLimit } = await import("./codex.js");
+    const limits = {
+      limit_id: "codex",
+      primary: { used_percent: 100, window_minutes: 300, resets_at: 1794647687 },
+      secondary: { used_percent: 31.5, window_minutes: 10080, resets_at: 1794834602 },
+      rate_limit_reached_type: "rate_limit_reached",
+    };
+    const at = new Date(1794647687 * 1000).toISOString();
+    expect(codexRolloutRateLimit(limits)).toEqual({ status: "rejected", resetsAt: at, windows: [
+      { id: "session", usedPercent: 100, resetsAt: at, minutes: 300 },
+      { id: "weekly", usedPercent: 31.5, resetsAt: new Date(1794834602 * 1000).toISOString(), minutes: 10080 },
+    ] });
+    expect(codexRolloutRateLimit({ ...limits, rate_limit_reached_type: null })).toMatchObject({ status: "allowed", resetsAt: null });
+    expect(codexRolloutRateLimit({ ...limits, limit_id: "codex_other" })).toBeNull();
+    expect(codexRolloutRateLimit({ limit_id: "codex", primary: null, secondary: null })).toBeNull();
   });
 
   it("asks the CLI's own app server, never a vendor endpoint", async () => {

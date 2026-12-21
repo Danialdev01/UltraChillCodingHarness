@@ -21,10 +21,12 @@ export interface QuotaWindow {
   usedPercent: number;
   resetsAt: string | null;
   detail?: string;
+  /** The limit is on this model's use alone. */
+  model?: "opus" | "sonnet";
 }
 
 export type SessionQuota =
-  | { provider: QuotaProvider; status: "ok"; windows: QuotaWindow[]; checkedAt: string }
+  | { provider: QuotaProvider; status: "ok"; windows: QuotaWindow[]; checkedAt: string; stale?: boolean; error?: string; limited?: true }
   | { provider: QuotaProvider; status: "no_auth" }
   | { provider: QuotaProvider; status: "unavailable"; error?: string };
 
@@ -42,11 +44,44 @@ export const QUOTA_PROVIDERS: ReadonlyArray<{ id: QuotaProvider; label: string; 
  *
  * The session window where there is one: it is the limit anyone about to
  * start a turn runs into first, and the weekly figure is a line in the
- * tooltip rather than a second bar. OpenRouter has only spend.
+ * tooltip rather than a second bar. A longer window that is nearly out and
+ * fuller than the session's takes its place, since it is the one that stops
+ * the next turn. OpenRouter has only spend.
  */
 export function primaryWindow(quota: SessionQuota): QuotaWindow | null {
   if (quota.status !== "ok") return null;
-  return quota.windows.find((w) => w.id === "session") ?? quota.windows[0] ?? null;
+  const shared = quota.windows.filter((w) => !w.model);
+  const session = shared.find((w) => w.id === "session") ?? shared[0] ?? quota.windows[0] ?? null;
+  const tight = shared.filter((w) => w.usedPercent >= QUOTA_FULL_RATIO * 100 && w.usedPercent > (session?.usedPercent ?? 0));
+  return tight.sort((a, b) => b.usedPercent - a.usedPercent)[0] ?? session;
+}
+
+const resetAt = (window: QuotaWindow) => (window.resetsAt ? Date.parse(window.resetsAt) : NaN);
+
+/** A reading as it stands at `now`: a window past its reset is empty again. The server does the same. */
+export function settleQuota(quota: SessionQuota, now: number): SessionQuota {
+  if (quota.status !== "ok" || !quota.windows.some((w) => resetAt(w) <= now)) return quota;
+  return {
+    ...quota,
+    limited: undefined,
+    windows: quota.windows.map((w) => (resetAt(w) <= now ? { ...w, usedPercent: 0, resetsAt: null } : w)),
+  };
+}
+
+/** How often the meters ask again. The server keeps each answer for a minute. */
+export const QUOTA_POLL_MS = 60_000;
+
+/** When to ask next: in a minute, or just after a window resets when that is sooner. */
+export function quotaPollMs(quotas: readonly (SessionQuota | undefined)[], now = Date.now()): number {
+  const resets = quotas.flatMap((q) => (q?.status === "ok" ? q.windows.map(resetAt) : [])).filter((at) => at > now);
+  return Math.max(2_000, Math.min(QUOTA_POLL_MS, ...resets.map((at) => at - now + 2_000)));
+}
+
+/** "checked 12m ago" for a reading kept from before a failed ask, else "". */
+export function formatStale(quota: SessionQuota | undefined, now = Date.now()): string {
+  if (quota?.status !== "ok" || !quota.stale) return "";
+  const minutes = Math.max(1, Math.round((now - Date.parse(quota.checkedAt)) / 60_000));
+  return `checked ${minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h`} ago`;
 }
 
 /**

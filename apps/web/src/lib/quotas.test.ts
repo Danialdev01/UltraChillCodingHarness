@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatResetsIn, primaryWindow, quotaTone, type SessionQuota } from "./quotas.js";
+import { formatResetsIn, formatStale, primaryWindow, quotaPollMs, quotaTone, settleQuota, type SessionQuota } from "./quotas.js";
 
 describe("which window the bar draws", () => {
   it("is the session window when there is one, else the first", () => {
@@ -41,5 +41,40 @@ describe("when it resets", () => {
     expect(formatResetsIn("2026-09-14T13:00:00Z", now)).toBe("resets in 3h");
     expect(formatResetsIn("2026-09-16T13:00:00Z", now)).toBe("resets in 2d 3h");
     expect(formatResetsIn("2026-09-21T10:00:00Z", now)).toBe("resets in 7d");
+  });
+});
+
+describe("a reading as time passes", () => {
+  const now = Date.parse("2026-12-21T10:19:30Z");
+  const quota: SessionQuota = {
+    provider: "claude", status: "ok", checkedAt: "2026-12-21T10:07:30Z", limited: true,
+    windows: [
+      { id: "session", label: "Session (5h)", usedPercent: 100, resetsAt: "2026-12-21T10:20:00Z" },
+      { id: "weekly", label: "Weekly", usedPercent: 46, resetsAt: "2026-12-26T23:00:00Z" },
+    ],
+  };
+
+  it("empties a window at its reset, and asks again just after it", () => {
+    expect(settleQuota(quota, now)).toBe(quota);
+    expect(quotaPollMs([quota, undefined], now)).toBe(32_000);
+    const after = settleQuota(quota, now + 30_000);
+    expect(after).toMatchObject({ windows: [{ usedPercent: 0, resetsAt: null }, { usedPercent: 46 }] });
+    expect(after.status === "ok" && after.limited).toBeFalsy();
+    expect(quotaPollMs([after], now + 30_000)).toBe(60_000);
+  });
+
+  it("draws the weekly window when it is the one nearly out, never one model's", () => {
+    const windows = (weekly: number, opus: number): SessionQuota => ({ ...quota, windows: [
+      { id: "session", label: "Session (5h)", usedPercent: 3, resetsAt: null },
+      { id: "weekly", label: "Weekly", usedPercent: weekly, resetsAt: null },
+      { id: "weekly", label: "Weekly (Opus)", usedPercent: opus, resetsAt: null, model: "opus" },
+    ] });
+    expect(primaryWindow(windows(80, 100))?.id).toBe("session");
+    expect(primaryWindow(windows(100, 0))?.label).toBe("Weekly");
+  });
+
+  it("says how old a kept reading is", () => {
+    expect(formatStale(quota, now)).toBe("");
+    expect(formatStale({ ...quota, stale: true }, now)).toBe("checked 12m ago");
   });
 });

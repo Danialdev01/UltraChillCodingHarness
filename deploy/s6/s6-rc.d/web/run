@@ -6,6 +6,8 @@
 # on this same container's loopback. The heap limit is a flag rather than
 # NODE_OPTIONS, which would reach every process the server starts too.
 set -euo pipefail
+# Both streams, so web-log keeps the errors too.
+exec 2>&1
 cd /app/apps/web
 exec s6-setuidgid node env \
   NODE_ENV=production \

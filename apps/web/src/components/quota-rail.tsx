@@ -12,26 +12,24 @@ import { CodexMark } from "@/components/icons/harness/codex"
 import { cn } from "@/lib/utils"
 import { qk } from "@/lib/query-keys"
 import { formatUsd } from "@/lib/stats-format"
+import { useQuotaNow } from "@/lib/use-quota-now"
 import {
   ACCOUNT_QUOTA_GROUPS,
   BALANCE_FULL_USD,
   BALANCE_WARN_USD,
   formatPercent,
   formatResetsIn,
+  formatStale,
   primaryWindow,
+  QUOTA_POLL_MS,
+  quotaPollMs,
   quotaTone,
+  settleQuota,
   type AccountQuotaGroup,
   type AccountQuotas,
   type KeyAccountQuota,
   type SubscriptionAccountQuota,
 } from "@/lib/quotas"
-
-/**
- * How often the rail asks again. The server caches each answer for a
- * minute, so asking more often would only be told the same thing. React
- * Query skips the interval while the tab is hidden.
- */
-const POLL_MS = 60_000
 
 async function fetchAccountQuotas(): Promise<AccountQuotas> {
   const response = await fetch("/api/account/quotas/accounts", { credentials: "include" })
@@ -62,9 +60,9 @@ interface Reading {
   spoken: string
 }
 
-function subscriptionReading(account: SubscriptionAccountQuota): Reading {
+function subscriptionReading(account: SubscriptionAccountQuota, now: number): Reading {
   const base = { id: account.id, label: account.label, isDefault: account.isDefault, balance: false }
-  const { quota } = account
+  const quota = settleQuota(account.quota, now)
   if (quota.status === "no_auth") {
     return { ...base, fill: null, tone: "idle", off: true, value: "Not signed in", detail: "", spoken: "not signed in" }
   }
@@ -73,20 +71,20 @@ function subscriptionReading(account: SubscriptionAccountQuota): Reading {
   }
   const primary = primaryWindow(quota)
   if (!primary) return { ...base, fill: null, tone: "idle", off: false, value: "No limits", detail: "", spoken: "no limits" }
-  const resets = formatResetsIn(primary.resetsAt)
+  const resets = formatResetsIn(primary.resetsAt, now)
   // The other windows (weekly, per-model) as one line under the main one.
   const others = quota.windows
     .filter((w) => w !== primary)
     .map((w) => `${w.label} ${formatPercent(w.usedPercent)}`)
-  const detail = [resets, ...others].filter(Boolean).join(" · ")
+  const detail = [resets, ...others, formatStale(quota, now)].filter(Boolean).join(" · ")
   return {
     ...base,
     fill: primary.usedPercent,
-    tone: quotaTone(primary.usedPercent),
+    tone: quota.limited ? "full" : quotaTone(primary.usedPercent),
     off: false,
-    value: formatPercent(primary.usedPercent),
+    value: quota.limited ? "Limit reached" : primary.id === "session" ? formatPercent(primary.usedPercent) : `${primary.label} ${formatPercent(primary.usedPercent)}`,
     detail,
-    spoken: `${formatPercent(primary.usedPercent)} used${resets ? `, ${resets}` : ""}`,
+    spoken: `${quota.limited ? "limit reached, " : ""}${primary.label} ${formatPercent(primary.usedPercent)} used${resets ? `, ${resets}` : ""}`,
   }
 }
 
@@ -122,9 +120,9 @@ function keyReading(account: KeyAccountQuota): Reading {
   return { ...base, balance: true, fill: null, tone, off: false, value: left, detail: credits.label, spoken: left }
 }
 
-function readingsOf(data: AccountQuotas, group: AccountQuotaGroup): Reading[] {
+function readingsOf(data: AccountQuotas, group: AccountQuotaGroup, now: number): Reading[] {
   return group === "claude" || group === "codex"
-    ? data[group].map(subscriptionReading)
+    ? data[group].map((account) => subscriptionReading(account, now))
     : data[group].map(keyReading)
 }
 
@@ -151,13 +149,14 @@ export function QuotaRail() {
   const { data } = useQuery({
     queryKey: qk.quotas.accounts,
     queryFn: fetchAccountQuotas,
-    refetchInterval: POLL_MS,
-    staleTime: POLL_MS / 2,
+    refetchInterval: ({ state }) => quotaPollMs([...(state.data?.claude ?? []), ...(state.data?.codex ?? [])].map((a) => a.quota)),
+    staleTime: QUOTA_POLL_MS / 2,
   })
+  const now = useQuotaNow()
 
   const groups = ACCOUNT_QUOTA_GROUPS.map((group) => ({
     ...group,
-    readings: data ? readingsOf(data, group.id) : [],
+    readings: data ? readingsOf(data, group.id, now) : [],
   }))
   const shown = groups.filter((g) => connected(g.readings))
   const worst = shown.flatMap((g) => g.readings).some((r) => r.tone === "full")
@@ -332,7 +331,7 @@ function CardGroup({ group, label, readings }: { group: AccountQuotaGroup; label
                   {reading.value}
                 </span>
               </span>
-              {reading.detail && <span className="text-text-subtle truncate pl-3.5 text-2xs tabular-nums">{reading.detail}</span>}
+              {reading.detail && <span className="text-text-subtle pl-3.5 text-2xs text-pretty tabular-nums">{reading.detail}</span>}
             </li>
           ))}
         </ul>

@@ -781,7 +781,7 @@ const AgentRetry = z.object({
 
 /**
  * A subscription's usage, as the CLI itself reported it during a turn
- * (Claude Code's `rate_limit_event`). Never looked up by the server with
+ * (Claude Code's `rate_limit_event`, Codex's rollout). Never looked up by the server with
  * the login's token: the CLI's own words are the only source. Transient,
  * like `context.usage`: the server keeps the latest reading per account
  * for the usage meters, and the next one supersedes it.
@@ -800,6 +800,7 @@ const AgentRateLimit = z.object({
       id: z.enum(["session", "weekly"]),
       usedPercent: z.number().min(0).max(100),
       resetsAt: z.string().nullable(),
+      minutes: z.number().optional(),
     }),
   ),
 });

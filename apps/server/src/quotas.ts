@@ -18,8 +18,9 @@ import { profileKey, type ProfileRef } from "./profile-ref.js";
  * the vendors with the login's token (the harness does not read, copy or
  * use what a CLI's sign-in wrote): Codex answers `account/rateLimits/read`
  * on its own app server, Claude Code the `get_usage` control request, both
- * whenever asked and without running a turn. Claude's turns also report
- * their usage (`rate_limit_event`), which refreshes the reading for free.
+ * whenever asked and without running a turn. Turns also report their usage
+ * (Claude's `rate_limit_event`, the `token_count` lines of Codex's rollout),
+ * which refreshes the reading for free.
  */
 
 export interface QuotaWindow {
@@ -65,7 +66,7 @@ export interface QuotaFreshness {
 }
 
 export type SessionQuota =
-  | ({ provider: ProviderId; status: "ok"; windows: QuotaWindow[]; checkedAt: string; error?: string } & QuotaFreshness)
+  | ({ provider: ProviderId; status: "ok"; windows: QuotaWindow[]; checkedAt: string; error?: string; /** The vendor refuses requests now, whatever the windows read. */ limited?: true } & QuotaFreshness)
   | ({ provider: ProviderId; status: "no_auth" } & QuotaFreshness)
   | ({ provider: ProviderId; status: "unavailable"; error?: string } & QuotaFreshness);
 
@@ -131,14 +132,48 @@ export function openRouterWindows(quota: KeyQuota): QuotaWindow[] {
 
 const WINDOW_LABEL = { session: "Session (5h)", weekly: "Weekly" } as const;
 
+const MODEL_LABEL = { opus: "Opus", sonnet: "Sonnet" } as const;
+const WEEK_MINUTES = 7 * 24 * 60;
+
+function windowLabel(w: ProviderRateLimits["windows"][number]): string {
+  if (w.model) return `${WINDOW_LABEL[w.id]} (${MODEL_LABEL[w.model]})`;
+  if (w.id === "session") return w.minutes && w.minutes !== 300 ? `Session (${Math.round(w.minutes / 60)}h)` : WINDOW_LABEL.session;
+  // Some Codex plans meter a month, or a day, rather than a week.
+  if (!w.minutes || Math.abs(w.minutes - WEEK_MINUTES) < 24 * 60) return WINDOW_LABEL.weekly;
+  const days = Math.round(w.minutes / (24 * 60));
+  return days === 1 ? "Daily" : days >= 28 && days <= 31 ? "Monthly" : `${days}-day`;
+}
+
 /** A CLI's reading as the meters' windows. */
 export function cliWindows(windows: ProviderRateLimits["windows"]): QuotaWindow[] {
   return windows.map((w) => ({
     id: w.id,
-    label: w.id === "session" && w.minutes && w.minutes !== 300 ? `Session (${Math.round(w.minutes / 60)}h)` : WINDOW_LABEL[w.id],
+    label: windowLabel(w),
     usedPercent: clampPercent(w.usedPercent) ?? 0,
     resetsAt: isoOrNull(w.resetsAt),
+    ...(w.model ? { model: w.model } : {}),
   }));
+}
+
+/** Whether a window rolled over between `since` and `now`: what was read of it then is no longer true. */
+function rolledOver(window: QuotaWindow, since: number, now: number): boolean {
+  const at = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
+  return at > since && at <= now;
+}
+
+/**
+ * A kept reading as it stands at `now`: a window past its reset is empty
+ * again, and what it held before is not shown or acted on.
+ */
+export function settleQuota(quota: SessionQuota, now = Date.now()): SessionQuota {
+  if (quota.status !== "ok" || !quota.windows.some((w) => rolledOver(w, 0, now))) return quota;
+  const { limited: _limited, ...rest } = quota;
+  return { ...rest, windows: quota.windows.map((w) => (rolledOver(w, 0, now) ? { ...w, usedPercent: 0, resetsAt: null } : w)) };
+}
+
+/** Whether an account's plan refuses requests now, by its reading; a limit on one model alone is not that. */
+export function quotaSpent(quota: SessionQuota): boolean {
+  return quota.status === "ok" && (quota.limited === true || quota.windows.some((w) => w.id !== "spend" && !w.model && w.usedPercent >= 99));
 }
 
 /** What the quota service asks of the providers. */
@@ -147,94 +182,163 @@ export interface QuotaSource {
   rateLimits(subject: string, provider: "claude" | "codex", profile?: ProfileRef | null): Promise<ProviderRateLimits>;
   /** Whether the subject's CLI is signed in, by its own status check. */
   signedIn(subject: string, provider: "claude" | "codex", profile?: ProfileRef | null): Promise<boolean>;
+  /** The CLI just said the account has room: a limit noted on it earlier has lifted. */
+  hasRoom?(subject: string, provider: "claude" | "codex", profile?: ProfileRef | null): void;
 }
 
 /** How long an answer is reused: the meters poll, and each ask starts a CLI. */
 const QUOTA_TTL_MS = 60_000;
 /** How long a failed ask is reused before trying again. */
 const FAILED_TTL_MS = 15_000;
+/** After a refused turn, how long a reading with room does not overrule the refusal: the vendor's figures lag it. */
+const REFUSAL_HOLDS_MS = 5 * 60_000;
 
+type SubscriptionProvider = "claude" | "codex";
 type OkQuota = Extract<SessionQuota, { status: "ok" }>;
 
 /**
- * Subscription usage per credential subject (a user, or `ws-<id>`) and
- * account (`profileKey`: the subject itself for its Default account).
+ * Subscription usage per credential subject (a user, or `ws-<id>`),
+ * provider and account.
  *
  * Both CLIs are asked outside any turn (Codex's app server, Claude Code's
- * `get_usage` control request) and the answer is reused for a minute; a
- * Claude turn's own `rate_limit_event` (`record`) counts as a fresh answer
- * too. When an ask fails (a timeout, the usage endpoint throttling), the
- * last good reading stays on the meter with its own `checkedAt`, rather
- * than the meter going blank.
+ * `get_usage` control request) and the answer is reused for a minute, or
+ * until one of its windows resets. A turn's own readings (`record`: Claude's
+ * `rate_limit_event`, Codex's rollout) count as fresh answers when they name
+ * every window. When an ask fails (a timeout, the usage endpoint
+ * throttling), the last good reading stays on the meter, marked `stale` and
+ * with its own `checkedAt`, rather than the meter going blank.
  */
 export class SubscriptionQuotaService {
   private readonly cache = new Map<string, { at: number; value: SessionQuota }>();
   private readonly lastGood = new Map<string, OkQuota>();
   private readonly pending = new Map<string, Promise<SessionQuota>>();
+  private readonly refusedAt = new Map<string, number>();
   constructor(private readonly source: QuotaSource) {}
 
-  /** A turn's `agent.rate_limit`: the subject's latest Claude reading. */
-  record(subject: string, windows: ProviderRateLimits["windows"], profile?: ProfileRef | null): void {
-    if (windows.length === 0) return;
-    const key = profileKey(subject, "claude", profile);
-    const now = Date.now();
-    // A turn's event can carry only the window it is about: keep the other.
-    const fresh = cliWindows(windows);
-    const kept = (this.lastGood.get(key)?.windows ?? []).filter((w) => !fresh.some((f) => f.id === w.id));
-    const value: OkQuota = { provider: "claude", status: "ok", windows: [...fresh, ...kept].sort(byWindow), checkedAt: new Date(now).toISOString() };
-    this.lastGood.set(key, value);
-    this.cache.set(key, { at: now, value });
+  /**
+   * The provider is part of the key: `profileKey` alone is the bare subject
+   * for the Default account of either, and the two would share one reading.
+   */
+  static key(subject: string, provider: SubscriptionProvider, profile?: ProfileRef | null): string {
+    return `${provider}:${profileKey(subject, provider, profile)}`;
   }
 
-  async get(subject: string, provider: "claude" | "codex", profile?: ProfileRef | null): Promise<SessionQuota> {
-    const key = profileKey(subject, provider, profile);
+  /** A turn's `agent.rate_limit`: the account's latest reading. */
+  record(subject: string, provider: SubscriptionProvider, windows: ProviderRateLimits["windows"], profile?: ProfileRef | null, limited = false): void {
+    if (windows.length === 0) return;
+    const key = SubscriptionQuotaService.key(subject, provider, profile);
+    const now = Date.now();
+    const last = this.lastGood.get(key);
+    const settled = last ? settleQuota(last, now) : null;
+    const before = settled?.status === "ok" ? settled.windows : [];
+    const fresh = cliWindows(windows);
+    // A turn's event can carry only the window it is about: keep the others.
+    const kept = before.filter((w) => !fresh.some((f) => f.id === w.id && f.model === w.model));
+    // Naming only some windows, it says nothing of the rest, so it does not
+    // put off the next ask, or a long turn would hold them at an old figure.
+    const whole = kept.length === 0 && (last !== undefined || fresh.length > 1);
+    const value: OkQuota = {
+      provider,
+      status: "ok",
+      windows: [...fresh, ...kept].sort(byWindow),
+      checkedAt: whole || !last ? new Date(now).toISOString() : last.checkedAt,
+      ...(limited ? { limited: true } : {}),
+    };
+    this.lastGood.set(key, value);
+    this.cache.set(key, { at: whole ? now : (this.cache.get(key)?.at ?? 0), value });
+  }
+
+  /** A turn was refused for the plan's limit: what is kept is out of date, so the next look asks. */
+  refused(subject: string, provider: SubscriptionProvider, profile?: ProfileRef | null): void {
+    const key = SubscriptionQuotaService.key(subject, provider, profile);
+    this.refusedAt.set(key, Date.now());
+    this.cache.delete(key);
+    // An ask from before the refusal is not an answer to it.
+    this.pending.delete(key);
+  }
+
+  async get(subject: string, provider: SubscriptionProvider, profile?: ProfileRef | null): Promise<SessionQuota> {
+    const key = SubscriptionQuotaService.key(subject, provider, profile);
     const hit = this.cache.get(key);
-    if (hit && Date.now() - hit.at < (hit.value.status === "unavailable" ? FAILED_TTL_MS : QUOTA_TTL_MS)) return hit.value;
+    if (hit && this.#fresh(hit)) return settleQuota(hit.value);
     const pending = this.pending.get(key);
     if (pending) return pending;
     const started = Date.now();
-    const lookup = this.lookup(subject, provider, key, profile).then((value) => {
-      // A turn's reading that landed while this ask ran is the newer one.
-      const current = this.cache.get(key);
-      if (current && current.at > started) return current.value;
-      this.cache.set(key, { at: Date.now(), value });
-      return value;
-    }).finally(() => this.pending.delete(key));
+    const lookup: Promise<SessionQuota> = this.lookup(subject, provider, profile).then(
+      (found) => {
+        // Forgotten or refused while it ran: the answer is to an older question.
+        if (this.pending.get(key) !== lookup) return this.get(subject, provider, profile);
+        this.pending.delete(key);
+        // A turn's reading that landed while this ask ran is the newer one.
+        const current = this.cache.get(key);
+        if (current && current.at > started) return settleQuota(current.value);
+        const value = this.#keep(key, found);
+        this.cache.set(key, { at: Date.now(), value });
+        if (found.room && Date.now() - (this.refusedAt.get(key) ?? 0) >= REFUSAL_HOLDS_MS) {
+          this.refusedAt.delete(key);
+          this.source.hasRoom?.(subject, provider, profile);
+        }
+        return settleQuota(value);
+      },
+      (error: unknown) => {
+        if (this.pending.get(key) === lookup) this.pending.delete(key);
+        throw error;
+      },
+    );
     this.pending.set(key, lookup);
     return lookup;
   }
 
   /**
    * Forgets readings after a sign-in or sign-out: one account's, by its
-   * `profileKey`, or a subject's and every account of it.
+   * `profileKey`, or a subject's and every account of it. An ask still
+   * running belongs to the login that is gone, and is discarded.
    */
   forget(key: string): void {
-    for (const map of [this.lastGood, this.cache]) {
-      for (const k of map.keys()) if (k === key || (!key.includes("/") && k.startsWith(`${key}/`))) map.delete(k);
+    for (const map of [this.lastGood, this.cache, this.pending, this.refusedAt]) {
+      for (const k of map.keys()) {
+        const own = k.slice(k.indexOf(":") + 1);
+        if (own === key || (!key.includes("/") && own.startsWith(`${key}/`))) map.delete(k);
+      }
     }
   }
 
-  private async lookup(subject: string, provider: "claude" | "codex", key: string, profile?: ProfileRef | null): Promise<SessionQuota> {
-    if (!(await this.source.signedIn(subject, provider, profile).catch(() => true))) {
-      this.lastGood.delete(key);
-      return { provider, status: "no_auth" };
-    }
-    try {
-      const { windows } = await this.source.rateLimits(subject, provider, profile);
-      if (windows.length === 0) throw new Error(`${provider === "claude" ? "Claude Code" : "Codex"} reported no plan usage`);
-      const value: OkQuota = { provider, status: "ok", windows: cliWindows(windows).sort(byWindow), checkedAt: new Date().toISOString() };
+  #fresh(hit: { at: number; value: SessionQuota }): boolean {
+    const now = Date.now();
+    if (now - hit.at >= (hit.value.status === "unavailable" ? FAILED_TTL_MS : QUOTA_TTL_MS)) return false;
+    return hit.value.status !== "ok" || !hit.value.windows.some((w) => rolledOver(w, hit.at, now));
+  }
+
+  /** An answer as the meter shows it: a failure falls back on the last good reading. */
+  #keep(key: string, { value }: { value: SessionQuota }): SessionQuota {
+    if (value.status === "ok") {
       this.lastGood.set(key, value);
       return value;
+    }
+    if (value.status === "no_auth") {
+      this.lastGood.delete(key);
+      return value;
+    }
+    const last = this.lastGood.get(key);
+    if (!last) return value;
+    return { ...last, stale: true, lastAttemptAt: new Date().toISOString(), ...(value.error ? { error: value.error } : {}) };
+  }
+
+  /** Asks the CLI. `room`: it says outright that requests go through. */
+  private async lookup(subject: string, provider: SubscriptionProvider, profile?: ProfileRef | null): Promise<{ value: SessionQuota; room?: boolean }> {
+    if (!(await this.source.signedIn(subject, provider, profile).catch(() => true))) return { value: { provider, status: "no_auth" } };
+    try {
+      const { windows, limited } = await this.source.rateLimits(subject, provider, profile);
+      if (windows.length === 0) throw new Error(`${provider === "claude" ? "Claude Code" : "Codex"} reported no plan usage`);
+      return {
+        value: { provider, status: "ok", windows: cliWindows(windows).sort(byWindow), checkedAt: new Date().toISOString(), ...(limited ? { limited: true } : {}) },
+        room: limited === false && windows.every((w) => w.usedPercent < 99),
+      };
     } catch (error) {
       // The CLI itself says it has no login: its status check was stale (or
       // could not run), and a kept reading would belong to the login it lost.
-      if (error instanceof RateLimitsAuthError) {
-        this.lastGood.delete(key);
-        return { provider, status: "no_auth" };
-      }
-      const last = this.lastGood.get(key);
-      if (last) return last;
-      return { provider, status: "unavailable", error: error instanceof Error ? error.message : String(error) };
+      if (error instanceof RateLimitsAuthError) return { value: { provider, status: "no_auth" } };
+      return { value: { provider, status: "unavailable", error: error instanceof Error ? error.message : String(error) } };
     }
   }
 }
@@ -242,7 +346,8 @@ export class SubscriptionQuotaService {
 /** Session before weekly, whatever order the CLI said them in. */
 function byWindow(a: QuotaWindow, b: QuotaWindow): number {
   const order = { session: 0, weekly: 1, spend: 2, other: 3 } as const;
-  return order[a.id] - order[b.id];
+  // A model's own limit after the one every model shares.
+  return order[a.id] - order[b.id] || Number(Boolean(a.model)) - Number(Boolean(b.model));
 }
 
 // -- Antigravity (plan11) -----------------------------------------------------

@@ -52,7 +52,6 @@ import { AgentTurnReactor, type SyncTurnGate } from "./agent.js";
 import { TurnScheduler } from "./turn-scheduler.js";
 import { BridgeLeases } from "./bridge-leases.js";
 import { documentsBackends } from "./documents.js";
-import { claudeWebGuidanceRules, webGuidanceFor } from "./web-guidance.js";
 import { DeliberationSettings, recoverDeliberations } from "./deliberations.js";
 import { researchBackends } from "./research.js";
 import { DIAGRAM_FILES, diagramAsk, extractMermaid, isDiagramKind, type DiagramKind } from "./diagrams.js";
@@ -205,6 +204,7 @@ import { EnvVarService } from "./env-vars.js";
 import { TasksService } from "./tasks.js";
 import { TodoMirror } from "./agent-todo.js";
 import { NotesMirror, type MirroredNote } from "./agent-notes.js";
+import { TaskArchiver } from "./task-archive.js";
 import { registerTaskRoutes } from "./tasks-routes.js";
 import { SessionQueue } from "./session-queue.js";
 import { createGateQueue, runDoneGate } from "./done-gate.js";
@@ -271,6 +271,9 @@ import {
 import { cachedCatalogue, catalogue, keyQuota, setOpenRouterBase, streamCompletion, type KeyQuota } from "./openrouter.js";
 import { isLoopback, LATENCY_BUCKETS, metricsAccess, recordVitals, registry, startRuntimeMetrics, StatementLabels } from "./metrics.js";
 import { DbSnapshotStore, MetricsHistory } from "./metrics-history.js";
+import { cleanValue } from "./metrics-data.js";
+import { ServiceLogs } from "./metrics-logs.js";
+import { systemReport } from "./metrics-system.js";
 import { MetricsUrlStore, registerMetricsUrlRoutes } from "./metrics-url-routes.js";
 import { recomputeProjectStats } from "./project-stats.js";
 import { removeCliSessionFiles, removeOrphanCliFiles } from "./cli-session-files.js";
@@ -726,7 +729,6 @@ const providerService = new ProviderService(
     ompBin: config.OMP_BIN,
     ...(antigravityAtBoot.enabled ? { antigravity: { bin: antigravityAtBoot.bin, sandbox: antigravityAtBoot.sandbox } } : {}),
     isRepo: (cwd) => existsSync(join(cwd, ".git")),
-    claudeReadRules: claudeWebGuidanceRules(webGuidanceFor(config)),
   }),
   (cwd) => runtimes.pathFor(cwd),
   projectEnv,
@@ -817,6 +819,10 @@ const agentProfiles = new AgentProfiles(
   // The Antigravity pilot's one profile, for its user alone (plan11).
   (subject) => (providerService.antigravityEligible(subject) ? ["antigravity"] : []),
 );
+
+providerService.onRoom = (subject, provider, profile) => {
+  void agentProfiles.clearLimited(subject, provider, profile).catch((error: unknown) => app.log.warn({ err: error, provider }, "clearing an account's limit failed"));
+};
 
 /**
  * Each account's session timer: at the minutes its schedule names, one small
@@ -1024,7 +1030,6 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     uploads,
     research: researchBackends(config),
     documents,
-    webGuidance: webGuidanceFor(config)?.command ?? null,
     previewProbe: async (port, projectId) => {
       const target = await previewBindings.target(projectId, port);
       return PreviewGateway.reachable(target.hosts, target.port);
@@ -4846,6 +4851,15 @@ const taskScheduler = new TaskScheduler({
 });
 taskScheduler.start();
 
+/** Tasks a week in Done leave the board for a log file and the Activity log. */
+new TaskArchiver({
+  tasks: tasksService,
+  file: config.TASK_LOG_FILE ?? join(dirname(config.WORKSPACE_ROOT), "logs", "completed-tasks.log"),
+  audit: (input) => audit.record(input),
+  announce: announceTaskEvent,
+  onError: (err) => app.log.error({ err }, "could not archive completed tasks"),
+}).start();
+
 registerTaskRoutes(app, {
   originOf,
   audit: (input) => audit.record(input),
@@ -5489,6 +5503,10 @@ registerDockerRoutes(app, {
 
 registerMetricsUrlRoutes(app, {
   store: metricsUrl,
+  db,
+  logs: new ServiceLogs(config.LOG_DIR ?? join(dirname(config.WORKSPACE_ROOT), "logs"), (value) => cleanValue(value, 8_000)),
+  containerLogs: dockerMonitor ? (id, tail) => dockerMonitor.logs(id, tail) : null,
+  system: () => systemReport({ db, config, boot: boot.record, docker: dockerMonitor }),
   history: metricsHistory,
   registry,
   bootId: metricsBootId,
