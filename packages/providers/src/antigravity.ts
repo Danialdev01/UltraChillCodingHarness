@@ -1005,7 +1005,7 @@ class AntigravityTurn {
     if (this.#interrupted) return;
 
     const caps = init.agentCapabilities ?? {};
-    const base = { cwd: input.ctx.cwd, mcpServers: [] as unknown[] };
+    const base = { cwd: input.ctx.cwd, mcpServers: acpMcpServers(input) };
     let setup: SessionSetup;
     let fresh = true;
     if (input.resumeToken) {
@@ -1277,6 +1277,20 @@ export class ResumeError extends Error {
 
 /** The text a failed resume's turn starts with, for the server to recognise. */
 export const ANTIGRAVITY_RESUME_FAILED_PREFIX = "Antigravity could not resume this conversation";
+
+/**
+ * The MCP servers a turn hands ACP: the caller's (the Terminal section's
+ * bridge), copied so ACP's JSON gets plain arrays. None otherwise: a project
+ * turn's Antigravity has no UCCH callback in its process tree (plan11).
+ */
+export function acpMcpServers(input: Pick<ProviderRunInput, "acpMcpServers">): unknown[] {
+  return (input.acpMcpServers ?? []).map((server) => ({
+    name: server.name,
+    command: server.command,
+    args: [...server.args],
+    env: server.env.map(({ name, value }) => ({ name, value })),
+  }));
+}
 
 function declineOutcome(options: PermissionOption[]): unknown {
   const reject = options.find((o) => o.kind === "reject_once");

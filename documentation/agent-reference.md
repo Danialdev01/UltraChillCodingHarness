@@ -53,6 +53,15 @@ Search this file for the area you are changing; the code is the truth where they
 
 - Settings → Skills offers four optional starter skills from `apps/server/src/starter-skills/` through the existing SKILL.md import.
 
+## Terminal agent
+
+The agent beside the Terminal section's shells works on one SSH host, not a project.
+
+- Conversations are per person and per host, kept until deleted: `remote_chats` and `remote_chat_events` (migration 0096), `apps/server/src/remote-chat-store.ts`. Memory (`RemoteChatReactor`, `remote-chat.ts`) holds only the live turn, open approvals, "allow for this conversation" and the queue (5 at most; drains after a finished or failed turn, not after Stop). Realtime: `remote_chat.event`, `remote_chat.queue`.
+- Harnesses: `native` runs `runRemoteTurn` with `REMOTE_TOOLSET` on an `SshExecutor` / `TerminalExecutor`. Claude Code, Codex, OMP and Antigravity run `runRemoteCliTurn` (`agent.ts`, helpers in `remote-cli-turn.ts`) in an empty scratch folder `<CREDS_ROOT>/<user>/remote-chats/<chatId>`, signed in with the person's Default account. They act on the host only through the bridge's `ssh_*` tools (`packages/omp-bridge/src/tools/ssh.ts`, `UCCH_BRIDGE_SSH=1` lists nothing else), which reach the server through `collaboration()` → `options.remoteTools` → `runRemoteSshTool`, behind the same approval card. Claude Code has `--tools ""`; OMP the `remote` overlay preset (its own tools denied). Codex (read-only sandbox) and Antigravity keep their own tools on the UCCH machine: only the scratch folder and the prompt keep them to `ssh_*`.
+- Attachments: staged under `WORKSPACE_ROOT/.remote-uploads/<userId>/` (24 h, `remote-chat-uploads.ts`); images go to the model, other files are copied to `~/.ucch/uploads/<chatId>/` on the host and their paths added to the message.
+- Web: `components/terminal/remote-chat-panel.tsx` on the shared `components/composer/*` and `components/chat-message.tsx` (also used by `project-chat.tsx`); history in `remote-chat-history.tsx`. Voice there uses only the browser's recognition (no project to transcribe for).
+
 ## Project previews
 
 On Linux each project has a stable loopback address (`apps/server/src/preview-bindings.ts`). HTTP, WebSocket, preview status and agent browser routing use the project and port together. The share URL and app origin already include the unique project hash. Projects can use the same port by binding to `$UCCH_PREVIEW_HOST` in their own terminals, for example `php artisan serve --host="$UCCH_PREVIEW_HOST" --port=8000`. Restart old wildcard servers in fresh terminals. See [the preview spec](spec.md#14-live-preview).
@@ -67,6 +76,13 @@ OpenDocument and PDF files open in Collabora instead, through the server's WOPI 
 
 Markdown files open as a document in the notes' Tiptap editor (`components/markdown-file.tsx`) and save as you
 write; the pen in the path bar switches to the source. YAML frontmatter is kept aside and put back unchanged.
+
+## Text editor speed
+
+- The file view keeps the last 8 text editors mounted and hidden (`KEPT_EDITORS` in `components/code-editor.tsx`), so effects in `VimEditor` stay alive while a tab is in the background. An effect that must run on coming back keys on the `active` prop.
+- `VimEditor` is built once per file. The shared copy arrives as a change of the `collab` prop and is swapped in through the `binding` compartment. Don't key it on the collab generation again.
+- All collab documents share one socket (`lib/collab.ts`). Providers are `sessionAwareness: true` and must call `attach()`.
+- Timing: `lib/editor-timing.ts` and `scripts/bench-editor.mjs`. Results and method are in `documentation/plan/editor-performance.md`. Judge on a production build.
 
 ## Linting and packaging
 

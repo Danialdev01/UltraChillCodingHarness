@@ -93,6 +93,45 @@ describe("BridgeLeases", () => {
     expect(scheduler.stats().waiting.omp).toBe(0);
   });
 
+  it("holds the turn while its tool call waits for room on the server, and frees it once the call has a slot", async () => {
+    const { path, scheduler, leases } = await serve(5, 5000);
+    const heard: (string | null)[] = [];
+    leases.setHeldListener((holder, wait) => heard.push(wait ? `${holder.threadId}:${wait.reason}:${wait.ahead}` : `${holder.threadId}:free`));
+    // The governor holds every new start back: CPU is at its limit.
+    let room = false;
+    scheduler.setAdmissionGate(() => room, () => "cpu");
+    const { token } = leases.register({ ownerId: "u1", threadId: "t1" });
+    const call = ask(path, JSON.stringify({ type: "lease", token }));
+    await settle();
+    expect(leases.isHeld("t1")).toBe(true);
+    expect(heard).toEqual(["t1:cpu:0"]);
+    // A second call of the same turn waiting changes nothing the sidebar shows.
+    const second = ask(path, JSON.stringify({ type: "lease", token }));
+    await settle();
+    expect(heard).toEqual(["t1:cpu:0"]);
+    room = true;
+    scheduler.recheck();
+    expect(await call.answer).toEqual({ type: "granted" });
+    expect(await second.answer).toEqual({ type: "granted" });
+    await settle();
+    expect(leases.isHeld("t1")).toBe(false);
+    expect(heard).toEqual(["t1:cpu:0", "t1:free"]);
+  });
+
+  it("never holds a turn whose tool call starts at once, and frees one whose call gives up", async () => {
+    const { path, leases } = await serve(1, 100);
+    const heard: (string | null)[] = [];
+    leases.setHeldListener((holder, wait) => heard.push(wait ? `${holder.threadId}:${wait.reason}` : `${holder.threadId}:free`));
+    const { token } = leases.register({ ownerId: "u1", threadId: "t1" });
+    expect(await ask(path, JSON.stringify({ type: "lease", token })).answer).toEqual({ type: "granted" });
+    await settle();
+    expect(heard).toEqual([]);
+    expect(await ask(path, JSON.stringify({ type: "lease", token })).answer).toEqual({ type: "busy" });
+    await settle();
+    expect(heard).toEqual(["t1:server", "t1:free"]);
+    expect(leases.isHeld("t1")).toBe(false);
+  });
+
   it("refuses an unknown or revoked token, and anything that is not a lease request", async () => {
     const { path, scheduler, leases } = await serve(2);
     const unknown = ask(path, JSON.stringify({ type: "lease", token: "nope" }));

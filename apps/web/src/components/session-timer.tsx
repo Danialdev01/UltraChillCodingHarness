@@ -160,8 +160,8 @@ function sharedZone(accounts: StarterAccount[]): string {
 }
 
 /** Fires the starter now; resolves with the reason it failed, or null. */
-export async function startSessionNow(accountId: string, workspaceId?: string): Promise<string | null> {
-  const result = await runSessionTimer(accountId, workspaceId)
+export async function startSessionNow(accountId: string): Promise<string | null> {
+  const result = await runSessionTimer(accountId)
   return result.ok ? null : (result.error ?? "The session starter could not start a session.")
 }
 
@@ -178,28 +178,23 @@ type StarterAccount = AgentAccount & { provider: "claude" | "codex"; sessionTime
  */
 export function SessionStarterSection({
   accounts,
-  workspaceId,
-  readOnly,
   onChanged,
 }: {
   accounts: AgentAccount[] | null
-  workspaceId?: string
-  readOnly: boolean
   onChanged: () => void
 }) {
   const list = (accounts ?? []).filter(
     (a): a is StarterAccount => (a.provider === "claude" || a.provider === "codex") && a.sessionTimer !== null,
   )
-  const Heading = workspaceId ? "h3" : "h2"
   // The editor starts again from what the server has whenever a schedule changes there.
   const signature = list.map((a) => `${a.id}=${a.sessionTimer.cron ?? ""}@${a.sessionTimer.timezone ?? ""}`).join("|")
 
   return (
     <section aria-labelledby="session-starter-heading" className="flex w-full flex-col gap-3">
       <div>
-        <Heading id="session-starter-heading" className={cn("font-semibold", workspaceId ? "text-sm" : "text-base")}>
+        <h2 id="session-starter-heading" className="text-base font-semibold">
           Session starter
-        </Heading>
+        </h2>
         <p className="text-muted-foreground mt-1 max-w-[560px] text-xs leading-relaxed">
           At each starter time the harness sends a single <code className="font-mono">.</code> on the accounts you pick,
           so their {WINDOW_HOURS}-hour session window starts early. Start at 06:00 and the window is fresh again at 11:00.
@@ -214,8 +209,8 @@ export function SessionStarterSection({
         </p>
       ) : (
         <>
-          <StarterEditor key={signature} accounts={list} workspaceId={workspaceId} readOnly={readOnly} onChanged={onChanged} />
-          <AccountStatus accounts={list} workspaceId={workspaceId} readOnly={readOnly} onChanged={onChanged} />
+          <StarterEditor key={signature} accounts={list} onChanged={onChanged} />
+          <AccountStatus accounts={list} onChanged={onChanged} />
         </>
       )}
     </section>
@@ -226,13 +221,9 @@ type Draft = Starter & { key: number }
 
 function StarterEditor({
   accounts,
-  workspaceId,
-  readOnly,
   onChanged,
 }: {
   accounts: StarterAccount[]
-  workspaceId?: string
-  readOnly: boolean
   onChanged: () => void
 }) {
   const initial = React.useMemo(
@@ -289,7 +280,7 @@ function StarterEditor({
   async function save() {
     setBusy(true)
     setError(null)
-    const results = await Promise.allSettled(changes.map((c) => setSessionTimer(c.account.id, c.value, workspaceId)))
+    const results = await Promise.allSettled(changes.map((c) => setSessionTimer(c.account.id, c.value)))
     setBusy(false)
     const failures = results.flatMap((r, i) =>
       r.status === "rejected" ? [`${changes[i]!.account.label}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`] : [],
@@ -317,7 +308,6 @@ function StarterEditor({
               index={i}
               starter={starter}
               accounts={editable}
-              readOnly={readOnly}
               onChange={(patch) => update(starter.key, patch)}
               onRemove={() => setStarters((list) => list.filter((s) => s.key !== starter.key))}
             />
@@ -331,59 +321,55 @@ function StarterEditor({
             <p key={a.id} className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="text-foreground">{a.label}</span> keeps its custom cron
               <code className="bg-muted rounded px-1 font-mono">{a.sessionTimer.cron}</code>
-              {!readOnly && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="sm"
-                  className="h-auto px-0 text-xs"
-                  onClick={() => setReplaced((r) => [...r, a.id])}
-                >
-                  Use starter times instead
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto px-0 text-xs"
+                onClick={() => setReplaced((r) => [...r, a.id])}
+              >
+                Use starter times instead
+              </Button>
             </p>
           ))}
         </div>
       )}
 
-      {!readOnly && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t px-5 py-3">
-          <Button type="button" variant="outline" size="sm" onClick={add} disabled={editable.length === 0}>
-            <PlusIcon />
-            Add starter time
-          </Button>
-          <label className="flex items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Timezone</span>
-            <select
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-              className="border-input bg-background h-7 max-w-48 rounded-md border px-2 text-xs"
-            >
-              {zoneList.map((z) => (
-                <option key={z} value={z}>
-                  {z}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="ml-auto flex items-center gap-1.5">
-            {dirty && (
-              <Button type="button" variant="ghost" size="sm" onClick={reset} disabled={busy}>
-                Discard
-              </Button>
-            )}
-            <Button type="submit" size="sm" disabled={!dirty || incomplete || busy}>
-              {busy ? <Loader2Icon className="animate-spin" /> : <CheckIcon />}
-              Save
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t px-5 py-3">
+        <Button type="button" variant="outline" size="sm" onClick={add} disabled={editable.length === 0}>
+          <PlusIcon />
+          Add starter time
+        </Button>
+        <label className="flex items-center gap-2 text-xs">
+          <span className="text-muted-foreground">Timezone</span>
+          <select
+            value={timezone}
+            onChange={(e) => setTimezone(e.target.value)}
+            className="border-input bg-background h-7 max-w-48 rounded-md border px-2 text-xs"
+          >
+            {zoneList.map((z) => (
+              <option key={z} value={z}>
+                {z}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="ml-auto flex items-center gap-1.5">
+          {dirty && (
+            <Button type="button" variant="ghost" size="sm" onClick={reset} disabled={busy}>
+              Discard
             </Button>
-          </div>
-          {incomplete && (
-            <p className="text-muted-foreground w-full text-xs">Each starter time needs a time, a day and an account.</p>
           )}
-          {error && <p className="text-destructive w-full text-sm">{error}</p>}
+          <Button type="submit" size="sm" disabled={!dirty || incomplete || busy}>
+            {busy ? <Loader2Icon className="animate-spin" /> : <CheckIcon />}
+            Save
+          </Button>
         </div>
-      )}
+        {incomplete && (
+          <p className="text-muted-foreground w-full text-xs">Each starter time needs a time, a day and an account.</p>
+        )}
+        {error && <p className="text-destructive w-full text-sm">{error}</p>}
+      </div>
     </form>
   )
 }
@@ -424,14 +410,12 @@ function StarterCard({
   index,
   starter,
   accounts,
-  readOnly,
   onChange,
   onRemove,
 }: {
   index: number
   starter: Draft
   accounts: StarterAccount[]
-  readOnly: boolean
   onChange: (patch: Partial<Starter>) => void
   onRemove: () => void
 }) {
@@ -452,7 +436,6 @@ function StarterCard({
             type="time"
             required
             value={starter.time}
-            disabled={readOnly}
             onChange={(e) => onChange({ time: e.target.value })}
             className="h-9 w-32 font-mono text-base tabular-nums"
           />
@@ -460,50 +443,45 @@ function StarterCard({
             <span className="text-muted-foreground text-xs">window resets {addHours(starter.time, WINDOW_HOURS)}</span>
           )}
         </div>
-        {!readOnly && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground -ml-2 sm:mt-1"
-            onClick={onRemove}
-            aria-label={`Remove starter time ${index + 1}`}
-          >
-            <Trash2Icon />
-            Remove
-          </Button>
-        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground -ml-2 sm:mt-1"
+          onClick={onRemove}
+          aria-label={`Remove starter time ${index + 1}`}
+        >
+          <Trash2Icon />
+          Remove
+        </Button>
       </div>
 
       <div className="flex min-w-0 flex-col gap-3">
         <fieldset className="flex flex-col gap-1.5">
           <legend className="text-muted-foreground mb-1.5 flex w-full items-center gap-2 text-[11px] font-medium tracking-wide uppercase">
             Days
-            {!readOnly && (
-              <span className="ml-auto flex gap-2 font-normal tracking-normal normal-case">
-                <button
-                  type="button"
-                  className={cn("hover:text-foreground", sameDays(WEEKDAYS) && "text-foreground")}
-                  onClick={() => onChange({ days: [...WEEKDAYS] })}
-                >
-                  Weekdays
-                </button>
-                <button
-                  type="button"
-                  className={cn("hover:text-foreground", sameDays(EVERY_DAY) && "text-foreground")}
-                  onClick={() => onChange({ days: [...EVERY_DAY] })}
-                >
-                  Every day
-                </button>
-              </span>
-            )}
+            <span className="ml-auto flex gap-2 font-normal tracking-normal normal-case">
+              <button
+                type="button"
+                className={cn("hover:text-foreground", sameDays(WEEKDAYS) && "text-foreground")}
+                onClick={() => onChange({ days: [...WEEKDAYS] })}
+              >
+                Weekdays
+              </button>
+              <button
+                type="button"
+                className={cn("hover:text-foreground", sameDays(EVERY_DAY) && "text-foreground")}
+                onClick={() => onChange({ days: [...EVERY_DAY] })}
+              >
+                Every day
+              </button>
+            </span>
           </legend>
           <div className="flex flex-wrap gap-1.5">
             {WEEK_ORDER.map((d) => (
               <Chip
                 key={d}
                 checked={starter.days.includes(d)}
-                disabled={readOnly}
                 onChange={(on) => onChange({ days: toggle(starter.days, d, on) as number[] })}
               >
                 <span className="w-7 text-center">{DAYS[d]}</span>
@@ -519,7 +497,6 @@ function StarterCard({
               <Chip
                 key={a.id}
                 checked={starter.accounts.includes(a.id)}
-                disabled={readOnly}
                 title={`${a.label} · ${HARNESS[a.provider].name}`}
                 onChange={(on) => onChange({ accounts: toggle(starter.accounts, a.id, on) as string[] })}
               >
@@ -537,19 +514,15 @@ function StarterCard({
 /** Each account's last and next run, with a button to send the "." now. */
 function AccountStatus({
   accounts,
-  workspaceId,
-  readOnly,
   onChanged,
 }: {
   accounts: StarterAccount[]
-  workspaceId?: string
-  readOnly: boolean
   onChanged: () => void
 }) {
   return (
     <ul aria-label="Accounts" className="flex flex-col gap-1">
       {accounts.map((a) => (
-        <StatusRow key={a.id} account={a} workspaceId={workspaceId} readOnly={readOnly} onChanged={onChanged} />
+        <StatusRow key={a.id} account={a} onChanged={onChanged} />
       ))}
     </ul>
   )
@@ -557,13 +530,9 @@ function AccountStatus({
 
 function StatusRow({
   account,
-  workspaceId,
-  readOnly,
   onChanged,
 }: {
   account: StarterAccount
-  workspaceId?: string
-  readOnly: boolean
   onChanged: () => void
 }) {
   const [running, setRunning] = React.useState(false)
@@ -576,7 +545,7 @@ function StatusRow({
     setRunning(true)
     setError(null)
     try {
-      const failure = await startSessionNow(account.id, workspaceId)
+      const failure = await startSessionNow(account.id)
       if (failure) setError(failure)
       onChanged()
     } catch (e) {
@@ -603,19 +572,17 @@ function StatusRow({
             {failed ? `failed ${when(timer.lastRunAt)}` : `ran ${when(timer.lastRunAt)}`}
           </span>
         )}
-        {!readOnly && (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground ml-auto"
-            onClick={() => void run()}
-            disabled={running}
-            title="Send the . now"
-          >
-            {running ? <Loader2Icon className="animate-spin" /> : <PlayIcon />}
-            Start now
-          </Button>
-        )}
+        <Button
+          variant="ghost"
+          size="xs"
+          className="text-muted-foreground ml-auto"
+          onClick={() => void run()}
+          disabled={running}
+          title="Send the . now"
+        >
+          {running ? <Loader2Icon className="animate-spin" /> : <PlayIcon />}
+          Start now
+        </Button>
       </div>
       {failed && timer.lastError && <p className="text-warning mt-0.5">{timer.lastError}</p>}
       {error && <p className="text-destructive mt-0.5">{error}</p>}

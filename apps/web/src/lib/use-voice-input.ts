@@ -30,6 +30,8 @@ const NO_KEY =
   "This browser cannot transcribe speech itself. Add an OpenRouter key in Settings → AI Provider " +
   "to dictate here, or use Chrome, Edge or Safari.";
 
+const NO_ENGINE = "This browser cannot transcribe speech itself. Use Chrome, Edge or Safari to dictate here.";
+
 /**
  * The composer's mic.
  *
@@ -43,7 +45,11 @@ export function useVoiceInput({
   onTranscript,
   onError,
 }: {
-  hash: string;
+  /**
+   * The project the server transcribes for. Null where there is none (the
+   * agent beside the terminals): only the browser's own recognition works.
+   */
+  hash: string | null;
   onTranscript: (text: string) => void;
   onError: (message: string) => void;
 }) {
@@ -64,6 +70,7 @@ export function useVoiceInput({
   const callbacks = useRef({ onTranscript, onError });
   callbacks.current = { onTranscript, onError };
 
+  const noProject = hash === null;
   // Decided after mount: neither engine exists during SSR. The server is
   // asked even when the browser has an engine, because that engine may turn
   // out not to work.
@@ -72,6 +79,10 @@ export function useVoiceInput({
     const can = canRecord();
     setRecordable(can);
     if (!can) return;
+    if (noProject) {
+      setServer(false);
+      return;
+    }
     let live = true;
     void serverTranscribeAvailable().then((ok) => {
       if (live) setServer(ok);
@@ -79,7 +90,7 @@ export function useVoiceInput({
     return () => {
       live = false;
     };
-  }, []);
+  }, [noProject]);
 
   const engine: "speech" | "server" | null = speechWorks ? "speech" : recordable && server ? "server" : null;
   const unavailable =
@@ -89,7 +100,9 @@ export function useVoiceInput({
         ? typeof window !== "undefined" && !window.isSecureContext
           ? "Dictation needs a secure connection (https or localhost)."
           : "This browser cannot record audio."
-        : NO_KEY;
+        : hash === null
+          ? NO_ENGINE
+          : NO_KEY;
 
   const releaseMic = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -153,7 +166,8 @@ export function useVoiceInput({
           return;
         }
         setState("transcribing");
-        transcribeBlob(hash, blob).then(
+        // Only reached with a project: without one the server engine is never chosen.
+        transcribeBlob(hash ?? "", blob).then(
           (text) => {
             if (session.current !== id) return;
             if (text) callbacks.current.onTranscript(text);
@@ -211,7 +225,9 @@ export function useVoiceInput({
           void startRecording(id);
           return;
         }
-        callbacks.current.onError(recordable && server === false ? NO_KEY : describeSpeechError(event.error));
+        callbacks.current.onError(
+          recordable && server === false ? (hash === null ? NO_ENGINE : NO_KEY) : describeSpeechError(event.error),
+        );
         return;
       }
       callbacks.current.onError(describeSpeechError(event.error));
@@ -229,7 +245,7 @@ export function useVoiceInput({
       recognition.current = null;
       callbacks.current.onError(error instanceof Error ? error.message : String(error));
     }
-  }, [engine, recordable, server, startRecording, state, unavailable]);
+  }, [engine, hash, recordable, server, startRecording, state, unavailable]);
 
   return { state, supported: engine !== null, unavailable, engine, start, stop, abort };
 }

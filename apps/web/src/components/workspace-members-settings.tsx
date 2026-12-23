@@ -53,7 +53,7 @@ export const ROLE_LABELS: Record<WorkspaceRole, string> = {
 
 export const ROLE_BLURBS: Record<WorkspaceRole, string> = {
   owner: "Everything, including deleting the workspace.",
-  admin: "Manages members, sharing and the harness subscription.",
+  admin: "Manages members, sharing and the harness settings.",
   member: "Creates projects and sessions, and works with the agent.",
   viewer: "Reads projects and conversations; changes nothing.",
 }

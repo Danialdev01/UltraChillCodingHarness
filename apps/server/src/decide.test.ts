@@ -35,7 +35,6 @@ const member = (over: Partial<Membership> = {}): Membership => ({
 
 const workspace = (over: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot => ({
   id: WORKSPACE,
-  credentialPolicy: "member",
   membership: OWNER,
   ...over,
 });
@@ -832,24 +831,6 @@ describe("terminal commands", () => {
         error: { code: "invalid" },
       });
     });
-
-    it("signs in a workspace's subscription only for its credentials admin", () => {
-      const forWorkspace = { ...signIn, credentialWorkspaceId: WORKSPACE };
-      expect(run({ workspace: workspace() }, forWorkspace)).toMatchObject({ ok: true });
-      expect(run({ workspace: workspace({ membership: member({ role: "member" }) }) }, forWorkspace)).toMatchObject({
-        ok: false,
-        error: { code: "forbidden" },
-      });
-      expect(run({}, forWorkspace)).toMatchObject({ ok: false, error: { code: "not_found" } });
-    });
-  });
-
-  it("refuses a command terminal on the workspace's credentials", () => {
-    const d = run(
-      { project: project() },
-      { ...create, program: "command", commandId: "dev", credentialWorkspaceId: WORKSPACE },
-    );
-    expect(d).toMatchObject({ ok: false, error: { code: "invalid" } });
   });
 });
 
@@ -922,19 +903,6 @@ describe("workspace roles", () => {
       ok: true,
       events: [{ type: "thread.created", createdByUserId: USER, credentialSource: "member" }],
     });
-  });
-
-  it.each([
-    ["member", undefined, "member"],
-    ["workspace", "member", "member"],
-    ["either", undefined, "member"],
-    ["either", "workspace", "member"],
-  ] as const)("binds credentials under policy %s (asked %s) to %s", (policy, requested, expected) => {
-    const d = run(
-      { project: project(), workspace: workspace({ credentialPolicy: policy }) },
-      { type: "thread.create", projectId: PROJECT, ...(requested ? { credentialSource: requested } : {}) },
-    );
-    expect(d).toMatchObject({ ok: true, events: [{ type: "thread.created", credentialSource: expected }] });
   });
 });
 
@@ -1234,7 +1202,7 @@ describe("subscription accounts", () => {
   it("refuses a workspace subscription account even for sessions formerly billed to it", () => {
     const state = {
       project: project(),
-      workspace: workspace({ credentialPolicy: "workspace" }),
+      workspace: workspace(),
       thread: bound,
       profile: profile({ subject: `ws-${WORKSPACE}` }),
     };

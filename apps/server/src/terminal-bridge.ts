@@ -8,7 +8,6 @@ import { decryptSecret } from "./crypto.js";
 import { BRIDGE_CALL_OVERHEAD_SEC, bridgeServer } from "./omp-bridge-config.js";
 import { DEFAULT_OMP_SETTINGS, writeOmpOverlay } from "./omp-overlay.js";
 import { resolveModel, type OmpBridgeOptions } from "./agent.js";
-import { workspaceOfSubject } from "./providers.js";
 import { accountOpenRouterKey } from "./model-keys.js";
 
 /**
@@ -164,16 +163,13 @@ export class TerminalBridge {
 
 /**
  * `TerminalBridgeOptions.facts` from the database: the project's workspace
- * setting; the workspace's OpenRouter key for a workspace subject, else the
- * person's; the person's own default model.
+ * setting; the person's own OpenRouter key and default model.
  */
 export function terminalBridgeFacts(db: Database): TerminalBridgeOptions["facts"] {
-  return async (projectId, subject, userId) => {
+  return async (projectId, _subject, userId) => {
     const [project] = await db
       .select({
         agent: workspaces.agentSettings,
-        workspaceId: workspaces.id,
-        workspaceKey: workspaces.openrouterKeyEncrypted,
         trusted: projects.ompTrusted,
       })
       .from(projects)
@@ -187,15 +183,12 @@ export function terminalBridgeFacts(db: Database): TerminalBridgeOptions["facts"
       .where(eq(users.id, userId))
       .limit(1);
     if (!person) return null;
-    const workspace = workspaceOfSubject(subject);
-    // A workspace subject is only ever this project's own workspace.
-    if (workspace && workspace !== project.workspaceId) return null;
     const settings = readAgentSettings(project.agent);
     return {
       enabled: settings.ompBridge.enabled,
       memory: settings.memory,
       trusted: project.trusted === true,
-      openrouterKeyEncrypted: workspace ? project.workspaceKey : person.key,
+      openrouterKeyEncrypted: person.key,
       defaultModel: person.defaultModel,
     };
   };

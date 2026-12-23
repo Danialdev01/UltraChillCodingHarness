@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { SshHostRow } from "@ucch/db";
 import {
   mediaTypeFor,
+  REMOTE_CHAT_MAX_UPLOAD_BYTES,
   RemoteChatPermissionReply,
   RemoteChatSend,
   RemoteFolderCreate,
@@ -39,7 +40,10 @@ import { SshShellProcess } from "./ssh-terminal.js";
 import type { TerminalReactor } from "./terminals.js";
 import { TerminalExecutor } from "./terminal-executor.js";
 import { remoteSystemPrompt, RemoteChatBusy, RemoteChatNotFound, type RemoteChatReactor } from "./remote-chat.js";
+import { RemoteUploadError, type RemoteChatUploads } from "./remote-chat-uploads.js";
 import { contentDisposition } from "./uploads.js";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Principal = { userId: string };
 
@@ -56,6 +60,8 @@ export interface SshRouteDeps {
    */
   watched?: (terminalId: string) => boolean;
   chats: RemoteChatReactor;
+  /** Files staged for the agent's messages. */
+  chatUploads: RemoteChatUploads;
   /** `SECRET_KEY`; without it no credential can be stored, so no host can be. */
   secretKey: string | undefined;
   maxUploadBytes: number;
@@ -502,8 +508,9 @@ export function registerSshRoutes(app: FastifyInstance, deps: SshRouteDeps): voi
 
   /**
    * A message to the agent that works on this host. Replies once the turn
-   * has started; what it says and asks arrives on the caller's own topic
-   * as `remote_chat.event`.
+   * has started, or with `queued` when it waits behind the running one;
+   * what it says and asks arrives on the caller's own topic as
+   * `remote_chat.event`.
    */
   app.post<{ Params: { id: string } }>("/api/ssh-hosts/:id/chat", async (request, reply) => {
     const parsed = RemoteChatSend.safeParse(request.body);
@@ -513,19 +520,23 @@ export function registerSshRoutes(app: FastifyInstance, deps: SshRouteDeps): voi
     const secretKey = needSecret(reply);
     if (!secretKey) return reply;
     const { row, principal } = found;
+    const body = parsed.data;
     try {
-      deps.chats.send({
-        chatId: parsed.data.chatId,
+      const { queued } = await deps.chats.send({
+        chatId: body.chatId,
         userId: principal.userId,
         hostId: row.id,
         workspaceId: row.workspaceId,
-        text: parsed.data.text,
-        ...(parsed.data.selection ? { selection: parsed.data.selection } : {}),
-        ...(parsed.data.model ? { model: parsed.data.model } : {}),
+        text: body.text,
+        ...(body.selection ? { selection: body.selection } : {}),
+        ...(body.model ? { model: body.model } : {}),
+        ...(body.provider ? { provider: body.provider } : {}),
+        ...(body.effort ? { effort: body.effort } : {}),
+        ...(body.attachments?.length ? { attachments: body.attachments } : {}),
         executor: async () => {
           const pooled = await deps.pool.get(row, targetOf(row, secretKey));
           const ssh = new SshExecutor(pooled);
-          const terminalId = parsed.data.terminalId;
+          const terminalId = body.terminalId;
           const tap = () => (terminalId ? deps.terminals.tap(terminalId, principal.userId, row.id) : null);
           const inTerminal = tap() !== null;
           return {
@@ -540,23 +551,86 @@ export function registerSshRoutes(app: FastifyInstance, deps: SshRouteDeps): voi
               home: pooled.home,
               inTerminal,
             }),
+            placeFile: (path, bytes) => ssh.writeBytes(path, bytes),
           };
         },
       });
+      return reply.code(202).send({ chatId: body.chatId, queued });
     } catch (error) {
       if (error instanceof RemoteChatBusy) return reply.code(409).send({ error: error.message });
       if (error instanceof RemoteChatNotFound) return reply.code(404).send({ error: "conversation not found" });
       throw error;
     }
-    return reply.code(202).send({ chatId: parsed.data.chatId });
+  });
+
+  /** The caller's own conversations on this host, newest first; never anyone else's. */
+  app.get<{ Params: { id: string } }>("/api/ssh-hosts/:id/chats", async (request, reply) => {
+    const found = await hostFor(request, reply, "project.write");
+    if (!found) return reply;
+    return { chats: await deps.chats.list(found.principal.userId, found.row.id) };
   });
 
   app.get<{ Params: { chatId: string } }>("/api/remote-chats/:chatId", async (request, reply) => {
     const principal = await deps.principalFor(request.cookies);
     if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    const history = deps.chats.history(request.params.chatId, principal.userId);
+    if (!UUID.test(request.params.chatId)) return reply.code(404).send({ error: "conversation not found" });
+    const history = await deps.chats.history(request.params.chatId, principal.userId);
     if (!history) return reply.code(404).send({ error: "conversation not found" });
     return history;
+  });
+
+  /** Deletes one of the caller's conversations, stopping its turn first. */
+  app.delete<{ Params: { chatId: string } }>("/api/remote-chats/:chatId", async (request, reply) => {
+    const principal = await deps.principalFor(request.cookies);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    if (!UUID.test(request.params.chatId) || !(await deps.chats.delete(request.params.chatId, principal.userId))) {
+      return reply.code(404).send({ error: "conversation not found" });
+    }
+    return reply.code(204).send();
+  });
+
+  app.delete<{ Params: { chatId: string; queueId: string } }>("/api/remote-chats/:chatId/queue/:queueId", async (request, reply) => {
+    const principal = await deps.principalFor(request.cookies);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    if (!deps.chats.dequeue(request.params.chatId, request.params.queueId, principal.userId)) {
+      return reply.code(404).send({ error: "that message is no longer queued" });
+    }
+    return reply.code(204).send();
+  });
+
+  /**
+   * Stages a file for a message to the agent: the raw bytes as
+   * `application/octet-stream`, the name and type in the query. The
+   * conversation need not exist yet -- its first message may carry it --
+   * and the file is the caller's alone, whatever id they name.
+   */
+  app.post<{ Params: { chatId: string }; Querystring: { name?: string; type?: string } }>(
+    "/api/remote-chats/:chatId/uploads",
+    { bodyLimit: REMOTE_CHAT_MAX_UPLOAD_BYTES },
+    async (request, reply) => {
+      const principal = await deps.principalFor(request.cookies);
+      if (!principal) return reply.code(401).send({ error: "unauthorized" });
+      if (!UUID.test(request.params.chatId)) return reply.code(404).send({ error: "conversation not found" });
+      if (!Buffer.isBuffer(request.body)) return reply.code(415).send({ error: "send the file as application/octet-stream" });
+      const name = request.query.name?.trim();
+      if (!name) return reply.code(400).send({ error: "name the file" });
+      try {
+        const staged = await deps.chatUploads.stage(principal.userId, request.params.chatId, name, request.query.type ?? "", request.body);
+        return reply.code(201).send(staged);
+      } catch (error) {
+        if (error instanceof RemoteUploadError) return reply.code(error.status).send({ error: error.message });
+        throw error;
+      }
+    },
+  );
+
+  app.delete<{ Params: { chatId: string; uploadId: string } }>("/api/remote-chats/:chatId/uploads/:uploadId", async (request, reply) => {
+    const principal = await deps.principalFor(request.cookies);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    if (!(await deps.chatUploads.discard(principal.userId, request.params.uploadId))) {
+      return reply.code(404).send({ error: "upload not found" });
+    }
+    return reply.code(204).send();
   });
 
   app.post<{ Params: { chatId: string } }>("/api/remote-chats/:chatId/permission", async (request, reply) => {

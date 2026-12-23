@@ -23,11 +23,9 @@ export const WorkspacePermission = z.enum(WORKSPACE_PERMISSIONS);
 export type WorkspacePermission = z.infer<typeof WorkspacePermission>;
 
 /**
- * Whose harness subscription a workspace's turns run on.
- *
- *   member     each person's own Claude Code / OpenRouter / Codex login.
- *   workspace  the workspace's dedicated credentials, for everyone.
- *   either     chosen per session when it is started.
+ * Whose harness subscription a workspace's turns ran on. Every turn now bills
+ * its sender's own login (`member`); the other values are kept so stored
+ * workspaces, threads and backups from before still read.
  */
 export const CredentialPolicy = z.enum(["member", "workspace", "either"]);
 export type CredentialPolicy = z.infer<typeof CredentialPolicy>;
@@ -43,28 +41,3 @@ export interface Membership {
 }
 
 // What each role may do, and who may manage whom: `plain.ts`, for the browser.
-
-/**
- * Whose credentials a new thread binds to. Under `either` the starter's
- * choice wins, defaulting to their own.
- */
-export function resolveCredentialSource(
-  policy: CredentialPolicy,
-  requested?: CredentialSource | null,
-): CredentialSource {
-  if (policy === "either") return requested ?? "member";
-  return policy;
-}
-
-/**
- * Whose credentials a turn on an existing thread runs on. A fixed policy
- * overrides what the thread was started with, so switching a workspace to
- * dedicated credentials takes effect for old threads too.
- */
-export function effectiveCredentialSource(
-  policy: CredentialPolicy,
-  bound: CredentialSource | null | undefined,
-): CredentialSource {
-  if (policy === "either") return bound ?? "member";
-  return policy;
-}

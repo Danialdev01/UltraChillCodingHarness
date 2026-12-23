@@ -61,6 +61,8 @@ export class ThreadStore {
   #queued: number | null = null;
   /** What holds the waiting turn back, as the server last said; null when none waits or it did not say. */
   #queueReason: QueueReason | null = null;
+  /** The wait is a started turn's, held back by the server's limits (`agent.queued`'s `held`). */
+  #queueHeld = false;
   /** Sent messages the server has not acknowledged yet (`addPending`). */
   #pending: readonly ClientEvent[] = [];
   #contextUsage: ContextUsageEvent | null = null;
@@ -97,6 +99,11 @@ export class ThreadStore {
   /** Why the thread's waiting turn has not started (`agent.queued`'s reason); null when none waits. */
   get queueReason(): QueueReason | null {
     return this.#queueReason;
+  }
+
+  /** Whether the waiting turn has started and is held back by the server's limits, rather than not started yet. */
+  get queueHeld(): boolean {
+    return this.#queueHeld;
   }
 
   /** The provider's newest measure of the context, or null. */
@@ -144,9 +151,18 @@ export class ThreadStore {
       this.#pushDurable(row, row.seq);
     } else if (event.type === "agent.queued") {
       const reason = event.reason ?? null;
-      if (this.#queued === event.ahead && this.#queueReason === reason) return;
+      const held = event.held === true;
+      if (this.#queued === event.ahead && this.#queueReason === reason && this.#queueHeld === held) return;
       this.#queued = event.ahead;
       this.#queueReason = reason;
+      this.#queueHeld = held;
+      this.#changed("live");
+    } else if (event.type === "agent.admitted") {
+      // A held turn has room again: the agent goes on.
+      if (this.#queued === null) return;
+      this.#queued = null;
+      this.#queueReason = null;
+      this.#queueHeld = false;
       this.#changed("live");
     } else if (event.type === "context.usage") {
       this.#contextUsage = event;
@@ -244,6 +260,7 @@ export class ThreadStore {
     if ((event.type === "turn.started" || event.type === "turn.dequeued") && this.#queued !== null) {
       this.#queued = null;
       this.#queueReason = null;
+      this.#queueHeld = false;
       liveChanged = true;
     }
     if ((event.type === "agent.turn_completed" || event.type === "agent.turn_failed") && !this.#ended.has(event.turnId)) {

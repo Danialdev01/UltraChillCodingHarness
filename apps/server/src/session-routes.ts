@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { projects, threads, turns, users, workspaces, type Database } from "@ucch/db";
+import { nodes, projects, threads, turns, users, workspaces, type Database } from "@ucch/db";
 import { LIMIT_STOP_REASONS } from "@ucch/protocol";
 
 /** One session as the sidebar lists it, with its project. */
@@ -109,12 +109,15 @@ export async function listWorkspaceSessions(
       projectName: projects.name,
       projectMode: projects.location,
       projectHomeNodeId: projects.homeNodeId,
+      projectHomeNodeName: nodes.name,
       projectStack: projects.stack,
       projectBaseBranch: projects.defaultBranch,
       projectRepoUrl: projects.repoUrl,
     })
     .from(threads)
     .innerJoin(projects, eq(projects.id, threads.projectId))
+    // A native project's device, by name, for the card's device chip.
+    .leftJoin(nodes, eq(nodes.id, projects.homeNodeId))
     // A subagent's session is its parent's, not one of the sidebar's.
     .where(
       and(
@@ -135,11 +138,13 @@ export async function listWorkspaceSessions(
       stack: projects.stack,
       mode: projects.location,
       homeNodeId: projects.homeNodeId,
+      homeNodeName: nodes.name,
       lastActiveAt: projects.lastActiveAt,
       baseBranch: projects.defaultBranch,
       repoUrl: projects.repoUrl,
     })
     .from(projects)
+    .leftJoin(nodes, eq(nodes.id, projects.homeNodeId))
     .where(eq(projects.workspaceId, workspaceId));
 
   return {
@@ -147,7 +152,7 @@ export async function listWorkspaceSessions(
     // sessions auto-titled from a first message like "# Task: …", so a
     // running session could drop out of the sidebar mid-turn.
     sessions: rows
-      .map(({ projectId, projectHash, projectName, projectMode, projectHomeNodeId, projectStack, projectBaseBranch, projectRepoUrl, ...row }) => ({
+      .map(({ projectId, projectHash, projectName, projectMode, projectHomeNodeId, projectHomeNodeName, projectStack, projectBaseBranch, projectRepoUrl, ...row }) => ({
         ...row,
         project: {
           id: projectId,
@@ -155,6 +160,7 @@ export async function listWorkspaceSessions(
           name: projectName,
           mode: projectMode,
           homeNodeId: projectHomeNodeId,
+          homeNodeName: projectHomeNodeName,
           stack: projectStack,
           baseBranch: projectBaseBranch,
           repo: repoLabel(projectRepoUrl),
@@ -169,6 +175,8 @@ export interface SessionRouteDeps {
   principal: (request: FastifyRequest) => Promise<{ userId: string } | null>;
   /** Whether the caller is a member of the workspace (any role). */
   canView: (workspaceId: string, userId: string) => Promise<boolean>;
+  /** Whether a started turn of the thread is held back by the server's limits (a tool call waits for room). */
+  held?: (threadId: string) => boolean;
 }
 
 /**
@@ -197,7 +205,13 @@ export function registerSessionRoutes(app: FastifyInstance, deps: SessionRouteDe
       const listed = await listWorkspaceSessions(deps.db, request.params.id, {
         archived: request.query.archived === "1",
       });
-      return { workspaceName: workspace?.name ?? null, ...listed };
+      // A turn held back by the server's limits is open but not running:
+      // queued, as its card says live (`agent.queued` with `held`).
+      const held = deps.held;
+      const sessions = held
+        ? listed.sessions.map((session) => (session.status === "running" && held(session.id) ? { ...session, status: "queued" } : session))
+        : listed.sessions;
+      return { workspaceName: workspace?.name ?? null, ...listed, sessions };
     },
   );
 

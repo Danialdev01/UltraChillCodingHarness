@@ -74,6 +74,15 @@ function isMarkdownPath(path: string): boolean {
 }
 
 /**
+ * How many text editors stay mounted, hidden, behind the one on screen.
+ * Switching to one of them is a style change -- no read, no connection, no
+ * editor to build -- and it keeps its cursor, scroll and undo history.
+ * Each costs memory, so the least recently shown beyond this are let go
+ * (and reopen where they were left, through `editor-places`).
+ */
+const KEPT_EDITORS = 8
+
+/**
  * The file view: a tab per open file, and the active one's contents.
  *
  * The text comes from the project's workspace on disk and goes back to it.
@@ -144,6 +153,29 @@ export function CodeEditor() {
   const [picker, setPicker] = React.useState<
     { kind: "lines"; path: string; line: number } | { kind: "files" } | { kind: "buffers" } | null
   >(null)
+
+  // Most recently shown first, for `KEPT_EDITORS`.
+  const [recent, setRecent] = React.useState<readonly string[]>([])
+  React.useEffect(() => {
+    if (activeTab) setRecent((current) => [activeTab, ...current.filter((p) => p !== activeTab)].slice(0, KEPT_EDITORS))
+  }, [activeTab])
+
+  /** Shown in the text editor, rather than a preview, a document or a diagram. */
+  const inTextEditor = (path: string) => {
+    if (!collabora.loaded && isCollaboraFile(path)) return false
+    if (inCollabora(path) || officeKindFor(path)) return false
+    if (isPreviewable(path)) return false
+    // Still being read is fine: the shared copy may well arrive first.
+    if (buffers[path] === undefined && !loadingFiles.has(path)) return false
+    if (/\.drawio$/i.test(path) && (!drawio.loaded || (drawio.server !== null && !drawioAsXml.has(path)))) return false
+    if (isMarkdownPath(path) && !markdownAsSource.has(path)) return false
+    return true
+  }
+  // The active tab first, so it is never the one let go.
+  const kept = [activeTab, ...recent]
+    .filter((p, i, all): p is string => p !== null && all.indexOf(p) === i && tabs.includes(p) && inTextEditor(p))
+    .slice(0, KEPT_EDITORS)
+  const activeInTextEditor = activeTab !== null && kept.includes(activeTab)
 
   const onLeader = React.useCallback(
     (command: LeaderCommand, line: number) => {
@@ -399,7 +431,7 @@ export function CodeEditor() {
             </div>
           ) : !officeKind && !activeInCollabora && (isPreviewable(activeTab) ? (
             project && <FilePreview hash={targetOf(project)} path={activeTab} src={resourcePreviewUrl(activeTab)} />
-          ) : drawioPending || (loadingFiles.has(activeTab) && buffers[activeTab] === undefined) ? (
+          ) : activeInTextEditor ? null : drawioPending || (loadingFiles.has(activeTab) && buffers[activeTab] === undefined) ? (
             <div className="min-h-0 flex-1">
               <CodeLinesSkeleton />
             </div>
@@ -422,23 +454,28 @@ export function CodeEditor() {
               text={buffers[activeTab]!}
               onSave={(xml) => save(activeTab, xml)}
             />
-          ) : (
-            <LiveFile
-              key={activeTab}
-              path={activeTab}
-              initialText={buffers[activeTab]!}
-              text={buffers[activeTab]!}
-              onChange={(text) => setBuffer(activeTab, text)}
-              onSave={() => void save(activeTab)}
-              onChat={(from, to, command) => openCodeChat(activeTab, from, to, command)}
-              onLeader={onLeader}
-              // Only when it is this file's: the request outlives the click, and
-              // a line number from another file means nothing here.
-              reveal={reveal?.path === activeTab ? reveal : null}
-            />
-          ))}
+          ) : null)}
         </>
       )}
+
+      {/* The text editors, the active one and the last few behind it, hidden. */}
+      {kept.map((path) => (
+        <div key={path} className={cn("min-h-0 flex-1 flex-col", path === activeTab ? "flex" : "hidden")}>
+          <LiveFile
+            path={path}
+            active={path === activeTab}
+            initialText={buffers[path]}
+            text={buffers[path]}
+            onChange={(text) => setBuffer(path, text)}
+            onSave={() => void save(path)}
+            onChat={(from, to, command) => openCodeChat(path, from, to, command)}
+            onLeader={onLeader}
+            // Only when it is this file's: the request outlives the click, and
+            // a line number from another file means nothing here.
+            reveal={reveal?.path === path ? reveal : null}
+          />
+        </div>
+      ))}
 
       {/* Kept mounted while their tab is in the background: reopening a
           document would lose its place, and in Collabora its undo history. */}
@@ -506,11 +543,22 @@ export function CodeEditor() {
  * so opening it never flashes a skeleton. A document the service refuses or
  * cannot be reached for is edited the old way: saved with `:w`, over the
  * version it was opened at.
+ *
+ * The read and the shared copy are asked for together, and the editor opens
+ * on whichever comes first -- a skeleton only until then. It is one editor
+ * throughout: the shared copy is bound into it in place, not by building a
+ * second one.
  */
 function LiveFile({
   path,
+  initialText,
+  text,
   ...props
-}: React.ComponentProps<typeof VimEditorType>) {
+}: Omit<React.ComponentProps<typeof VimEditorType>, "initialText" | "text"> & {
+  /** The file as read, or undefined while the read is on its way. */
+  initialText: string | undefined
+  text: string | undefined
+}) {
   const { project, setLive, panelKey } = useFilesPanel()
   // Each session has its own place in a file.
   const placeKey = `${panelKey}:${path}`
@@ -532,19 +580,28 @@ function LiveFile({
     shown?.provider.setAwarenessField("user", user)
   }, [shown?.provider, user])
 
-  if (resource) return <VimEditor key="resource" path={path} placeKey={placeKey} {...props} />
-  if (!shown) return <VimEditor key="read" path={path} placeKey={placeKey} {...props} gitBase={gitBase} readOnly={!failed} />
+  if (!shown && text === undefined) {
+    return (
+      <div className="min-h-0 flex-1">
+        <CodeLinesSkeleton />
+      </div>
+    )
+  }
+  if (resource) return <VimEditor path={path} placeKey={placeKey} initialText={initialText!} text={text!} {...props} />
+  const ytext = shown?.provider.document.getText(FILE_FIELD)
   return (
     <VimEditor
-      key={shown.generation}
       path={path}
       placeKey={placeKey}
       {...props}
+      initialText={ytext ? ytext.toString() : initialText!}
+      text={text ?? ""}
       gitBase={gitBase}
-      collab={{ ytext: shown.provider.document.getText(FILE_FIELD), awareness: shown.provider.awareness }}
+      collab={shown && ytext ? { ytext, awareness: shown.provider.awareness } : undefined}
       // Out of touch: paused rather than kept, since a copy typed into
       // offline could not be merged back into one reopened from disk.
-      readOnly={!shown.connected || shown.readOnly}
+      // Before the shared copy, read-only unless it will never come.
+      readOnly={shown ? !shown.connected || shown.readOnly : !failed}
     />
   )
 }

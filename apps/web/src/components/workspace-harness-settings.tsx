@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ArrowRightLeftIcon, BotIcon, FoldVerticalIcon, BrainIcon, GitForkIcon, ListChecksIcon, Loader2Icon, PlugIcon, SparklesIcon } from "lucide-react"
+import { ArrowRightLeftIcon, FoldVerticalIcon, BrainIcon, GitForkIcon, ListChecksIcon, Loader2Icon, PlugIcon, SparklesIcon } from "lucide-react"
 import type { ProviderId } from "@ucch/protocol"
 
 import { CodeIndexSection, ProjectLinksSection } from "@/components/code-index-settings"
@@ -30,14 +30,7 @@ export function WorkspaceHarnessSettings({ workspace }: { workspace: Workspace }
 
   return (
     <div className="flex flex-col gap-4">
-      <SettingsSection
-        icon={BotIcon}
-        title="Harness subscription"
-        description="Each message uses the sender's AI provider account. Set up your provider in Settings → AI Provider."
-        bare
-      >
-        {loadError && <p role="alert" className="text-destructive mt-4 text-sm">{loadError}</p>}
-      </SettingsSection>
+      {loadError && <p role="alert" className="text-destructive text-sm">{loadError}</p>}
       {settings && (
         <AutoHandoffSection workspaceId={workspace.id} settings={settings} manages={manages} onChange={setSettings} />
       )}

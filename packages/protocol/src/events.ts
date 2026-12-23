@@ -509,6 +509,18 @@ const AgentQueued = z.object({
   threadId: z.string().uuid(),
   ahead: z.number().int().nonnegative(),
   reason: QueueReason.optional(),
+  /**
+   * The turn has started, and is held: its tool call waits for room on the
+   * server, so the agent cannot go on. The session reads as queued until
+   * `agent.admitted`. Absent for a turn that has not started yet.
+   */
+  held: z.literal(true).optional(),
+});
+
+/** A held turn (`agent.queued` with `held`) has room again, or stopped waiting. Transient. */
+const AgentAdmitted = z.object({
+  type: z.literal("agent.admitted"),
+  threadId: z.string().uuid(),
 });
 
 /**
@@ -2055,6 +2067,25 @@ const RemoteChatEvent = z.object({
   event: z.record(z.string(), z.unknown()),
 });
 
+/**
+ * The messages waiting behind a remote conversation's running turn, whole,
+ * to its user's own topic on every change: queued, removed, or started.
+ */
+const RemoteChatQueue = z.object({
+  type: z.literal("remote_chat.queue"),
+  chatId: z.string().uuid(),
+  queued: z.array(
+    z.object({
+      id: z.string(),
+      text: z.string(),
+      attachments: z.array(
+        z.object({ uploadId: z.string(), name: z.string(), mediaType: z.string(), size: z.number() }),
+      ),
+      queuedAt: z.string(),
+    }),
+  ),
+});
+
 // -- Git and previews --------------------------------------------------------
 
 const GitCommitted = z.object({
@@ -2223,6 +2254,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   TurnPaused,
   TurnResumed,
   AgentQueued,
+  AgentAdmitted,
   AgentChecksProgress,
   ContextInjected,
   TurnStarted,
@@ -2279,6 +2311,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   TerminalOutput,
   TerminalClosed,
   RemoteChatEvent,
+  RemoteChatQueue,
   GitCommitted,
   GitPushed,
   PreviewPublished,
@@ -2311,6 +2344,7 @@ const TRANSIENT: ReadonlySet<DomainEventType> = new Set([
   "terminal.output",
   "terminal.closed",
   "remote_chat.event",
+  "remote_chat.queue",
   "agent.thinking_delta",
   "agent.text_delta",
   "agent.output_progress",
@@ -2320,6 +2354,7 @@ const TRANSIENT: ReadonlySet<DomainEventType> = new Set([
   "agent.rate_limit",
   "context.usage",
   "agent.queued",
+  "agent.admitted",
   "agent.checks_progress",
   "aside.answered",
   "aside.failed",

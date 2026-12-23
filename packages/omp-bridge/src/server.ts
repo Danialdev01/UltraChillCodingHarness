@@ -16,6 +16,7 @@ import { registerBrowserTools } from "./tools/browser.js";
 import { imageGenerate } from "./tools/images.js";
 import { useSkill } from "./tools/skills.js";
 import { evaluatorTools, runTools } from "./tools/runs.js";
+import { sshTools } from "./tools/ssh.js";
 
 /**
  * The bridge as an MCP server: OMP's tools, offered to Claude Code and Codex
@@ -35,7 +36,9 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
   // OMP's tools only where the workspace turned the bridge on; `ucch_agent`
   // only where the turn may start subagents; `show_widget` where the
   // workspace allows widgets. Any of them can be the only one.
-  const tools = [
+  // The Terminal section's agent: the ssh tools alone, whatever else is set.
+  const ssh = config.ssh === true;
+  const tools = ssh ? sshTools : [
     ...(config.ompTools ? BRIDGE_TOOLS : []),
     ...(config.subagents ? [ucchAgent] : []),
     ...(config.messaging ? coordinationTools : []),
@@ -51,7 +54,7 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
     ...(config.evaluator ? evaluatorTools : []),
   ];
 
-  if (config.ompTools) server.registerTool(
+  if (config.ompTools && !ssh) server.registerTool(
     "omp_ping",
     {
       description: "Checks that the OMP bridge can start OMP: answers with the installed omp version.",
@@ -98,7 +101,7 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
   }
 
   // The shared browser, where the workspace allows it.
-  if (config.browser) registerBrowserTools(server, config);
+  if (config.browser && !ssh) registerBrowserTools(server, config);
 
   return server;
 }

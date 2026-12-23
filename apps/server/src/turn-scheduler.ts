@@ -182,11 +182,11 @@ export class TurnScheduler {
    * tool, rather than its whole turn stalling behind other people's work.
    * Null too if `signal` aborts first (the bridge went away).
    */
-  async lease(request: { ownerId: string; threadId: string; waitMs: number; signal?: AbortSignal }): Promise<(() => void) | null> {
+  async lease(request: { ownerId: string; threadId: string; waitMs: number; signal?: AbortSignal; onAhead?: TurnRequest["onAhead"] }): Promise<(() => void) | null> {
     const timeout = AbortSignal.timeout(Math.max(0, request.waitMs));
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
     try {
-      return await this.acquire({ ownerId: request.ownerId, kind: "omp", threadId: request.threadId, signal });
+      return await this.acquire({ ownerId: request.ownerId, kind: "omp", threadId: request.threadId, signal, ...(request.onAhead ? { onAhead: request.onAhead } : {}) });
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") return null;
       throw error;

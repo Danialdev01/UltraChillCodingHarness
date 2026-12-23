@@ -56,6 +56,13 @@ describe("activityOf", () => {
     expect(activityOf({ ...resume, reason: "limit" })).toBeNull();
   });
 
+  it("says queued while a started turn is held back by the server's limits, and running once it has room", () => {
+    expect(activityOf({ type: "agent.queued", threadId: THREAD, ahead: 0, reason: "cpu", held: true })).toEqual({ threadId: THREAD, state: "queued" });
+    expect(activityOf({ type: "agent.admitted", threadId: THREAD })).toEqual({ threadId: THREAD, state: "running" });
+    // A turn not yet started is queued already, from its message.
+    expect(activityOf({ type: "agent.queued", threadId: THREAD, ahead: 2, reason: "cpu" })).toBeNull();
+  });
+
   it("is null for everything else", () => {
     expect(activityOf({ type: "agent.text_delta", threadId: THREAD, turnId: TURN, text: "x" })).toBeNull();
     expect(activityOf({ type: "file.changed", projectId: PROJECT, path: "a", change: "modified" })).toBeNull();

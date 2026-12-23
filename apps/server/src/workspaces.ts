@@ -13,7 +13,6 @@ import {
 } from "@ucch/db";
 import {
   can,
-  CredentialPolicy,
   generateHash,
   permissionsOf,
   WorkspaceRole,
@@ -177,7 +176,6 @@ export interface WorkspaceSummary {
   /** True when somebody else owns it and the caller is a member. */
   shared: boolean;
   ownerName: string;
-  credentialPolicy: CredentialPolicy;
   /** Which server holds it, and its backup copy's (plan10 D, G). `local` is main. */
   primaryNodeId: string;
   secondaryNodeId: string | null;
@@ -210,11 +208,6 @@ export function toMembership(row: {
   };
 }
 
-export function toPolicy(value: string): CredentialPolicy {
-  const parsed = CredentialPolicy.safeParse(value);
-  return parsed.success ? parsed.data : "either";
-}
-
 /**
  * Workspaces are organisation, not project activity, so they live outside the
  * event log alongside users and sessions and are served over REST. See the
@@ -236,7 +229,6 @@ export class WorkspaceService {
         logo: workspaces.logo,
         logoBackground: workspaces.logoBackground,
         ownerUserId: workspaces.ownerUserId,
-        credentialPolicy: workspaces.credentialPolicy,
         primaryNodeId: workspaces.primaryNodeId,
         secondaryNodeId: workspaces.secondaryNodeId,
         redundancy: workspaces.redundancy,
@@ -271,7 +263,7 @@ export class WorkspaceService {
       .orderBy(asc(workspaces.createdAt));
 
     return rows.map(
-      ({ archivedAt, kind, ownerUserId, credentialPolicy, role, canCreateProject, canCreateSession, ...row }) => {
+      ({ archivedAt, kind, ownerUserId, role, canCreateProject, canCreateSession, ...row }) => {
         const membership = toMembership({ role, canCreateProject, canCreateSession });
         return {
           ...row,
@@ -280,7 +272,6 @@ export class WorkspaceService {
           role: membership.role,
           permissions: permissionsOf(membership),
           shared: ownerUserId !== userId,
-          credentialPolicy: toPolicy(credentialPolicy),
           redundancy: row.redundancy === "mirror" ? "mirror" : "none",
         };
       },

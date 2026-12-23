@@ -3,7 +3,7 @@ import { routeOf } from "@ucch/workspace-fs";
 import { readdir, rm } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import { modelKeys, users, workspaces, type Database } from "@ucch/db";
+import { modelKeys, users, type Database } from "@ucch/db";
 import { ensureCli } from "./native-tools.js";
 import type { CliProviderId, ProviderId, ReasoningEffort } from "@ucch/protocol";
 import {
@@ -37,10 +37,9 @@ import { refreshHostPath } from "./host-path.js";
  *
  * The rules from the spec, in code rather than in prose:
  *
- * - Credential directories are per **subject**, never per project: a user,
- *   or a workspace's dedicated subscription (`ws-<id>`, see
- *   `workspaceSubject`). Two projects billed to one subject share one
- *   login; two people never share one unless a workspace says so.
+ * - Credential directories are per **subject** (a user), never per
+ *   project: two projects share one person's login; two people never
+ *   share one.
  * - `0700`, and the server never reads what is in them. Its job is to name
  *   the directory, not to parse it.
  * - The server never reads, copies or forwards what a CLI's sign-in wrote,
@@ -93,21 +92,6 @@ export interface ProviderCard extends ProviderHealth {
   /** False when the server refuses this provider outright, whatever its health. */
   enabled: boolean;
   models: readonly { id: string; name: string; efforts?: readonly ReasoningEffort[] }[];
-}
-
-/**
- * The credential subject for a workspace's dedicated subscription. Every
- * method below that takes a `userId` accepts one of these in its place:
- * the directories live beside the users' under `CREDS_ROOT`, and the stored
- * keys are read from the workspace row instead.
- */
-export function workspaceSubject(workspaceId: string): string {
-  return `ws-${workspaceId}`;
-}
-
-/** The workspace id inside a subject, or null for a user. */
-export function workspaceOfSubject(subject: string): string | null {
-  return subject.startsWith("ws-") ? subject.slice(3) : null;
 }
 
 interface Cached {
@@ -183,7 +167,7 @@ export class ProviderService {
   /**
    * Whether `subject` may use Antigravity at all: the pilot is configured,
    * its provider exists, the CLI providers are on, and `subject` is the one
-   * configured user -- never a workspace's subscription, never anyone else.
+   * configured user, never anyone else.
    * Checked on discovery, login, every turn and every resume.
    */
   antigravityEligible(subject: string): boolean {
@@ -191,7 +175,6 @@ export class ProviderService {
       this.antigravity.enabled &&
       Boolean(this.providers.antigravity) &&
       cliProvidersEnabled(this.config) &&
-      !subject.startsWith("ws-") &&
       subject.toLowerCase() === this.antigravity.userId
     );
   }
@@ -539,7 +522,8 @@ export class ProviderService {
         label: PROVIDER_LABELS.claude,
         ...claude,
         enabled,
-        models: this.providers.claude.models,
+        models: claude.models ?? this.providers.claude.models,
+        modelsAuthoritative: claude.models !== undefined,
       },
       codex: {
         id: "codex",
@@ -614,7 +598,7 @@ export class ProviderService {
     const { antigravity: _hidden, ...rest } = cards;
     // A server admin sees the pilot is there and why it is off, so it can
     // be set up from the settings page; nobody else learns it exists.
-    if (options.admin && !subject.startsWith("ws-")) {
+    if (options.admin) {
       return {
         ...rest,
         antigravity: {
@@ -735,22 +719,15 @@ export class ProviderService {
     this.invalidate(userId, id, profile);
   }
 
-  /** A subject's stored OpenRouter key, from its user or workspace row. */
+  /** A person's stored OpenRouter key, and whether they have named keys. */
   async #storedKeys(subject: string): Promise<{ openrouter: string | null; named: boolean } | undefined> {
-    const workspaceId = workspaceOfSubject(subject);
-    const table = workspaceId ? workspaces : users;
     const [row] = await this.db
-      .select({
-        openrouter: table.openrouterKeyEncrypted,
-      })
-      .from(table)
-      .where(eq(table.id, workspaceId ?? subject))
+      .select({ openrouter: users.openrouterKeyEncrypted })
+      .from(users)
+      .where(eq(users.id, subject))
       .limit(1);
     if (!row) return undefined;
-    // Named keys are a person's own; a workspace's subscription has none.
-    const named = workspaceId
-      ? []
-      : await this.db.select({ keyId: modelKeys.id }).from(modelKeys).where(eq(modelKeys.userId, subject)).limit(1);
+    const named = await this.db.select({ keyId: modelKeys.id }).from(modelKeys).where(eq(modelKeys.userId, subject)).limit(1);
     return { ...row, named: Boolean(named[0]?.keyId) };
   }
 }

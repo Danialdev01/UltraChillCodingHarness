@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { chmod, rm } from "@ucch/workspace-fs/fs";
 import { createServer, type Server, type Socket } from "node:net";
-import type { TurnScheduler } from "./turn-scheduler.js";
+import type { TurnScheduler, WaitReason } from "./turn-scheduler.js";
 
 /**
  * Where `omp-bridge` asks for an OMP slot (solution §10.5).
@@ -65,6 +65,11 @@ export interface Holder {
   threadId: string;
   /** The turn the bridge was opened for: where a question it raises (SQL to approve) is shown. */
   turnId?: string;
+  /**
+   * A turn of the Terminal section's agent: `threadId` is its conversation
+   * (`remote_chats.id`), and only such a turn may call the `ssh_*` tools.
+   */
+  remote?: boolean;
 }
 
 export interface SpawnFrame {
@@ -77,7 +82,8 @@ export interface SpawnFrame {
 /** Runs one `ucch_agent` subagent for the turn `holder` names: its answer, or why not. */
 export type Spawner = (holder: Holder, frame: SpawnFrame, signal: AbortSignal) => Promise<{ text: string } | { error: string }>;
 
-type Collaborator = (holder: Holder, name: string, args: Record<string, unknown>) => Promise<{ text: string } | { error: string }>;
+/** `signal` aborts when the bridge's connection closes: the call was cancelled, or the CLI is gone. */
+type Collaborator = (holder: Holder, name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<{ text: string } | { error: string }>;
 
 /** Runs one browser call for the turn `holder` names. */
 export type BrowserCaller = (
@@ -91,6 +97,15 @@ export interface BridgeLeaseOptions {
   waitMs?: number;
 }
 
+/** A started turn's tool calls waiting for room: how many are ahead of the first, and why. */
+export interface HeldWait {
+  ahead: number;
+  reason: WaitReason;
+}
+
+/** Told when a turn starts or stops being held (null), and when its wait changes. */
+export type HeldListener = (holder: Holder, wait: HeldWait | null) => void;
+
 export class BridgeLeases {
   readonly #scheduler: TurnScheduler;
   readonly #waitMs: number;
@@ -100,6 +115,38 @@ export class BridgeLeases {
   #spawner: Spawner | null = null;
   #collaborator: Collaborator | null = null;
   #browser: BrowserCaller | null = null;
+  #held: HeldListener | null = null;
+  /** Each thread's tool calls waiting for a slot now, with their last known wait. */
+  readonly #waiting = new Map<string, Map<symbol, HeldWait>>();
+
+  /** Where held turns are announced: bound late, as the turns are built after the leases. */
+  setHeldListener(listener: HeldListener): void { this.#held = listener; }
+
+  /**
+   * Whether the thread's turn is held: a tool call of it waits for room on
+   * the server, so the agent is stopped although its turn is open.
+   */
+  isHeld(threadId: string): boolean {
+    return (this.#waiting.get(threadId)?.size ?? 0) > 0;
+  }
+
+  /** A tool call's wait began or changed (`wait`), or ended (null). */
+  #noteWait(holder: Holder, call: symbol, wait: HeldWait | null): void {
+    const calls = this.#waiting.get(holder.threadId);
+    if (!wait) {
+      if (!calls?.delete(call)) return;
+      if (calls.size > 0) return;
+      this.#waiting.delete(holder.threadId);
+      this.#held?.(holder, null);
+      return;
+    }
+    const waits = calls ?? new Map<symbol, HeldWait>();
+    const before = calls ? closest(calls) : null;
+    waits.set(call, wait);
+    this.#waiting.set(holder.threadId, waits);
+    const after = closest(waits)!;
+    if (!before || before.ahead !== after.ahead || before.reason !== after.reason) this.#held?.(holder, after);
+  }
 
   setCollaborator(handler: Collaborator): void { this.#collaborator = handler; }
 
@@ -204,7 +251,7 @@ export class BridgeLeases {
       }
       if (request.type === "collaboration") {
         if (!this.#collaborator || typeof request.name !== "string" || !request.args || typeof request.args !== "object" || Array.isArray(request.args)) return refuse("invalid collaboration request");
-        void this.#collaborator(holder, request.name, request.args as Record<string, unknown>)
+        void this.#collaborator(holder, request.name, request.args as Record<string, unknown>, gone.signal)
           .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
           .then((outcome) => { reply("text" in outcome ? { type: "result", text: outcome.text } : { type: "error", reason: outcome.error }); socket.end(); });
         return;
@@ -227,8 +274,12 @@ export class BridgeLeases {
           });
         return;
       }
+      // Told only when the call has to wait: the turn is then held, and
+      // its session reads as queued until the call has a slot or gives up.
+      const call = Symbol("tool call");
       void this.#scheduler
-        .lease({ ...holder, waitMs: this.#waitMs, signal: gone.signal })
+        .lease({ ...holder, waitMs: this.#waitMs, signal: gone.signal, onAhead: (ahead, reason) => this.#noteWait(holder, call, { ahead, reason }) })
+        .finally(() => this.#noteWait(holder, call, null))
         .then((granted) => {
           if (!granted) {
             reply({ type: "busy" });
@@ -248,4 +299,11 @@ export class BridgeLeases {
       release = null;
     });
   }
+}
+
+/** The wait nearest its slot among a thread's waiting calls. */
+function closest(waits: ReadonlyMap<symbol, HeldWait>): HeldWait | null {
+  let best: HeldWait | null = null;
+  for (const wait of waits.values()) if (!best || wait.ahead < best.ahead) best = wait;
+  return best;
 }

@@ -74,11 +74,6 @@ const ThreadCreate = z.object({
   projectId: z.string().uuid(),
   title: z.string().max(200).optional(),
   /**
-   * Whose subscription the thread runs on, when the workspace lets the
-   * starter choose (`either`). Ignored under a fixed policy.
-   */
-  credentialSource: z.enum(["member", "workspace"]).optional(),
-  /**
    * Makes this a parallel project session: it gets its own git worktree on
    * a new branch forked from this one. Absent, the thread shares the
    * project's main folder.
@@ -532,12 +527,6 @@ const TerminalCreate = z.object({
    * file, so this is still a choice from a list, not a string to execute.
    */
   commandId: z.string().min(1).max(40).optional(),
-  /**
-   * A login program only: sign in the workspace's dedicated subscription
-   * rather than the caller's own. Must be the project's workspace, and the
-   * caller must be allowed to manage its credentials.
-   */
-  credentialWorkspaceId: z.string().uuid().optional(),
   /**
    * A login program only: which of the subject's subscription accounts
    * (`agent_profiles`) to sign in. Absent: its Default account. The server

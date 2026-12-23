@@ -791,11 +791,11 @@ describe("the OMP bridge in a project terminal (OM6.7)", () => {
     const fake = fakeBridge();
     const terminals = new TerminalReactor({ workspaceRoot: root, allowHostShell: true, spawn, ompBridge: fake.bridge }, () => {});
     terminals.react(
-      { type: "terminal.create", projectId: PROJECT, terminalId: TERMINAL, cols: 80, rows: 24, credentialWorkspaceId: "w1" },
+      { type: "terminal.create", projectId: PROJECT, terminalId: TERMINAL, cols: 80, rows: 24 },
       USER,
     );
-    expect(calls[0]!.env.UCCH_OMP_MCP).toBe(`/creds/ws-w1/omp/run/term-${TERMINAL}.mcp.json`);
-    expect(fake.opened).toEqual([{ projectId: PROJECT, subject: "ws-w1", userId: USER, terminalId: TERMINAL, cwd: join(root, PROJECT) }]);
+    expect(calls[0]!.env.UCCH_OMP_MCP).toBe(`/creds/${USER}/omp/run/term-${TERMINAL}.mcp.json`);
+    expect(fake.opened).toEqual([{ projectId: PROJECT, subject: USER, userId: USER, terminalId: TERMINAL, cwd: join(root, PROJECT) }]);
     // Closed while the files are still being written: they go once they are.
     terminals.close(TERMINAL, USER);
     await settle();

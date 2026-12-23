@@ -13,6 +13,7 @@ import { fetchMyUsageReport } from "@/lib/workspace-api"
 import { UsageAreaChart } from "./usage-area-chart"
 import { DeviceUsage } from "./device-usage"
 import { UsageHistory } from "./usage-history"
+import { UsageSectionCards } from "./usage-section-cards"
 import { SegmentedTabs } from "./usage-parts"
 
 /**
@@ -46,6 +47,9 @@ export function MyUsage() {
         </div>
         <SegmentedTabs label="Time range" options={USAGE_RANGES} labels={RANGE_LABELS} value={range} onChange={setRange} />
       </header>
+
+      {/* The same five figures as Admin → Usage, from the person's own report. */}
+      {!(report.isError && !data) && <UsageSectionCards report={data} range={range} />}
 
       {report.isError && !data ? (
         <div role="alert" className="bg-danger-soft text-danger flex items-center justify-between gap-3 rounded-xl border p-4 text-sm">

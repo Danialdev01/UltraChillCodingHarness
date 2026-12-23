@@ -55,8 +55,6 @@ import { cn } from "@/lib/utils"
 export function AccountsList({
   provider,
   accounts,
-  workspaceId,
-  readOnly,
   canSignIn,
   compact = false,
   onSignIn,
@@ -65,8 +63,6 @@ export function AccountsList({
   provider: AccountProvider
   /** Null until the first fetch arrives. */
   accounts: AgentAccount[] | null
-  workspaceId?: string
-  readOnly: boolean
   /** False when no sign-in can start now (no project to host the terminal, not acknowledged, …). */
   canSignIn: boolean
   compact?: boolean
@@ -98,8 +94,6 @@ export function AccountsList({
               key={account.id}
               provider={provider}
               account={account}
-              workspaceId={workspaceId}
-              readOnly={readOnly}
               canSignIn={canSignIn}
               compact={compact}
               onSignIn={() => onSignIn(account)}
@@ -109,12 +103,9 @@ export function AccountsList({
         </ul>
       )}
       <div className="px-5 pt-3 pb-6">
-        {readOnly ? (
-          accounts.length === 0 && <p className="text-muted-foreground text-xs">No accounts connected.</p>
-        ) : adding ? (
+        {adding ? (
           <NewAccountForm
             provider={provider}
-            workspaceId={workspaceId}
             onDone={(created) => {
               setAdding(false)
               if (created) onChanged()
@@ -141,8 +132,6 @@ export function AccountsList({
 function AccountRow({
   provider,
   account,
-  workspaceId,
-  readOnly,
   canSignIn,
   compact,
   onSignIn,
@@ -150,8 +139,6 @@ function AccountRow({
 }: {
   provider: AccountProvider
   account: AgentAccount
-  workspaceId?: string
-  readOnly: boolean
   canSignIn: boolean
   compact: boolean
   onSignIn: () => void
@@ -198,7 +185,7 @@ function AccountRow({
               className="flex items-center gap-1"
               onSubmit={(e) => {
                 e.preventDefault()
-                void act("rename", () => updateAccount(account.id, { label }, workspaceId)).then(() => setRenaming(false))
+                void act("rename", () => updateAccount(account.id, { label })).then(() => setRenaming(false))
               }}
             >
               <Input
@@ -269,7 +256,7 @@ function AccountRow({
           )}
         </div>
 
-        {!readOnly && !compact && (
+        {!compact && (
           <Button
             size="sm"
             variant={account.authenticated ? "outline" : "default"}
@@ -282,54 +269,52 @@ function AccountRow({
           </Button>
         )}
 
-        {!readOnly && (
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              aria-label={`More for ${account.label}`}
-              disabled={busy !== null}
-              className="text-muted-foreground hover:text-foreground hover:bg-muted aria-expanded:bg-muted grid size-[30px] shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            aria-label={`More for ${account.label}`}
+            disabled={busy !== null}
+            className="text-muted-foreground hover:text-foreground hover:bg-muted aria-expanded:bg-muted grid size-[30px] shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          >
+            {busy !== null && busy !== "rename" ? (
+              <Loader2Icon className="size-4 animate-spin" />
+            ) : (
+              <MoreHorizontalIcon className="size-4" />
+            )}
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-48">
+            {compact && (
+              <DropdownMenuItem disabled={!canSignIn} onClick={onSignIn}>
+                <LogInIcon />
+                {signInLabel}
+              </DropdownMenuItem>
+            )}
+            {account.authenticated && (
+              <DropdownMenuItem onClick={() => void act("signout", () => signOutAccount(account.id))}>
+                <LogOutIcon />
+                Sign out
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={() => setRenaming(true)}>
+              <PencilIcon />
+              Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => void act("context", () => updateAccount(account.id, { context: otherContext }))}
             >
-              {busy !== null && busy !== "rename" ? (
-                <Loader2Icon className="size-4 animate-spin" />
-              ) : (
-                <MoreHorizontalIcon className="size-4" />
-              )}
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-48">
-              {compact && (
-                <DropdownMenuItem disabled={!canSignIn} onClick={onSignIn}>
-                  <LogInIcon />
-                  {signInLabel}
+              {otherContext === "work" ? <BriefcaseIcon /> : <UserIcon />}
+              Mark as {otherContext}
+            </DropdownMenuItem>
+            {!account.isDefault && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onClick={() => setConfirmDelete(true)}>
+                  <TrashIcon />
+                  Delete…
                 </DropdownMenuItem>
-              )}
-              {account.authenticated && (
-                <DropdownMenuItem onClick={() => void act("signout", () => signOutAccount(account.id, workspaceId))}>
-                  <LogOutIcon />
-                  Sign out
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem onClick={() => setRenaming(true)}>
-                <PencilIcon />
-                Rename
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => void act("context", () => updateAccount(account.id, { context: otherContext }, workspaceId))}
-              >
-                {otherContext === "work" ? <BriefcaseIcon /> : <UserIcon />}
-                Mark as {otherContext}
-              </DropdownMenuItem>
-              {!account.isDefault && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" onClick={() => setConfirmDelete(true)}>
-                    <TrashIcon />
-                    Delete…
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {error && <p className="text-destructive mt-2 pl-10 text-sm">{error}</p>}
@@ -341,7 +326,7 @@ function AccountRow({
         description="The account and the login it holds on the server are deleted. Sessions on it stay, but have to move to another account to keep going."
         confirmLabel="Delete account and its login"
         onConfirm={async () => {
-          await deleteAccount(account.id, workspaceId)
+          await deleteAccount(account.id)
           onChanged()
         }}
       />
@@ -358,11 +343,9 @@ const PROVIDER_TERMS: Record<AccountProvider, { vendor: string; url: string }> =
 
 function NewAccountForm({
   provider,
-  workspaceId,
   onDone,
 }: {
   provider: AccountProvider
-  workspaceId?: string
   onDone: (created: boolean) => void
 }) {
   const [label, setLabel] = React.useState("")
@@ -376,7 +359,7 @@ function NewAccountForm({
     setBusy(true)
     setError(null)
     try {
-      await createAccount({ provider, label, context }, workspaceId)
+      await createAccount({ provider, label, context })
       onDone(true)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))

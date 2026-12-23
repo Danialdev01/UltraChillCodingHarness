@@ -3,17 +3,17 @@
 import * as React from "react"
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import {
-  ArrowRightIcon,
   CheckIcon,
+  CloudIcon,
   FolderIcon,
   GitBranchIcon,
-  GitMergeIcon,
   HardDriveIcon,
+  LaptopIcon,
+  MonitorCloudIcon,
   HourglassIcon,
   MoreHorizontalIcon,
   PauseIcon,
   PinIcon,
-  TriangleAlertIcon,
 } from "lucide-react"
 
 import { HarnessIcon } from "@/components/harness-icon"
@@ -26,11 +26,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { harnessTag } from "@/lib/harnesses"
-import { branchChip, branchLine, describePause, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
+import { branchLine, describePause, deviceChip, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
 import { cn } from "@/lib/utils"
 import { saveData } from "@/components/prefetch"
 import { TransitionLink } from "@/lib/view-transitions"
+
+/** The device chip's mark: Cloud, Hybrid (cloud plus devices), or a Native project's device. */
+const DEVICE_ICONS = { cloud: CloudIcon, hybrid: MonitorCloudIcon, native: LaptopIcon } as const
 
 export type SessionAction = {
   label: string
@@ -48,8 +50,8 @@ export const HOVER_DELAY_MS = 300
  *
  * Three lines: its project (left out inside a project's group, where it
  * would repeat the header) with the status at the right, the title as the
- * one bright line, then the branch chip (`branch → target` for a worktree)
- * and the harness's tag and mark. The open session's card is raised: a
+ * one bright line, then where it runs (Cloud, Hybrid or the device's name)
+ * and the harness's mark. The open session's card is raised: a
  * tint and an edge. The others only tint on hover.
  *
  * Its details -- project, where it runs, branch, model -- open beside it
@@ -108,10 +110,9 @@ export function SessionCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent, isActive, href, warmHref])
   const branch = branchLine(session).text
-  const chip = branchChip(session)
-  const BranchIcon = chip.tone === "merged" ? GitMergeIcon : chip.tone === "failed" ? TriangleAlertIcon : GitBranchIcon
+  const device = deviceChip(session.project)
+  const DeviceIcon = DEVICE_ICONS[device.kind]
   const running = status === "running"
-  const tag = harnessTag(session.provider)
   // The ⋯ button takes the status's corner on hover; a touch screen, which
   // has no hover, keeps room for it instead.
   const hasActions = actions.length > 0
@@ -182,30 +183,13 @@ export function SessionCard({
             </span>
             <span className="flex min-w-0 items-center gap-1.5">
               <span
-                className={cn(
-                  "text-muted-foreground inline-flex min-w-0 items-center gap-1 rounded-[5px] border px-1.5 py-px font-mono text-2xs",
-                  isActive ? "bg-sidebar border-sidebar-border" : "bg-sidebar-hover border-transparent",
-                  chip.tone === "failed" && "text-destructive",
-                )}
-                title={chip.tone === "failed" ? `${branch}` : undefined}
+                className="text-muted-foreground inline-flex min-w-0 items-center gap-1 text-2xs"
+                title={device.kind === "cloud" ? "Runs in the cloud" : device.kind === "hybrid" ? "Runs in the cloud, synced to your devices" : `Runs on ${device.label}`}
               >
-                <BranchIcon className="size-3 shrink-0" aria-hidden />
-                <span className="min-w-0 truncate">
-                  <Highlighted text={chip.branch} query={query} />
-                </span>
-                {chip.target && (
-                  <>
-                    <ArrowRightIcon className="text-text-subtle size-3 shrink-0" aria-label="into" />
-                    <span className="shrink-0">{chip.target}</span>
-                  </>
-                )}
+                <DeviceIcon className="size-3 shrink-0" aria-hidden />
+                <span className="min-w-0 truncate">{device.label}</span>
               </span>
               <span className="min-w-0 flex-1" />
-              {tag && (
-                <span className="text-text-subtle shrink-0 text-[10.5px] leading-none" aria-hidden>
-                  {tag}
-                </span>
-              )}
               <span className="text-muted-foreground shrink-0">
                 <HarnessIcon harness={session.provider} size={14} pulse={running} />
               </span>

@@ -42,6 +42,7 @@ import {
   CONTEXT_HANDOFF_STEP,
   handoffRatioOf,
   isContextHandoffPercent,
+  REMOTE_CHAT_MAX_UPLOAD_BYTES,
   type ChangeOrigin,
   type Command,
   type DomainEvent,
@@ -107,7 +108,7 @@ import { describeContainers } from "./docker/describe.js";
 import { registerDockerRoutes } from "./docker-routes.js";
 import { BASELINE_HEADERS, originAllowed } from "./http-guards.js";
 import { admitGithubUser } from "./github-admission.js";
-import { ProviderService, workspaceSubject } from "./providers.js";
+import { ProviderService } from "./providers.js";
 import { OrchestrationEngine, applyProjection, type Reactors } from "./engine.js";
 import { recoverInterruptedTurns } from "./restart-recovery.js";
 import { recordBoot } from "./boot-record.js";
@@ -222,6 +223,9 @@ import { registerDatabaseRoutes } from "./database-routes.js";
 import { registerSshRoutes } from "./ssh-routes.js";
 import { SshHostService, SshPool } from "./ssh-hosts.js";
 import { RemoteChatReactor } from "./remote-chat.js";
+import { runRemoteSshTool } from "./remote-cli-turn.js";
+import { DbRemoteChatStore } from "./remote-chat-store.js";
+import { RemoteChatUploads } from "./remote-chat-uploads.js";
 import { registerResourceRoutes, resourceFailure } from "./resource-routes.js";
 import { KnowledgeService } from "./knowledge.js";
 import { registerKnowledgeRoutes } from "./knowledge-routes.js";
@@ -1068,12 +1072,29 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     ...(browser ? { browser } : {}),
     peerReviewMaxCostUsd: config.PEER_REVIEW_MAX_COST_USD,
     councilMaxCostUsd: config.COUNCIL_MAX_COST_USD,
+    // The Terminal agent's `ssh_*` tools on a CLI harness: approved in the
+    // conversation's card, run on its live SSH connection. Bound late: the
+    // conversations are built from these turns.
+    remoteTools: {
+      call: (turn, name, args, signal) =>
+        runRemoteSshTool({
+          chatId: turn.chatId,
+          turnId: turn.turnId,
+          name,
+          args,
+          executor: () => remoteChats.executorFor(turn.chatId),
+          approve: (request) => remoteChats.approveTool(turn.chatId, request),
+          signal,
+        }),
+    },
   },
   (error) => app.log.error({ err: error }, "agent turn failed"),
 );
 // A bridge's `ucch_agent` call arrives on the scheduler socket.
 bridgeLeases.setSpawner((holder, frame, signal) => agentTurns.spawnSubagent(holder, frame, signal));
-bridgeLeases.setCollaborator((holder, name, args) => agentTurns.collaboration(holder, name, args));
+bridgeLeases.setCollaborator((holder, name, args, signal) => agentTurns.collaboration(holder, name, args, signal));
+// A started turn whose tool call waits for room reads as queued until it has some.
+bridgeLeases.setHeldListener((holder, wait) => agentTurns.announceHeld(holder.threadId, wait));
 // A bridge's browser call (Claude Code, Codex) arrives on the same socket.
 if (browser) bridgeLeases.setBrowser((holder, op, args, signal) => agentTurns.browserCall(holder, op, args, signal));
 bus.tap(({ event }) => {
@@ -1504,7 +1525,10 @@ const gateway = new WebSocketGateway(auth, engine, store, bus, {
   mayWatchTerminal: (userId, terminalId) => terminals.mayWatch(terminalId, userId),
   terminalScrollback: (userId, terminalId) => terminals.scrollback(terminalId, userId),
   terminals,
-  queuedAhead: (threadId) => turnScheduler.waitOf(threadId),
+  queuedAhead: (threadId) => {
+    const wait = turnScheduler.waitOf(threadId);
+    return wait && bridgeLeases.isHeld(threadId) ? { ...wait, held: true } : wait;
+  },
   contextReading: async (threadId) =>
     (await db.select({ reading: threads.contextReading }).from(threads).where(eq(threads.id, threadId)).limit(1))[0]?.reading ?? null,
   // Unset unless the image was given one: with nothing to compare, a tab
@@ -4942,6 +4966,7 @@ registerSessionRoutes(app, {
   db,
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   canView: (workspaceId, userId) => workspaceService.canView(workspaceId, userId),
+  held: (threadId) => bridgeLeases.isHeld(threadId),
 });
 
 /**
@@ -5135,10 +5160,29 @@ registerDatabaseRoutes(app, {
  * The agent beside the Terminal section's shells: native turns on an SSH
  * host, their events to the person's own topic.
  */
+/**
+ * Files staged for that agent's messages: `WORKSPACE_ROOT/.remote-uploads`,
+ * per person, swept a day after their last use.
+ */
+const remoteChatUploads = new RemoteChatUploads(join(config.WORKSPACE_ROOT, ".remote-uploads"), {
+  maxBytes: REMOTE_CHAT_MAX_UPLOAD_BYTES,
+  ttlMs: 24 * 3600_000,
+});
+remoteChatUploads.startSweeper(30 * 60_000, (error) =>
+  app.log.error({ err: error }, "could not sweep the server agent's staged files"),
+);
 const remoteChats = new RemoteChatReactor(
-  (input) => agentTurns.runRemoteTurn(input),
-  (userId, event) => bus.publishToUser(userId, event),
-  (error) => app.log.error({ err: error }, "remote agent turn failed"),
+  {
+    native: (input) => agentTurns.runRemoteTurn(input),
+    // Claude Code, Codex, OMP and Antigravity, reaching the host through the `ssh_*` tools.
+    cli: (input) => agentTurns.runRemoteCliTurn(input),
+  },
+  {
+    store: new DbRemoteChatStore(db),
+    uploads: remoteChatUploads,
+    publishToUser: (userId, event) => bus.publishToUser(userId, event),
+    onError: (error) => app.log.error({ err: error }, "remote agent turn failed"),
+  },
 );
 
 registerSshRoutes(app, {
@@ -5150,6 +5194,7 @@ registerSshRoutes(app, {
   terminals,
   watched: (terminalId) => bus.watching({ name: "terminal", terminalId }),
   chats: remoteChats,
+  chatUploads: remoteChatUploads,
   secretKey: config.SECRET_KEY,
   maxUploadBytes: config.UPLOAD_MAX_BYTES,
 });
@@ -5780,24 +5825,8 @@ registerWorkspaceMemberRoutes(app, {
   principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
   members: workspaceMemberService,
   join: { members: workspaceMemberService, emailSignIn },
-  credentialsChanged: (workspaceId) => providerService.invalidate(workspaceSubject(workspaceId)),
   accessChanged: workspaceAccessChanged,
 });
-
-/**
- * The credential subject a provider route acts on: the caller's own, or --
- * with `?workspace=<id>` -- that workspace's dedicated subscription, which
- * any member may look at and only an admin may change.
- */
-async function providerSubject(
-  userId: string,
-  workspaceId: string | undefined,
-  permission: "workspace.view" | "credentials.manage",
-): Promise<string | null> {
-  if (!workspaceId) return userId;
-  if (!z.string().uuid().safeParse(workspaceId).success) return null;
-  return (await workspaceService.allows(workspaceId, userId, permission)) ? workspaceSubject(workspaceId) : null;
-}
 
 /** The Antigravity pilot's sign-ins (plan11): the CLI's own remote flow, driven from Settings. */
 const antigravityAuth = new AntigravityAuth({
@@ -5808,7 +5837,6 @@ const antigravityAuth = new AntigravityAuth({
 
 registerAgentProfileRoutes(app, {
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
-  subjectFor: providerSubject,
   profiles: agentProfiles,
   health: (subject, provider, profile, fresh) => providerService.profileHealth(subject, provider, profile, { fresh }),
   quota: (subject, provider, profile) =>
@@ -7509,11 +7537,10 @@ app.put("/api/settings/default-model", async (request, reply) => {
  * Probed through the CLIs themselves, cached briefly; `?fresh=1` after a
  * sign-in forces another look.
  */
-app.get<{ Querystring: { fresh?: string; workspace?: string } }>("/api/providers", async (request, reply) => {
+app.get<{ Querystring: { fresh?: string } }>("/api/providers", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
-  const subject = await providerSubject(principal.userId, request.query.workspace, "workspace.view");
-  if (!subject) return reply.code(404).send({ error: "workspace not found" });
+  const subject = principal.userId;
 
   const [row] = await db
     .select({ defaultProvider: users.defaultProvider })
@@ -7538,11 +7565,10 @@ app.get<{ Querystring: { fresh?: string; workspace?: string } }>("/api/providers
  * cached probe dropped, so a Claude or Codex installed since the server
  * started is found without restarting it. Answers like `GET /api/providers`.
  */
-app.post<{ Querystring: { workspace?: string } }>("/api/providers/refresh", async (request, reply) => {
+app.post("/api/providers/refresh", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
-  const subject = await providerSubject(principal.userId, request.query.workspace, "workspace.view");
-  if (!subject) return reply.code(404).send({ error: "workspace not found" });
+  const subject = principal.userId;
 
   const [row] = await db
     .select({ defaultProvider: users.defaultProvider })
@@ -7595,7 +7621,7 @@ app.post("/api/admin/harness-update", async (request, reply) => {
 });
 
 /** Signs a CLI provider out: its credential directory emptied. */
-app.delete<{ Params: { id: string }; Querystring: { workspace?: string } }>(
+app.delete<{ Params: { id: string } }>(
   "/api/providers/:id/credentials",
   async (request, reply) => {
     const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
@@ -7603,8 +7629,7 @@ app.delete<{ Params: { id: string }; Querystring: { workspace?: string } }>(
 
     const id = request.params.id;
     if (id !== "claude" && id !== "codex") return reply.code(404).send({ error: "unknown provider" });
-    const subject = await providerSubject(principal.userId, request.query.workspace, "credentials.manage");
-    if (!subject) return reply.code(403).send({ error: "only a workspace admin can sign its subscription out" });
+    const subject = principal.userId;
 
     await providerService.signOut(subject, id);
     return reply.code(204).send();

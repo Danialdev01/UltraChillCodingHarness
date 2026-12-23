@@ -48,3 +48,15 @@ export function remoteJoin(dir: string, name: string): string {
  * belong to no project. The client folds them like any thread's.
  */
 export const REMOTE_CHAT_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
+
+/**
+ * The tools a CLI harness (Claude Code, Codex, ...) is given to act on the
+ * SSH host through the server, in place of its own shell and file tools,
+ * which would act on the server's machine instead.
+ */
+export const REMOTE_SSH_TOOLS = ["ssh_bash", "ssh_read_file", "ssh_write_file", "ssh_edit_file", "ssh_delete_file"] as const;
+export type RemoteSshTool = (typeof REMOTE_SSH_TOOLS)[number];
+
+export function isRemoteSshTool(name: string): name is RemoteSshTool {
+  return (REMOTE_SSH_TOOLS as readonly string[]).includes(name);
+}

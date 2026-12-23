@@ -451,7 +451,6 @@ describe("the Antigravity card while the pilot is off", () => {
   it("is hidden from everyone but a server admin", () => {
     const svc = service(new FakeProcessHost([]));
     expect(svc.visibleCards(USER, cards())).not.toHaveProperty("antigravity");
-    expect(svc.visibleCards("ws-abc", cards(), { admin: true })).not.toHaveProperty("antigravity");
   });
 
   it("tells an admin why, and their own user id", () => {

@@ -1,4 +1,4 @@
-import type { AssignableRole, CodeIndexWorkspaceStatus, CodeLinksView, CredentialPolicy, ServerCodeIndexSettingsPatch, ServerCodeIndexView, ServerIntegrationSettingsPatch, ServerIntegrationsView, ServerResourceSettings, ServerResourcesView, UsageBilling, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
+import type { AssignableRole, CodeIndexWorkspaceStatus, CodeLinksView, ServerCodeIndexSettingsPatch, ServerCodeIndexView, ServerIntegrationSettingsPatch, ServerIntegrationsView, ServerResourceSettings, ServerResourcesView, UsageBilling, UsageRange, UsageReport, WorkspaceAgentSettings, WorkspaceRole } from "@ucch/protocol";
 
 /**
  * The workspace writes the switcher and its Manage dialog make. REST rather
@@ -85,7 +85,7 @@ export function countLabel(workspace: { kind: string; projectCount: number }): s
   return `${workspace.projectCount} ${noun}${workspace.projectCount === 1 ? "" : "s"}`;
 }
 
-// -- Members, invites and the harness subscription ---------------------------
+// -- Members, invites and harness settings -----------------------------------
 
 async function json<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {
@@ -172,8 +172,6 @@ export interface InvitePreview {
 }
 
 export interface WorkspaceHarnessSettings {
-  credentialPolicy: CredentialPolicy;
-  credentials: { openrouter: boolean };
   /** How the workspace's agents run; see `WorkspaceAgentSettings`. */
   agent: WorkspaceAgentSettings;
 }
@@ -237,16 +235,6 @@ export function fetchHarnessSettings(workspaceId: string): Promise<WorkspaceHarn
   return json(`/api/workspaces/${workspaceId}/settings`);
 }
 
-export function setCredentialPolicy(
-  workspaceId: string,
-  credentialPolicy: CredentialPolicy,
-): Promise<WorkspaceHarnessSettings> {
-  return json(`/api/workspaces/${workspaceId}/settings`, {
-    method: "PATCH",
-    body: JSON.stringify({ credentialPolicy }),
-  });
-}
-
 /** Replaces the agent-settings sections `patch` names; admins only. */
 export function setAgentSettings(
   workspaceId: string,
@@ -255,18 +243,6 @@ export function setAgentSettings(
   return json(`/api/workspaces/${workspaceId}/settings`, {
     method: "PATCH",
     body: JSON.stringify({ agent: patch }),
-  });
-}
-
-/** Stores, or with `null` clears, one of the workspace's dedicated credentials. */
-export function setWorkspaceCredential(
-  workspaceId: string,
-  kind: "openrouter",
-  value: string | null,
-): Promise<WorkspaceHarnessSettings> {
-  return json(`/api/workspaces/${workspaceId}/credentials/${kind}`, {
-    method: "PUT",
-    body: JSON.stringify({ value }),
   });
 }
 

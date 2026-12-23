@@ -115,6 +115,20 @@ describe("ThreadStore", () => {
     expect(shape(store.rows)).toEqual(["1:turn.started", "-:agent.thinking_delta:kept", "2:agent.turn_completed", "3:turn.started"])
   })
 
+  it("says a started turn is held while its tool call waits for room, until it has some", () => {
+    const store = new ThreadStore(THREAD)
+    store.push(user(0, "hi"))
+    store.push(started(1))
+    store.push(live({ type: "agent.queued", threadId: THREAD, ahead: 0, reason: "cpu", held: true }))
+    expect(store.queued).toBe(0)
+    expect(store.queueReason).toBe("cpu")
+    expect(store.queueHeld).toBe(true)
+    store.push(live({ type: "agent.admitted", threadId: THREAD }))
+    expect(store.queued).toBeNull()
+    expect(store.queueReason).toBeNull()
+    expect(store.queueHeld).toBe(false)
+  })
+
   it("says how many are ahead while the message waits, until its turn opens or is dropped", () => {
     const store = new ThreadStore(THREAD)
     const queued = (ahead: number) => live({ type: "agent.queued", threadId: THREAD, ahead })

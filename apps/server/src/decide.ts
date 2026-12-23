@@ -3,7 +3,6 @@ import {
 import type {
   Command,
   ContainerState,
-  CredentialPolicy,
   CredentialSource,
   DomainEvent,
   Membership,
@@ -62,7 +61,6 @@ export interface ProfileSnapshot {
 
 export interface WorkspaceSnapshot {
   id: string;
-  credentialPolicy: CredentialPolicy;
   /** The caller's membership, resolved by the engine; null when they have none. */
   membership: Membership | null;
 }
@@ -994,15 +992,8 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       const signIn = command.program === "claude-login" || command.program === "codex-login";
       if (!command.projectId) {
         // A sign-in opened from Settings: no project, since the login runs in
-        // the account's credential folder. Anyone may sign in their own
-        // account; a workspace's subscription is a credentials admin's.
+        // the account's credential folder. Anyone may sign in their own account.
         if (!signIn) return fail("invalid", "only a sign-in terminal opens without a project");
-        if (command.credentialWorkspaceId) {
-          if (!state.workspace) return fail("not_found", "workspace not found");
-          if (!can(state.workspace.membership, "credentials.manage")) {
-            return fail("forbidden", "only a workspace admin can sign in its subscription");
-          }
-        }
         return passthrough();
       }
       // The only one of the four that names a project, and so the only one
@@ -1016,19 +1007,6 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       }
       if (command.profileId && command.program !== "claude-login" && command.program !== "codex-login") {
         return fail("invalid", "only a sign-in terminal names a subscription account");
-      }
-      if (command.credentialWorkspaceId) {
-        // Signing in the workspace's own subscription writes the login every
-        // member's turns may run on, so it is an admin's to do.
-        if (command.program === "shell" || command.program === "command" || !command.program) {
-          return fail("invalid", "only a sign-in terminal can target workspace credentials");
-        }
-        if (command.credentialWorkspaceId !== project.value.workspaceId) {
-          return fail("invalid", "workspace credentials can only be signed in from one of its projects");
-        }
-        if (!can(state.workspace?.membership, "credentials.manage")) {
-          return fail("forbidden", "only a workspace admin can sign in its subscription");
-        }
       }
       return passthrough();
     }

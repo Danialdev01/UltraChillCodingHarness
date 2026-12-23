@@ -108,7 +108,7 @@ The model writes content and the templates own layout. A new document is Markdow
 | `doc_read`                 | text, headings, tables and figures of a .pdf/.docx/.doc, with paragraph anchors                                                                 |
 | `doc_inspect`              | renders pages (or pulls out embedded figures) and asks a vision model (`DOC_VISION_MODEL`) a question, or reviews layout against a fixed rubric |
 | `doc_edit`                 | in-place .docx edits that keep the document's styles; PDF forms, pages and metadata                                                             |
-| `doc_render`               | Markdown → Pandoc → Typst → PDF (or .docx/.html); ````mermaid`, ````dot` and ````vega-lite` fences become figures                               |
+| `doc_render`               | Markdown → Pandoc → Typst → PDF (or .docx/.html); `mermaid`,`dot`and \`\`\`\`vega-lite\` fences become figures                                  |
 | `doc_diagram`, `doc_chart` | one diagram or chart to SVG/PNG, cached by content                                                                                              |
 | `doc_check`                | the deterministic checks: page budget, embedded fonts, links, overflow, captions, outline                                                       |
 | `doc_skill`                | loads one of the skills in `doc-kit/skills/` (planning, style, rendering, diagrams, charts, layout QA, citations, accessibility, editing)       |
@@ -248,7 +248,7 @@ Everything stateful lives under **`/data`**: `postgres/`, `mysql/`, `workspaces/
 
 1. **Projects → Create Project** → `ucch`.
 2. Inside it: **Create Service → Application**. **Provider**: this repository, branch `main`. **Build Type**: **Dockerfile**, path `Dockerfile`, context `.`. The last stage, `app`, is the default; leave **Docker Build Stage** empty or set it to `app`.
- Optional **Build-time Arguments**, compiled into the image (changing one needs a rebuild, not a restart): `NEXT_PUBLIC_TLDRAW_LICENSE_KEY` (tldraw's licence, for the notes whiteboard and the Design board; required on an https domain, where tldraw hides the board a few seconds after it opens without one. tldraw.dev offers a free hobby key for non-commercial use), `BUILD_ID` (any build name, e.g. a commit sha: open tabs offer to reload when it changes), `NEXT_PUBLIC_PWA=1` (the service worker).
+Optional **Build-time Arguments**, compiled into the image (changing one needs a rebuild, not a restart): `NEXT_PUBLIC_TLDRAW_LICENSE_KEY` (tldraw's licence, for the notes whiteboard and the Design board; required on an https domain, where tldraw hides the board a few seconds after it opens without one. tldraw.dev offers a free hobby key for non-commercial use), `BUILD_ID` (any build name, e.g. a commit sha: open tabs offer to reload when it changes), `NEXT_PUBLIC_PWA=1` (the service worker).
 3. **Environment**: paste [`.env.example`](.env.example) and set **`ROOT_DOMAIN`**. That is the only required value. Setting `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD` for your first login is recommended.
 4. **Domains**: add `ROOT_DOMAIN` → container port **3000**, HTTPS on, certificate Let's Encrypt.
 5. **Advanced → Volumes**: a volume mounted at **`/data`**.
@@ -385,32 +385,32 @@ With Cloudflare:
 2. Dokploy → **Settings → Web Server → Traefik → Environment**: add `CF_DNS_API_TOKEN=<token>`.
 3. Same place, **File System → `traefik.yml`**: next to the existing `letsencrypt` resolver add
    ```yaml
-    certificatesResolvers:
-      letsencrypt-dns:
-        acme:
-          email: you@example.com
-          storage: /etc/dokploy/traefik/dynamic/acme-dns.json
-          dnsChallenge:
-            provider: cloudflare
+      certificatesResolvers:
+        letsencrypt-dns:
+          acme:
+            email: you@example.com
+            storage: /etc/dokploy/traefik/dynamic/acme-dns.json
+            dnsChallenge:
+              provider: cloudflare
    ```
 4. Route the preview hosts to the application. If your Dokploy version accepts a wildcard domain, add `*.<ROOT_DOMAIN>` → port 3000 with the `letsencrypt-dns` resolver. Otherwise add a file under **File System → `dynamic/`**, e.g. `ucch-previews.yml`, with the application's service name from its **General** tab:
    ```yaml
-    http:
-      routers:
-        ucch-previews:
-          rule: HostRegexp(`^p[0-9]+-[a-z0-9]{12}\.ucch\.example\.com$`)
-          entryPoints: [websecure]
-          service: ucch-previews
-          tls:
-            certResolver: letsencrypt-dns
-            domains:
-              - main: ucch.example.com
-                sans: ["*.ucch.example.com"]
-      services:
-        ucch-previews:
-          loadBalancer:
-            servers:
-              - url: http://<application service name>:3000
+      http:
+        routers:
+          ucch-previews:
+            rule: HostRegexp(`^p[0-9]+-[a-z0-9]{12}\.ucch\.example\.com$`)
+            entryPoints: [websecure]
+            service: ucch-previews
+            tls:
+              certResolver: letsencrypt-dns
+              domains:
+                - main: ucch.example.com
+                  sans: ["*.ucch.example.com"]
+        services:
+          ucch-previews:
+            loadBalancer:
+              servers:
+                - url: http://<application service name>:3000
    ```
 5. **Restart Traefik**. After a minute: `curl -vI https://anything.ucch.example.com 2>&1 | grep -i issuer` shows Let's Encrypt.
 
@@ -454,23 +454,23 @@ Stop with `docker compose down` (add `-v` to wipe all data).
 
 1. Build the bridge. This writes one self-contained file, `packages/omp-bridge/dist/omp-bridge.mjs`:
    ```bash
-    pnpm --filter @ucch/omp-bridge build
+      pnpm --filter @ucch/omp-bridge build
    ```
 2. Name the two models the tools use, in an OMP overlay. Most tools run on `smol`; `omp_debug` runs on `default`. Any OpenRouter ids will do:
    ```bash
-    mkdir -p ~/.config/ucch
-    cat > ~/.config/ucch/omp-bridge.yml <<'YAML'
-    modelRoles:
-      default: openrouter/anthropic/claude-sonnet-4.5
-      smol: openrouter/google/gemini-3.8-flash
-    YAML
+      mkdir -p ~/.config/ucch
+      cat > ~/.config/ucch/omp-bridge.yml <<'YAML'
+      modelRoles:
+        default: openrouter/anthropic/claude-sonnet-4.5
+        smol: openrouter/google/gemini-3.8-flash
+      YAML
    ```
 3. Add it to Claude Code, for every project (`-s user`). Run this from the repository root so `$PWD` is right. The `--` ends Claude's options; `-e` would take the words after it otherwise.
    ```bash
-    claude mcp add -s user omp \
-      -e OPENROUTER_API_KEY=sk-or-... \
-      -e UCCH_OMP_OVERLAY="$HOME/.config/ucch/omp-bridge.yml" \
-      -- node "$PWD/packages/omp-bridge/dist/omp-bridge.mjs"
+      claude mcp add -s user omp \
+        -e OPENROUTER_API_KEY=sk-or-... \
+        -e UCCH_OMP_OVERLAY="$HOME/.config/ucch/omp-bridge.yml" \
+        -- node "$PWD/packages/omp-bridge/dist/omp-bridge.mjs"
    ```
 
 Start `claude` in a project and `/mcp` lists `omp`. The bridge works in the directory Claude Code was started in. Claude Code asks before each `omp_*` call unless you allow it.

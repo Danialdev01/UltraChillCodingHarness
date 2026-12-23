@@ -33,6 +33,8 @@ const FIXTURES: Record<string, NodeJS.ProcessEnv> = {
   runs: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_RUNS: "1" },
   // A run evaluator's two tools alone (plan15 L5b): only in its session.
   evaluator: { UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_EVALUATOR: "1" },
+  // The Terminal agent's five ssh tools alone, always loaded: a CLI turn on an SSH host has nothing else.
+  ssh: { UCCH_BRIDGE_SSH: "1" },
 };
 
 const clients: Client[] = [];

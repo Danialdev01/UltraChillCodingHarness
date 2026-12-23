@@ -285,7 +285,7 @@ export class TerminalReactor {
     switch (command.type) {
       case "terminal.create": {
         const program = command.program ?? "shell";
-        const subject = command.credentialWorkspaceId ? `ws-${command.credentialWorkspaceId}` : userId;
+        const subject = userId;
         // Both looked up before the shell starts; what is typed meanwhile
         // waits in `#early`, as it does for any terminal still starting.
         const wantsProfile = Boolean(command.profileId) && (program === "claude-login" || program === "codex-login");

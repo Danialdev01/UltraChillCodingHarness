@@ -5,7 +5,6 @@ import { WORKSPACE_HEADER } from "./workspace-header";
 import { apiFetch } from "./api-agent";
 import type { AccountAccess } from "@ucch/protocol";
 import type {
-  CredentialPolicy,
   DatabaseConnectionSummary,
   WorkspacePermission,
   WorkspaceRole,
@@ -137,8 +136,6 @@ export interface Workspace {
   /** Owned by somebody else; the caller is a member. */
   shared: boolean;
   ownerName: string;
-  /** Whose harness subscription its turns run on. */
-  credentialPolicy: CredentialPolicy;
   /** `ok`, `moving`, `failing_over`, `degraded` or `offline` (plan10 D3, G2). */
   placementState?: string;
 }

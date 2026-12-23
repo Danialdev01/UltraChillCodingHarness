@@ -56,7 +56,6 @@ async function check<T>(response: Response): Promise<T> {
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
-/** `workspaceId`: that workspace's dedicated subscription rather than your own. */
 function scoped(path: string, query: Record<string, string | undefined>): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) if (value) params.set(key, value);
@@ -88,10 +87,10 @@ export function showsAntigravity(cards: Record<ProviderId, ProviderCard> | null 
   return hasAntigravity(cards) || cards?.antigravity?.availability === "not_configured";
 }
 
-export async function fetchProviders(fresh = false, workspaceId?: string): Promise<ProvidersResponse> {
+export async function fetchProviders(fresh = false): Promise<ProvidersResponse> {
   return withAllCards(
     await check<ProvidersResponse>(
-      await fetch(scoped("/api/providers", { fresh: fresh ? "1" : undefined, workspace: workspaceId }), {
+      await fetch(scoped("/api/providers", { fresh: fresh ? "1" : undefined }), {
         credentials: "include",
       }),
     ),
@@ -106,10 +105,10 @@ export const PROVIDERS_CHANGED = "ucch:providers-changed";
  * and probes every provider afresh, so a Claude or Codex installed since it
  * started is found without restarting it.
  */
-export async function refreshProviders(workspaceId?: string): Promise<ProvidersResponse> {
+export async function refreshProviders(): Promise<ProvidersResponse> {
   const data = withAllCards(
     await check<ProvidersResponse>(
-      await fetch(scoped("/api/providers/refresh", { workspace: workspaceId }), {
+      await fetch("/api/providers/refresh", {
         method: "POST",
         credentials: "include",
       }),
@@ -119,9 +118,9 @@ export async function refreshProviders(workspaceId?: string): Promise<ProvidersR
   return data;
 }
 
-export async function signOutProvider(id: "claude" | "codex", workspaceId?: string): Promise<void> {
+export async function signOutProvider(id: "claude" | "codex"): Promise<void> {
   await check(
-    await fetch(scoped(`/api/providers/${id}/credentials`, { workspace: workspaceId }), {
+    await fetch(`/api/providers/${id}/credentials`, {
       method: "DELETE",
       credentials: "include",
     }),
@@ -295,9 +294,9 @@ export async function refreshAntigravityQuota(mode: "auto" | "manual"): Promise<
   return (await check<{ quota: AntigravityQuota }>(response)).quota
 }
 
-export async function fetchAccounts(workspaceId?: string, fresh = false): Promise<AgentAccount[]> {
+export async function fetchAccounts(fresh = false): Promise<AgentAccount[]> {
   const body = await check<{ profiles: AgentAccount[] }>(
-    await fetch(scoped("/api/agent-profiles", { workspace: workspaceId, fresh: fresh ? "1" : undefined }), {
+    await fetch(scoped("/api/agent-profiles", { fresh: fresh ? "1" : undefined }), {
       credentials: "include",
       cache: "no-store",
     }),
@@ -307,10 +306,9 @@ export async function fetchAccounts(workspaceId?: string, fresh = false): Promis
 
 export async function createAccount(
   input: { provider: AccountProvider; label: string; context: AccountContext },
-  workspaceId?: string,
 ): Promise<AgentAccount> {
   const body = await check<{ profile: AgentAccount }>(
-    await fetch(scoped("/api/agent-profiles", { workspace: workspaceId }), {
+    await fetch("/api/agent-profiles", {
       method: "POST",
       credentials: "include",
       headers: { "content-type": "application/json" },
@@ -323,10 +321,9 @@ export async function createAccount(
 export async function updateAccount(
   id: string,
   patch: { label?: string; context?: AccountContext },
-  workspaceId?: string,
 ): Promise<void> {
   await check(
-    await fetch(scoped(`/api/agent-profiles/${encodeURIComponent(id)}`, { workspace: workspaceId }), {
+    await fetch(`/api/agent-profiles/${encodeURIComponent(id)}`, {
       method: "PATCH",
       credentials: "include",
       headers: { "content-type": "application/json" },
@@ -339,10 +336,9 @@ export async function updateAccount(
 export async function setSessionTimer(
   id: string,
   value: { cron: string; timezone: string } | null,
-  workspaceId?: string,
 ): Promise<void> {
   await check(
-    await fetch(scoped(`/api/agent-profiles/${encodeURIComponent(id)}/session-timer`, { workspace: workspaceId }), {
+    await fetch(`/api/agent-profiles/${encodeURIComponent(id)}/session-timer`, {
       method: "PUT",
       credentials: "include",
       headers: { "content-type": "application/json" },
@@ -352,27 +348,27 @@ export async function setSessionTimer(
 }
 
 /** Fires an account's session timer now; resolves with how it went. */
-export async function runSessionTimer(id: string, workspaceId?: string): Promise<{ ok: boolean; error: string | null }> {
+export async function runSessionTimer(id: string): Promise<{ ok: boolean; error: string | null }> {
   return check<{ ok: boolean; error: string | null }>(
-    await fetch(scoped(`/api/agent-profiles/${encodeURIComponent(id)}/session-timer/run`, { workspace: workspaceId }), {
+    await fetch(`/api/agent-profiles/${encodeURIComponent(id)}/session-timer/run`, {
       method: "POST",
       credentials: "include",
     }),
   )
 }
 
-export async function deleteAccount(id: string, workspaceId?: string): Promise<void> {
+export async function deleteAccount(id: string): Promise<void> {
   await check(
-    await fetch(scoped(`/api/agent-profiles/${encodeURIComponent(id)}`, { workspace: workspaceId }), {
+    await fetch(`/api/agent-profiles/${encodeURIComponent(id)}`, {
       method: "DELETE",
       credentials: "include",
     }),
   )
 }
 
-export async function signOutAccount(id: string, workspaceId?: string): Promise<void> {
+export async function signOutAccount(id: string): Promise<void> {
   await check(
-    await fetch(scoped(`/api/agent-profiles/${encodeURIComponent(id)}/credentials`, { workspace: workspaceId }), {
+    await fetch(`/api/agent-profiles/${encodeURIComponent(id)}/credentials`, {
       method: "DELETE",
       credentials: "include",
     }),

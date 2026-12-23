@@ -30,14 +30,12 @@ import { CronError, cleanWarmup } from "./session-warmup.js";
  *   PUT    /api/projects/:hash/accounts/default/:provider  the caller's default account there
  *   PUT    /api/projects/:hash/accounts/required-context   work | personal | null; admins only
  *
- * `?workspace=<id>` acts on that workspace's subscription accounts: any
- * member may list them, only an admin may change them. Signing in is a
- * terminal (`terminal.create` with `profileId`), never a route: the login
- * is the CLI's own flow.
+ * Every account is the caller's own. Signing in is a terminal
+ * (`terminal.create` with `profileId`), never a route: the login is the
+ * CLI's own flow.
  *
  * Antigravity's one pilot profile (plan11) is the exception: its CLI's own
- * remote sign-in is driven from the browser, for its user alone and never
- * a workspace's --
+ * remote sign-in is driven from the browser, for its user alone --
  *
  *   POST   /api/agent-profiles/:id/antigravity-login                  start; the CLI's Google link
  *   GET    /api/agent-profiles/:id/antigravity-login                  the open attempt, to its owner
@@ -49,8 +47,6 @@ import { CronError, cleanWarmup } from "./session-warmup.js";
 
 export interface AgentProfileRouteDeps {
   principal(request: FastifyRequest): Promise<{ userId: string } | null>;
-  /** The subject a request acts on, or null when the caller may not. */
-  subjectFor(userId: string, workspaceId: string | undefined, permission: "workspace.view" | "credentials.manage"): Promise<string | null>;
   profiles: AgentProfiles;
   /** The CLI's own status check, in the account's folder. */
   health(subject: string, provider: ProfileProvider, profile: ProfileRef, fresh: boolean): Promise<ProviderCard>;
@@ -84,7 +80,7 @@ export interface ProfileCardView extends ProfileView {
   quota: SessionQuota | null;
 }
 
-const Query = z.object({ workspace: z.string().optional(), fresh: z.string().optional() });
+const Query = z.object({ fresh: z.string().optional() });
 const CreateBody = z.object({
   provider: z.enum(["claude", "codex"]),
   label: z.string().max(200),
@@ -129,38 +125,34 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
 
   /** The caller's subject and the profile, when it is that subject's. */
   async function target(
-    request: FastifyRequest<{ Params: { id: string }; Querystring: { workspace?: string } }>,
-    permission: "workspace.view" | "credentials.manage",
+    request: FastifyRequest<{ Params: { id: string } }>,
   ): Promise<{ status: number; error: string } | { subject: string; row: AgentProfile }> {
     const principal = await deps.principal(request);
     if (!principal) return { status: 401, error: "unauthorized" }
-    const subject = await deps.subjectFor(principal.userId, request.query.workspace, permission);
-    if (!subject) return { status: 403, error: "only a workspace admin can change its subscription accounts" }
+    const subject = principal.userId
     if (!z.string().uuid().safeParse(request.params.id).success) return { status: 404, error: "account not found" }
     const row = await deps.profiles.owned(request.params.id, subject);
     if (!row) return { status: 404, error: "account not found" }
     return { subject, row }
   }
 
-  app.get<{ Querystring: { workspace?: string; fresh?: string } }>("/api/agent-profiles", async (request, reply) => {
+  app.get<{ Querystring: { fresh?: string } }>("/api/agent-profiles", async (request, reply) => {
     const principal = await deps.principal(request);
     if (!principal) return reply.code(401).send({ error: "unauthorized" });
     const query = Query.safeParse(request.query);
     if (!query.success) return reply.code(400).send({ error: "bad query" });
-    const subject = await deps.subjectFor(principal.userId, query.data.workspace, "workspace.view");
-    if (!subject) return reply.code(404).send({ error: "workspace not found" });
+    const subject = principal.userId;
     const rows = await deps.profiles.list(subject);
     const fresh = query.data.fresh === "1";
     return { profiles: await Promise.all(rows.map((row) => card(subject, row, fresh))) };
   });
 
-  app.post<{ Querystring: { workspace?: string } }>("/api/agent-profiles", async (request, reply) => {
+  app.post("/api/agent-profiles", async (request, reply) => {
     const principal = await deps.principal(request);
     if (!principal) return reply.code(401).send({ error: "unauthorized" });
     const body = CreateBody.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: "Name the account and pick Claude Code or Codex." });
-    const subject = await deps.subjectFor(principal.userId, request.query.workspace, "credentials.manage");
-    if (!subject) return reply.code(403).send({ error: "only a workspace admin can add subscription accounts" });
+    const subject = principal.userId;
     try {
       const row = await deps.profiles.create(subject, body.data.provider, body.data);
       return reply.code(201).send({ profile: toView(row) });
@@ -170,8 +162,8 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
     }
   });
 
-  app.patch<{ Params: { id: string }; Querystring: { workspace?: string } }>("/api/agent-profiles/:id", async (request, reply) => {
-    const found = await target(request, "credentials.manage");
+  app.patch<{ Params: { id: string } }>("/api/agent-profiles/:id", async (request, reply) => {
+    const found = await target(request);
     if ("error" in found) return reply.code(found.status).send({ error: found.error });
     const body = PatchBody.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: "Give a new name or context." });
@@ -183,8 +175,8 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
     }
   });
 
-  app.put<{ Params: { id: string }; Querystring: { workspace?: string } }>("/api/agent-profiles/:id/session-timer", async (request, reply) => {
-    const found = await target(request, "credentials.manage");
+  app.put<{ Params: { id: string } }>("/api/agent-profiles/:id/session-timer", async (request, reply) => {
+    const found = await target(request);
     if ("error" in found) return reply.code(found.status).send({ error: found.error });
     let value: { cron: string; timezone: string } | null;
     try {
@@ -201,8 +193,8 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
     }
   });
 
-  app.post<{ Params: { id: string }; Querystring: { workspace?: string } }>("/api/agent-profiles/:id/session-timer/run", async (request, reply) => {
-    const found = await target(request, "credentials.manage");
+  app.post<{ Params: { id: string } }>("/api/agent-profiles/:id/session-timer/run", async (request, reply) => {
+    const found = await target(request);
     if ("error" in found) return reply.code(found.status).send({ error: found.error });
     if (!toView(found.row).sessionTimer) return reply.code(403).send({ error: "This account has no session timer." });
     const result = await deps.runSessionTimer(found.row);
@@ -210,18 +202,18 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
     return { ...result, profile: toView(row) };
   });
 
-  app.delete<{ Params: { id: string }; Querystring: { workspace?: string } }>("/api/agent-profiles/:id", async (request, reply) => {
-    const found = await target(request, "credentials.manage");
+  app.delete<{ Params: { id: string } }>("/api/agent-profiles/:id", async (request, reply) => {
+    const found = await target(request);
     if ("error" in found) return reply.code(found.status).send({ error: found.error });
     if (isDefaultRow(found.row)) return reply.code(403).send({ error: "The Default account cannot be deleted; sign it out instead." });
     await deps.profiles.remove(found.row);
     return reply.code(204).send();
   });
 
-  app.delete<{ Params: { id: string }; Querystring: { workspace?: string } }>(
+  app.delete<{ Params: { id: string } }>(
     "/api/agent-profiles/:id/credentials",
     async (request, reply) => {
-      const found = await target(request, "credentials.manage");
+      const found = await target(request);
       if ("error" in found) return reply.code(found.status).send({ error: found.error });
       if (found.row.provider === "antigravity") {
         // Sign-out ends the profile's runs and any sign-in under way first;
@@ -237,18 +229,17 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
   );
 
   /**
-   * The pilot user's Antigravity profile, by id: never a workspace's, never
-   * another person's, and nothing at all while the pilot is off. Every
+   * The pilot user's Antigravity profile, by id: never another person's, and nothing at all while the pilot is off. Every
    * refusal reads the same, so a request cannot tell whether it exists.
    */
   async function antigravityTarget(
-    request: FastifyRequest<{ Params: { id: string }; Querystring: { workspace?: string } }>,
+    request: FastifyRequest<{ Params: { id: string } }>,
   ): Promise<{ status: number; error: string } | { userId: string; row: AgentProfile; pilot: NonNullable<AgentProfileRouteDeps["antigravity"]> }> {
     const principal = await deps.principal(request);
     if (!principal) return { status: 401, error: "unauthorized" };
     const pilot = deps.antigravity;
     const missing = { status: 404, error: "account not found" };
-    if (!pilot || request.query.workspace !== undefined || !pilot.eligible(principal.userId)) return missing;
+    if (!pilot || !pilot.eligible(principal.userId)) return missing;
     if (!z.string().uuid().safeParse(request.params.id).success) return missing;
     const row = await deps.profiles.owned(request.params.id, principal.userId);
     if (!row || row.provider !== "antigravity") return missing;
@@ -260,7 +251,7 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
     throw error;
   };
 
-  app.post<{ Params: { id: string }; Querystring: { workspace?: string } }>("/api/agent-profiles/:id/antigravity-login", async (request, reply) => {
+  app.post<{ Params: { id: string } }>("/api/agent-profiles/:id/antigravity-login", async (request, reply) => {
     const found = await antigravityTarget(request);
     if ("error" in found) return reply.code(found.status).send({ error: found.error });
     try {
@@ -273,14 +264,14 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
     }
   });
 
-  app.get<{ Params: { id: string }; Querystring: { workspace?: string } }>("/api/agent-profiles/:id/antigravity-login", async (request, reply) => {
+  app.get<{ Params: { id: string } }>("/api/agent-profiles/:id/antigravity-login", async (request, reply) => {
     const found = await antigravityTarget(request);
     if ("error" in found) return reply.code(found.status).send({ error: found.error });
     reply.header("cache-control", "no-store");
     return { login: found.pilot.auth.current(found.row.id, found.userId) };
   });
 
-  app.post<{ Params: { id: string; attemptId: string }; Querystring: { workspace?: string } }>(
+  app.post<{ Params: { id: string; attemptId: string } }>(
     "/api/agent-profiles/:id/antigravity-login/:attemptId/code",
     async (request, reply) => {
       const found = await antigravityTarget(request);
@@ -297,7 +288,7 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
     },
   );
 
-  app.delete<{ Params: { id: string; attemptId: string }; Querystring: { workspace?: string } }>(
+  app.delete<{ Params: { id: string; attemptId: string } }>(
     "/api/agent-profiles/:id/antigravity-login/:attemptId",
     async (request, reply) => {
       const found = await antigravityTarget(request);
@@ -356,10 +347,9 @@ export function registerAgentProfileRoutes(app: FastifyInstance, deps: AgentProf
       const project = await deps.project(request.params.hash, principal.userId);
       if (!project) return reply.code(404).send({ error: "project not found" });
       if (body.data.profileId) {
-        // The caller's own account, or the workspace's: whichever a session
-        // of theirs here may bill. Turns still check it is the right one.
+        // The caller's own account: the only one a session of theirs may bill.
         const row = await deps.profiles.get(body.data.profileId);
-        const mine = row && (row.subject === principal.userId || row.subject === `ws-${project.workspaceId}`);
+        const mine = row && row.subject === principal.userId;
         if (!row || !mine || row.provider !== provider) return reply.code(404).send({ error: "account not found" });
         if (project.requiredContext && row.context !== project.requiredContext) {
           return reply.code(400).send({ error: `This project runs only on ${project.requiredContext} accounts.` });

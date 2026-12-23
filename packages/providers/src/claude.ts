@@ -22,6 +22,7 @@ import type {
   ProviderAskInput,
   ProviderHealth,
   ProviderImage,
+  ProviderModel,
   ProviderRateLimits,
   ProviderRunInput,
   RunContext,
@@ -49,14 +50,17 @@ import { forbiddenEnvPresent, RateLimitsAuthError } from "./types.js";
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 /**
- * Models the composer offers, by their versioned ids rather than the CLI's
- * aliases (`opus`, `sonnet`): the picker says which version runs, and a
- * session keeps it when the alias moves on. The first is the default. A
- * model the account cannot use (Fable needs usage credits on a
- * subscription) fails its turn with the CLI's own explanation.
+ * Fallback for when the account's own list cannot be read (signed out, an
+ * older CLI, a timeout): the composer otherwise offers what Claude Code
+ * reports (`listClaudeModels`). Versioned ids rather than the CLI's aliases
+ * (`opus`, `sonnet`): the picker says which version runs, and a session
+ * keeps it when the alias moves on. The first is the default. A model the
+ * account cannot use (Fable needs usage credits on a subscription) fails its
+ * turn with the CLI's own explanation.
  */
 export const CLAUDE_MODELS = [
   { id: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: CLAUDE_EFFORTS },
+  { id: "claude-opus-5-6", name: "Opus 5.6", efforts: CLAUDE_EFFORTS },
   { id: "claude-opus-5-5", name: "Opus 5.5", efforts: CLAUDE_EFFORTS },
   { id: "claude-fable-5-2", name: "Fable 5.2", efforts: CLAUDE_EFFORTS },
   { id: "claude-haiku-5-5", name: "Haiku 5.5", efforts: CLAUDE_EFFORTS },
@@ -165,6 +169,10 @@ export function claudeArgv(input: {
   noWeb?: boolean;
   /** Folders outside the working directory it may read (`--add-dir`). */
   readDirs?: readonly string[];
+  /** None of the built-in tools (`--tools ""`): only the MCP config's. */
+  noBuiltinTools?: boolean;
+  /** Tools that run unasked (`--allowedTools`), whatever the mode: the caller asks the person itself. */
+  allowedTools?: readonly string[];
 }): string[] {
   const argv = [
     input.bin,
@@ -213,7 +221,9 @@ export function claudeArgv(input: {
     argv.push("--mcp-config", input.mcpConfigPath, "--strict-mcp-config");
     if (normal) allowed.push(...OMP_BRIDGE_READ_TOOLS.map(ompBridgeToolName));
   }
+  allowed.push(...(input.allowedTools ?? []));
   if (allowed.length > 0) argv.push("--allowedTools", ...allowed);
+  if (input.noBuiltinTools) argv.push("--tools", "");
   const heldBack = [
     ...(input.readOnly ? CLAUDE_PLAN_HELD_BACK : []),
     ...(input.noWeb ? CLAUDE_WEB_TOOLS : []),
@@ -1452,16 +1462,27 @@ export function claudeUsageRateLimits(response: unknown): ProviderRateLimits {
  * `skip_behaviors` spares the scan of a week of local transcripts.
  */
 export async function readClaudeRateLimits(ctx: RunContext, bin: string): Promise<ProviderRateLimits> {
+  const reply = await claudeControlRequest(ctx, bin, "ucch-usage", { subtype: "get_usage", skip_behaviors: true }, "read its usage") as { rate_limits_available?: unknown } | null;
+  if (reply?.rate_limits_available === false) throw new Error("Claude Code has no plan usage to report for this login");
+  return claudeUsageRateLimits(reply);
+}
+
+/**
+ * One control request to a Claude Code process that starts no turn: the
+ * process answers it and is killed, so no prompt is sent and no usage spent.
+ * Resolves to the reply's `response`; a refusal rejects with the CLI's reason.
+ */
+async function claudeControlRequest(ctx: RunContext, bin: string, requestId: string, request: Record<string, unknown>, what: string): Promise<unknown> {
   const child = ctx.host.spawn({
     argv: [bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
     cwd: ctx.cwd,
     env: ctx.env,
     holdStdin: true,
-    stdin: JSON.stringify({ type: "control_request", request_id: "ucch-usage", request: { subtype: "get_usage", skip_behaviors: true } }) + "\n",
+    stdin: JSON.stringify({ type: "control_request", request_id: requestId, request }) + "\n",
   });
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Claude Code usage lookup timed out")), 20_000);
+    timer = setTimeout(() => reject(new Error(`Claude Code timed out trying to ${what}`)), 20_000);
   });
   try {
     return await Promise.race([timeout, (async () => {
@@ -1469,16 +1490,14 @@ export async function readClaudeRateLimits(ctx: RunContext, bin: string): Promis
         if (stream !== "stdout") continue;
         let message;
         try { message = JSON.parse(line); } catch { continue; }
-        if (message?.type !== "control_response" || message.response?.request_id !== "ucch-usage") continue;
+        if (message?.type !== "control_response" || message.response?.request_id !== requestId) continue;
         if (message.response.subtype !== "success") {
-          const reason = typeof message.response.error === "string" ? message.response.error : "Claude Code could not read its usage";
+          const reason = typeof message.response.error === "string" ? message.response.error : `Claude Code could not ${what}`;
           throw AUTH_FAILURE.test(reason) ? new RateLimitsAuthError(reason) : new Error(reason);
         }
-        const reply = message.response.response;
-        if (reply?.rate_limits_available === false) throw new Error("Claude Code has no plan usage to report for this login");
-        return claudeUsageRateLimits(reply);
+        return message.response.response;
       }
-      throw new Error("Claude Code exited before reporting its usage");
+      throw new Error(`Claude Code exited before it could ${what}`);
     })()]);
   } finally {
     clearTimeout(timer!);
@@ -1486,6 +1505,42 @@ export async function readClaudeRateLimits(ctx: RunContext, bin: string): Promis
     child.signal("SIGKILL");
     await child.exited;
   }
+}
+
+/**
+ * The models the `initialize` reply lists, as the composer offers them.
+ * Versioned ids (`resolvedModel`), not the CLI's aliases, so a session
+ * keeps its version when an alias moves on; each version once. The
+ * `default` entry only repeats another, and `overflow` entries are the
+ * older ones the CLI's own picker tucks away. The current Sonnet goes
+ * first, as the composer's default, as on the fixed list.
+ */
+export function claudeModelCatalogue(reply: unknown): ProviderModel[] {
+  const entries = (reply as { models?: unknown } | null)?.models;
+  if (!Array.isArray(entries)) throw new Error("Claude Code returned no model list");
+  const models: ProviderModel[] = [];
+  let sonnet: ProviderModel | undefined;
+  for (const entry of entries as Record<string, unknown>[]) {
+    if (!entry || typeof entry !== "object" || entry.value === "default" || entry.overflow === true) continue;
+    const id = typeof entry.resolvedModel === "string" && entry.resolvedModel.trim() ? entry.resolvedModel.trim()
+      : typeof entry.value === "string" ? entry.value.trim() : "";
+    if (!id || models.some((model) => model.id === id)) continue;
+    const levels = Array.isArray(entry.supportedEffortLevels) ? entry.supportedEffortLevels : [];
+    const model: ProviderModel = {
+      id,
+      name: typeof entry.displayName === "string" && entry.displayName.trim() ? entry.displayName.trim() : id,
+      efforts: entry.supportsEffort === true ? CLAUDE_EFFORTS.filter((effort) => levels.includes(effort)) : [],
+    };
+    if (entry.value === "sonnet") sonnet = model;
+    models.push(model);
+  }
+  if (!models.length) throw new Error("Claude Code returned an empty model list");
+  return sonnet ? [sonnet, ...models.filter((model) => model !== sonnet)] : models;
+}
+
+/** Read the account's model list from Claude Code itself, without starting a turn. */
+export async function listClaudeModels(ctx: RunContext, bin: string): Promise<ProviderModel[]> {
+  return claudeModelCatalogue(await claudeControlRequest(ctx, bin, "ucch-models", { subtype: "initialize" }, "list its models"));
 }
 
 /**
@@ -1624,6 +1679,10 @@ export class ClaudeProvider implements AgentProvider {
     return readClaudeRateLimits(ctx, this.bin);
   }
 
+  listModels(ctx: RunContext): Promise<ProviderModel[]> {
+    return listClaudeModels(ctx, this.bin);
+  }
+
   ask(input: ProviderAskInput): Promise<string> {
     return askClaude(input, this.bin);
   }
@@ -1674,6 +1733,8 @@ export class ClaudeProvider implements AgentProvider {
           ...(input.readOnly ? { readOnly: true } : {}),
           ...(input.noWeb ? { noWeb: true } : {}),
           ...(input.readDirs?.length ? { readDirs: input.readDirs } : {}),
+          ...(input.noBuiltinTools ? { noBuiltinTools: true } : {}),
+          ...(input.allowedTools?.length ? { allowedTools: input.allowedTools } : {}),
           caps,
         }),
         stdin: `${JSON.stringify(userLine(prompt, input.images))}\n`,

@@ -86,6 +86,26 @@ describe("claudeArgv", () => {
     expect(both).toContain("ExitPlanMode");
   });
 
+  it("runs with no built-in tools and the given tools pre-approved, for a turn whose tools act elsewhere", () => {
+    const argv = claudeArgv({
+      bin: "claude",
+      caps,
+      permissionMode: "strict",
+      mcpConfigPath: "/run/t.mcp.json",
+      noBuiltinTools: true,
+      allowedTools: ["mcp__omp__ssh_bash", "mcp__omp__ssh_write_file"],
+    });
+    const tools = argv.indexOf("--tools");
+    expect(argv[tools + 1]).toBe("");
+    const allowed = argv.indexOf("--allowedTools");
+    expect(argv.slice(allowed + 1, allowed + 3)).toEqual(["mcp__omp__ssh_bash", "mcp__omp__ssh_write_file"]);
+    expect(argv.join(" ")).toContain("--mcp-config /run/t.mcp.json --strict-mcp-config");
+    // Without them, the built-in tools stay and nothing more is pre-approved.
+    const plain = claudeArgv({ bin: "claude", caps, permissionMode: "strict" });
+    expect(plain).not.toContain("--tools");
+    expect(plain).not.toContain("--allowedTools");
+  });
+
   it("names the stream, a permission mode and the host for prompts", () => {
     const argv = claudeArgv({ bin: "claude", caps });
     expect(argv.slice(0, 2)).toEqual(["claude", "-p"]);
@@ -1236,6 +1256,49 @@ describe("Claude Code's usage outside a turn", () => {
     expect(result.windows).toEqual([{ id: "session", usedPercent: 5, resetsAt: null, minutes: 300 }]);
     expect(host.spawned[0]?.argv[0]).toBe("claude");
     expect(JSON.parse(host.spawned[0]!.stdin!.trim())).toMatchObject({ type: "control_request", request: { subtype: "get_usage", skip_behaviors: true } });
+  });
+});
+
+describe("Claude Code's model list", () => {
+  // Trimmed from 2.1.355's `initialize` reply.
+  const efforts = { supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] };
+  const reply = { models: [
+    { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", ...efforts },
+    { value: "opus", resolvedModel: "claude-opus-5-6", displayName: "Opus 5.6", ...efforts },
+    { value: "claude-opus-5-5", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5", ...efforts },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5-6", displayName: "Sonnet 5.6", ...efforts },
+    { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku 5.5", supportsEffort: true, supportedEffortLevels: ["low", "high", "turbo"] },
+    { value: "claude-opus-4-8", resolvedModel: "claude-opus-4-8", displayName: "Opus 4.8", overflow: true, ...efforts },
+    { value: "claude-haiku-4-5-20251001", displayName: "Haiku 4.5" },
+  ] };
+
+  it("offers versioned ids once each, the current Sonnet first, and skips the default alias and older models", async () => {
+    const { claudeModelCatalogue } = await import("./claude.js");
+    const all = ["low", "medium", "high", "xhigh", "max"];
+    expect(claudeModelCatalogue(reply)).toEqual([
+      { id: "claude-sonnet-5-6", name: "Sonnet 5.6", efforts: all },
+      { id: "claude-opus-5-6", name: "Opus 5.6", efforts: all },
+      { id: "claude-opus-5-5", name: "Opus 5.5", efforts: all },
+      { id: "claude-haiku-5-5", name: "Haiku 5.5", efforts: ["low", "high"] },
+      { id: "claude-haiku-4-5-20251001", name: "Haiku 4.5", efforts: [] },
+    ]);
+  });
+
+  it("refuses a reply without models, so the fallback list is shown", async () => {
+    const { claudeModelCatalogue } = await import("./claude.js");
+    expect(() => claudeModelCatalogue({})).toThrow(/no model list/);
+    expect(() => claudeModelCatalogue({ models: [{ value: "default", resolvedModel: "x" }] })).toThrow(/empty/);
+  });
+
+  it("asks the CLI with the initialize control request, starting no turn", async () => {
+    const { ClaudeProvider } = await import("./claude.js");
+    const host = new FakeProcessHost([{ match: (a) => a.includes("stream-json"), lines: [
+      stdout(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "ucch-models", response: reply } })),
+    ] }]);
+    const models = await new ClaudeProvider("claude").listModels({ cwd: "/w", env: {}, host });
+    expect(models.map((m) => m.id)).toContain("claude-opus-5-6");
+    expect(JSON.parse(host.spawned[0]!.stdin!.trim())).toEqual({ type: "control_request", request_id: "ucch-models", request: { subtype: "initialize" } });
+    expect(host.spawned[0]!.argv).not.toContain("--");
   });
 });
 

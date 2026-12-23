@@ -135,10 +135,10 @@ describe("terminalBridgeFacts", () => {
     chain.limit = next;
     return { select: () => chain } as unknown as Database;
   }
-  const project = { agent: { ompBridge: { enabled: true } }, workspaceId: "w1", workspaceKey: "ws-key" };
+  const project = { agent: { ompBridge: { enabled: true } } };
   const person = { key: "person-key", defaultModel: "openai/gpt-5" };
 
-  it("bills a member's terminal to the person, and a workspace subject's to the workspace", async () => {
+  it("bills a terminal to the person who opened it", async () => {
     expect(await terminalBridgeFacts(db([project], [person]))("p", "u", "u")).toEqual({
       enabled: true,
       openrouterKeyEncrypted: "person-key",
@@ -146,7 +146,6 @@ describe("terminalBridgeFacts", () => {
       memory: { enabled: false, llmMode: "smol", retainCliTurns: false },
       trusted: false,
     });
-    expect(await terminalBridgeFacts(db([project], [person]))("p", "ws-w1", "u")).toMatchObject({ openrouterKeyEncrypted: "ws-key" });
   });
 
   it("carries the project's trust (OM7.6)", async () => {
@@ -154,9 +153,8 @@ describe("terminalBridgeFacts", () => {
     expect(await terminalBridgeFacts(db([{ ...project, trusted: false }], [person]))("p", "u", "u")).toMatchObject({ trusted: false });
   });
 
-  it("is off by default, and nothing for another workspace's subject or a missing row", async () => {
+  it("is off by default, and nothing for a missing row", async () => {
     expect(await terminalBridgeFacts(db([{ ...project, agent: {} }], [person]))("p", "u", "u")).toMatchObject({ enabled: false });
-    expect(await terminalBridgeFacts(db([project], [person]))("p", "ws-other", "u")).toBeNull();
     expect(await terminalBridgeFacts(db([], [person]))("p", "u", "u")).toBeNull();
     expect(await terminalBridgeFacts(db([project], []))("p", "u", "u")).toBeNull();
   });

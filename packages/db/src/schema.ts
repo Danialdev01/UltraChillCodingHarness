@@ -1068,6 +1068,52 @@ export const sshHosts = pgTable(
 );
 
 /**
+ * A conversation with the agent beside the Terminal section's shells, on
+ * one SSH host. Each person's own: every query filters by `user_id`, and a
+ * workspace member never sees another's. `provider_session_id` is the CLI
+ * session a later turn resumes; `context_reading` the last
+ * `{ tokens, limit }` the composer's meter shows.
+ */
+export const remoteChats = pgTable(
+  "remote_chats",
+  {
+    id: uuid("id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    hostId: uuid("host_id")
+      .notNull()
+      .references(() => sshHosts.id, { onDelete: "cascade" }),
+    title: text("title").notNull().default("Untitled"),
+    provider: text("provider"),
+    model: text("model"),
+    effort: text("effort"),
+    providerSessionId: text("provider_session_id"),
+    contextReading: jsonb("context_reading").$type<{ tokens: number; limit: number | null }>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("remote_chats_user_host_idx").on(t.userId, t.hostId, t.updatedAt.desc())],
+);
+
+/** A remote conversation's durable log, oldest first by `seq`; trimmed to the newest few thousand. */
+export const remoteChatEvents = pgTable(
+  "remote_chat_events",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => remoteChats.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    event: jsonb("event").$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.chatId, t.seq] })],
+);
+
+/**
  * An S3 bucket (or any S3-compatible service) the workspace keeps shared
  * Resources in, beside its own disk storage -- which is built in and has no
  * row. The secret key is stored like a database password: AES-256-GCM under
@@ -1863,6 +1909,7 @@ export type Session = typeof sessions.$inferSelect;
 export type DatabaseConnection = typeof databaseConnections.$inferSelect;
 export type ResourceStoreRow = typeof resourceStores.$inferSelect;
 export type SshHostRow = typeof sshHosts.$inferSelect;
+export type RemoteChatRow = typeof remoteChats.$inferSelect;
 export type KnowledgeBaseRow = typeof knowledgeBases.$inferSelect;
 export type KnowledgeDocumentRow = typeof knowledgeDocuments.$inferSelect;
 

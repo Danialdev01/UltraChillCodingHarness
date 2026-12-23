@@ -42,7 +42,7 @@ import { LATENCY_BUCKETS, registry } from "./metrics.js";
 import { turnFailed } from "./project-stats.js";
 import { KeyedWorker } from "./worker.js";
 import { applyRunProjection, isRunEvent } from "./runs/projection.js";
-import { toMembership, toPolicy } from "./workspaces.js";
+import { toMembership } from "./workspaces.js";
 
 export type EngineResult =
   | { ok: true; events: StoredEvent[] }
@@ -447,19 +447,13 @@ export class OrchestrationEngine {
         }
       }
     }
-    const workspaceId =
-      "workspaceId" in command
-        ? command.workspaceId
-        : command.type === "terminal.create" && !command.projectId
-          ? command.credentialWorkspaceId // a sign-in for that workspace's subscription
-          : state.project?.workspaceId;
+    const workspaceId = "workspaceId" in command ? command.workspaceId : state.project?.workspaceId;
     if (workspaceId) {
       // The caller's membership comes with the workspace: it is what every
       // decision about a project or thread in it is checked against.
       const [row] = await this.db
         .select({
           id: workspaces.id,
-          credentialPolicy: workspaces.credentialPolicy,
           role: workspaceMembers.role,
           canCreateProject: workspaceMembers.canCreateProject,
           canCreateSession: workspaceMembers.canCreateSession,
@@ -474,7 +468,6 @@ export class OrchestrationEngine {
       if (row) {
         state.workspace = {
           id: row.id,
-          credentialPolicy: toPolicy(row.credentialPolicy),
           membership: row.role
             ? toMembership({
                 role: row.role,

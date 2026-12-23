@@ -2,10 +2,8 @@
 
 import { ProjectDevices } from "./project-devices";
 import { useShell } from "@/lib/workspace-context";
-import { AttachmentThumb, thumbKindOf } from "@/components/attachment-thumb";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
 import {
-  AlertCircleIcon,
   CircleCheckBigIcon,
   ArrowDownIcon,
   ArrowLeftIcon,
@@ -13,7 +11,6 @@ import {
   AsteriskIcon,
   ArrowRightLeftIcon,
   ArrowUpIcon,
-  BlocksIcon,
   BotIcon,
   BrainIcon,
   BugIcon,
@@ -25,10 +22,6 @@ import {
   MessageCircleQuestionIcon,
   CheckIcon,
   CodeIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
-  ChevronUpIcon,
-  CopyIcon,
   DownloadIcon,
   EraserIcon,
   FileTextIcon,
@@ -38,17 +31,11 @@ import {
   Loader2Icon,
   PaletteIcon,
   PaperclipIcon,
-  PencilIcon,
-  MicIcon,
-  MicOffIcon,
-  PlusIcon,
   RotateCcwIcon,
   SearchCheckIcon,
   SparklesIcon,
   SquareIcon,
   TelescopeIcon,
-  ThumbsDownIcon,
-  ThumbsUpIcon,
   UploadIcon,
   AtSignIcon,
   UsersIcon,
@@ -70,28 +57,14 @@ import { bareModelId, keyedModel, parseKeyedModel } from "@/lib/model-keys";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
-  DropdownMenu,
-  DropdownMenuSeparator,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuCheckboxItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
   clipboardFiles,
   composeMessage,
-  describeAttachment,
-  excludedReason,
-  formatBytes,
-  isPlaceable,
   modelImages,
   pasteCarriesText,
-  previewKindOf,
   pendingImageCount,
   findLinks,
   linkLabel,
   readAttachment,
-  tokenLabel,
   withStaged,
   type Attachment,
 } from "@/lib/attachments";
@@ -101,9 +74,9 @@ import {
   type PreviewableAttachment,
 } from "@/components/attachment-preview";
 import { ImageEditorDialog } from "@/components/on-demand";
-import { useVoiceInput, type VoiceState } from "@/lib/use-voice-input";
+import { useVoiceInput } from "@/lib/use-voice-input";
 import { insertTranscript } from "@/lib/voice-transcribe";
-import { discardUpload, stageLink, stageUpload, uploadContentUrl } from "@/lib/uploads-api";
+import { discardUpload, stageLink, stageUpload } from "@/lib/uploads-api";
 import { carriesResource, readResourceDrag, resourceAsFile, type ResourceDragPayload } from "@/lib/resources-api";
 import { AccessSelect } from "@/components/access-select";
 import { ContextMeter } from "@/components/context-meter";
@@ -111,32 +84,26 @@ import { useContextHandoffRatio } from "@/lib/context-handoff";
 import { publishContextReading, publishProjectThread, type ContextReading } from "@/lib/context-meter-store";
 import { HarnessIcon } from "@/components/harness-icon";
 import { InlineError } from "@/components/layout/inline-error";
-import { Markdown, StreamingMarkdown } from "@/components/markdown";
-import { ToolWidget } from "@/components/widget-frame";
-import { GenerationCard } from "@/components/generation-card";
-import { generationKind } from "@/lib/generation";
-import { ChatImageHostProvider, ToolMedia } from "@/components/chat-image";
-import { browserMediaOf } from "@/lib/browser-media";
+import { Markdown } from "@/components/markdown";
+import { ChatImageHostProvider } from "@/components/chat-image";
 import { targetOf } from "@/lib/project-target";
 import { insertPullMention, pullMentionAt, rankPulls, type PullMention } from "@/lib/pull-mention";
 import { usePulls } from "@/lib/queries/pulls";
 import { PullStateIcon } from "@/components/git/pull-state";
-import { PullRefsProvider, PullRefText } from "@/components/pull-ref";
+import { PullRefsProvider } from "@/components/pull-ref";
 import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";
 import { fetchHarnessSettings, resumeSessionNow } from "@/lib/workspace-api";
 import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults";
-import { cliContextWindow, isShowWidgetTool } from "@ucch/protocol/plain";
+import { cliContextWindow } from "@ucch/protocol/plain";
 import { AgentsProgress, TurnProgress } from "@/components/turn-progress";
 import { PermissionPromptCard } from "@/components/permission-prompt";
 import { subagentConversation, subagentParentRequest } from "@/lib/subagent-chat";
-import { CouncilCard } from "@/components/council-card";
-import { PeerReviewCard, type ReviewModelChoice } from "@/components/peer-review-card";
-import { AgentSessionMessage, SubagentCard, SubagentComposer, SubagentDetail, SubagentGroup } from "@/components/subagent-card";
-import { SteerNote, SupervisorNote, TranscriptTurn } from "@/components/chat-transcript";
+import { type ReviewModelChoice } from "@/components/peer-review-card";
+import { SubagentComposer, SubagentDetail } from "@/components/subagent-card";
 import { ConversationRail, type RailTurn } from "@/components/conversation-rail";
 import { useActiveTurn, useTurnShortcuts } from "@/hooks/use-active-turn";
 import { turnPreview } from "@/lib/turn-spy";
-import { useChatViewMode, type ChatViewMode } from "@/lib/chat-view-mode";
+import { useChatViewMode } from "@/lib/chat-view-mode";
 import {
   followUpHarness,
   lineageKey,
@@ -144,7 +111,6 @@ import {
   publishLineage,
   publishShellCalls,
   shellCallsOf,
-  toolAnchor,
 } from "@/lib/subagent-lineage";
 import { UcchClient, type ClientEvent } from "@/lib/client";
 import { openSessionReplay, type SessionReplay } from "@/lib/session-replay";
@@ -167,7 +133,6 @@ import { PausedBySidebar, PausedCard, ResumeCard } from "@/components/resume-car
 import { useProjectSessions } from "@/lib/project-sessions";
 import { describeOutstanding, outstandingWork, publishSessionActivity, sessionStatus } from "@/lib/session-activity";
 import {
-  billingLabel,
   fetchProjectAccounts,
   hasAntigravity,
   providerBlocker,
@@ -176,36 +141,18 @@ import {
   type ProviderId,
 } from "@/lib/providers-api";
 import { composerGlassStyle, useComposerGlass } from "@/lib/composer-glass";
-import { composerMaxLines, MIN_COMPOSER_LINES } from "@/lib/composer-size";
 import { historyDirection, idleCursor, step, type HistoryCursor } from "@/lib/prompt-history";
 import {
   atBottom,
   promptNeighbours,
   visionWarning,
-  type PromptNeighbours,
 } from "@/lib/thread-position";
 import {
-  describeCompaction,
-  describeSent,
-  describeGate,
-  describeStop,
-  describeTiming,
-  formatCookTime,
-  formatDuration,
-  isSubagentCall,
-  splitThinking,
   overlayLive,
-  summariseInput,
   toMessages,
-  type ChatMessage,
-  type CompactionPart,
   type SteerPart,
-  type SupervisorPart,
-  type HarnessSwitch,
-  type ToolPart,
 } from "@/lib/chat-messages";
 import { readRatings, writeRating, type Rating } from "@/lib/chat-feedback";
-import { copyText } from "@/lib/clipboard";
 import { codeChatPrompt, type CodeReference } from "@/lib/code-chat";
 import { basename, dirname } from "@/lib/files-api";
 import { flattenEntries } from "@/lib/file-tree";
@@ -228,9 +175,14 @@ import { PlanReadyCard } from "@/components/plan-ready";
 import { RunApprovalCard, RunCard, RunNeedsPersonCard, type RunControl, type RunExtension } from "@/components/run-card";
 import { currentRun, deriveRuns, needsPersonFeatures } from "@/lib/run-state";
 import { PlanQuestionsCard } from "@/components/plan-questions";
-import { KnowledgeBaseSelect, KnowledgeModeSubmenu, useKnowledgeChoice } from "@/components/knowledge/knowledge-picker";
-import { toMessageKnowledge, type KnowledgeChoice } from "@/lib/knowledge-api";
+import { KnowledgeBaseSelect, useKnowledgeChoice } from "@/components/knowledge/knowledge-picker";
+import { toMessageKnowledge } from "@/lib/knowledge-api";
 import { ComposerMenu, type MenuRow } from "@/components/composer-menu";
+import { AttachMenu } from "@/components/composer/attach-menu";
+import { AttachmentChips } from "@/components/composer/attachment-chips";
+import { ComposerDivider, ComposerShell, ComposerTextarea } from "@/components/composer/composer-shell";
+import { MicButton } from "@/components/composer/mic-button";
+import { DeliberationHost, Message, MODE_ICON, MODE_LABEL, renderSubagentWork } from "@/components/chat-message";
 import { FileTypeIcon } from "@/components/file-type-icon";
 import { ConversationSkeleton } from "@/components/page-skeletons";
 import type { ComposerDraft, MessageImage, MessageMode, PlanStage, QueueReason, ReasoningEffort } from "@ucch/protocol";
@@ -765,6 +717,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     () => threadStore?.queueReason ?? null,
     () => null,
   );
+  // The turn has started and is held: a tool call of it waits for room.
+  const queueHeld = useSyncExternalStore(
+    threadStore?.subscribe ?? subscribeToNothing,
+    () => threadStore?.queueHeld ?? false,
+    () => false,
+  );
   // The provider's own measure of the context, where it sends one (OMP):
   // live, and in place of the estimate from the last turn's usage.
   const measuredContext = useSyncExternalStore(
@@ -1083,45 +1041,6 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     const top = block.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
     list.scrollTo({ top: top - Number.parseFloat(getComputedStyle(list).paddingTop), behavior: "smooth" });
   }, []);
-
-  /**
-   * Grows the composer with its content, up to what the panel can spare.
-   *
-   * Driven by `draft` rather than by the keydown handler, so every way the
-   * text can change is covered -- Shift+Enter, typing, pasting, and the reset
-   * to one line after a send -- instead of only the keystrokes we thought to
-   * intercept. The height is cleared before measuring because `scrollHeight`
-   * reports the content's height *or* the box's, whichever is larger: a box
-   * already held open at ten lines would otherwise never report shrinking.
-   */
-  useEffect(() => {
-    const el = draftRef.current;
-    if (!el) return;
-
-    el.style.height = "auto";
-
-    // Read the real line height rather than assuming one: the font and
-    // leading come from Tailwind classes, and hardcoding a pixel count here
-    // would silently drift the moment `text-sm` changes.
-    const styles = getComputedStyle(el);
-    const lineHeight = Number.parseFloat(styles.lineHeight) || 20;
-    // `box-sizing: border-box` is set globally, so the height we assign
-    // includes padding and borders while `scrollHeight` excludes the borders.
-    const chrome =
-      Number.parseFloat(styles.paddingTop) +
-      Number.parseFloat(styles.paddingBottom) +
-      Number.parseFloat(styles.borderTopWidth) +
-      Number.parseFloat(styles.borderBottomWidth);
-    const min = lineHeight * MIN_COMPOSER_LINES + chrome;
-    const max = lineHeight * composerMaxLines(panelHeight, lineHeight) + chrome;
-
-    // The floor keeps an empty composer the size it has always been, rather
-    // than collapsing to a single line the moment this effect takes over.
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, min), max)}px`;
-    // Only scrolls once it has stopped growing, so the caret stays reachable
-    // past the tenth line.
-    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-  }, [draft, panelHeight]);
 
   /**
    * Where a project session's worktree is. Until git has made it nothing can
@@ -3451,18 +3370,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               </Button>
             </div>
           ) : (
-          <form
-            className={cn(
-              "border-border relative composer-glass focus-within:ring-ring/50 flex flex-col rounded-2xl border shadow-sm focus-within:ring-2",
-              "light:border-border-strong light:shadow-raised light:rounded-[14px] light:focus-within:border-ring light:focus-within:ring-ring light:focus-within:ring-1",
-              empty && "@2xl:shadow-md light:@2xl:shadow-raised",
-            )}
-            onSubmit={(e) => {
-              e.preventDefault();
-              submit();
-            }}
-          >
-            {menu && (menu.kind !== "pull" || menuItems.length > 0) && (
+          <ComposerShell
+            raised={empty}
+            onSubmit={() => submit()}
+            overlay={
+              menu && (menu.kind !== "pull" || menuItems.length > 0) && (
               <ComposerMenu
                 id={menuListId}
                 rows={menuItems.map((item) => item.row)}
@@ -3477,37 +3389,14 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 onHover={setMenuIndex}
                 onPick={(index) => menuItems[index]?.pick()}
               />
-            )}
-            {attachments.some((file) => thumbKindOf(file.name)) && (
-              // Images, PDFs and Word files as small previews, above the
-              // chips: what you attached is shown, not just named.
-              <div className="flex flex-wrap gap-2 px-3 pt-3" aria-label="Attached files">
-                {attachments
-                  .filter((file) => thumbKindOf(file.name))
-                  .map((file) => (
-                    <AttachmentThumb
-                      key={file.id}
-                      hash={project.hash}
-                      name={file.name}
-                      uploadId={file.uploadId}
-                      status={file.status === "failed" ? "failed" : isPlaceable(file) ? "ready" : "uploading"}
-                      error={file.error}
-                      onOpen={isPlaceable(file) ? () => setPreviewing(file) : undefined}
-                      onEdit={
-                        isPlaceable(file) && previewKindOf(file) === "image"
-                          ? () => setEditing({ source: file, replaceId: file.id })
-                          : undefined
-                      }
-                      onRemove={() => removeAttachment(file.id)}
-                    />
-                  ))}
-              </div>
-            )}
-            {(attachments.some((file) => !thumbKindOf(file.name)) || reference) && (
-              // Inside the box and above the text: what you attached is part
-              // of the message you are writing, not a separate tray.
-              <div className="flex flex-wrap gap-1.5 px-3 pt-3">
-                {reference && (
+            )
+            }
+            attachments={
+              <AttachmentChips
+                files={attachments}
+                hash={project.hash}
+                leading={
+                  reference && (
                   <span
                     title={`The message will refer the agent to ${reference.path}, line${
                       reference.from === reference.to
@@ -3530,88 +3419,18 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                       <span className="sr-only">Remove code reference</span>
                     </button>
                   </span>
-                )}
-                {attachments.filter((file) => !thumbKindOf(file.name)).map((file) => (
-                  <span
-                    key={file.id}
-                    title={
-                      file.status === "failed"
-                        ? `Upload failed: ${file.error ?? "unknown error"}`
-                        : file.status === "uploading"
-                          ? "Uploading…"
-                          : // What the model will be told about this file: its
-                            // text inline up to the model's budget, and the
-                            // whole file copied into .attachments/ to read.
-                            [
-                              file.url ? `Fetched from ${file.url}` : null,
-                              file.text !== null
-                                ? `The agent reads its text${tokenLabel(file) ? ` (${tokenLabel(file)})` : ""}; long files are excerpted and read in full from the workspace copy`
-                                : `The agent reads it from the workspace copy (${excludedReason(file)})`,
-                              file.extract?.warning ?? null,
-                              "It can also add the file to the project on request",
-                            ]
-                              .filter(Boolean)
-                              .join(". ")
-                    }
-                    className={`flex max-w-40 items-center gap-1.5 rounded-md py-1 pr-1 pl-2 text-xs @md:max-w-64 ${
-                      file.status === "failed"
-                        ? "border-destructive/40 text-destructive border"
-                        : "bg-muted text-muted-foreground"
-                    }`}
-                  >
-                    {file.status === "uploading" ? (
-                      <Loader2Icon className="size-3 shrink-0 animate-spin" />
-                    ) : file.status === "failed" ? (
-                      <AlertCircleIcon className="size-3 shrink-0" />
-                    ) : (
-                      <CheckIcon className="text-ucch-active size-3 shrink-0" />
-                    )}
-                    {/* Staged files are worth a second look before sending --
-                        a screenshot pasted from the clipboard is the case that
-                        needs it, since nothing has shown it yet. One still
-                        uploading has nothing on the server to show. */}
-                    {isPlaceable(file) ? (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewing(file)}
-                        title={`Open ${file.name}`}
-                        className="hover:text-foreground min-w-0 truncate text-left"
-                      >
-                        {describeAttachment(file)}
-                      </button>
-                    ) : (
-                      <span className="truncate">{describeAttachment(file)}</span>
-                    )}
-                    {isPlaceable(file) && previewKindOf(file) === "image" && (
-                      <button
-                        type="button"
-                        onClick={() => setEditing({ source: file, replaceId: file.id })}
-                        title={`Draw on or crop ${file.name}`}
-                        className="hover:text-foreground shrink-0 rounded-sm p-0.5"
-                      >
-                        <PencilIcon className="size-3" />
-                        <span className="sr-only">Edit {file.name}</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => removeAttachment(file.id)}
-                      className="hover:text-foreground shrink-0 rounded-sm p-0.5"
-                    >
-                      <XIcon className="size-3" />
-                      <span className="sr-only">Remove {file.name}</span>
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {/* One line to start, growing as it fills; send stays at the
-                right end of the last line. */}
-            <div className="flex items-end gap-2 px-4 pt-3.5 pb-1.5">
-              <textarea
+                  )
+                }
+                onPreview={setPreviewing}
+                onEdit={(file) => setEditing({ source: file, replaceId: file.id })}
+                onRemove={(file) => removeAttachment(file.id)}
+              />
+            }
+            textarea={
+              <ComposerTextarea
                 ref={draftRef}
                 value={draft}
+                panelHeight={panelHeight}
                 onChange={(e) => {
                   // Typing leaves the history walk: the text is yours again.
                   history.current = idleCursor;
@@ -3710,14 +3529,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                     recall(direction);
                   }
                 }}
-                rows={MIN_COMPOSER_LINES}
                 // Open while the agent works: Enter steers the turn in flight.
                 disabled={!threadId || sending}
                 placeholder={
                   threadId
                     ? running
                       ? queuedAhead !== null
-                        ? `${queuedLabel(queuedAhead, queueReason)} Type to steer it, /btw to ask aside…`
+                        ? `${queuedLabel(queuedAhead, queueReason, queueHeld)} Type to steer it, /btw to ask aside…`
                         : research
                           ? "Researching… Type to steer it, /btw to ask aside"
                           : documentation
@@ -3734,27 +3552,24 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                             : "Ask anything, @ files, $ skills, / commands"
                     : "Opening the thread…"
                 }
-                className={cn(
-                  // 16px on a phone: iOS zooms the page into any field set smaller,
-                  // and does not zoom back out.
-                  "placeholder:text-muted-foreground min-w-0 flex-1 resize-none border-0 bg-transparent px-0 py-1.5 text-base sm:text-sm focus:outline-none disabled:opacity-60",
-                  // Room to start writing before it has to grow.
-                  empty && "@2xl:min-h-16",
-                )}
-                />
-            </div>
-            {/* Under what you type, inside the same box: add on the left,
-                then the model -- the setting that matters most -- with its
-                effort and the agent's access; the harness, the context and
-                Send on the right. One line at any width: on a phone the names
-                truncate rather than wrap. */}
-            <div className="flex min-w-0 items-center gap-x-0.5 px-2 pb-2">
+                // Room to start writing before it has to grow.
+                className={cn(empty && "@2xl:min-h-16")}
+              />
+            }
+            /* Under what you type, inside the same box: add on the left,
+               then the model -- the setting that matters most -- with its
+               effort and the agent's access; the harness, the context and
+               Send on the right. One line at any width: on a phone the names
+               truncate rather than wrap. */
+            footer={
+            <>
               <AttachMenu
                 disabled={!threadId || sending || running}
                 onAddFiles={() => fileRef.current?.click()}
                 untilDone={untilDone}
                 untilDoneBlocker={runBlocker}
                 onUntilDone={setUntilDone}
+                upcoming
                 {...(knowledgeWorkspace ? { knowledge: knowledgeChoice, onKnowledge: setKnowledgeChoice } : {})}
               />
               <MicButton
@@ -3991,8 +3806,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   </Button>
                 )}
               </div>
-            </div>
-          </form>
+            </>
+            }
+          />
           )}
           {/* What the server would refuse the send for, from the same parser. */}
           {directiveError && (
@@ -4085,11 +3901,6 @@ const SUGGESTIONS = [
   },
 ] as const;
 
-/** The hairline between the composer's pickers, as in a toolbar. */
-function ComposerDivider() {
-  return <span aria-hidden className="bg-border mx-1 hidden h-4 w-px shrink-0 @md:block" />;
-}
-
 function Greeting() {
   const name = useViewerFirstName();
   const [part, setPart] = useState<string | null>(null);
@@ -4109,148 +3920,11 @@ function Greeting() {
   );
 }
 
-/**
- * The plus under the composer.
- *
- * Files work today; the rest are named because the menu is the place a user goes looking for them, and a
- * menu that grows an item later teaches nothing about where the first one
- * lives. They are disabled rather than hidden -- "not yet" is information,
- * and an empty menu is not.
- *
- * Research and Documentation are not here: they are modes, switched with
- * `/research` and `/documentation`.
- */
-function AttachMenu({
-  disabled,
-  onAddFiles,
-  untilDone,
-  untilDoneBlocker,
-  onUntilDone,
-  knowledge,
-  onKnowledge,
-}: {
-  disabled: boolean;
-  onAddFiles: () => void;
-  /** "Keep going until done": the next message starts a run (plan15 L1). */
-  untilDone: boolean;
-  /** Why a run cannot start here, or null. */
-  untilDoneBlocker: string | null;
-  onUntilDone: (on: boolean) => void;
-  /** Where the agent may look, and the bases: absent where the workspace is not known. */
-  knowledge?: KnowledgeChoice;
-  onKnowledge?: (next: KnowledgeChoice) => void;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="text-muted-foreground hover:text-foreground size-8 rounded-full"
-            disabled={disabled}
-            title="Add to this message"
-          />
-        }
-      >
-        <PlusIcon />
-        <span className="sr-only">Add to this message</span>
-      </DropdownMenuTrigger>
-      {/* Opens upward: the composer sits on the floor of the panel, and a
-          menu dropping from it would open off-screen. */}
-      <DropdownMenuContent side="top" align="start" className="w-56">
-        <DropdownMenuItem onClick={onAddFiles}>
-          <PaperclipIcon />
-          Upload or add files
-        </DropdownMenuItem>
-        <DropdownMenuCheckboxItem
-          checked={untilDone}
-          disabled={!untilDone && untilDoneBlocker !== null}
-          onCheckedChange={(checked) => onUntilDone(checked)}
-          title={untilDoneBlocker ?? "The message becomes a run's goal: a feature list, then session after session until every feature passes"}
-        >
-          <RepeatIcon />
-          Keep going until done
-        </DropdownMenuCheckboxItem>
-        <DropdownMenuItem disabled>
-          <SparklesIcon />
-          Skills
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled>
-          <BlocksIcon />
-          Connectors
-        </DropdownMenuItem>
-        {knowledge && onKnowledge && (
-          <>
-            <DropdownMenuSeparator />
-            <KnowledgeModeSubmenu value={knowledge} onChange={onKnowledge} />
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/**
- * The mic beside the plus. One click starts dictation into the draft at
- * the caret, and a second stops it. Where the browser cannot recognise
- * speech itself, the clip is sent to the server after stop, and a spinner
- * shows until the text comes back.
- */
-function MicButton({
-  state,
-  unavailable,
-  disabled,
-  onClick,
-}: {
-  state: VoiceState;
-  /** Why dictation cannot work here. The button stays, and a click says why. */
-  unavailable: string | null;
-  disabled: boolean;
-  onClick: () => void;
-}) {
-  const listening = state === "listening";
-  const label = listening
-    ? "Stop dictating"
-    : state === "transcribing"
-      ? "Transcribing…"
-      : unavailable
-        ? `Dictation unavailable: ${unavailable}`
-        : "Dictate";
-  return (
-    <Button
-      type="button"
-      size="icon"
-      variant="ghost"
-      className={cn(
-        "text-muted-foreground hover:text-foreground relative size-8 rounded-full",
-        listening && "bg-ucch-active-bg text-ucch-active hover:text-ucch-active",
-      )}
-      disabled={(disabled && !listening) || state === "transcribing"}
-      onClick={onClick}
-      aria-pressed={listening}
-      title={label}
-    >
-      {state === "transcribing" ? (
-        <Loader2Icon className="animate-spin" />
-      ) : (
-        unavailable ? <MicOffIcon /> : <MicIcon className={cn(listening && "animate-pulse")} />
-      )}
-      <span className="sr-only">{label}</span>
-    </Button>
-  );
-}
-
-/**
- * Creates a thread and returns its id, or null if the command was refused.
- * Carries your subscription choice for the workspace; the server ignores it
- * unless the workspace lets members choose.
- */
 const NO_ROWS: readonly ClientEvent[] = [];
 const NO_TURNS: readonly LiveTurn[] = [];
 const subscribeToNothing = () => () => {};
 
+/** Creates a thread and returns its id, or null if the command was refused. */
 async function createThread(client: UcchClient, project: Project): Promise<string | null> {
   const created = await client.dispatch({
     type: "thread.create",
@@ -4261,400 +3935,9 @@ async function createThread(client: UcchClient, project: Project): Promise<strin
 }
 
 
-/**
- * One message. Memoised: while an answer streams only its own message is a
- * new object (`overlayLive`), so every other one is skipped.
- */
 /** The rail's id for the prompt at `position`, and its anchor in the DOM (`data-turn-id`). */
 function turnAnchor(position: number): string {
   return `m${position}`;
-}
-
-/**
- * What a Reviewer or Council card needs beyond its message: the thread it
- * dispatches to, and the models "Review with…" offers (every signed-in
- * harness's list, not just the composer's). A context, so the memoised
- * rows do not re-render when it is the same.
- */
-const DeliberationHost = createContext<{ threadId: string | null; models: readonly ReviewModelChoice[] }>({ threadId: null, models: [] });
-
-const Message = memo(function Message({
-  ref,
-  anchor,
-  message,
-  hash,
-  onPreview,
-  rating,
-  onRate,
-  neighbours,
-  onJump,
-  viewMode,
-  outstanding = null,
-}: {
-  ref: Ref<HTMLDivElement>;
-  /** On a prompt: the rail's anchor for its turn. */
-  anchor?: string;
-  message: ChatMessage;
-  hash: string;
-  onPreview: (file: PreviewableAttachment) => void;
-  rating: Rating | null;
-  onRate: (turnId: string, rating: Rating | null) => void;
-  /** The prompts before and after this one; only set on a user message. */
-  neighbours: PromptNeighbours | undefined;
-  onJump: (index: number) => void;
-  /** "transcript": every step inline, CLI-style (Settings → Preferences). */
-  viewMode: ChatViewMode;
-  /** On the newest answer: what the session still has out, so it does not read as done. */
-  outstanding?: string | null;
-}) {
-  if (message.deliberation) return <div ref={ref}><DeliberationRow state={message.deliberation} /></div>;
-  if (message.fromReviewer) return <div ref={ref}><ReviewerMessage message={message} /></div>;
-  if (message.switched) return <HarnessSwitchRow ref={ref} change={message.switched} />;
-  if (message.cleared) return <ContextClearedRow ref={ref} />;
-  if (message.runNote) return <RunNoteRow ref={ref} note={message.runNote} />;
-  if (message.agentMessage) return <div ref={ref}><AgentSessionMessage message={message} /></div>;
-  if (message.role === "user") {
-    const sent = describeSent(message.startedAt);
-    // Clear of the top of the scroll box when jumped to, so the bubble does
-    // not land flush against the edge.
-    return (
-      <div ref={ref} data-turn-id={anchor} className="flex scroll-mt-3 flex-col items-end gap-1.5">
-        {/* Which kind of turn was asked for. Only the one that is not the
-            default is labelled: a label on every message says nothing. */}
-        {message.mode &&
-          (() => {
-            const ModeIcon = MODE_ICON[message.mode];
-            return (
-              <span className="text-muted-foreground flex items-center gap-1 text-[0.7rem] tracking-wide uppercase">
-                <ModeIcon className="size-3" />
-                {MODE_LABEL[message.mode]}
-              </span>
-            );
-          })()}
-        {/* What a handoff started the thread with: the work so far, which
-            the agent reads first. Folded, as it is long and the reader wrote
-            none of it. */}
-        {message.brief && (
-          <details
-            className="group/brief bg-muted/50 text-foreground max-w-[92%] rounded-lg border px-3 py-2 text-sm @md:max-w-[85%]"
-            data-testid="handoff-brief"
-          >
-            <summary className="text-muted-foreground flex cursor-pointer list-none items-center gap-1.5 text-xs select-none">
-              <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open/brief:rotate-90" />
-              Handoff brief
-            </summary>
-            <div className="mt-2">
-              <Markdown>{message.brief}</Markdown>
-            </div>
-          </details>
-        )}
-        {/* A subagent's task: the prompt it was started with, which nobody
-            here typed, labelled as such. The server's preamble stays out. */}
-        {message.subagentTask && (
-          <span className="text-muted-foreground flex items-center gap-1 text-[0.7rem] tracking-wide uppercase">
-            <BotIcon className="size-3" />
-            Prompt from the parent agent
-          </span>
-        )}
-        {message.text &&
-          (message.subagentTask ? (
-            <div
-              className="bg-ucch-active-bg light:bg-bubble-user light:border-border light:border text-foreground max-w-[92%] rounded-lg px-3 py-2 text-sm wrap-anywhere @md:max-w-[85%]"
-              data-testid="subagent-task"
-            >
-              <Markdown>{message.text}</Markdown>
-            </div>
-          ) : (
-            <p className="bg-ucch-active-bg text-foreground max-w-[92%] rounded-lg px-3 py-2 text-sm wrap-anywhere whitespace-pre-wrap @md:max-w-[85%]">
-              <PullRefText text={message.text} />
-            </p>
-          ))}
-
-        {/* One tag per file, under the message it came with. What the model
-            was told -- ids, staging, any inlined contents -- stays in the
-            log and out of the reader's way.
-            
-            A tag with an upload behind it is two controls: the name opens the
-            file, and the arrow saves it. A failed upload is neither -- there
-            are no bytes to offer -- so it stays a label. */}
-        {message.attachments?.some((file) => file.uploadId && thumbKindOf(file.name)) && (
-          <div className="flex max-w-[92%] flex-wrap justify-end gap-1.5 @md:max-w-[85%]">
-            {message.attachments
-              .filter((file) => file.uploadId && thumbKindOf(file.name))
-              .map((file, i) => (
-                <AttachmentThumb
-                  key={`${file.name}-${i}`}
-                  hash={hash}
-                  name={file.name}
-                  uploadId={file.uploadId}
-                  size="sm"
-                  onOpen={() => onPreview(file)}
-                />
-              ))}
-          </div>
-        )}
-        {message.attachments?.some((file) => !(file.uploadId && thumbKindOf(file.name))) && (
-          <div className="flex max-w-[92%] flex-wrap justify-end gap-1.5 @md:max-w-[85%]">
-            {message.attachments.filter((file) => !(file.uploadId && thumbKindOf(file.name))).map((file, i) => (
-              <span
-                key={`${file.name}-${i}`}
-                title={`${file.type || "file"} · ${formatBytes(file.size)}${
-                  file.uploadId ? "" : " · upload failed"
-                }`}
-                className={`flex max-w-48 items-center rounded-md text-xs @md:max-w-64 ${
-                  file.uploadId
-                    ? "bg-muted text-muted-foreground"
-                    : "border-destructive/40 text-destructive border px-2 py-1 gap-1.5"
-                }`}
-              >
-                {file.uploadId ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => onPreview(file)}
-                      title={`Open ${file.name}`}
-                      className="hover:text-foreground flex min-w-0 items-center gap-1.5 rounded-l-md py-1 pr-1 pl-2"
-                    >
-                      <PaperclipIcon className="size-3 shrink-0" />
-                      <span className="truncate">{file.name}</span>
-                      <span className="text-muted-foreground shrink-0">{formatBytes(file.size)}</span>
-                    </button>
-                    <a
-                      href={uploadContentUrl(hash, file.uploadId, { download: true })}
-                      download={file.name}
-                      title={`Download ${file.name}`}
-                      className="hover:text-foreground shrink-0 rounded-r-md py-1 pr-1.5 pl-1"
-                    >
-                      <DownloadIcon className="size-3" />
-                      <span className="sr-only">Download {file.name}</span>
-                    </a>
-                  </>
-                ) : (
-                  <>
-                    <PaperclipIcon className="size-3 shrink-0" />
-                    <span className="truncate">{file.name}</span>
-                    <span className="text-muted-foreground shrink-0">{formatBytes(file.size)}</span>
-                  </>
-                )}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {/* Under every prompt: copy the text as typed, without the
-            attachment manifest the model was shown. Right-aligned with the
-            bubble it belongs to. */}
-        <div className="text-muted-foreground flex items-center gap-1 text-xs">
-          {message.text && <CopyButton text={message.text} label="Copy message" />}
-          {sent && (
-            <span className="tabular-nums" title="When this was sent">
-              {sent}
-            </span>
-          )}
-          {/* Up to the previous prompt, down to the next. Muted, so they
-              read as a rail beside the conversation rather than part of it;
-              disabled rather than hidden at the ends so they stay put. */}
-          {neighbours && (
-            <span className="text-muted-foreground hover:text-foreground focus-within:text-foreground ml-1 flex items-center">
-              <JumpButton
-                target={neighbours.previous}
-                label="Previous prompt"
-                onJump={onJump}
-              >
-                <ChevronUpIcon className="size-3.5" />
-              </JumpButton>
-              <JumpButton target={neighbours.next} label="Next prompt" onJump={onJump}>
-                <ChevronDownIcon className="size-3.5" />
-              </JumpButton>
-            </span>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  const stop = describeStop(message.stopReason);
-
-  // Everything the model did on the way to the answer -- native reasoning,
-  // inline <think> blocks, tool calls -- goes into one dropdown, in the order
-  // it happened; only the answer prose stays on the page. The reader asked
-  // a question, not for a transcript of the work; the work is a click away.
-  const work: WorkItem[] = [];
-  const answers: { key: string; text: string; streaming: boolean }[] = [];
-  // The prose and, between it, where the context was compacted.
-  const flow: (
-    | { kind: "answer"; key: string; text: string; streaming: boolean }
-    | { kind: "compaction"; key: string; part: CompactionPart }
-    | { kind: "widget"; key: string; call: ToolPart }
-    | { kind: "generation"; key: string; call: ToolPart }
-    | { kind: "steer"; key: string; part: SteerPart }
-    | { kind: "supervisor"; key: string; part: SupervisorPart }
-  )[] = [];
-  // Subagents are drawn on the page, not folded into the work: they are
-  // the turn's delegated work, and a reader wants to see who is on what
-  // without opening anything.
-  const delegated: ToolPart[] = [];
-  message.parts.forEach((part, i) => {
-    if (part.kind === "tool") {
-      // A widget is part of the answer, not the work behind it: on the page,
-      // where the agent put it.
-      if (isShowWidgetTool(part.name)) flow.push({ kind: "widget", key: part.id, call: part });
-      // So is a picture or document being made: the person asked for it,
-      // and watches it arrive where it will land.
-      else if (generationKind(part.name)) flow.push({ kind: "generation", key: part.id, call: part });
-      else if (isSubagentCall(part.name) || part.subagents) delegated.push(part);
-      else work.push({ kind: "tool", key: part.id, call: part });
-      return;
-    }
-    if (part.kind === "thinking") {
-      if (part.text.trim()) work.push({ kind: "think", key: `thinking-${i}`, text: part.text });
-      return;
-    }
-    if (part.kind === "compaction") {
-      flow.push({ kind: "compaction", key: `compaction-${i}`, part });
-      return;
-    }
-    if (part.kind === "steer") {
-      flow.push({ kind: "steer", key: part.messageId, part });
-      return;
-    }
-    if (part.kind === "supervisor") {
-      flow.push({ kind: "supervisor", key: `supervisor-${i}`, part });
-      return;
-    }
-    splitThinking(part.text).forEach((segment, j) => {
-      const key = `${i}-${j}`;
-      if (segment.kind === "think") work.push({ kind: "think", key, text: segment.text });
-      else {
-        const answer = { key, text: segment.text, streaming: part.streaming };
-        answers.push(answer);
-        flow.push({ kind: "answer", ...answer });
-      }
-    });
-  });
-
-  // The caret belongs on the last thing on screen, wherever the turn happens
-  // to be: after the prose while it writes, in the dropdown while it thinks
-  // or a tool runs.
-  const lastIsAnswer =
-    message.parts.at(-1)?.kind === "text" && answers.length > 0 && answers.at(-1)!.streaming;
-  const working = message.streaming && !lastIsAnswer && (work.length > 0 || delegated.length > 0);
-
-  const transcript = viewMode === "transcript";
-
-  return (
-    <div ref={ref} className="flex flex-col gap-2">
-      {transcript && (
-        <TranscriptTurn
-          message={message}
-          renderCompaction={(part, key) => <CompactionDivider key={key} part={part} />}
-          caret={
-            <p className="text-sm">
-              <Caret />
-            </p>
-          }
-        />
-      )}
-      {!transcript && work.length > 0 && <WorkDropdown items={work} working={working} message={message} />}
-      {!transcript && delegated.length > 0 && <SubagentGroup calls={delegated} harness={message.provider} />}
-
-      {!transcript && flow.map((item) => {
-        if (item.kind === "compaction") return <CompactionDivider key={item.key} part={item.part} />;
-        if (item.kind === "steer") return <SteerNote key={item.key} part={item.part} turnOpen={message.streaming} />;
-        if (item.kind === "supervisor") return <SupervisorNote key={item.key} part={item.part} />;
-        if (item.kind === "widget") return <ToolWidget key={item.key} name={item.call.name} input={item.call.input} />;
-        if (item.kind === "generation") return <GenerationCard key={item.key} call={item.call} turnOpen={message.streaming} />;
-        const answer = item;
-        const caret = message.streaming && lastIsAnswer && answer.key === answers.at(-1)?.key;
-        // Rendered as Markdown, which is what the model writes whether or
-        // not anything draws it: the alternative is the reader picking
-        // headings and tables out of their own syntax. The prose still being
-        // written parses only its unfinished tail on each update.
-        return caret ? (
-          <StreamingMarkdown key={answer.key} className="streaming-caret">
-            {answer.text}
-          </StreamingMarkdown>
-        ) : (
-          <Markdown key={answer.key}>{answer.text}</Markdown>
-        );
-      })}
-
-      {/* A turn that has produced nothing yet still shows it is alive. */}
-      {!transcript && message.streaming && work.length === 0 && delegated.length === 0 && flow.length === 0 && (
-        <p className="text-sm">
-          <Caret />
-        </p>
-      )}
-
-      {stop && (
-        // Neither of these is a failure, so neither is dressed as one: a
-        // muted note, not the red border a `turn_failed` gets.
-        <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
-          <SquareIcon className="size-3" />
-          {stop}
-        </p>
-      )}
-
-      {message.error && (
-        <p className="border-destructive/40 text-destructive flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">
-          <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
-          <span>{message.error}</span>
-        </p>
-      )}
-
-      {!message.streaming && message.gate && <TurnChecksChip gate={message.gate} />}
-
-      {/* Under every finished answer: how long it took, and what the reader
-          made of it. Not while the turn is still running -- a rating on an
-          unfinished answer would be a rating of the wrong thing. */}
-      {!message.streaming && message.turnId && (
-        <MessageFooter
-          turnId={message.turnId}
-          timing={describeTiming(message, undefined, outstanding)}
-          billing={message.provider ? billingLabel(message.provider) : null}
-          rating={rating}
-          onRate={onRate}
-          answer={answers.map((answer) => answer.text.trim()).filter(Boolean).join("\n\n")}
-        />
-      )}
-    </div>
-  );
-});
-
-/**
- * What the done gate found (plan13 Phase B): a quiet line when the checks
- * passed, and the report behind a disclosure when they still fail.
- */
-function TurnChecksChip({ gate }: { gate: NonNullable<ChatMessage["gate"]> }) {
-  const label = describeGate(gate);
-  if (gate.passed || !gate.report) {
-    return (
-      <p
-        className={`flex w-fit items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
-          gate.passed ? "text-muted-foreground" : "border-destructive/40 text-destructive"
-        }`}
-        data-testid="turn-checks"
-      >
-        {gate.passed ? <CheckIcon className="text-ucch-active size-3.5 shrink-0" /> : <AlertCircleIcon className="size-3.5 shrink-0" />}
-        {label}
-      </p>
-    );
-  }
-  return (
-    <details
-      className="group/checks border-destructive/40 w-fit max-w-full rounded-md border text-xs open:w-full"
-      data-testid="turn-checks"
-    >
-      <summary className="text-destructive flex min-h-7 cursor-pointer list-none items-center gap-1.5 px-2 py-1 select-none">
-        <AlertCircleIcon className="size-3.5 shrink-0" />
-        {label}
-        <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open/checks:rotate-90" />
-      </summary>
-      <pre className="text-foreground max-h-80 overflow-auto border-t px-3 py-2 font-mono text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap">
-        {gate.report}
-      </pre>
-    </details>
-  );
 }
 
 /**
@@ -4683,141 +3966,6 @@ function HandoffRow({ direction, href, label }: { direction: "in" | "from"; href
       )}
       <span className="bg-border h-px flex-1" />
     </div>
-  );
-}
-
-/**
- * Where the session moved to another harness: a rule saying from what to
- * what, and the brief the new harness started from a click away.
- */
-function DeliberationRow({ state }: { state: NonNullable<ChatMessage["deliberation"]> }) {
-  const host = useContext(DeliberationHost);
-  if (!host.threadId) return null;
-  return state.kind === "peer_review" ? (
-    <PeerReviewCard state={state} threadId={host.threadId} models={host.models} />
-  ) : (
-    <CouncilCard state={state} threadId={host.threadId} />
-  );
-}
-
-/** The findings the Reviewer sent back to the agent: who sent them, and what. */
-function ReviewerMessage({ message }: { message: ChatMessage }) {
-  const from = message.fromReviewer!;
-  return (
-    <div className="flex flex-col items-end gap-1.5" data-testid="reviewer-message">
-      <span className="text-muted-foreground flex items-center gap-1 text-[0.7rem] tracking-wide uppercase">
-        <BotIcon className="size-3" />
-        From Reviewer{from.model ? ` (${bareModelId(from.model)})` : ""}
-      </span>
-      <details className="group/fix bg-muted/50 text-foreground max-w-[92%] rounded-lg border px-3 py-2 text-sm @md:max-w-[85%]">
-        <summary className="text-muted-foreground flex cursor-pointer list-none items-center gap-1.5 text-xs select-none">
-          <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open/fix:rotate-90" />
-          Findings to fix
-        </summary>
-        <div className="mt-2">
-          <Markdown>{message.text}</Markdown>
-        </div>
-      </details>
-    </div>
-  );
-}
-
-function HarnessSwitchRow({ ref, change }: { ref: Ref<HTMLDivElement>; change: HarnessSwitch }) {
-  const name = (id: string) => HARNESS_NAMES[id] ?? id;
-  const move = change.context
-    ? "Handed over to a brief of the work so far"
-    : change.from === change.to
-      ? `Moved to another ${name(change.to)} account`
-      : `Switched from ${name(change.from)} to ${name(change.to)}`;
-  const label = `${change.limit ? "Usage limit reached. " : ""}${move}${change.model ? ` · ${change.model}` : ""}${
-    change.checkpointSha ? ` · checkpoint ${change.checkpointSha.slice(0, 7)}` : ""
-  }`;
-  return (
-    <div ref={ref}>
-      <details className="group/switch text-muted-foreground text-xs" data-testid="harness-switched">
-        <summary className="flex cursor-pointer list-none items-center gap-2 py-1 select-none [&::-webkit-details-marker]:hidden">
-          <span className="bg-border h-px flex-1" />
-          <ArrowRightLeftIcon className="size-3.5 shrink-0" />
-          <span>{label}</span>
-          <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open/switch:rotate-90" />
-          <span className="bg-border h-px flex-1" />
-        </summary>
-        <p className="mt-1 rounded-md border px-3 py-2 whitespace-pre-wrap">{change.brief.trim()}</p>
-      </details>
-      {change.briefNote && (
-        <p className="text-warning mt-0.5 text-center text-xs" data-testid="brief-note">
-          {change.briefNote}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/**
- * A built-in subagent's steps on its page, drawn as the chat's transcript
- * view draws a turn: its thinking, its prose, and each call with its result.
- */
-function renderSubagentWork(message: ChatMessage) {
-  return (
-    <TranscriptTurn
-      message={message}
-      renderCompaction={(part, key) => <CompactionDivider key={key} part={part} />}
-      caret={
-        <p className="text-sm">
-          <Caret />
-        </p>
-      }
-    />
-  );
-}
-
-/** Where the context was cleared: the agent sees nothing above this rule. */
-function ContextClearedRow({ ref }: { ref: Ref<HTMLDivElement> }) {
-  return (
-    <div ref={ref} className="text-muted-foreground flex items-center gap-2 py-1 text-xs" data-testid="context-cleared">
-      <span className="bg-border h-px flex-1" />
-      <EraserIcon className="size-3.5 shrink-0" />
-      <span>Context cleared</span>
-      <span className="bg-border h-px flex-1" />
-    </div>
-  );
-}
-
-/** A run's step, where it happened: a session ended, the run waits, the list was approved. */
-function RunNoteRow({ ref, note }: { ref: Ref<HTMLDivElement>; note: string }) {
-  return (
-    <div ref={ref} className="text-muted-foreground flex items-center gap-2 py-1 text-xs" data-testid="run-note">
-      <span className="bg-border h-px flex-1" />
-      <RepeatIcon className="size-3.5 shrink-0" />
-      <span className="min-w-0 truncate">{note}</span>
-      <span className="bg-border h-px flex-1" />
-    </div>
-  );
-}
-
-/** Harnesses by provider id, as the transcript names them. */
-const HARNESS_NAMES: Record<string, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  omp: "Default",
-  native: "Default",
-};
-
-/**
- * Where the context was compacted: a rule with what happened on it, and the
- * summary the model reads from here on a click away.
- */
-function CompactionDivider({ part }: { part: CompactionPart }) {
-  return (
-    <details className="group/compaction text-muted-foreground text-xs" data-testid="compaction-divider">
-      <summary className="flex cursor-pointer list-none items-center gap-2 py-1 select-none [&::-webkit-details-marker]:hidden">
-        <span className="bg-border h-px flex-1" />
-        <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open/compaction:rotate-90" />
-        <span className="tabular-nums">{describeCompaction(part)}</span>
-        <span className="bg-border h-px flex-1" />
-      </summary>
-      <p className="mt-1 rounded-md border px-3 py-2 whitespace-pre-wrap">{part.summary.trim()}</p>
-    </details>
   );
 }
 
@@ -4980,303 +4128,9 @@ function PlannedTasksCard({
   );
 }
 
-type WorkItem =
-  | { kind: "think"; key: string; text: string }
-  | { kind: "tool"; key: string; call: ToolPart };
-
-/**
- * The model's thinking and tool calls, folded into one line.
- *
- * Closed by default, and it stays wherever the reader put it while the turn
- * streams: the element holds its own open state, and the items are keyed, so
- * new ones appending underneath do not reset it. The line itself says what
- * is inside -- how many thoughts, how many calls -- and, while the turn is
- * still working, that it is.
- */
-function WorkDropdown({
-  items,
-  working,
-  message,
-}: {
-  items: WorkItem[];
-  working: boolean;
-  message: ChatMessage;
-}) {
-  const thoughts = items.filter((i) => i.kind === "think").length;
-  const calls = items.filter((i) => i.kind === "tool").length;
-  const failed = items.some((i) => i.kind === "tool" && i.call.isError);
-  const what = [
-    thoughts ? `${thoughts} ${thoughts === 1 ? "thought" : "thoughts"}` : "",
-    calls ? `${calls} ${calls === 1 ? "tool call" : "tool calls"}` : "",
-  ]
-    .filter(Boolean)
-    .join(", ");
-  const elapsed =
-    !working && message.startedAt !== null && message.completedAt !== null
-      ? formatCookTime(message.completedAt - message.startedAt)
-      : null;
-
-  return (
-    // Named groups: this element and each ToolRow inside it are both
-    // <details>, and an unnamed `group-open` on the rows would turn every
-    // row's chevron the moment this one opened.
-    <details className="group/work text-muted-foreground bg-card/40 rounded-lg border text-xs">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 select-none [&::-webkit-details-marker]:hidden">
-        <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open/work:rotate-90" />
-        {working ? (
-          <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
-        ) : (
-          <BrainIcon className="size-3.5 shrink-0" />
-        )}
-        <span className="text-foreground font-medium">{working ? "Working" : "Thought"}</span>
-        <span className="truncate">{what}</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {failed && <span className="text-destructive">a call failed</span>}
-          {elapsed && <span className="tabular-nums">{elapsed}</span>}
-        </span>
-      </summary>
-
-      <div className="flex flex-col gap-2 border-t px-3 py-2">
-        {items.map((item) =>
-          item.kind === "think" ? (
-            <p key={item.key} className="whitespace-pre-wrap">
-              {item.text.trim()}
-            </p>
-          ) : (
-            <ToolRow key={item.key} call={item.call} />
-          ),
-        )}
-        {working && (
-          <p className="text-sm">
-            <Caret />
-          </p>
-        )}
-      </div>
-    </details>
-  );
-}
-
-/** One of the two arrows under a prompt. Disabled at the ends of the thread. */
-function JumpButton({
-  target,
-  label,
-  onJump,
-  children,
-}: {
-  target: number | null;
-  label: string;
-  onJump: (index: number) => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={() => target !== null && onJump(target)}
-      disabled={target === null}
-      title={label}
-      // `relative` for the label below: `sr-only` positions it absolutely,
-      // and without a positioned ancestor inside the scroller it lands
-      // against the panel instead, stretching the page past the composer.
-      className="hover:text-foreground relative rounded-sm p-0.5 disabled:cursor-default disabled:opacity-40"
-    >
-      {children}
-      <span className="sr-only">{label}</span>
-    </button>
-  );
-}
-
-/**
- * One small copy control, with a tick for a moment after it worked. Used
- * under a prompt for the text as typed, and under an answer for its prose.
- */
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      onClick={() => {
-        void copyText(text).then((ok) => ok && setCopied(true));
-      }}
-      className="text-muted-foreground hover:text-foreground flex size-7 items-center justify-center rounded-md transition-colors"
-    >
-      {copied ? (
-        <CheckIcon className="text-ucch-active size-3.5" />
-      ) : (
-        <CopyIcon className="size-3.5" />
-      )}
-    </button>
-  );
-}
-
-/**
- * The line under an answer: thumbs, a copy of that answer, and when it was
- * cooked.
- *
- * A thumb pressed again lets go of the rating -- a reaction should be as
- * easy to take back as to give. Copy takes this answer's prose only: not the
- * prompt, not earlier turns, not the thinking or tool calls behind it.
- */
-function MessageFooter({
-  turnId,
-  timing,
-  billing,
-  rating,
-  onRate,
-  answer,
-}: {
-  turnId: string;
-  timing: string | null;
-  /** What the turn was billed to -- the one thing the chat says about a provider. */
-  billing: string | null;
-  rating: Rating | null;
-  onRate: (turnId: string, rating: Rating | null) => void;
-  /** The answer's prose, as the model wrote it. */
-  answer: string;
-}) {
-
-  const thumb = (value: Rating, Icon: typeof ThumbsUpIcon, label: string) => (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={rating === value}
-      title={label}
-      onClick={() => onRate(turnId, rating === value ? null : value)}
-      className={`hover:text-foreground flex size-7 items-center justify-center rounded-md transition-colors ${
-        rating === value ? "text-foreground bg-muted" : ""
-      }`}
-    >
-      <Icon className="size-3.5" />
-    </button>
-  );
-
-  return (
-    <div className="text-muted-foreground flex flex-wrap items-center gap-1 text-xs">
-      {thumb("up", ThumbsUpIcon, "Good answer")}
-      {thumb("down", ThumbsDownIcon, "Bad answer")}
-      {answer && <CopyButton text={answer} label="Copy answer" />}
-      {timing && <span className="ml-1 tabular-nums">{timing}</span>}
-      {billing && (
-        <span className="ml-1" title="Which account this turn was billed to">
-          · {billing}
-        </span>
-      )}
-    </div>
-  );
-}
-
-/**
- * One tool call, collapsed to a line and expandable to its input and result
- * -- §6.7's "expandable row with input and result".
- *
- * A `<details>` rather than controlled state: there is one of these per call
- * and a turn can make dozens, and the element already does open, closed, and
- * keyboard exactly right. Collapsed by default -- the calls are how the
- * answer was reached, not the answer.
- */
-function ToolRow({ call }: { call: ToolPart }) {
-  // A call that spawned subagents draws as their card (solution §6.3).
-  if (isSubagentCall(call.name) || call.subagents) return <SubagentCard call={call} />;
-  const running = call.result === null && !call.unfinished;
-  const duration = formatDuration(call.durationMs);
-  const summary = summariseInput(call.input);
-  const media = browserMediaOf(call.name, call.result, call.isError);
-
-  return (
-    <>
-    <details
-      id={toolAnchor(call.id)}
-      className={`group/tool rounded-md border text-xs ${call.isError ? "border-destructive/40" : ""}`}
-    >
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 select-none [&::-webkit-details-marker]:hidden">
-        <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0 transition-transform group-open/tool:rotate-90" />
-        <span className="font-mono font-medium">{call.name}</span>
-        {summary && <span className="text-muted-foreground truncate font-mono">{summary}</span>}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {running ? (
-            call.awaitingApproval ? (
-              <span className="text-ucch-active">needs approval</span>
-            ) : (
-              <Loader2Icon className="text-muted-foreground size-3 animate-spin" />
-            )
-          ) : (
-            <>
-              {call.unfinished && <span className="text-warning">no result</span>}
-              {call.isError && <span className="text-destructive">failed</span>}
-              {duration && <span className="text-muted-foreground tabular-nums">{duration}</span>}
-            </>
-          )}
-        </span>
-      </summary>
-
-      <div className="flex flex-col gap-2 border-t px-3 py-2">
-        <Block label="Input" text={formatInput(call.input)} />
-        {call.result !== null && (
-          <Block label={call.isError ? "Error" : "Result"} text={call.result} error={call.isError} />
-        )}
-      </div>
-    </details>
-    {/* Outside the collapsed row: what the agent saw is worth seeing without opening it. */}
-    {media.length > 0 && <ToolMedia media={media} />}
-    </>
-  );
-}
-
-function Block({ label, text, error }: { label: string; text: string; error?: boolean }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-muted-foreground text-[0.7rem] tracking-wide uppercase">{label}</span>
-      {/* Capped and scrollable: a `grep` across a repository must not push
-          the composer off the bottom of the screen. */}
-      <pre
-        className={`bg-muted/50 max-h-40 overflow-auto rounded p-2 font-mono text-xs whitespace-pre-wrap @md:max-h-64 ${
-          error ? "text-destructive" : ""
-        }`}
-      >
-        {text}
-      </pre>
-    </div>
-  );
-}
-
-function Caret() {
-  return <span className="bg-ucch-active ml-0.5 inline-block h-4 w-1.5 align-text-bottom" />;
-}
-
-/** The arguments as the model sent them, pretty-printed where they are JSON. */
-function formatInput(input: unknown): string {
-  if (typeof input === "string") return input;
-  try {
-    return JSON.stringify(input, null, 2) ?? String(input);
-  } catch {
-    // Circular, or something else JSON cannot hold. Showing what it is beats
-    // an empty block.
-    return String(input);
-  }
-}
-
 function isProviderId(value: unknown): value is ProviderId {
   return value === "native" || value === "claude" || value === "codex";
 }
-
-/** How each mode is named and drawn wherever it is shown. */
-const MODE_LABEL: Record<MessageMode, string> = {
-  research: "Research",
-  documentation: "Documentation",
-  design: "Design",
-};
-const MODE_ICON: Record<MessageMode, typeof TelescopeIcon> = {
-  research: TelescopeIcon,
-  documentation: FileTextIcon,
-  design: PaletteIcon,
-};
 
 /**
  * The mode a shared draft carries: null for none, undefined when the draft
@@ -5322,7 +4176,12 @@ function composerDraft(
  * The composer's line while the sent message waits for a slot: what holds it
  * back, in words, and how many start first when any do.
  */
-function queuedLabel(ahead: number, reason: QueueReason | null): string {
+function queuedLabel(ahead: number, reason: QueueReason | null, held = false): string {
+  if (held) {
+    // Started, then held back: the agent waits on a tool call, not to begin.
+    const why = reason === "memory" ? "server memory (RAM) is at its limit" : reason === "cpu" ? "server CPU is at its limit" : "the server is running as many agents as it allows";
+    return `Queued — ${why}; the agent continues once there is room.`;
+  }
   const first = ahead > 0 ? ` ${ahead} ${ahead === 1 ? "turn is" : "turns are"} ahead of it.` : "";
   switch (reason) {
     case "account":

@@ -141,6 +141,63 @@ describe("the omp bridge", () => {
     }
   });
 
+  it("in SSH mode lists the ssh tools alone, always loaded, and asks the server for each", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ucch-ssh-"));
+    const path = join(dir, "s.sock");
+    const seen: unknown[] = [];
+    const server = createServer((socket) => {
+      socket.setEncoding("utf8");
+      socket.once("data", (line: string) => {
+        const request = JSON.parse(line) as { name: string };
+        seen.push(request);
+        socket.end(`${JSON.stringify(request.name === "ssh_delete_file" ? { type: "error", reason: "the person refused" } : { type: "result", text: "ok" })}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    try {
+      // Everything else asked for too: SSH mode ignores it all.
+      const client = await connect({
+        UCCH_OMP_BIN: FAKE_OMP,
+        OPENROUTER_API_KEY: "sk-or-test",
+        UCCH_BRIDGE_SSH: "1",
+        UCCH_BRIDGE_SUBAGENTS: "1",
+        UCCH_BRIDGE_MESSAGING: "1",
+        UCCH_BRIDGE_KNOWLEDGE: "1",
+        UCCH_BRIDGE_OUTPUTS: "1",
+        UCCH_BRIDGE_CODE_INDEX: "1",
+        UCCH_BRIDGE_SKILLS: "1",
+        UCCH_WIDGETS: "1",
+        UCCH_BROWSER: "1",
+        UCCH_SCHEDULER_SOCK: path,
+        UCCH_BRIDGE_TOKEN: "tok",
+      });
+      const { tools } = await client.listTools();
+      expect(tools.map((tool) => tool.name)).toEqual(["ssh_bash", "ssh_read_file", "ssh_write_file", "ssh_edit_file", "ssh_delete_file"]);
+      expect(tools.every((tool) => tool._meta?.["anthropic/alwaysLoad"] === true)).toBe(true);
+      expect(tools.find((tool) => tool.name === "ssh_read_file")?.annotations?.readOnlyHint).toBe(true);
+      expect(tools.find((tool) => tool.name === "ssh_edit_file")?.inputSchema.required).toEqual(["path", "old_string", "new_string"]);
+
+      expect(await client.callTool({ name: "ssh_bash", arguments: { command: "uptime" } })).toEqual({ content: [{ type: "text", text: "ok" }] });
+      const refused = await client.callTool({ name: "ssh_delete_file", arguments: { path: "/tmp/x" } });
+      expect(refused.isError).toBe(true);
+      expect(refused.content).toEqual([{ type: "text", text: "the person refused" }]);
+      expect(seen).toEqual([
+        { type: "collaboration", token: "tok", name: "ssh_bash", args: { command: "uptime" } },
+        { type: "collaboration", token: "tok", name: "ssh_delete_file", args: { path: "/tmp/x" } },
+      ]);
+    } finally {
+      server.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says the ssh tools need the server when it has no socket", async () => {
+    const client = await connect({ UCCH_BRIDGE_SSH: "1" });
+    const result = await client.callTool({ name: "ssh_read_file", arguments: { path: "a" } });
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: "the ssh tools need a UCCH turn" }]);
+  });
+
   it("answers ucch_agent with the server's result over the scheduler socket", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ucch-spawn-"));
     const path = join(dir, "s.sock");

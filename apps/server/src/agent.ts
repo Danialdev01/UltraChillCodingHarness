@@ -9,7 +9,7 @@ import { RoutedExecutor } from "./nodes/remote-executor.js";
 import { contextAllowed, isDefaultRow, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
 import { quotaSpent, type SessionQuota } from "./quotas.js";
 import type { ProfileRef } from "./profile-ref.js";
-import { mkdir, readdir, stat } from "@ucch/workspace-fs/fs";
+import { mkdir, readdir, rm, stat, writeFile } from "@ucch/workspace-fs/fs";
 import { delimiter, dirname, join } from "node:path";
 import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { agentDeliberations, agentRuns, events, projects, threads, turns, users, workspaces, type AgentProfile, type Database } from "@ucch/db";
@@ -89,6 +89,7 @@ import {
   type CliProviderId,
   type Command,
   type DomainEvent,
+  type QueueReason,
   type MessageImage,
   type MessageMode,
   type MessageKnowledge,
@@ -101,7 +102,20 @@ import {
   isRunTool,
 } from "@ucch/protocol";
 import { shellQuote } from "./ssh-executor.js";
-import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog } from "@ucch/protocol/plain";
+import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, isRemoteSshTool, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog, type RemoteSshTool } from "@ucch/protocol/plain";
+import type { RemoteCliTurnRunner } from "./remote-chat.js";
+import {
+  claudeSshToolNames,
+  foldRemoteCliEvent,
+  remoteCliInstructions,
+  remoteCliPermission,
+  remoteCliResult,
+  remoteCliTally,
+  REMOTE_CLI_DENIAL,
+  remoteImageName,
+  remoteScratchDir,
+  remoteSshHostTools,
+} from "./remote-cli-turn.js";
 import {
   OMP_BRIDGE_READ_TOOLS,
   ompBridgeToolName,
@@ -385,6 +399,23 @@ export interface AgentOptions {
    * and handed the `run_*` tool calls. Absent: no runs on this server.
    */
   runs?: RunHooks | undefined;
+  /**
+   * The Terminal section's agent's `ssh_*` tools, for a CLI harness's turn
+   * there (`runRemoteCliTurn`): from its bridge (`collaboration`) or OMP's
+   * host tools. Runs one on the conversation's live SSH connection after
+   * the person approves it. Absent: those turns' tool calls fail.
+   */
+  remoteTools?: RemoteSshTools;
+}
+
+/** Runs the Terminal agent's `ssh_*` tools (`remote-cli-turn.ts`, wired in `index.ts`). */
+export interface RemoteSshTools {
+  call(
+    turn: { chatId: string; turnId?: string | undefined },
+    name: RemoteSshTool,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ text: string } | { error: string }>;
 }
 
 /** What the agent reactor asks of the run driver (`runs/driver.ts`). */
@@ -411,7 +442,7 @@ export interface OmpBridgeOptions {
   /** `OMP_BRIDGE_MAX_SECONDS`. */
   maxSeconds: number;
   /** One token per turn, revoked when it ends (`bridge-leases.ts`). */
-  leases: { register(holder: { ownerId: string; threadId: string; turnId?: string }): { token: string; revoke(): void } };
+  leases: { register(holder: { ownerId: string; threadId: string; turnId?: string; remote?: boolean }): { token: string; revoke(): void } };
 }
 
 /** How a turn was asked for: carried on the command, not the event. */
@@ -1152,7 +1183,19 @@ export class AgentTurnReactor {
     return browser.call({ projectId: thread.projectId, agentId: thread.id, worktree }, op, args, signal);
   }
 
-  async collaboration(holder: { threadId: string; turnId?: string; ownerId?: string }, name: string, args: Record<string, unknown>) {
+  async collaboration(
+    holder: { threadId: string; turnId?: string; ownerId?: string; remote?: boolean },
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal = new AbortController().signal,
+  ) {
+    // The Terminal agent's tools, only for a token issued to one of its
+    // turns (`runRemoteCliTurn`): `threadId` is then its conversation.
+    if (isRemoteSshTool(name)) {
+      if (!holder.remote) return { error: `${name} is only for the Terminal section's agent` };
+      if (!this.options.remoteTools) return { error: "the ssh tools are unavailable on this server" };
+      return this.options.remoteTools.call({ chatId: holder.threadId, turnId: holder.turnId }, name, args, signal);
+    }
     if (name === "done_gate" || name === "edit_diagnostics") {
       const checks = holder.turnId && this.#checks.get(holder.turnId);
       if (!checks || checks.threadId !== holder.threadId) return { text: "" };
@@ -2082,6 +2125,39 @@ export class AgentTurnReactor {
 
   /** Lets a `queued` thread go without a turn. */
   /** Appends to a thread's log from outside a turn. */
+  /**
+   * A started turn held back by the server's limits (a tool call of it waits
+   * for a slot), or free again (null): told to the chat and, through
+   * `project.activity`, to the sidebars, which show the session as queued.
+   */
+  announceHeld(threadId: string, wait: { ahead: number; reason: QueueReason } | null): void {
+    // One after another per thread: a wait that begins and ends at once must
+    // not reach the sidebars as queued after running.
+    const previous = this.#heldNotices.get(threadId) ?? Promise.resolve();
+    const notice = previous.then(async () => {
+      const [thread] = await this.db
+        .select({ projectId: threads.projectId, status: threads.status })
+        .from(threads)
+        .where(eq(threads.id, threadId))
+        .limit(1);
+      // Only while the turn is open: a wait that ended with its turn (the
+      // calls' sockets close as the CLI exits) must not mark a finished
+      // session running again.
+      if (thread?.status !== "running") return;
+      const event: DomainEvent = wait
+        ? { type: "agent.queued", threadId, ahead: wait.ahead, reason: wait.reason, held: true }
+        : { type: "agent.admitted", threadId };
+      await this.store.append({ projectId: thread.projectId, threadId }, [event], (tx) => applyProjection(tx, [event], null));
+    }).catch(this.onError);
+    this.#heldNotices.set(threadId, notice);
+    void notice.then(() => {
+      if (this.#heldNotices.get(threadId) === notice) this.#heldNotices.delete(threadId);
+    });
+  }
+
+  /** The last held-turn notice per thread, so the next waits for it. */
+  readonly #heldNotices = new Map<string, Promise<void>>();
+
   async #appendTo(threadId: string, events: DomainEvent[]): Promise<void> {
     const [thread] = await this.db.select({ projectId: threads.projectId }).from(threads).where(eq(threads.id, threadId)).limit(1);
     if (!thread) return;
@@ -5921,10 +5997,13 @@ export class AgentTurnReactor {
     chatId: string;
     turnId: string;
     model?: string;
+    effort?: ReasoningEffort;
     history: readonly DomainEvent[];
     executor: Executor;
     systemPrompt: string;
     toolset: readonly string[];
+    /** The person's staged files, for pictures the history's user messages name. */
+    uploads?: UploadStaging;
     approve: (request: ApprovalRequest) => Promise<ApprovalDecision>;
     append: (events: readonly DomainEvent[]) => Promise<void>;
     publish: (event: DomainEvent) => void;
@@ -5949,6 +6028,8 @@ export class AgentTurnReactor {
         turnId: input.turnId,
         apiKey: route.apiKey,
         model: route.model,
+        // The loop's scale stops at high, as for a project's native turns.
+        ...(input.effort ? { effort: input.effort === "xhigh" || input.effort === "max" ? "high" : input.effort } : {}),
         history: input.history,
         stack: null,
         preset: "minimal",
@@ -5957,6 +6038,7 @@ export class AgentTurnReactor {
         systemPrompt: input.systemPrompt,
         contextLength,
         supportsImages: canSeeImages,
+        ...(input.uploads ? { uploads: input.uploads } : {}),
         searchModel: this.options.searchModel,
         maxIterations: this.options.maxIterations,
         executor: input.executor,
@@ -5970,6 +6052,220 @@ export class AgentTurnReactor {
       return { text: outcome.text, model: requested, usage: outcome.usage, costUsd: outcome.costUsd };
     } finally {
       release();
+    }
+  }
+
+  /**
+   * A turn of the Terminal section's agent on a CLI harness (Claude Code,
+   * Codex, OMP, Antigravity). The harness runs on this server, in an empty
+   * scratch folder of the conversation's (`remoteScratchDir`), signed in
+   * with the person's Default account, and reaches the SSH host only
+   * through the `ssh_*` tools (`remote-cli-turn.ts`): the bridge in SSH
+   * mode for Claude Code, Codex and Antigravity, host tools for OMP. Its
+   * own tools are switched off where the harness allows -- Claude Code
+   * runs `--tools ""`, OMP's are all denied, Codex is held to a read-only
+   * sandbox in the empty folder -- and refused when one asks. Antigravity's
+   * cannot be switched off: the folder and the prompt are what hold it.
+   *
+   * Takes a CLI slot for the person, as a project's turn does. Stopping
+   * interrupts the CLI.
+   */
+  async runRemoteCliTurn(input: Parameters<RemoteCliTurnRunner>[0]): ReturnType<RemoteCliTurnRunner> {
+    const providers = this.options.providers;
+    const provider = input.provider;
+    if (!providers || !this.options.cliEnabled) {
+      throw new Error(`${harnessLabel(provider)} is disabled on this server. It runs the CLI on the host, so it needs AGENT_ALLOW_HOST_SHELL like the terminal does.`);
+    }
+    const owner = await this.#person(input.userId);
+    if (!owner) throw new Error("account not found");
+    const effort = effectiveEffort(provider, input.effort);
+    // The key first, for OMP: a missing one says where to add it.
+    const openrouterKey = provider === "omp" ? this.#decryptKey(owner.openrouterKeyEncrypted) : undefined;
+    const model = provider === "omp" ? resolveModel(input.model, owner.defaultModel, this.options.defaultModel) : input.model;
+    const account = await this.#profileFor(null, owner, null, provider);
+    const profile = account ? toRef(account) : null;
+    if (account) void this.options.profiles?.touch(account.id).catch(this.onError);
+    const scratch = remoteScratchDir(providers.credsRoot, owner.id, input.chatId);
+    await mkdir(scratch, { recursive: true, mode: 0o700 });
+    if (provider === "antigravity") await this.#antigravityGate({ providerSessionId: input.resumeToken, credentialUserId: owner.id }, owner.id, scratch);
+
+    const release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId: input.chatId, signal: input.signal });
+    let releaseLogin: (() => void) | undefined;
+    let run: AgentRun | undefined;
+    let overlay: { dispose(): Promise<void> } | undefined;
+    let bridge: { dispose(): Promise<void> } | undefined;
+    const pictures: string[] = [];
+    try {
+      if (input.signal.aborted) throw new Error("Stopped.");
+      // Pictures as files in the scratch folder: Codex takes paths, the others the bytes.
+      const images: ProviderImage[] = [];
+      for (const [index, image] of input.images.entries()) {
+        const path = join(scratch, remoteImageName(input.turnId, index, image.mediaType));
+        await writeFile(path, Buffer.from(image.data, "base64"), { mode: 0o600 });
+        pictures.push(path);
+        images.push({ path, mediaType: image.mediaType, data: image.data });
+      }
+      let tools: Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "acpMcpServers" | "hostTools" | "onHostToolCall" | "omp"> = {};
+      if (provider === "omp") {
+        const hostTools = remoteSshHostTools();
+        const written = await writeOmpOverlay(providers.ompRunDir(owner.id), input.turnId, {
+          settings: { ...DEFAULT_OMP_SETTINGS, models: model ? { default: model } : {} },
+          // Every tool of OMP's own denied: only the ssh host tools run.
+          preset: "remote",
+          permissionMode: "strict",
+          trusted: false,
+          workersPerTurn: 1,
+          webSearch: false,
+          hostTools: hostTools.map((tool) => tool.name),
+        });
+        overlay = written;
+        tools = {
+          omp: {
+            overlayPath: written.path,
+            sessionDir: providers.ompSessionDir(owner.id, REMOTE_CHAT_PROJECT_ID),
+            guardHookPath: providers.ompGuardHook(owner.id),
+            trusted: false,
+            contextThreshold: written.contextThreshold,
+          },
+          hostTools,
+          onHostToolCall: async (call, signal) => {
+            const outcome = await this.#remoteTool(input, call.toolName, call.arguments, AbortSignal.any([input.signal, signal]));
+            return "text" in outcome ? { content: outcome.text, isError: false } : { content: outcome.error, isError: true };
+          },
+        };
+      } else {
+        const opened = await this.#openRemoteBridge(provider, { ownerId: owner.id, chatId: input.chatId, turnId: input.turnId, profile, scratch });
+        bridge = opened;
+        tools = opened.tools;
+      }
+      const resolved = await providers.resolve(owner.id, provider, {
+        launchCwd: scratch,
+        onLogin: (done) => { releaseLogin = done; },
+        ...(openrouterKey ? { openrouterKey, ompPreset: "standard" } : {}),
+        ...(profile ? { profile } : {}),
+      });
+      await resolved.provider.prepare?.(resolved.ctx(scratch)).catch(this.onError);
+      if (input.signal.aborted) throw new Error("Stopped.");
+      run = resolved.provider.run({
+        ctx: resolved.ctx(scratch, { threadId: input.chatId }),
+        prompt: input.text,
+        ...(images.length ? { images } : {}),
+        projectId: REMOTE_CHAT_PROJECT_ID,
+        threadId: input.chatId,
+        turnId: input.turnId,
+        ...(input.resumeToken ? { resumeToken: input.resumeToken } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        // Everything asks, and only an ssh tool is allowed (`remoteCliPermission`).
+        permissionMode: "strict",
+        instructions: remoteCliInstructions(input.systemPrompt),
+        // Codex's shell cannot be taken away: read-only, in the empty folder.
+        ...(provider === "codex" ? { readOnly: true } : {}),
+        ...(provider === "claude" ? { noBuiltinTools: true, allowedTools: claudeSshToolNames() } : {}),
+        ...tools,
+      });
+      this.#cliRuns.add(run);
+      this.#cliRunOwners.set(run, { ownerId: owner.id, provider });
+      const current = run;
+      const onAbort = () => void current.interrupt().catch(this.onError);
+      input.signal.addEventListener("abort", onAbort, { once: true });
+      if (input.signal.aborted) onAbort();
+      const answered = new Set<string>();
+      const tally = remoteCliTally();
+      try {
+        for await (const event of run.events) {
+          if (event.type === "agent.permission_requested") {
+            const allow = remoteCliPermission(provider, event.toolName, event.input) === "allow";
+            if (current.answerPermission?.(event.requestId, allow ? { behavior: "allow" } : { behavior: "deny", message: REMOTE_CLI_DENIAL })) {
+              answered.add(event.requestId);
+              continue;
+            }
+          } else if (event.type === "agent.permission_resolved" && answered.delete(event.requestId)) {
+            continue;
+          }
+          foldRemoteCliEvent(tally, event);
+          if (isTransient(event.type)) input.publish(event);
+          else await input.append([event]);
+        }
+      } finally {
+        input.signal.removeEventListener("abort", onAbort);
+      }
+      return remoteCliResult(tally, { provider, model, resumeToken: input.resumeToken });
+    } finally {
+      releaseLogin?.();
+      if (run) {
+        this.#cliRuns.delete(run);
+        this.#cliRunOwners.delete(run);
+      }
+      await overlay?.dispose().catch(this.onError);
+      await bridge?.dispose().catch(this.onError);
+      for (const path of pictures) await rm(path, { force: true }).catch(this.onError);
+      release();
+    }
+  }
+
+  /** One `ssh_*` call of a Terminal agent's turn, through `options.remoteTools`. */
+  #remoteTool(turn: { chatId: string; turnId: string }, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string } | { error: string }> {
+    if (!isRemoteSshTool(name)) return Promise.resolve({ error: `There is no host tool called ${JSON.stringify(name)}.` });
+    if (!this.options.remoteTools) return Promise.resolve({ error: "the ssh tools are unavailable on this server" });
+    return this.options.remoteTools.call({ chatId: turn.chatId, turnId: turn.turnId }, name, args, signal);
+  }
+
+  /**
+   * The bridge in SSH mode for a Terminal agent's turn: the `ssh_*` tools
+   * and nothing else, on a token whose holder is the conversation
+   * (`remote: true`), which `collaboration` checks. Claude Code gets it in
+   * its `--mcp-config`, Codex as `-c mcp_servers.omp.*`, Antigravity
+   * through ACP's `session/new`. Without the bundle the turn fails: the
+   * harness would have no way to reach the host.
+   */
+  async #openRemoteBridge(
+    provider: "claude" | "codex" | "antigravity",
+    input: { ownerId: string; chatId: string; turnId: string; profile: ProfileRef | null; scratch: string },
+  ): Promise<{ tools: Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "acpMcpServers">; dispose(): Promise<void> }> {
+    const options = this.options.ompBridge;
+    const providers = this.options.providers;
+    if (!options || !providers || !(await stat(options.bin).then((file) => file.isFile(), () => false))) {
+      throw new Error(`${harnessLabel(provider)} reaches the server through UCCH's bridge, which this server does not have (OMP_BRIDGE_BIN).`);
+    }
+    const disposers: (() => Promise<void> | void)[] = [];
+    const dispose = async () => {
+      for (const step of disposers.splice(0).reverse()) await step();
+    };
+    try {
+      const lease = options.leases.register({ ownerId: input.ownerId, threadId: input.chatId, turnId: input.turnId, remote: true });
+      disposers.push(() => lease.revoke());
+      const server = bridgeServer({
+        node: process.execPath,
+        bridgeBin: options.bin,
+        ompBin: options.ompBin,
+        omp: null,
+        subagents: false,
+        ssh: true,
+        worktree: input.scratch,
+        schedulerSock: options.socket,
+        token: lease.token,
+        maxSeconds: options.maxSeconds,
+        trusted: false,
+        memory: false,
+      });
+      if (provider === "antigravity") {
+        // ACP hands the environment to the server it starts over stdin, never argv.
+        const env = Object.entries(server.env).map(([name, value]) => ({ name, value }));
+        return { tools: { acpMcpServers: [{ name: "omp", command: server.command, args: server.args, env }] }, dispose };
+      }
+      const runDir = providers.cliRunDir(input.ownerId, provider, input.profile);
+      if (provider === "codex") {
+        const codex = await writeCodexBridge(runDir, input.turnId, server, options.maxSeconds);
+        disposers.push(() => codex.dispose());
+        return { tools: { codexMcp: codex.mcp }, dispose };
+      }
+      const config = await writeClaudeMcpConfig(runDir, input.turnId, server);
+      disposers.push(() => config.dispose());
+      return { tools: { mcpConfigPath: config.path }, dispose };
+    } catch (error) {
+      await dispose().catch(this.onError);
+      throw error;
     }
   }
 
@@ -6028,7 +6324,8 @@ export class AgentTurnReactor {
   }
 
   async #profileFor(
-    projectId: string,
+    /** Null for work in no project (the Terminal section's agent): the subject's Default account. */
+    projectId: string | null,
     owner: TurnOwner,
     boundProfileId: string | null | undefined,
     provider: CliProviderId,
@@ -6047,12 +6344,13 @@ export class AgentTurnReactor {
     } else {
       const usable = (found: AgentProfile | null) => (found && found.provider === provider ? found : null);
       row = boundProfileId ? usable(await profiles.owned(boundProfileId, owner.id)) : null;
-      if (!row) {
+      if (!row && projectId) {
         const chosen = await profiles.projectDefault(projectId, owner.personId, provider);
         row = chosen ? usable(await profiles.owned(chosen, owner.id)) : null;
       }
       row ??= await profiles.defaultFor(owner.id, provider);
     }
+    if (!projectId) return row;
     const [project] = await this.db
       .select({ requiredContext: projects.requiredContext })
       .from(projects)

@@ -2323,6 +2323,57 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     expect(run.seen[0]?.input).toMatchObject({ resumeToken: "parent-session", subagentId: "toolu_agent", subagentHandle: "a454c450ac8feab62" });
   });
 
+  it("runs a Terminal agent's Claude Code or Codex turn in its scratch folder, with the ssh tools alone on the bridge", async () => {
+    const CHAT = "55555555-5555-4555-8555-555555555555";
+    const TURN = "66666666-6666-4666-8666-666666666666";
+    const bridgeBin = join(root, "omp-bridge.mjs");
+    await writeFile(bridgeBin, "");
+    for (const id of ["claude", "codex"] as const) {
+      let held: unknown[] = [];
+      // The person is the first row the turn reads.
+      const run = bridgeReactor(keyed, {}, true, id, keyed, {
+        bridgeBin,
+        messages: [[{ type: "text", text: "up 3 days" }]],
+        duringTurn: async () => { held = [...run.tokens.values()]; },
+      });
+      const appended: DomainEvent[] = [];
+      const result = await run.agent.runRemoteCliTurn({
+        userId: USER,
+        workspaceId: "w",
+        chatId: CHAT,
+        turnId: TURN,
+        provider: id,
+        text: "how long has it been up?",
+        images: [],
+        resumeToken: null,
+        systemPrompt: "You manage web-1.",
+        append: async (events) => { appended.push(...events); },
+        publish: () => {},
+        signal: new AbortController().signal,
+      });
+      expect(result).toMatchObject({ text: "up 3 days", providerSessionId: null });
+      const { input, config } = run.seen[0]!;
+      expect(input.ctx.cwd).toBe(join(root, "creds", USER, "remote-chats", CHAT));
+      expect(input).toMatchObject({ threadId: CHAT, turnId: TURN, projectId: "00000000-0000-0000-0000-000000000000", permissionMode: "strict", prompt: "how long has it been up?" });
+      expect(input.instructions).toMatch(/^You manage web-1\.\n\n[\s\S]*never run local commands/);
+      if (id === "claude") {
+        expect(input).toMatchObject({ noBuiltinTools: true, allowedTools: ["mcp__omp__ssh_bash", "mcp__omp__ssh_read_file", "mcp__omp__ssh_write_file", "mcp__omp__ssh_edit_file", "mcp__omp__ssh_delete_file"] });
+        expect(input.readOnly).toBeUndefined();
+      } else {
+        expect(input.readOnly).toBe(true);
+        expect(input.codexMcp?.toolTimeoutSec).toBeGreaterThanOrEqual(3600);
+      }
+      const env = config!.mcpServers.omp.env;
+      expect(env).toMatchObject({ UCCH_BRIDGE_SSH: "1", UCCH_BRIDGE_OMP_TOOLS: "0", UCCH_BRIDGE_TOKEN: "tok-0" });
+      expect(env.OPENROUTER_API_KEY).toBeUndefined();
+      expect(env.UCCH_BRIDGE_SUBAGENTS).toBeUndefined();
+      expect(held).toEqual([{ ownerId: USER, threadId: CHAT, turnId: TURN, remote: true }]);
+      // The token is revoked with the turn.
+      expect(run.tokens.size).toBe(0);
+      expect(appended.map((event) => event.type)).toEqual(["agent.message", "agent.turn_completed"]);
+    }
+  });
+
   it("scopes verification to the live lease and records a repair with capture disabled", async () => {
     const workspace = join(root, "workspaces", PROJECT);
     await mkdir(workspace, { recursive: true });
@@ -2898,5 +2949,43 @@ describe("credentialRefusal", () => {
     expect(await withCards(cards({}), "workspace").credentialRefusal({ userId: USER }, THREAD)).not.toBeNull();
     expect(await withCards(cards({}), "either", "workspace").credentialRefusal({ userId: USER }, THREAD)).not.toBeNull();
     expect(await withCards(cards({}), "either").credentialRefusal({ userId: USER }, THREAD)).not.not.toBeNull();
+  });
+});
+
+describe("the Terminal agent's ssh tools on the bridge", () => {
+  const CHAT = "33333333-3333-4333-8333-333333333333";
+
+  function reactor(remoteTools?: AgentOptions["remoteTools"]) {
+    const options = { workspaceRoot: tmpdir(), supervisor: false, ...(remoteTools ? { remoteTools } : {}) } as unknown as AgentOptions;
+    return new AgentTurnReactor({} as Database, {} as never, options, () => {});
+  }
+
+  it("hands a remote turn's ssh call to the hook, with its conversation, turn and signal", async () => {
+    const calls: unknown[] = [];
+    const agent = reactor({
+      call: async (turn, name, args, signal) => {
+        calls.push({ turn, name, args, aborted: signal.aborted });
+        return name === "ssh_delete_file" ? { error: "the person refused" } : { text: "ran" };
+      },
+    });
+    const holder = { ownerId: USER, threadId: CHAT, turnId: "t-1", remote: true };
+    expect(await agent.collaboration(holder, "ssh_bash", { command: "uptime" })).toEqual({ text: "ran" });
+    expect(await agent.collaboration(holder, "ssh_delete_file", { path: "/tmp/x" })).toEqual({ error: "the person refused" });
+    expect(calls).toEqual([
+      { turn: { chatId: CHAT, turnId: "t-1" }, name: "ssh_bash", args: { command: "uptime" }, aborted: false },
+      { turn: { chatId: CHAT, turnId: "t-1" }, name: "ssh_delete_file", args: { path: "/tmp/x" }, aborted: false },
+    ]);
+  });
+
+  it("refuses the ssh tools to a project turn's token, and says when the server has no hook", async () => {
+    const calls: unknown[] = [];
+    const agent = reactor({ call: async (...args) => (calls.push(args), { text: "ran" }) });
+    expect(await agent.collaboration({ ownerId: USER, threadId: THREAD, turnId: "t-1" }, "ssh_bash", { command: "id" })).toEqual({
+      error: "ssh_bash is only for the Terminal section's agent",
+    });
+    expect(calls).toEqual([]);
+    expect(await reactor().collaboration({ threadId: CHAT, remote: true }, "ssh_read_file", { path: "a" })).toEqual({
+      error: "the ssh tools are unavailable on this server",
+    });
   });
 });

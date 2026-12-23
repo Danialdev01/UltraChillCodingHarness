@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { can, canAssignRole, canManageMember, permissionsOf } from "./plain.js";
-import {
-  effectiveCredentialSource,
-  resolveCredentialSource,
-  type Membership,
-  type WorkspaceRole,
-} from "./workspace-roles.js";
+import type { Membership, WorkspaceRole } from "./workspace-roles.js";
 
 const as = (role: WorkspaceRole, over: Partial<Membership> = {}): Membership => ({
   role,
@@ -71,21 +66,5 @@ describe("canAssignRole", () => {
     expect(canAssignRole(as("admin"), "viewer")).toBe(true);
     expect(canAssignRole(as("owner"), "owner")).toBe(false);
     expect(canAssignRole(as("member"), "viewer")).toBe(false);
-  });
-});
-
-describe("credential source", () => {
-  it("binds a new thread by policy, letting the starter choose under either", () => {
-    expect(resolveCredentialSource("member", "workspace")).toBe("member");
-    expect(resolveCredentialSource("workspace", "member")).toBe("workspace");
-    expect(resolveCredentialSource("either")).toBe("member");
-    expect(resolveCredentialSource("either", "workspace")).toBe("workspace");
-  });
-
-  it("lets a fixed policy override what an old thread was bound to", () => {
-    expect(effectiveCredentialSource("workspace", "member")).toBe("workspace");
-    expect(effectiveCredentialSource("member", "workspace")).toBe("member");
-    expect(effectiveCredentialSource("either", "workspace")).toBe("workspace");
-    expect(effectiveCredentialSource("either", null)).toBe("member");
   });
 });

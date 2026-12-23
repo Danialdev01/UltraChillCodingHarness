@@ -101,6 +101,11 @@ const IGNORED = new Set([
   // Answering or stopping the server agent: the commands it runs are the record.
   "POST /api/remote-chats/:chatId/permission",
   "POST /api/remote-chats/:chatId/stop",
+  // A message taken off the server agent's queue never reached it.
+  "DELETE /api/remote-chats/:chatId/queue/:queueId",
+  // Staging a file for the server agent is part of the message it rides with.
+  "POST /api/remote-chats/:chatId/uploads",
+  "DELETE /api/remote-chats/:chatId/uploads/:uploadId",
   // Confirming a password changes nothing; the reveal it unlocks is logged.
   "POST /api/account/reauth",
   // Checking a project key, or reading one value with it, changes nothing.
@@ -335,14 +340,11 @@ const TABLE: Record<string, Describe> = {
     resource: "projects",
     scope: "account",
   }),
-  "PATCH /api/workspaces/:id/settings": (p, b) => ({
-    action: b?.credentialPolicy === undefined ? "workspace.agent_settings" : "workspace.credential_policy",
+  "PATCH /api/workspaces/:id/settings": (p) => ({
+    action: "workspace.agent_settings",
     targetType: "workspace",
     targetId: p.id,
-    summary:
-      b?.credentialPolicy === undefined
-        ? "Changed the workspace's agent settings"
-        : `Set the workspace's harness subscription to ${str(b?.credentialPolicy) ?? "a new policy"}`,
+    summary: "Changed the workspace's agent settings",
     resource: "workspace_members",
     scope: "account",
   }),
@@ -359,15 +361,6 @@ const TABLE: Record<string, Describe> = {
     targetId: p.id ?? null,
     summary: `${p.action === "remove" ? "Removed" : p.action === "start" ? "Started" : p.action === "restart" ? "Restarted" : "Stopped"} Docker container ${(p.id ?? "").slice(0, 12)}`,
     resource: "account_settings",
-    scope: "account",
-  }),
-  // The value is never read: only which credential changed.
-  "PUT /api/workspaces/:id/credentials/:kind": (p, b) => ({
-    action: "workspace.credential_set",
-    targetType: "workspace",
-    targetId: p.id,
-    summary: `${b?.value === null ? "Removed" : "Updated"} the workspace's ${p.kind === "openrouter" ? "OpenRouter key" : "Claude token"}`,
-    resource: "workspace_members",
     scope: "account",
   }),
   "PATCH /api/projects/:hash": (_p, b) => ({
@@ -509,6 +502,13 @@ const TABLE: Record<string, Describe> = {
     ssh("ssh.file_move", `Moved ${str(b?.from) ?? "a file"} to ${str(b?.to) ?? "another path"} on a server`, p.id),
   "DELETE /api/ssh-hosts/:id/files": (p, _b, q) => ssh("ssh.file_delete", `Deleted ${str(q.path) ?? "a file"} on a server`, p.id),
   "POST /api/ssh-hosts/:id/chat": (p) => ssh("ssh.agent_message", "Asked the agent to work on a server", p.id),
+  "DELETE /api/remote-chats/:chatId": (p) => ({
+    action: "ssh.agent_chat_delete",
+    targetType: "remote_chat",
+    targetId: p.chatId ?? null,
+    summary: "Deleted a conversation with the server agent",
+    scope: "account",
+  }),
 
   // -- Database connections --------------------------------------------------
   "POST /api/workspaces/:id/database-connections": (_p, b) =>

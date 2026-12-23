@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   branchLine,
+  deviceChip,
   compareSessions,
   dateBucket,
   filterReducer,
@@ -262,5 +263,15 @@ describe("settled sessions", () => {
     expect(sortSessions([merged, older]).map((s) => s.id)).toEqual([older.id, merged.id])
     expect(dateBucket(merged, now)).toBe("Settled")
     expect(dateBucket({ ...merged, pinned: true }, now)).toBe("Pinned")
+  })
+})
+
+describe("deviceChip", () => {
+  it("names where the project runs: Cloud, Hybrid, or its device", () => {
+    expect(deviceChip({ mode: "cloud" })).toEqual({ kind: "cloud", label: "Cloud" })
+    expect(deviceChip({})).toEqual({ kind: "cloud", label: "Cloud" })
+    expect(deviceChip({ mode: "sync", homeNodeName: null })).toEqual({ kind: "hybrid", label: "Hybrid" })
+    expect(deviceChip({ mode: "native", homeNodeName: "dbot" })).toEqual({ kind: "native", label: "dbot" })
+    expect(deviceChip({ mode: "native", homeNodeName: null })).toEqual({ kind: "native", label: "Device" })
   })
 })

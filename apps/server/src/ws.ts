@@ -142,7 +142,7 @@ export interface GatewayOptions {
   /** Where `terminal_input` and `terminal_resize` frames go. Absent, they are refused. */
   terminals?: Pick<TerminalReactor, "input" | "resize">;
   /** The thread's waiting turn -- how many are ahead and why it waits -- or null; see `TurnScheduler.waitOf`. */
-  queuedAhead?: (threadId: string) => { ahead: number; reason?: QueueReason } | null;
+  queuedAhead?: (threadId: string) => { ahead: number; reason?: QueueReason; held?: boolean } | null;
   /**
    * The thread's kept context reading (`threads.context_reading`, plan2
    * §1.4): sent after the replay, which holds no `context.usage` (it is
@@ -498,7 +498,7 @@ export class WebSocketGateway {
               subscriptionId,
               seq: null,
               projectId: threadProject,
-              event: { type: "agent.queued", threadId: frame.topic.threadId, ahead: wait.ahead, reason: wait.reason },
+              event: { type: "agent.queued", threadId: frame.topic.threadId, ahead: wait.ahead, ...(wait.reason ? { reason: wait.reason } : {}), ...(wait.held ? { held: true as const } : {}) },
             });
           }
         }

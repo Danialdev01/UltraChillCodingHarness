@@ -24,6 +24,7 @@ import { FileTypeIcon } from "@/components/file-type-icon"
 import { TreeRowsSkeleton } from "@/components/page-skeletons"
 import { TREE_FONT_SIZE, treeMetrics, treeMetricsStyle } from "@/lib/tree-font-size"
 import { visibleTreeRows } from "@/lib/file-tree"
+import { primeCollab } from "@/lib/collab"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   SidebarGroup,
@@ -100,6 +101,8 @@ export function FilesTree() {
   const treeFontSize = useTreeFontSize()
   const rowHeight = treeMetrics(treeFontSize).rowHeight
   const panel = useFilesPanel()
+  // A file is about to be opened from here: have the live connection ready.
+  React.useEffect(() => primeCollab(), [])
   const {
     project,
     closeFiles,

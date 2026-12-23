@@ -60,11 +60,13 @@ describe("SessionCard", () => {
     expect(html).toContain(`<title>${name}</title>`)
   })
 
-  it("reads project, title, branch and age, and links to the session", () => {
+  it("reads project, title, where it runs and age, and links to the session", () => {
     const html = render("claude")
     expect(html).toContain("BakeryShop")
     expect(html).toContain("Identify project purpose")
-    expect(html).toContain(">main<")
+    expect(html).toContain(">Cloud<")
+    // The harness's letters are gone; its mark stays.
+    expect(html).not.toContain(">CC<")
     expect(html).toContain("6h")
     expect(html).toContain('href="/ws/p/bakery000001/abcdefabcdef"')
     // The details are described by the hover card.

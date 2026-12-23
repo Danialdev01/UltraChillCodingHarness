@@ -114,10 +114,9 @@ describe("Antigravity sign-in", () => {
     expect(service.current(PROFILE, PILOT)).toBeNull();
   });
 
-  it("refuses anyone but the pilot user, and a workspace's subscription", async () => {
+  it("refuses anyone but the pilot user", async () => {
     const { service, logins } = auth();
     await expect(service.begin({ subject: OTHER, profileId: PROFILE, ownerUserId: OTHER })).rejects.toMatchObject({ code: "forbidden" });
-    await expect(service.begin({ subject: "ws-x", profileId: PROFILE, ownerUserId: PILOT })).rejects.toMatchObject({ code: "forbidden" });
     expect(logins).toHaveLength(0);
   });
 
@@ -215,7 +214,6 @@ describe("Antigravity routes", () => {
         const who = request.headers["x-user"];
         return typeof who === "string" ? { userId: who } : null;
       },
-      subjectFor: async (userId, workspaceId) => (workspaceId ? `ws-${workspaceId}` : userId),
       runSessionTimer: async () => ({ ok: true, error: null }),
       profiles: {
         owned: async (id: string, subject: string) => (id === PROFILE && subject === PILOT ? pilotRow : null),
@@ -283,10 +281,7 @@ describe("Antigravity routes", () => {
     expect(quota).not.toHaveBeenCalled();
   });
 
-  it("refuse the pilot's own profile through a workspace, and everything once the pilot is off", async () => {
-    const viaWorkspace = await app();
-    const response = await viaWorkspace.server.inject({ method: "POST", url: `/api/agent-profiles/${PROFILE}/antigravity-login?workspace=w1`, headers: { "x-user": PILOT } });
-    expect(response.statusCode).toBe(404);
+  it("refuse everything once the pilot is off", async () => {
     const off = await app({ pilotEnabled: false });
     for (const url of [`/api/agent-profiles/${PROFILE}/antigravity-login`, "/api/account/quotas/antigravity/refresh"]) {
       expect((await off.server.inject({ method: "POST", url, headers: { "x-user": PILOT }, payload: { mode: "auto" } })).statusCode).toBe(404);

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { AssignableRole, CredentialPolicy, WorkspaceAgentSettingsPatch } from "@ucch/protocol";
+import { AssignableRole, WorkspaceAgentSettingsPatch } from "@ucch/protocol";
 import { EmailBody, NEW_PASSWORD_MIN, SignInBody, type EmailSignIn } from "./email-sign-in.js";
 import type { WorkspaceMemberService } from "./workspace-members.js";
 
@@ -21,12 +21,8 @@ export interface WorkspaceMemberRouteDeps {
     | "previewInvite"
     | "acceptInvite"
     | "settings"
-    | "setPolicy"
     | "setAgentSettings"
-    | "setCredential"
   >;
-  /** A dedicated credential changed: cached provider probes for the workspace are stale. */
-  credentialsChanged(workspaceId: string): void;
   /** A member was removed or their role changed: what their open sockets may watch is re-checked. */
   accessChanged?(userId: string): void;
   /**
@@ -61,21 +57,14 @@ const InviteBody = z.object({
   maxUses: z.number().int().min(1).max(1000).nullable().default(null),
 });
 
-/** Either or both: who pays, and how the agents run. */
-const SettingsBody = z
-  .object({ credentialPolicy: CredentialPolicy.optional(), agent: WorkspaceAgentSettingsPatch.optional() })
-  .refine((body) => body.credentialPolicy !== undefined || body.agent !== undefined);
-
-const CredentialBody = z.object({
-  /** null clears it. */
-  value: z.string().trim().min(1).max(4000).nullable(),
-});
+/** How the workspace's agents run. Every turn bills its sender's own subscription. */
+const SettingsBody = z.object({ agent: WorkspaceAgentSettingsPatch });
 
 const Uuid = z.string().uuid();
 
 /**
- * Sharing a workspace: its members and their roles, invite links, and the
- * harness subscription its turns run on.
+ * Sharing a workspace: its members and their roles, invite links, and its
+ * harness settings.
  *
  * Every check lives in `WorkspaceMemberService`, against the caller's own
  * membership; these routes parse, ask, and translate the answer.
@@ -237,7 +226,7 @@ export function registerWorkspaceMemberRoutes(app: FastifyInstance, deps: Worksp
     );
   }
 
-  // -- Harness subscription -----------------------------------------------------
+  // -- Harness settings ---------------------------------------------------------
 
   app.get<{ Params: Id }>("/api/workspaces/:id/settings", async (request, reply) => {
     const principal = await principalFor(request.cookies);
@@ -254,43 +243,10 @@ export function registerWorkspaceMemberRoutes(app: FastifyInstance, deps: Worksp
     if (!Uuid.safeParse(request.params.id).success) return reply.code(404).send(notFound);
     const parsed = SettingsBody.safeParse(request.body);
     if (!parsed.success) {
-      return reply
-        .code(400)
-        .send({ error: "send credentialPolicy (member), agent settings, or both" });
+      return reply.code(400).send({ error: "send the agent settings to change" });
     }
-    const { credentialPolicy, agent } = parsed.data;
-    if (credentialPolicy && credentialPolicy !== "member") {
-      return reply.code(400).send({ error: "AI turns use the sender’s own subscription" });
-    }
-    const allowed =
-      (credentialPolicy === undefined || (await members.setPolicy(request.params.id, principal.userId, credentialPolicy))) &&
-      (agent === undefined || (await members.setAgentSettings(request.params.id, principal.userId, agent)));
+    const allowed = await members.setAgentSettings(request.params.id, principal.userId, parsed.data.agent);
     if (!allowed) return reply.code(403).send({ error: "only a workspace admin can change this" });
     return members.settings(request.params.id, principal.userId);
   });
-
-  app.put<{ Params: { id: string; kind: string } }>(
-    "/api/workspaces/:id/credentials/:kind",
-    async (request, reply) => {
-      const principal = await principalFor(request.cookies);
-      if (!principal) return reply.code(401).send(unauthorized);
-      if (!Uuid.safeParse(request.params.id).success) return reply.code(404).send(notFound);
-      const kind = request.params.kind;
-      // Never a Claude token: a subscription signs in only through the CLI.
-      if (kind !== "openrouter") {
-        return reply.code(404).send({ error: "unknown credential" });
-      }
-      const parsed = CredentialBody.safeParse(request.body);
-      if (!parsed.success) return reply.code(400).send({ error: "a value or null is required" });
-      const result = await members.setCredential(request.params.id, principal.userId, kind, parsed.data.value);
-      if ("error" in result) {
-        if (result.error === "no_secret_key") {
-          return reply.code(409).send({ error: "SECRET_KEY is not configured, so a key cannot be stored safely" });
-        }
-        return reply.code(403).send({ error: "only a workspace admin can change this" });
-      }
-      deps.credentialsChanged(request.params.id);
-      return members.settings(request.params.id, principal.userId);
-    },
-  );
 }

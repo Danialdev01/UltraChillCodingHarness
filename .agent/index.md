@@ -64,6 +64,7 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 - `progress/86134dd9.md`
 - `progress/86825816.md`
 - `progress/8697e389.md`
+- `progress/8893148f.md`
 - `progress/90de9b28.md`
 - `progress/98a29f68.md`
 - `progress/b07b3d37.md`
@@ -76,7 +77,9 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 - `progress/ce455c45.md`
 - `progress/d26d2e05.md`
 - `progress/d5a8edda.md`
+- `progress/editor-ide.md`
 - `progress/f8a28add.md`
+- `progress/terminal-agent.md`
 - `references/todo/`: images and files attached to the todos in `todo.md`, one folder per task; generated -- read, do not edit
 - `session/`: per-session scratch, never committed: browser screenshots (`session/shots/`), recordings and captures, and chat attachments (`session/attachments/`); a session's files are deleted with it
 - `todo.md`: the planned work: every task on the app's Tasks board by stage, with its description and attachments; generated -- read, do not edit

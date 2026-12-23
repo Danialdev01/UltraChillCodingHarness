@@ -6,13 +6,12 @@ import {
   canManageMember,
   readAgentSettings,
   type AssignableRole,
-  type CredentialPolicy,
   type Membership,
   type WorkspaceAgentSettings,
   type WorkspaceAgentSettingsPatch,
 } from "@ucch/protocol";
 import { decryptSecret, encryptSecret } from "./crypto.js";
-import { toMembership, toPolicy, type MemberRow, type WorkspaceService } from "./workspaces.js";
+import { toMembership, type MemberRow, type WorkspaceService } from "./workspaces.js";
 
 export interface InviteSummary {
   id: string;
@@ -49,9 +48,6 @@ export interface InvitePreview {
 }
 
 export interface WorkspaceSettings {
-  credentialPolicy: CredentialPolicy;
-  /** Which dedicated credentials are stored -- booleans, never the keys. */
-  credentials: { openrouter: boolean };
   /** How the workspace's agents run (automatic handoff, …). */
   agent: WorkspaceAgentSettings;
 }
@@ -68,8 +64,7 @@ export function hashInviteToken(token: string): string {
 }
 
 /**
- * Who is in a workspace, how they got there, and what the workspace's
- * harness subscription is. Every method takes the acting user and checks
+ * Who is in a workspace, how they got there, and how its agents run. Every method takes the acting user and checks
  * their membership first, so a route cannot forget to.
  */
 export class WorkspaceMemberService {
@@ -406,27 +401,17 @@ export class WorkspaceMemberService {
     });
   }
 
-  // -- Harness subscription ----------------------------------------------------
+  // -- Harness settings --------------------------------------------------------
 
   async settings(workspaceId: string, actorId: string): Promise<WorkspaceSettings | null> {
     if (!(await this.workspaces.canView(workspaceId, actorId))) return null;
     const [row] = await this.db
-      .select({
-        policy: workspaces.credentialPolicy,
-        openrouter: workspaces.openrouterKeyEncrypted,
-        agent: workspaces.agentSettings,
-      })
+      .select({ agent: workspaces.agentSettings })
       .from(workspaces)
       .where(eq(workspaces.id, workspaceId))
       .limit(1);
     if (!row) return null;
-    return {
-      credentialPolicy: toPolicy(row.policy),
-      credentials: {
-        openrouter: Boolean(row.openrouter),
-      },
-      agent: readAgentSettings(row.agent),
-    };
+    return { agent: readAgentSettings(row.agent) };
   }
 
   /**
@@ -468,31 +453,6 @@ export class WorkspaceMemberService {
   /** Called after a workspace's agent settings are saved, with what they were and are. */
   onAgentSettingsChange(listener: (workspaceId: string, before: unknown, after: WorkspaceAgentSettings) => void): void {
     this.#agentSettingsListeners.push(listener);
-  }
-
-  async setPolicy(workspaceId: string, actorId: string, policy: CredentialPolicy): Promise<boolean> {
-    if (!(await this.workspaces.allows(workspaceId, actorId, "credentials.manage"))) return false;
-    await this.db.update(workspaces).set({ credentialPolicy: policy }).where(eq(workspaces.id, workspaceId));
-    return true;
-  }
-
-  /** Stores or clears (`null`) one of the workspace's dedicated credentials. */
-  async setCredential(
-    workspaceId: string,
-    actorId: string,
-    kind: "openrouter",
-    value: string | null,
-  ): Promise<{ ok: true } | { error: MemberError | "no_secret_key" }> {
-    if (!(await this.workspaces.allows(workspaceId, actorId, "credentials.manage"))) {
-      return { error: "forbidden" };
-    }
-    if (value && !this.secretKey) return { error: "no_secret_key" };
-    const encrypted = value ? encryptSecret(value, this.secretKey!) : null;
-    await this.db
-      .update(workspaces)
-      .set({ openrouterKeyEncrypted: encrypted })
-      .where(eq(workspaces.id, workspaceId));
-    return { ok: true };
   }
 
   // -- Helpers -----------------------------------------------------------------

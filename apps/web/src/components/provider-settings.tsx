@@ -176,25 +176,7 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number |
  * What it shows comes from probing the CLIs themselves. A masked account
  * label is the most any of it reveals.
  */
-export function ProviderSettings({
-  workspaceId,
-  readOnly = false,
-  workspaceCustom,
-}: {
-  /**
-   * Set on the workspace's Harness page: the cards are that workspace's
-   * dedicated subscription rather than your own, and the account-only
-   * parts -- the default provider, the OpenRouter key -- are left out.
-   */
-  workspaceId?: string
-  /** Shown, but nothing can be changed: a member looking at the workspace's subscription. */
-  readOnly?: boolean
-  /**
-   * The workspace's Custom card's body: its own OpenRouter key, in place of
-   * the account's named keys. Given a reload to call when the key changes.
-   */
-  workspaceCustom?: (onChanged: () => void) => React.ReactNode
-}) {
+export function ProviderSettings() {
   const [data, setData] = React.useState<ProvidersResponse | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [refreshing, setRefreshing] = React.useState(false)
@@ -215,8 +197,8 @@ export function ProviderSettings({
     setRefreshing(true)
     try {
       const [providers, list] = await Promise.all([
-        fresh ? refreshProviders(workspaceId) : fetchProviders(false, workspaceId),
-        fetchAccounts(workspaceId, fresh),
+        fresh ? refreshProviders() : fetchProviders(false),
+        fetchAccounts(fresh),
       ])
       setData(providers)
       setAccounts(list)
@@ -227,7 +209,7 @@ export function ProviderSettings({
     } finally {
       setRefreshing(false)
     }
-  }, [workspaceId])
+  }, [])
 
   React.useEffect(() => {
     void load(false)
@@ -238,17 +220,14 @@ export function ProviderSettings({
   }
 
   const cards = data?.providers ?? null
-  // The workspace's Custom card is listed when the page can show its key (`workspaceCustom`).
-  const order: ListedId[] = workspaceId && !workspaceCustom ? ["claude", "codex"] : ["claude", "codex", "native"]
-  // The pilot is personal: listed for its one user (and for an admin while
-  // it is not set up), never on a workspace's page.
-  if (!workspaceId && showsAntigravity(cards)) order.push("antigravity")
+  const order: ListedId[] = ["claude", "codex", "native"]
+  // The pilot is personal: listed for its one user (and for an admin while it is not set up).
+  if (showsAntigravity(cards)) order.push("antigravity")
   // Only a provider that can run is offered as the default.
   const defaultOrder = order.filter((id) => id !== "antigravity" || hasAntigravity(cards))
-  const defaultProvider = workspaceId ? null : (data?.defaultProvider ?? null)
+  const defaultProvider = data?.defaultProvider ?? null
   const listedDefault = order.find((id) => id === defaultProvider) ?? null
   const current: ListedId = selected ?? listedDefault ?? order[0]!
-  const Heading = workspaceId ? "h2" : "h1"
 
   async function runUpdate() {
     setUpdating(true)
@@ -275,11 +254,11 @@ export function ProviderSettings({
       <section aria-labelledby="providers-heading" className="flex w-full flex-col gap-3">
         {/* A: header row */}
         <div className="flex items-center justify-between gap-3">
-          <Heading id="providers-heading" className={cn("font-semibold", workspaceId ? "text-sm" : "text-lg")}>
+          <h1 id="providers-heading" className="text-lg font-semibold">
             AI providers
-          </Heading>
+          </h1>
           <div className="flex items-center gap-1">
-            {isServerAdmin && !workspaceId && <UpdateHarnessesButton busy={updating} onRun={() => void runUpdate()} />}
+            {isServerAdmin && <UpdateHarnessesButton busy={updating} onRun={() => void runUpdate()} />}
             <Button
               variant="ghost"
               className="text-muted-foreground h-[30px] gap-1.5 px-2.5 text-xs"
@@ -321,14 +300,12 @@ export function ProviderSettings({
         )}
 
         {/* B: default-provider card */}
-        {!workspaceId && (
-          <DefaultProviderCard
-            value={data?.defaultProvider ?? "native"}
-            cards={cards}
-            order={defaultOrder}
-            onChoose={makeDefault}
-          />
-        )}
+        <DefaultProviderCard
+          value={data?.defaultProvider ?? "native"}
+          cards={cards}
+          order={defaultOrder}
+          onChoose={makeDefault}
+        />
 
         {/* C: list and detail card */}
         <ProvidersCard
@@ -337,7 +314,7 @@ export function ProviderSettings({
           current={current}
           defaultProvider={listedDefault}
           onSelect={setSelected}
-          onMakeDefault={workspaceId || readOnly ? undefined : makeDefault}
+          onMakeDefault={makeDefault}
           onRefresh={() => void load(true)}
           lines={{ claude: accountLine("claude", accounts), codex: accountLine("codex", accounts) }}
           renderDetail={(id, compact) => {
@@ -352,15 +329,12 @@ export function ProviderSettings({
               )
             }
             if (id === "native") {
-              return workspaceCustom ? workspaceCustom(() => void load(true)) : <NativeRows onChanged={() => void load(true)} />
+              return <NativeRows onChanged={() => void load(true)} />
             }
             const list = accounts?.filter((a) => a.provider === id) ?? null
             const props = {
               card,
               accounts: list,
-              canLogin: !readOnly,
-              readOnly,
-              workspaceId,
               compact,
               onChanged: () => void load(true),
             }
@@ -374,16 +348,10 @@ export function ProviderSettings({
       </section>
 
       {/* D: session starter, every Claude Code and Codex account's weekly times */}
-      <SessionStarterSection
-        accounts={accounts}
-        workspaceId={workspaceId}
-        readOnly={readOnly}
-        onChanged={() => void load(false)}
-      />
+      <SessionStarterSection accounts={accounts} onChanged={() => void load(false)} />
 
       {login?.program === "claude-login" && (
         <ClaudeLoginDialog
-          credentialWorkspaceId={workspaceId}
           profileId={login.profileId}
           open
           onOpenChange={(open) => {
@@ -397,7 +365,6 @@ export function ProviderSettings({
       )}
       {login?.program === "codex-login" && (
         <LoginTerminalDialog
-          credentialWorkspaceId={workspaceId}
           profileId={login.profileId}
           open
           onOpenChange={(open) => {
@@ -849,15 +816,12 @@ function AccountsHeading({ intro }: { intro?: React.ReactNode }) {
 interface CliRowsProps {
   card: ProviderCard | null
   accounts: AgentAccount[] | null
-  canLogin: boolean
-  readOnly: boolean
-  workspaceId: string | undefined
   compact: boolean
   onLogin: (account: AgentAccount) => void
   onChanged: () => void
 }
 
-function ClaudeRows({ card, accounts, canLogin, readOnly, workspaceId, compact, onLogin, onChanged }: CliRowsProps) {
+function ClaudeRows({ card, accounts, compact, onLogin, onChanged }: CliRowsProps) {
   const usable = Boolean(card?.enabled && card.installed)
   return (
     <>
@@ -876,9 +840,7 @@ function ClaudeRows({ card, accounts, canLogin, readOnly, workspaceId, compact, 
       <AccountsList
         provider="claude"
         accounts={accounts}
-        workspaceId={workspaceId}
-        readOnly={readOnly}
-        canSignIn={usable && canLogin}
+        canSignIn={usable}
         compact={compact}
         onSignIn={onLogin}
         onChanged={onChanged}
@@ -887,7 +849,7 @@ function ClaudeRows({ card, accounts, canLogin, readOnly, workspaceId, compact, 
   )
 }
 
-function CodexRows({ card, accounts, canLogin, readOnly, workspaceId, compact, onLogin, onChanged }: CliRowsProps) {
+function CodexRows({ card, accounts, compact, onLogin, onChanged }: CliRowsProps) {
   const [acknowledged, setAcknowledged] = React.useState(false)
 
   React.useEffect(() => {
@@ -943,9 +905,7 @@ function CodexRows({ card, accounts, canLogin, readOnly, workspaceId, compact, o
       <AccountsList
         provider="codex"
         accounts={accounts}
-        workspaceId={workspaceId}
-        readOnly={readOnly}
-        canSignIn={usable && canLogin && acknowledged}
+        canSignIn={usable && acknowledged}
         compact={compact}
         onSignIn={onLogin}
         onChanged={onChanged}

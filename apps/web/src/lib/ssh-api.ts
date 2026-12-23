@@ -9,13 +9,18 @@
 
 import type {
   DomainEvent,
+  RemoteChatAttachment,
+  RemoteChatHistory,
   RemoteChatPermissionReply,
+  RemoteChatQueued,
   RemoteChatSend,
+  RemoteChatSummary,
   RemoteEntry,
   SshHostCreate,
   SshHostSummary,
   SshHostUpdate,
 } from "@ucch/protocol"
+import { uploadWithProgress } from "./upload-progress"
 
 /** A refusal from the server: the sentence, the status, and its code when it gave one. */
 export class SshApiError extends Error {
@@ -150,14 +155,57 @@ export async function deleteRemoteEntry(id: string, path: string): Promise<void>
 
 // --- the agent ---------------------------------------------------------------
 
-export async function sendRemoteChat(id: string, body: RemoteChatSend): Promise<void> {
-  await call<void>(`${host(id)}/chat`, { method: "POST", body: json(body) }, "Could not send the message.")
+/** Sends a message; `queued` is set when it waits behind the running turn. */
+export function sendRemoteChat(id: string, body: RemoteChatSend): Promise<{ chatId: string; queued: RemoteChatQueued | null }> {
+  return call(`${host(id)}/chat`, { method: "POST", body: json(body) }, "Could not send the message.")
 }
 
-export function fetchRemoteChat(
-  chatId: string,
-): Promise<{ hostId: string; events: DomainEvent[]; running: boolean }> {
-  return call(`/api/remote-chats/${chatId}`, {}, "Could not load the conversation.")
+/** A stored conversation, its events typed as the thread fold reads them. */
+export type RemoteChatLoaded = Omit<RemoteChatHistory, "events"> & { events: DomainEvent[] }
+
+export function fetchRemoteChat(chatId: string): Promise<RemoteChatLoaded> {
+  return call(`/api/remote-chats/${encodeURIComponent(chatId)}`, {}, "Could not load the conversation.")
+}
+
+/** The caller's own conversations on a host, newest first. */
+export async function listRemoteChats(hostId: string): Promise<RemoteChatSummary[]> {
+  const result = await call<{ chats: RemoteChatSummary[] }>(`${host(hostId)}/chats`, {}, "Could not list the conversations.")
+  return result.chats
+}
+
+export async function deleteRemoteChat(chatId: string): Promise<void> {
+  await call<void>(`/api/remote-chats/${encodeURIComponent(chatId)}`, { method: "DELETE" }, "Could not delete the conversation.")
+}
+
+/** Takes a waiting message off the conversation's queue. */
+export async function dequeueRemoteChat(chatId: string, queueId: string): Promise<void> {
+  await call<void>(
+    `/api/remote-chats/${encodeURIComponent(chatId)}/queue/${encodeURIComponent(queueId)}`,
+    { method: "DELETE" },
+    "Could not remove the queued message.",
+  )
+}
+
+/** Stages a file for a message to the agent; send its `uploadId` in `attachments`. */
+export async function stageRemoteUpload(chatId: string, file: File): Promise<RemoteChatAttachment> {
+  const url = `/api/remote-chats/${encodeURIComponent(chatId)}/uploads?${query({ name: file.name, type: file.type || "" })}`
+  const response = await uploadWithProgress(url, file, {
+    name: file.name,
+    headers: { "content-type": "application/octet-stream" },
+  })
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string }
+    throw new SshApiError(body.error ?? `Could not upload ${file.name}.`, response.status)
+  }
+  return (await response.json()) as RemoteChatAttachment
+}
+
+export async function discardRemoteUpload(chatId: string, uploadId: string): Promise<void> {
+  await call<void>(
+    `/api/remote-chats/${encodeURIComponent(chatId)}/uploads/${encodeURIComponent(uploadId)}`,
+    { method: "DELETE" },
+    "Could not remove the file.",
+  )
 }
 
 export async function replyRemoteChat(chatId: string, body: RemoteChatPermissionReply): Promise<void> {

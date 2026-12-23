@@ -55,6 +55,10 @@ export interface SidebarProject {
   baseBranch?: string | null
   /** Where its repository lives, `host/owner/name`; null for a local-only one. */
   repo?: string | null
+  /** Where the code lives (plan14): `cloud`, `sync` (main plus personal devices) or `native` (one device). */
+  mode?: string | null
+  /** A `native` project's device, by name. */
+  homeNodeName?: string | null
 }
 
 export interface WorkspaceSessions {
@@ -396,19 +400,15 @@ export function branchLine(session: SidebarSession): {
 }
 
 /**
- * The branch chip on a card, in parts: the branch the session works on and,
- * for a worktree, the branch it settles into (`ucch/x → main`). Once settled
- * it is one phrase, `merged into main @ abc1234`.
+ * The device chip on a card: where the session's project runs. Cloud is
+ * main alone; Hybrid is main with clones on personal devices (`sync`);
+ * Native is one device, named.
  */
-export function branchChip(session: SidebarSession): {
-  branch: string
-  target: string | null
-  tone: "normal" | "merged" | "failed"
+export function deviceChip(project: Pick<SidebarProject, "mode" | "homeNodeName">): {
+  kind: "cloud" | "hybrid" | "native"
+  label: string
 } {
-  const base = session.settleBaseBranch ?? session.project.baseBranch ?? session.baseBranch ?? null
-  if (session.settleState === "settled") return { branch: branchLine(session).text, target: null, tone: "merged" }
-  const tone = session.settleState === "failed" ? "failed" : "normal"
-  const branch = session.branch ?? (tone === "failed" ? "?" : null)
-  if (!branch) return { branch: base ?? "", target: null, tone }
-  return { branch, target: base && base !== branch ? base : null, tone }
+  if (project.mode === "sync") return { kind: "hybrid", label: "Hybrid" }
+  if (project.mode === "native") return { kind: "native", label: project.homeNodeName?.trim() || "Device" }
+  return { kind: "cloud", label: "Cloud" }
 }

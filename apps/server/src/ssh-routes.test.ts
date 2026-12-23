@@ -4,7 +4,13 @@ import type { SshHostRow } from "@ucch/db";
 import type { WorkspacePermission } from "@ucch/protocol";
 import { registerSshRoutes, REMOTE_UNWATCHED_MS } from "./ssh-routes.js";
 import { summarizeSshHost, type SshHostService, type SshPool } from "./ssh-hosts.js";
-import type { RemoteChatReactor } from "./remote-chat.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { REMOTE_CHAT_MAX_UPLOAD_BYTES } from "@ucch/protocol";
+import { RemoteChatReactor } from "./remote-chat.js";
+import { MemoryRemoteChatStore } from "./remote-chat-store.js";
+import { RemoteChatUploads } from "./remote-chat-uploads.js";
 import { encryptSecret } from "./crypto.js";
 
 const SECRET = "ab".repeat(32);
@@ -56,6 +62,7 @@ beforeEach(async () => {
     pool: { drop: () => {}, get: async () => { throw new Error("no network in tests"); } } as unknown as SshPool,
     terminals: { openRemote, mayWatch: () => true, has: () => false, close: () => {}, tap: () => null },
     chats: { dropHost: () => {} } as unknown as RemoteChatReactor,
+    chatUploads: {} as RemoteChatUploads,
     secretKey: SECRET,
     maxUploadBytes: 1024,
     probe: async () => "SHA256:abc",
@@ -123,6 +130,7 @@ describe("remote shells nobody watches", () => {
         terminals: { openRemote: () => true, mayWatch: () => true, has: () => close.mock.calls.length === 0, close, tap: () => null },
         watched: () => watching,
         chats: {} as RemoteChatReactor,
+        chatUploads: {} as RemoteChatUploads,
         secretKey: SECRET,
         maxUploadBytes: 1024,
         shell: (() => ({})) as never,
@@ -144,5 +152,107 @@ describe("remote shells nobody watches", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the server agent's routes", () => {
+  const USER_ID = "55555555-5555-4555-8555-555555555555";
+  let local: ReturnType<typeof Fastify>;
+  let who: string;
+  let dir: string;
+  let release: () => void;
+
+  beforeEach(async () => {
+    who = "writer";
+    dir = await mkdtemp(join(tmpdir(), "ssh-chat-"));
+    const uploads = new RemoteChatUploads(dir, { maxBytes: REMOTE_CHAT_MAX_UPLOAD_BYTES, ttlMs: 60_000 });
+    const chats = new RemoteChatReactor(
+      {
+        native: (input) =>
+          new Promise((resolve, reject) => {
+            release = () => resolve({ text: "", model: "m", usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }, costUsd: 0 });
+            input.signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
+          }),
+      },
+      { store: new MemoryRemoteChatStore(), uploads, publishToUser: () => {} },
+    );
+    local = Fastify();
+    local.addContentTypeParser("application/octet-stream", { parseAs: "buffer", bodyLimit: 1024 }, (_request: unknown, body: Buffer, done: (error: Error | null, body: Buffer) => void) => done(null, body));
+    registerSshRoutes(local, {
+      // Each role signs in as its own person, so ownership can be told apart.
+      principalFor: async () => ({ userId: who === "writer" ? USER_ID : "66666666-6666-4666-8666-666666666666" }),
+      workspaceAllows: async (ws, _userId, permission) => ws === WS && ROLES.writer!.includes(permission),
+      hosts: { get: async (id: string) => (id === HOST ? row : null) } as unknown as SshHostService,
+      pool: { get: async () => ({ home: "/root", exec: async () => ({ stdout: "" }) }) } as unknown as SshPool,
+      terminals: { openRemote: () => true, mayWatch: () => true, has: () => false, close: () => {}, tap: () => null },
+      chats,
+      chatUploads: uploads,
+      secretKey: SECRET,
+      maxUploadBytes: 1024,
+      shell: (() => ({})) as never,
+    });
+    await local.ready();
+  });
+  afterEach(async () => {
+    release?.();
+    await local.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const message = (chatId: string, text: string, extra: Record<string, unknown> = {}) =>
+    local.inject({ method: "POST", url: `/api/ssh-hosts/${HOST}/chat`, payload: { chatId, text, ...extra } });
+
+  it("lists, reads and deletes a conversation for its author only", async () => {
+    const chatId = crypto.randomUUID();
+    expect((await message(chatId, "check disk", { provider: "native", effort: "low" })).statusCode).toBe(202);
+    const listed = await local.inject(`/api/ssh-hosts/${HOST}/chats`);
+    expect(listed.json().chats).toMatchObject([{ id: chatId, title: "check disk", effort: "low", running: true }]);
+    const history = await local.inject(`/api/remote-chats/${chatId}`);
+    expect(history.json()).toMatchObject({ hostId: HOST, title: "check disk", running: true, queued: [] });
+
+    who = "other";
+    expect((await local.inject(`/api/ssh-hosts/${HOST}/chats`)).json().chats).toEqual([]);
+    expect((await local.inject(`/api/remote-chats/${chatId}`)).statusCode).toBe(404);
+    expect((await local.inject({ method: "DELETE", url: `/api/remote-chats/${chatId}` })).statusCode).toBe(404);
+    expect((await message(chatId, "hijack")).statusCode).toBe(404);
+
+    who = "writer";
+    expect((await local.inject({ method: "DELETE", url: `/api/remote-chats/${chatId}` })).statusCode).toBe(204);
+    expect((await local.inject(`/api/remote-chats/${chatId}`)).statusCode).toBe(404);
+  });
+
+  it("queues a message sent while the agent works, and takes it off again", async () => {
+    const chatId = crypto.randomUUID();
+    await message(chatId, "first");
+    const queued = (await message(chatId, "second")).json().queued;
+    expect(queued).toMatchObject({ text: "second" });
+    expect((await local.inject(`/api/remote-chats/${chatId}`)).json().queued).toHaveLength(1);
+    const remove = { method: "DELETE" as const, url: `/api/remote-chats/${chatId}/queue/${queued.id}` };
+    expect((await local.inject(remove)).statusCode).toBe(204);
+    expect((await local.inject(remove)).statusCode).toBe(404);
+  });
+
+  it("refuses a message with more than six attachments, or an unknown provider", async () => {
+    const file = { uploadId: crypto.randomUUID(), name: "a", mediaType: "text/plain", size: 1 };
+    expect((await message(crypto.randomUUID(), "x", { attachments: Array(7).fill(file) })).statusCode).toBe(400);
+    expect((await message(crypto.randomUUID(), "x", { provider: "gpt" })).statusCode).toBe(400);
+  });
+
+  it("stages files up to 10 MB for their uploader, past the server's ordinary limit", async () => {
+    const chatId = crypto.randomUUID();
+    const url = `/api/remote-chats/${chatId}/uploads?name=notes.txt&type=text/plain`;
+    const headers = { "content-type": "application/octet-stream" };
+    const staged = await local.inject({ method: "POST", url, headers, payload: Buffer.alloc(4096, 1) });
+    expect(staged.statusCode, staged.body).toBe(201);
+    expect(staged.json()).toMatchObject({ name: "notes.txt", mediaType: "text/plain", size: 4096 });
+    const big = await local.inject({ method: "POST", url, headers, payload: Buffer.alloc(REMOTE_CHAT_MAX_UPLOAD_BYTES + 1) });
+    expect(big.statusCode).toBe(413);
+    expect((await local.inject({ method: "POST", url: `/api/remote-chats/${chatId}/uploads?type=x`, headers, payload: Buffer.from("x") })).statusCode).toBe(400);
+
+    const discard = { method: "DELETE" as const, url: `/api/remote-chats/${chatId}/uploads/${staged.json().uploadId}` };
+    who = "other";
+    expect((await local.inject(discard)).statusCode).toBe(404);
+    who = "writer";
+    expect((await local.inject(discard)).statusCode).toBe(204);
   });
 });

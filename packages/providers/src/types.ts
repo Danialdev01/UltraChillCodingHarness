@@ -136,6 +136,23 @@ export interface ProviderRunInput {
    * nothing secret: the key is in the file `UCCH_BRIDGE_ENV_FILE` names.
    */
   codexMcp?: CodexMcpServer;
+  /**
+   * Antigravity: MCP servers handed to ACP `session/new` (and its resume),
+   * stdio ones as ACP describes them. Absent or empty: none.
+   */
+  acpMcpServers?: readonly AcpMcpServer[];
+  /**
+   * Claude Code: none of its built-in tools (`--tools ""`), only MCP ones.
+   * For a turn whose tools act somewhere else (the Terminal section's
+   * agent, on an SSH host), so nothing runs on UCCH's machine.
+   */
+  noBuiltinTools?: boolean;
+  /**
+   * Claude Code: tools that run without a prompt (`--allowedTools`), on top
+   * of the bridge's read tools. For tools the server asks the person about
+   * itself.
+   */
+  allowedTools?: readonly string[];
   /** What only an OMP run takes; the server writes and owns all of it. */
   omp?: OmpRunFiles;
   /**
@@ -149,6 +166,14 @@ export interface ProviderRunInput {
    * cancels the call. Required whenever `hostTools` is not empty.
    */
   onHostToolCall?(call: HostToolCall, signal: AbortSignal): Promise<HostToolResult>;
+}
+
+/** A stdio MCP server as ACP's `session/new` takes it. */
+export interface AcpMcpServer {
+  name: string;
+  command: string;
+  args: readonly string[];
+  env: readonly { name: string; value: string }[];
 }
 
 /** One MCP server for Codex's `-c mcp_servers.<name>.*` (OM0 confirmed the syntax). */

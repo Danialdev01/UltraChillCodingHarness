@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { HocuspocusProvider } from "@hocuspocus/provider"
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider"
 
 import { websocketOrigin } from "@/lib/client"
 import { personColor } from "@/lib/person-color"
@@ -48,13 +48,125 @@ export interface CollabOptions {
   giveUpAfterMs?: number
 }
 
-async function collabTicket(): Promise<string> {
+async function fetchTicket(): Promise<{ ticket: string; expiresAt: number }> {
   const response = await fetch("/api/ws-ticket", { method: "POST", credentials: "include" })
   if (!response.ok) throw new Error(`ticket request failed: ${response.status}`)
-  return ((await response.json()) as { ticket: string }).ticket
+  const body = (await response.json()) as { ticket: string; expiresInMs?: number }
+  return { ticket: body.ticket, expiresAt: Date.now() + (body.expiresInMs ?? 60_000) }
+}
+
+/**
+ * A ticket asked for ahead, so opening a document does not wait on one: the
+ * request was a third of the time a file took to become editable. Each one
+ * used is replaced at once; one about to expire is not used.
+ */
+let spareTicket: Promise<{ ticket: string; expiresAt: number }> | null = null
+const TICKET_MARGIN_MS = 30_000
+
+function refillTicket(): void {
+  const next = fetchTicket()
+  // Unhandled otherwise when nothing asks for it before it fails.
+  next.catch(() => {
+    if (spareTicket === next) spareTicket = null
+  })
+  spareTicket = next
+}
+
+async function collabTicket(): Promise<string> {
+  const ready = spareTicket
+  refillTicket()
+  if (ready) {
+    try {
+      const { ticket, expiresAt } = await ready
+      if (expiresAt - Date.now() > TICKET_MARGIN_MS) return ticket
+    } catch {
+      // Asked for again below.
+    }
+  }
+  return (await fetchTicket()).ticket
 }
 
 const NOTHING: CollabState = { shown: null, failed: false }
+
+/**
+ * One connection to the collab service for the whole tab, carrying every
+ * open document. A socket per document cost a handshake for each file
+ * opened, and a reconnect for each tab switched back to.
+ *
+ * Each document still signs in on its own, with its own ticket, and is
+ * session-aware: two copies of one document (the same file open in two
+ * sessions' panels, or a fresh copy replacing an old one) travel under
+ * distinct names rather than colliding.
+ */
+let sharedSocket: HocuspocusProviderWebsocket | null = null
+
+function collabSocket(): HocuspocusProviderWebsocket {
+  sharedSocket ??= new HocuspocusProviderWebsocket({ url: `${websocketOrigin()}/collab` })
+  return sharedSocket
+}
+
+/**
+ * Opens the connection and asks for a ticket before any document is opened,
+ * so the first file opened pays for neither. Called when the file tree
+ * shows; calling it again does nothing.
+ */
+export function primeCollab(): void {
+  if (typeof window === "undefined" || sharedSocket) return
+  collabSocket()
+  refillTicket()
+}
+
+function openProvider(name: string): HocuspocusProvider {
+  const provider = new HocuspocusProvider({
+    websocketProvider: collabSocket(),
+    name,
+    token: collabTicket,
+    sessionAwareness: true,
+  })
+  // A provider on a shared socket does not join it by itself.
+  provider.attach()
+  return provider
+}
+
+/**
+ * Documents opened ahead, while the pointer rests on a file, for the editor
+ * to take over when it is clicked. One not taken in time is closed.
+ */
+const WARM_MS = 20_000
+const warm = new Map<string, { provider: HocuspocusProvider; failed: boolean; timer: number }>()
+
+/** Starts opening `name` now, so a click finds it synced. */
+export function warmCollabDocument(name: string): void {
+  if (typeof window === "undefined" || warm.has(name)) return
+  const provider = openProvider(name)
+  const entry = {
+    provider,
+    failed: false,
+    timer: window.setTimeout(() => {
+      warm.delete(name)
+      provider.destroy()
+    }, WARM_MS),
+  }
+  provider.on("authenticationFailed", () => {
+    entry.failed = true
+  })
+  warm.set(name, entry)
+}
+
+/** The provider warmed for `name`, handed over once, or null for none (or a refused one). */
+function takeWarm(name: string): HocuspocusProvider | null {
+  const entry = warm.get(name)
+  if (!entry) return null
+  warm.delete(name)
+  window.clearTimeout(entry.timer)
+  if (entry.failed) {
+    entry.provider.destroy()
+    return null
+  }
+  // What it was listening for is the editor's to hear now.
+  entry.provider.off("authenticationFailed")
+  return entry.provider
+}
 
 /** Opens `name` (null opens nothing). See `CollabDocument`. */
 export function useCollabDocument(name: string | null, options: CollabOptions = {}): CollabState {
@@ -74,11 +186,13 @@ export function useCollabDocument(name: string | null, options: CollabOptions = 
     }
 
     const connect = () => {
-      const provider = new HocuspocusProvider({ url: `${websocketOrigin()}/collab`, name, token: collabTicket })
+      // Only the first copy: a fresh one after a reconnect must be new.
+      const provider = (generation === 0 ? takeWarm(name) : null) ?? openProvider(name)
       open.add(provider)
       const mine = ++generation
       let synced = false
-      let status = "connecting"
+      // A warmed copy may be connected already, with no status event to come.
+      let status: string = collabSocket().status
       const describe = (): CollabDocument => ({
         provider,
         generation: mine,
@@ -96,7 +210,7 @@ export function useCollabDocument(name: string | null, options: CollabOptions = 
         open.delete(old)
       }
 
-      provider.on("synced", ({ state: done }: { state: boolean }) => {
+      const onSynced = ({ state: done }: { state: boolean }) => {
         if (!done) return
         if (!synced) {
           // `isSynced` drops back while reconnecting; once a copy has been
@@ -110,7 +224,8 @@ export function useCollabDocument(name: string | null, options: CollabOptions = 
           return
         }
         update()
-      })
+      }
+      provider.on("synced", onSynced)
       provider.on("status", ({ status: next }: { status: string }) => {
         status = next
         update()
@@ -129,6 +244,8 @@ export function useCollabDocument(name: string | null, options: CollabOptions = 
         drop(provider)
         publish()
       })
+      // Warmed, and synced before it was handed over: its event has gone.
+      if (provider.isSynced) onSynced({ state: true })
     }
 
     const giveUp =

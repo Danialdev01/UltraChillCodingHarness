@@ -124,7 +124,7 @@ const WORKSPACE_GROUPS: readonly SettingsGroup[] = [
     label: "Agents",
     adminOnly: true,
     entries: [
-      { scope: "workspace", id: "harness", keywords: "harness subscription claude codex shared login widgets interactive visual chart diagram" },
+      { scope: "workspace", id: "harness", keywords: "harness agents handoff memory code index widgets interactive visual chart diagram" },
     ],
   },
 ];

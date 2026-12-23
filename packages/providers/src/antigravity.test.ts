@@ -86,6 +86,17 @@ function start(scenario: string, extra: Partial<Parameters<AntigravityProvider["
 }
 
 describe("Antigravity ACP turn", () => {
+  it("opens its session with no MCP server, or with the ones the caller hands it", async () => {
+    await collect(start("normal"));
+    const plain = received().find((entry) => entry.method === "session/new") as { params: { mcpServers: unknown[] } };
+    expect(plain.params.mcpServers).toEqual([]);
+    rmSync(logPath, { force: true });
+    const bridge = { name: "omp", command: "/usr/bin/node", args: ["/opt/omp-bridge.mjs"], env: [{ name: "UCCH_BRIDGE_SSH", value: "1" }] };
+    await collect(start("normal", { acpMcpServers: [bridge] }));
+    const given = received().find((entry) => entry.method === "session/new") as { params: { mcpServers: unknown[] } };
+    expect(given.params.mcpServers).toEqual([bridge]);
+  });
+
   it("negotiates the protocol, opens a session in its asking mode, and streams a turn into UCCH events", async () => {
     const events = await collect(start("normal", { instructions: "Be brief." }));
     const init = received().find((entry) => entry.method === "initialize") as { params: { protocolVersion: number; clientCapabilities: unknown } };

@@ -24,6 +24,7 @@ import { clampPlace, editorPlace, rememberPlace } from "@/lib/editor-places"
 import { replacement } from "@/lib/doc-sync"
 import { languageFor } from "@/lib/languages"
 import { editorSelection } from "@/lib/editor-selection"
+import { markFileTiming } from "@/lib/editor-timing"
 import { gitGutter, setGitBase } from "@/lib/git-gutter"
 import { readEditorFontSize, watchEditorFontSize } from "@/lib/editor-font-size"
 import { editorLineHeightPx, readEditorLineHeight, watchEditorLineHeight } from "@/lib/editor-line-height"
@@ -73,6 +74,20 @@ const fontSize = new Compartment()
 
 /** Whether the text can be changed, swapped while something else rewrites it. */
 const editable = new Compartment()
+
+/**
+ * What holds the text and its undo history: CodeMirror's own, or a shared
+ * document's. Swapped in place when the shared copy arrives (or is replaced
+ * after a reconnect), so the editor is built once per file rather than once
+ * for the copy read from disk and again for the live one.
+ */
+const binding = new Compartment()
+
+function bindingFor(shared: { collab: EditorCollab; undoManager: Y.UndoManager } | null): Extension {
+  return shared
+    ? [yCollab(shared.collab.ytext, shared.collab.awareness, { undoManager: shared.undoManager }), keymap.of(yUndoManagerKeymap)]
+    : [history(), keymap.of(historyKeymap)]
+}
 
 function editableFor(readOnly: boolean): Extension {
   return [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]
@@ -165,9 +180,7 @@ function extensions(
     bracketMatching(),
     // `u` and Ctrl-r are CodeMirror's undo/redo underneath, so vim has no
     // history to walk without this -- or, shared, Yjs's (`patchVimHistory`).
-    shared
-      ? yCollab(shared.collab.ytext, shared.collab.awareness, { undoManager: shared.undoManager })
-      : history(),
+    binding.of(bindingFor(shared)),
     search(),
     // Coloured by the `--syn-*` variables the theme settings own, so the
     // reader's own palette applies here without a second copy of it.
@@ -211,7 +224,7 @@ function extensions(
 
     // Below the modal layer in precedence: these only see keys it did not
     // claim -- which, with none chosen, is all of them.
-    keymap.of([...defaultKeymap, ...(shared ? yUndoManagerKeymap : historyKeymap), ...searchKeymap, indentWithTab]),
+    keymap.of([...defaultKeymap, ...searchKeymap, indentWithTab]),
 
     EditorView.updateListener.of((update) => {
       if (update.docChanged) onChange(update.state.doc.toString())
@@ -385,6 +398,7 @@ export function VimEditor({
   onLeader,
   reveal,
   autoFocus = true,
+  active = true,
   readOnly = false,
   collab,
   gitBase = null,
@@ -422,11 +436,19 @@ export function VimEditor({
   reveal?: { line: number; token: number } | null
   /** Takes the keyboard when it opens. Off where the editor is not the page's point. */
   autoFocus?: boolean
+  /**
+   * On screen. The file view keeps recent tabs' editors mounted but hidden,
+   * so switching back is a style change; shown again, the editor remeasures,
+   * returns to where it was scrolled and takes the keyboard.
+   */
+  active?: boolean
   /** Shows the text without letting it change: while the AI is rewriting it, say. */
   readOnly?: boolean
   /**
    * Bound to a shared document: the text is its, `initialText` and `text`
-   * are not used, and `onChange` reports what it now holds.
+   * are not used, and `onChange` reports what it now holds. It may arrive
+   * after the editor is open, or be replaced by a fresh copy: the text is
+   * brought in line with the document and the binding swapped, in place.
    */
   collab?: EditorCollab
   /**
@@ -450,6 +472,10 @@ export function VimEditor({
   latestLeader.current = onLeader
   // The keys of a leader sequence typed so far, or nothing.
   const [pending, setPending] = React.useState("")
+  // The shared text the editor is bound to now, and its undo manager.
+  const bound = React.useRef<{ ytext: Y.Text; undoManager: Y.UndoManager } | null>(null)
+  // Where it was scrolled when it was hidden: a hidden element loses its scroll offset.
+  const hiddenTop = React.useRef<number | null>(null)
 
   React.useEffect(() => {
     const parent = host.current
@@ -480,6 +506,7 @@ export function VimEditor({
       ),
     })
     if (undoManager) sharedHistory.set(view, undoManager)
+    bound.current = collab && undoManager ? { ytext: collab.ytext, undoManager } : null
     editor.current = view
     const before = editorPlace(placeKey)
     if (before) {
@@ -494,6 +521,8 @@ export function VimEditor({
     }
     view.scrollDOM.addEventListener("scroll", noteTop, { passive: true })
     if (autoFocus) view.focus()
+    markFileTiming(path, "visible")
+    if (!readOnly) markFileTiming(path, "live")
 
     // The which-key popup follows the vim layer's own key buffer: after each
     // key it holds whatever sequence is still waiting for more, and it is
@@ -547,11 +576,12 @@ export function VimEditor({
       const { anchor, head } = view.state.selection.main
       rememberPlace(placeKey, { anchor, head })
       view.destroy()
-      undoManager?.destroy()
+      bound.current?.undoManager.destroy()
+      bound.current = null
     }
-    // Mounted once per file -- and per shared copy of it: the component is
-    // keyed by path, so a different file is a different instance rather
-    // than a document swap.
+    // Mounted once per file: the component is keyed by path, so a different
+    // file is a different instance rather than a document swap. The shared
+    // copy, when it comes or is replaced, is swapped in by the effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -588,8 +618,56 @@ export function VimEditor({
     jumpToLine(view, reveal.line)
   }, [reveal?.token, reveal?.line])
 
+  /**
+   * The shared copy arrived, or a fresh one replaced it after a reconnect.
+   *
+   * The editor's text is made the document's first, in the same transaction
+   * that swaps the binding in: the sync plugin is created after that change,
+   * so it never sees it, and from then on the two start out equal. The old
+   * binding's plugins are dropped without seeing the change either.
+   */
+  React.useEffect(() => {
+    const view = editor.current
+    const ytext = collab?.ytext ?? null
+    if (!view || (bound.current?.ytext ?? null) === ytext) return
+    bound.current?.undoManager.destroy()
+    sharedHistory.delete(view)
+    if (!collab || !ytext) {
+      bound.current = null
+      view.dispatch({ effects: binding.reconfigure(bindingFor(null)) })
+      return
+    }
+    const undoManager = new Y.UndoManager(ytext)
+    const change = replacement(view.state.doc.toString(), ytext.toString())
+    view.dispatch({
+      ...(change ? { changes: change } : {}),
+      effects: binding.reconfigure(bindingFor({ collab, undoManager })),
+    })
+    sharedHistory.set(view, undoManager)
+    bound.current = { ytext, undoManager }
+  }, [collab?.ytext])
+
+  React.useEffect(() => {
+    const view = editor.current
+    if (!view) return
+    if (!active) {
+      hiddenTop.current = view.scrollDOM.scrollTop
+      return
+    }
+    const top = hiddenTop.current
+    hiddenTop.current = null
+    // Only on coming back: the mount effect has done this for a new editor.
+    if (top === null) return
+    view.requestMeasure()
+    view.scrollDOM.scrollTop = top
+    if (autoFocus) view.focus()
+    markFileTiming(path, "visible")
+    if (!readOnly) markFileTiming(path, "live")
+  }, [active])
+
   React.useEffect(() => {
     editor.current?.dispatch({ effects: editable.reconfigure(editableFor(readOnly)) })
+    if (!readOnly && editor.current) markFileTiming(path, "live")
   }, [readOnly])
 
   React.useEffect(() => {

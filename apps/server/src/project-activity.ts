@@ -16,6 +16,12 @@ export function activityOf(event: DomainEvent): { threadId: string; state: Proje
       return { threadId: event.threadId, state: "paused" };
     case "turn.resumed":
       return { threadId: event.threadId, state: "running" };
+    // A started turn held back by the server's limits: queued, not running,
+    // until it has room again. A turn not yet started is queued already.
+    case "agent.queued":
+      return event.held ? { threadId: event.threadId, state: "queued" } : null;
+    case "agent.admitted":
+      return { threadId: event.threadId, state: "running" };
     // Waiting to continue by itself after the server's limits or a restart.
     case "thread.resume_scheduled":
       return event.reason && event.reason !== "limit" ? { threadId: event.threadId, state: "paused" } : null;

@@ -37,6 +37,8 @@ import {
   type FileNode,
 } from "@/lib/files-api"
 import { targetOf, type ProjectTarget } from "@/lib/project-target"
+import { startFileTiming } from "@/lib/editor-timing"
+import { fileDocumentName, warmCollabDocument } from "@/lib/collab"
 import { saveData } from "@/components/prefetch"
 import { projectQueries, treeKey } from "@/lib/queries/project-data"
 import { qk } from "@/lib/query-keys"
@@ -545,7 +547,15 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
             content,
             version: null,
           }))
-        : fetchFileVersion(target!, path)
+        : // Under the read-ahead's key: one still on its way from the hover is
+          // joined rather than asked for twice. A finished one is read again.
+          queryClient.fetchQuery({
+            queryKey: qk.files.ahead(target!, path),
+            queryFn: () => fetchFileVersion(target!, path),
+            staleTime: 0,
+            gcTime: 60_000,
+            retry: false,
+          })
       void read
         .then(({ content, version }) => {
           // Typed into while this was on its way: the edit wins.
@@ -574,7 +584,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
         })
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [target, key, set, store],
+    [target, key, set, store, queryClient],
   )
 
   const value = React.useMemo<FilesPanelContextValue>(() => {
@@ -649,6 +659,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
 
     function openFile(path: string) {
       timeOpening("editor-open", "[data-editor-view]")
+      startFileTiming(path, store.get(key).tabs.includes(path))
       setTabs((current) => (current.includes(path) ? current : [...current, path]))
       setActiveTab(path)
       setSelected(path)
@@ -686,6 +697,11 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     function prefetchFile(path: string) {
       if (!target || saveData() || readingAhead.current || parseResourceTab(path)) return
       if (isPreviewable(path) || isOfficeFile(path) || isCollaboraFile(path)) return
+      // The shared copy too, so the editor is live on the click rather than after it.
+      // Only for a file not already open: an open one has its copy.
+      if (project && !store.get(key).tabs.includes(path)) {
+        warmCollabDocument(fileDocumentName(project.id, project.sessionHash, path))
+      }
       if (store.get(key).buffers[path] !== undefined) return
       readingAhead.current = true
       void queryClient
@@ -750,6 +766,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
         setReveal((current) => ({ path, line, token: (current?.token ?? 0) + 1 }))
       },
       selectTab: (path) => {
+        if (path !== activeTab) startFileTiming(path, true)
         setActiveTab(path)
         // The tree follows the editor, so the highlighted row is always the
         // file you are looking at.

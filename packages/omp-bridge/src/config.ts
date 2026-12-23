@@ -81,6 +81,12 @@ export interface BridgeConfig {
   /** A run evaluator's tools are offered (`UCCH_BRIDGE_EVALUATOR=1`, plan15 L5b). */
   evaluator?: boolean;
   /**
+   * The Terminal section's agent on a CLI harness (`UCCH_BRIDGE_SSH=1`):
+   * the `ssh_*` tools, answered by the server, and nothing else -- every
+   * other setting is ignored, so no tool acts on the server's own machine.
+   */
+  ssh?: boolean;
+  /**
    * `show_widget` is offered (`UCCH_WIDGETS=1`): the workspace allows
    * interactive widgets. It runs nothing; the chat draws the call's input.
    */
@@ -148,6 +154,7 @@ export function readBridgeConfig(env: NodeJS.ProcessEnv, cwd: string = process.c
     skills: env.UCCH_BRIDGE_SKILLS === "1",
     runs: env.UCCH_BRIDGE_RUNS === "1",
     evaluator: env.UCCH_BRIDGE_EVALUATOR === "1",
+    ssh: env.UCCH_BRIDGE_SSH === "1",
     widgets: env.UCCH_WIDGETS === "1",
     browser: env.UCCH_BROWSER === "1" || env.UCCH_BROWSER === "full" ? "full" : env.UCCH_BROWSER === "entry" ? "entry" : false,
   };

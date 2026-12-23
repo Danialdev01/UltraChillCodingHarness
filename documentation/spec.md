@@ -333,6 +333,13 @@ The server caches reads per working tree (`git-cache.ts`) and invalidates them o
 
 **CLI logins** for Claude Code and Codex also run in a terminal dialog (`login-terminal-dialog.tsx`), with the account's credential directory.
 
+**Server agent.** In the Terminal section (SSH servers), the Agent panel beside the shells works on one server with the session chat's composer and message view:
+- **Harnesses and pickers.** Pick the harness (native, Claude Code, Codex, OMP, Antigravity), model and effort. A context meter shows how full the context is.
+- **Attachments and voice.** Attach or paste files: pictures go to the model, other files are copied to `~/.ucch/uploads/<chat>/` on the server. Voice uses the browser's own speech recognition.
+- **Approvals.** Every command and every file change on the server waits for approval, unless "Allow for this conversation" was chosen. With a terminal open on that server, commands are typed into it.
+- **Queue.** Messages sent while the agent works wait in a queue of up to five. Each can be removed, and they send in order when the turn ends; after Stop, the queue waits.
+- **History.** Conversations belong to the person who wrote them and are kept per server until deleted from the history list.
+
 ---
 
 ## 14. Live preview
@@ -466,7 +473,7 @@ The Gantt timeline was removed; planning is done on the Tasks board (§17). Its 
 | `general` | terminals per project, browser tabs per session, deleting settled session data |
 | `members` (Members & Roles) | members, roles, per-member project and session permissions (§2) |
 | `sharing` | invite links (§2) |
-| `harness` (Harness Subscription) | credential policy, the workspace's own credentials, and agent settings: auto-handoff, bridge, memory, isolated fan-out, verify with OMP (§2, §8, §9) |
+| `harness` (Harness) | agent settings (every turn bills its sender's own account): auto-handoff, bridge, memory, isolated fan-out, verify with OMP (§2, §8, §9) |
 
 Browser-only preferences (font sizes, keybindings, theme presets, document width) live in `localStorage` and apply immediately.
 

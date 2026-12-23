@@ -673,6 +673,13 @@
       "when": 1797812182929,
       "tag": "0095_task_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1797989293851,
+      "tag": "0096_remote_chats",
+      "breakpoints": true
     }
   ]
 }

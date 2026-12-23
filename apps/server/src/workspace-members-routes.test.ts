@@ -84,26 +84,14 @@ function fakeMembers() {
     },
     async settings(_ws, actor) {
       return roster.has(actor)
-        ? {
-            credentialPolicy: "member",
-            credentials: { openrouter: false },
-            agent: { ...agent },
-          }
+        ? { agent: { ...agent } }
         : null;
-    },
-    async setPolicy(_ws, actor) {
-      const role = roster.get(actor)?.role;
-      return role === "owner" || role === "admin";
     },
     async setAgentSettings(_ws, actor, patch) {
       const role = roster.get(actor)?.role;
       if (role !== "owner" && role !== "admin") return false;
       Object.assign(agent, patch);
       return true;
-    },
-    async setCredential(_ws, actor) {
-      const role = roster.get(actor)?.role;
-      return role === "owner" || role === "admin" ? { ok: true } : { error: "forbidden" };
     },
   };
   return { members, roster };
@@ -113,13 +101,11 @@ async function server() {
   const app = Fastify();
   await app.register(cookie);
   const fake = fakeMembers();
-  const changed: string[] = [];
   registerWorkspaceMemberRoutes(app, {
     principalFor: async (cookies) => (cookies.who ? { userId: cookies.who } : null),
     members: fake.members,
-    credentialsChanged: (id) => changed.push(id),
   });
-  return { app, ...fake, changed };
+  return { app, ...fake };
 }
 
 const as = (userId: string) => ({ cookie: `who=${userId}` });
@@ -222,7 +208,6 @@ describe("workspace member routes", () => {
     registerWorkspaceMemberRoutes(app, {
       principalFor: async () => null,
       members: fake.members,
-      credentialsChanged: () => {},
       accessChanged: (id) => accessChanged.push(id),
       join: {
         members: {
@@ -287,25 +272,20 @@ describe("workspace member routes", () => {
     expect(used.statusCode).toBe(404);
   });
 
-  it("restricts workspace credential management and rejects shared billing", async () => {
-    const { app, changed } = await server();
-    const refused = await app.inject({
-      method: "PUT", url: `/api/workspaces/${WS}/credentials/openrouter`, headers: as(MEMBER),
-      payload: { value: "sk-or-x" },
-    });
-    expect(refused.statusCode).toBe(403);
-    const ok = await app.inject({
+  it("offers no workspace subscription: no credential route, no billing policy", async () => {
+    const { app } = await server();
+    const credential = await app.inject({
       method: "PUT", url: `/api/workspaces/${WS}/credentials/openrouter`, headers: as(ADMIN),
       payload: { value: "sk-or-x" },
     });
-    expect(ok.statusCode).toBe(200);
-    expect(changed).toEqual([WS]);
-
+    expect(credential.statusCode).toBe(404);
     const policy = await app.inject({
-      method: "PATCH", url: `/api/workspaces/${WS}/settings`, headers: as(MEMBER),
+      method: "PATCH", url: `/api/workspaces/${WS}/settings`, headers: as(ADMIN),
       payload: { credentialPolicy: "workspace" },
     });
     expect(policy.statusCode).toBe(400);
+    const settings = await app.inject({ method: "GET", url: `/api/workspaces/${WS}/settings`, headers: as(MEMBER) });
+    expect(Object.keys(settings.json())).toEqual(["agent"]);
   });
 
   it("changes the agent settings for an admin only, section by section", async () => {

@@ -103,6 +103,14 @@ export class SshExecutor implements Executor {
     );
   }
 
+  /** Writes bytes as they are (`writeFile` is for text), making the folder first; the absolute path back. */
+  async writeBytes(path: string, bytes: Buffer): Promise<string> {
+    const at = this.resolve(path);
+    await this.ssh.exec(`mkdir -p ${shellQuote(remoteParent(at))}`, { timeoutMs: 15_000 });
+    await new Promise<void>((resolve, reject) => this.ssh.sftp.writeFile(at, bytes, (error) => (error ? reject(error) : resolve())));
+    return at;
+  }
+
   removeFile(path: string): Promise<boolean> {
     const at = this.resolve(path);
     return new Promise((resolve, reject) =>

@@ -64,7 +64,6 @@ Every `/api` route except `auth/*`, `public/*` (rate-limited per address), `inte
 | POST | `/api/workspaces` | list / create workspaces | `index.ts:1249` |
 | PATCH | `/api/workspaces/:id` | rename, archive, restore / delete (when empty) | `index.ts:1296` |
 | DELETE | `/api/workspaces/:id` | rename, archive, restore / delete (when empty) | `index.ts:1325` |
-| PUT | `/api/workspaces/:id/credentials/:kind` | set or clear the workspace's OpenRouter key or Claude token | `workspace-members-routes.ts:209` |
 | GET | `/api/workspaces/:id/database-connections` | list / add connections (tested on save) | `database-routes.ts:41` |
 | POST | `/api/workspaces/:id/database-connections` | list / add connections (tested on save) | `database-routes.ts:53` |
 | GET | `/api/workspaces/:id/invites` | list / create invite links | `workspace-members-routes.ts:129` |
@@ -75,8 +74,8 @@ Every `/api` route except `auth/*`, `public/*` (rate-limited per address), `inte
 | PATCH | `/api/workspaces/:id/members/:userId` | change role or permissions / remove | `workspace-members-routes.ts:101` |
 | DELETE | `/api/workspaces/:id/members/:userId` | change role or permissions / remove | `workspace-members-routes.ts:115` |
 | GET | `/api/workspaces/:id/projects` | the workspace's projects | `index.ts:1342` |
-| GET | `/api/workspaces/:id/settings` | credential policy and agent settings | `workspace-members-routes.ts:182` |
-| PATCH | `/api/workspaces/:id/settings` | credential policy and agent settings | `workspace-members-routes.ts:191` |
+| GET | `/api/workspaces/:id/settings` | agent settings | `workspace-members-routes.ts` |
+| PATCH | `/api/workspaces/:id/settings` | agent settings | `workspace-members-routes.ts` |
 | GET | `/api/workspaces/:id/stats` | dashboard figures | `index.ts:1360` |
 | GET | `/api/workspaces/:id/storage` | bytes per project | `index.ts:1392` |
 | GET | `/api/workspaces/:id/usage` | tokens and cost by person, project, model | `index.ts:1376` |

@@ -133,6 +133,14 @@ describe("ompOverlay", () => {
     }
   });
 
+  it("gives the Terminal agent none of OMP's own tools, only its ssh host tools", () => {
+    for (const mode of MODES) {
+      const approvals = ompApprovals({ ...everything, preset: "remote", hostTools: ["ssh_bash", "ssh_read_file"], permissionMode: mode });
+      for (const tool of Object.keys(OMP_TOOL_TIERS)) expect([tool, approvals[tool]]).toEqual([tool, "deny"]);
+      expect(approvals).toMatchObject({ ssh_bash: "allow", ssh_read_file: "allow" });
+    }
+  });
+
   it("gives subagents their yield tool only for a review", () => {
     expect(ompOverlay({ ...base, preset: "review" })).toMatchObject({ task: { structured: true } });
     for (const preset of ["standard", "research", "documentation"] as const) {

@@ -31,8 +31,13 @@ type Policy = "allow" | "prompt" | "deny";
 /** The tool presets an OMP turn can run with (solution §3.7). */
 export type OmpPreset = "standard" | "research" | "documentation";
 
-/** A turn's preset, or the review engine's (§9, OM7.7), which no turn has. */
-export type OmpOverlayPreset = OmpPreset | "review";
+/**
+ * A turn's preset, the review engine's (§9, OM7.7), which no turn has, or
+ * the Terminal section's agent's (`remote`): every tool of OMP's own
+ * denied, since each would act on UCCH's machine rather than the SSH host,
+ * and only the `ssh_*` host tools left.
+ */
+export type OmpOverlayPreset = OmpPreset | "review" | "remote";
 
 /**
  * Denied whatever the mode. `ask`: questions go to the chat. `github`:
@@ -57,6 +62,7 @@ const PRESET_DENIED: Record<OmpOverlayPreset, ReadonlySet<string>> = {
   // Writes stay; the guard hook keeps them under docs/ (§3.9).
   documentation: new Set(),
   review: new Set(Object.keys(OMP_TOOL_TIERS).filter((name) => !REVIEW_TOOLS.has(name))),
+  remote: new Set(Object.keys(OMP_TOOL_TIERS)),
 };
 
 /**

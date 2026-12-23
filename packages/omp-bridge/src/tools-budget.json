@@ -14,5 +14,7 @@
   "bridge.runs": 3963,
   "bridge.runs.always_loaded": 0,
   "bridge.evaluator": 1777,
-  "bridge.evaluator.always_loaded": 0
+  "bridge.evaluator.always_loaded": 0,
+  "bridge.ssh": 2121,
+  "bridge.ssh.always_loaded": 2121
 }
