@@ -4,7 +4,7 @@ import * as React from "react"
 import { Fragment, Suspense, useCallback, useEffect, useState } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
-import { ChevronDownIcon, GitBranchIcon, PanelLeftIcon, ScreenShareIcon, SettingsIcon, XIcon } from "lucide-react"
+import { ChevronDownIcon, GitBranchIcon, PanelLeftIcon, SettingsIcon, XIcon } from "lucide-react"
 
 import { ConnectionSettingsDialog, PreviewDialog } from "@/components/on-demand"
 import { BrowserButton, FilesButton, ProjectSettingsButton, SearchButton } from "@/components/file-explorer-toggle"
@@ -324,10 +324,10 @@ function ProjectContext({
       {projectView && project && (
         <div className="flex shrink-0 items-center gap-2">
           <RunCluster key={project.id} project={project} />
-          {/* Suspense because the button reads the search params, which
+          {/* Suspense because this reads the search params, which
               Next wants fenced off from any static parent. */}
           <Suspense>
-            <PreviewButton project={project} />
+            <PreviewSetup project={project} />
           </Suspense>
           <Divider className="hidden md:@3xl:block" />
           <BrowserButton />
@@ -447,35 +447,17 @@ function SectionCrumbs({
 }
 
 /**
- * Opens the preview dialog. Lit while the dialog is open, and while a port
- * is set, so the bar says at a glance whether this project can be opened
- * from outside.
- *
- * Also opens itself when the URL asks (`?preview=setup`): that is where the
- * share link sends someone who followed it before a port was chosen.
+ * The preview dialog, opened by the URL (`?preview=setup`): that is where
+ * the share link sends someone who followed it before a port was chosen.
+ * Otherwise it opens from the Preview row of the session details card.
  */
-function PreviewButton({ project }: { project: Project }) {
+function PreviewSetup({ project }: { project: Project }) {
   const [open, setOpen] = useState(false)
   const wantsSetup = useSearchParams().get("preview") === "setup"
   useEffect(() => {
     if (wantsSetup) setOpen(true)
   }, [wantsSetup])
-
-  const lit = open || Boolean(project.previewPort) || project.previewStaticDir != null
-  return (
-    <>
-      <IconButton
-        label={project.previewPort ? `Web preview on port ${project.previewPort}` : "Web preview"}
-        active={lit}
-        aria-pressed={lit}
-        onClick={() => setOpen(true)}
-      >
-        {/* Not a globe: that is the Browser button's, a few icons along. */}
-        <ScreenShareIcon />
-      </IconButton>
-      <PreviewDialog project={project} open={open} onOpenChange={setOpen} />
-    </>
-  )
+  return <PreviewDialog project={project} open={open} onOpenChange={setOpen} />
 }
 
 /** Opens the connection's settings: the same dialog as the sidebar's ⋯ menu. */

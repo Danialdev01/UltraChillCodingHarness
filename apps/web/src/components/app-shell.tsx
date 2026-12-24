@@ -1,3 +1,4 @@
+import * as React from "react"
 import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
 
@@ -6,6 +7,7 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { FilesPanelProvider } from "@/components/files-panel"
 import { FirstWorkspaceGate } from "@/components/first-workspace-gate"
 import { RealtimeProvider } from "@/lib/realtime"
+import { RequestedSession } from "@/components/requested-session"
 import { RightSidebar } from "@/components/right-sidebar"
 import { RouteWarmup } from "@/components/route-warmup"
 import { ViewerProvider } from "@/components/viewer"
@@ -82,6 +84,10 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
         <RealtimeProvider>
           {/* A new device of this account waiting for approval (plan9 §E4). */}
           <DeviceApprovalPrompt />
+          {/* A session asked for by address, from UCCH Native's other page. */}
+          <React.Suspense fallback={null}>
+            <RequestedSession />
+          </React.Suspense>
           <ViewerProvider name={session.name ?? session.login ?? "User"}>
             <FilesPanelProvider>
               <ResourcesPanelProvider>

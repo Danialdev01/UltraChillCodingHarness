@@ -2962,7 +2962,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         else void addFiles(e.dataTransfer.files);
       }}
     >
-      <ProjectDevices key={project.hash} project={project} threadId={threadId ?? undefined} running={running || sending} openFile={openFile} workspaces={workspaces} />
+      <ProjectDevices key={project.hash} project={project} threadId={threadId ?? undefined} running={running || sending} openFile={openFile} />
       {/* Over everything, and deaf to the pointer so the drag events keep
           landing on the panel underneath rather than on the overlay. */}
       {dragging && (

@@ -11,6 +11,8 @@ export const qk = {
   /** The model catalogue and the harness cards, as every picker reads them. */
   models: ["models"] as const,
   providers: ["providers"] as const,
+  /** The account's "New branch for every session" (Settings → Preferences). */
+  sessionBranches: ["session-branches"] as const,
   bootstrap: (ws?: string | null) => ["bootstrap", ws ?? null] as const,
   workspaces: { all: ["workspaces"] as const },
   /** The server's integrations (Admin → Integrations): the draw.io server. */

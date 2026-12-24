@@ -58,13 +58,13 @@ describe("settings", () => {
   it("round-trips and fills defaults", async () => {
     const file = join(await tmp(), "settings.json");
     const fresh = await loadSettings(file, "https://main.example");
-    expect(fresh).toEqual({ mainUrl: "https://main.example", device: null, autostart: true, projectsDir: null });
+    expect(fresh).toEqual({ mainUrl: "https://main.example", device: null, autostart: true, projectsDir: null, view: "account", owner: null, signedInAs: null, linkPaused: false });
     await saveSettings(file, { ...fresh, autostart: false, device: { nodeId: "n1", name: "PC", wsUrl: "wss://main.example/api/nodes/ws" } });
     expect((await loadSettings(file, "x")).device?.nodeId).toBe("n1");
   });
 
   it("ignores junk", async () => {
-    expect(parseSettings({ mainUrl: "javascript:alert(1)", autostart: "yes", device: { nodeId: 3 } }, "https://m")).toEqual({ mainUrl: "https://m", device: null, autostart: true, projectsDir: null });
+    expect(parseSettings({ mainUrl: "javascript:alert(1)", autostart: "yes", device: { nodeId: 3 } }, "https://m")).toEqual({ mainUrl: "https://m", device: null, autostart: true, projectsDir: null, view: "account", owner: null, signedInAs: null, linkPaused: false });
     const file = join(await tmp(), "settings.json");
     await writeFile(file, "{not json");
     expect((await loadSettings(file, "https://m")).mainUrl).toBe("https://m");

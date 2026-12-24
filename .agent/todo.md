@@ -8,27 +8,11 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (2)
+## Planned (0)
 
-### Fix the task is not running but it says its running.
+_Nothing here._
 
-<!-- task:faa4efee-80c3-4a35-a80f-85f27abe6d15 -->
-- stage: planned · status: idle · updated: 2026-12-21T09:55:46.596Z
-
-If the device running the application resource limit is reached. set the status as queued. make it yellow like pause but set it as queued.
-
-References:
-
-- ![ArcoLinux_2026-12-20_11-13-40.png](references/todo/faa4efee-80c3-4a35-a80f-85f27abe6d15/ArcoLinux_2026-12-20_11-13-40.png)
-
-### Remove the workspace ai sub for team.
-
-<!-- task:955b0ac0-ec33-4325-bd78-bc4520cdcb8f -->
-- stage: planned · status: idle · updated: 2026-12-21T23:19:24.553Z
-
-.
-
-## In progress (3)
+## In progress (6)
 
 ### Fix inside the ai provider section the layout is broken.
 
@@ -54,6 +38,37 @@ All done item that is draged from the progress to done inside the kanban will ha
 - stage: in_progress · status: idle · updated: 2026-12-21T09:45:21.417Z
 
 I can give the /metrics api to my ai agent for it to debug my system logs and usage. i want it to have all available resources and logs to improve the quality of the application. I want it to have the production data. But all of it is mostly read only for now.
+
+### Fix the task is not running but it says its running.
+
+<!-- task:faa4efee-80c3-4a35-a80f-85f27abe6d15 -->
+- stage: in_progress · status: idle · updated: 2026-12-22T11:11:49.395Z
+
+If the device running the application resource limit is reached. set the status as queued. make it yellow like pause but set it as queued.
+
+References:
+
+- ![ArcoLinux_2026-12-20_11-13-40.png](references/todo/faa4efee-80c3-4a35-a80f-85f27abe6d15/ArcoLinux_2026-12-20_11-13-40.png)
+
+### Remove the workspace ai sub for team.
+
+<!-- task:955b0ac0-ec33-4325-bd78-bc4520cdcb8f -->
+- stage: in_progress · status: idle · updated: 2026-12-23T00:19:05.035Z
+
+.
+
+### Update the sidebar item
+
+<!-- task:3d40e979-728e-4c14-bf32-50ccf67ab93c -->
+- stage: in_progress · status: idle · updated: 2026-12-23T00:36:21.658Z
+
+Remove the CC/CX/{harnness type} beside the icon.  
+replace the branch indicator into device indicator. there is 3 types. Cloud, Hybrid, or {Device name}(Native). refer the example.
+
+References:
+
+- ![ArcoLinux_2026-12-22_19-13-48.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-13-48.png)
+- ![ArcoLinux_2026-12-22_19-16-09.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-16-09.png)
 
 ## In review (0)
 

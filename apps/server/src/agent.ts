@@ -101,7 +101,6 @@ import {
   isEvaluatorTool,
   isRunTool,
 } from "@ucch/protocol";
-import { shellQuote } from "./ssh-executor.js";
 import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, isRemoteSshTool, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog, type RemoteSshTool } from "@ucch/protocol/plain";
 import type { RemoteCliTurnRunner } from "./remote-chat.js";
 import {
@@ -161,7 +160,7 @@ import { CouncilRunner } from "./council.js";
 import { deliberationSettings, reviewAfterTurn, type DeliberationDeps, type DeliberationParent } from "./deliberations.js";
 import { PeerReviewer } from "./peer-review.js";
 import { DEFAULT_OMP_SETTINGS, writeOmpOverlay, type OmpPreset } from "./omp-overlay.js";
-import { bridgeServer, writeCaptureEnv, writeClaudeMcpConfig, writeCodexBridge } from "./omp-bridge-config.js";
+import { bridgeServer, hookCommand, writeCaptureEnv, writeClaudeMcpConfig, writeCodexBridge } from "./omp-bridge-config.js";
 import type { ArgvWrapper } from "./child-priority.js";
 import { registry as metrics } from "./metrics.js";
 import type { EventBus } from "./bus.js";
@@ -5673,8 +5672,8 @@ export class AgentTurnReactor {
         const env = await writeCaptureEnv(runDir, input.turnId, server);
         disposers.push(() => env.dispose());
         capture = {
-          ...(offer.outputs ? { captureHook: { command: [process.execPath, join(dist, "ucch-capture-hook.mjs")].map(shellQuote).join(" ") } } : {}),
-          ...(checkHooks ? { doneHook: { command: [process.execPath, join(dist, "done-hook.mjs")].map(shellQuote).join(" ") } } : {}),
+          ...(offer.outputs ? { captureHook: { command: hookCommand(join(dist, "ucch-capture-hook.mjs")) } } : {}),
+          ...(checkHooks ? { doneHook: { command: hookCommand(join(dist, "done-hook.mjs")) } } : {}),
           captureEnv: { UCCH_BRIDGE_ENV_FILE: env.path, PATH: join(dist, "bin") },
         };
       }

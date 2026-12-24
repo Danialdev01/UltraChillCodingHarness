@@ -60,6 +60,14 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
+  // UCCH Native's local user is always signed in, and has no password to sign in with.
+  if (process.env.UCCH_NATIVE === "1" && /^\/login\/?$/.test(request.nextUrl.pathname)) {
+    const url = publicUrl(request.nextUrl, request.headers);
+    url.pathname = "/";
+    url.search = "";
+    return NextResponse.redirect(url);
+  }
+
   // No session cookie at all: straight to sign-in, and back here after,
   // without rendering a shell that could only redirect.
   if (needsSession(request.nextUrl.pathname) && !request.cookies.has(SESSION_COOKIE)) {

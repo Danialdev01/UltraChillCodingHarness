@@ -1,6 +1,5 @@
 "use client"
 
-import { NativeProjects } from "./native-projects"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { CheckIcon, LaptopIcon, LogOutIcon, PencilIcon, XIcon } from "lucide-react"
@@ -13,7 +12,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Switch } from "@/components/ui/switch"
 import { fetchDeviceNodes, signOutDeviceNode, updateDeviceNode } from "@/lib/connect-api"
 import { qk } from "@/lib/query-keys"
 import { relativeTime } from "@/lib/stats-format"
@@ -73,7 +71,6 @@ export function DesktopDevicesSection() {
               setEditing(null)
               act(`Renamed to “${name}”.`, () => updateDeviceNode(device.id, { name }))
             }}
-            onRemoteControl={(on) => act(on ? "New Native projects on this computer allow web control." : "New Native projects stay private.", () => updateDeviceNode(device.id, { remoteControlDefault: on }))}
             onSignOut={() => act(`Signed out “${device.name}”.`, () => signOutDeviceNode(device.id))}
           />
         ))
@@ -83,7 +80,6 @@ export function DesktopDevicesSection() {
           <Outcome error={error} done={done} />
         </div>
       )}
-      {devices?.length ? <NativeProjects /> : null}
     </SettingsSection>
   )
 }
@@ -94,7 +90,6 @@ function DeviceRow({
   editing,
   onEdit,
   onRename,
-  onRemoteControl,
   onSignOut,
 }: {
   device: PersonalDevice
@@ -102,10 +97,8 @@ function DeviceRow({
   editing: string | null
   onEdit: (name: string | null) => void
   onRename: (name: string) => void
-  onRemoteControl: (on: boolean) => void
   onSignOut: () => void
 }) {
-  const switchId = React.useId()
   const os = device.label ?? (device.os ? (OS_NAMES[device.os] ?? device.os) : null)
   return (
     <div className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -149,10 +142,6 @@ function DeviceRow({
             .join(" · ")}
         </p>
       </div>
-      <label htmlFor={switchId} className="text-muted-foreground flex items-center gap-2 text-xs">
-        Web control by default
-        <Switch id={switchId} checked={device.remoteControlDefault} disabled={busy} onCheckedChange={onRemoteControl} />
-      </label>
       {editing === null && (
         <Button variant="ghost" size="sm" disabled={busy} aria-label={`Rename ${device.name}`} onClick={() => onEdit(device.name)}>
           <PencilIcon />

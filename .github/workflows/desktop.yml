@@ -66,23 +66,21 @@ jobs:
         run: |
           (cd apps/server && node build.mjs)
           (cd apps/headless && node build.mjs)
+          (cd packages/omp-bridge && node build.mjs)
           pnpm --filter @ucch/web build
           pnpm --filter @ucch/server --prod deploy --legacy out/server
           rm -rf out/server/src out/server/dist
           cp -r apps/server/dist out/server/dist
           cp -r packages/db/migrations out/server/migrations
           cp -r packages/agent/doc-kit out/server/doc-kit
+          cp -r packages/omp-bridge/dist out/server/bridge
           pnpm --filter @ucch/headless --prod deploy --legacy out/headless
           rm -rf out/headless/src out/headless/dist
           cp -r apps/headless/dist out/headless/dist
 
       # node-pty and other native modules, for Electron's ABI.
       - name: Rebuild native modules for Electron
-        run: |
-          ELECTRON=$(node -p "require('./apps/desktop/node_modules/electron/package.json').version")
-          for dir in out/server out/headless; do
-            npx --yes @electron/rebuild --version "$ELECTRON" --module-dir "$dir" --force
-          done
+        run: bash scripts/desktop/rebuild-native.sh out/server out/headless
 
       - name: Pack the app layer
         run: |

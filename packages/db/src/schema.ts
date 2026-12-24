@@ -168,6 +168,12 @@ export const users = pgTable("users", {
    * the first paint does not wait on it.
    */
   sidebarMode: text("sidebar_mode"),
+  /**
+   * Whether a session this account starts gets a `ucch/{hash}` branch and
+   * worktree of its own, in every project. Off, it works in the project's
+   * checkout, on the base branch.
+   */
+  sessionBranches: boolean("session_branches").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

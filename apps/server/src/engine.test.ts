@@ -565,6 +565,7 @@ describe("OrchestrationEngine", () => {
     const rows: unknown[][] = [
       [{ id: THREAD, projectId: PROJECT, status: "running", provider: "omp", credentialSource: null, worktreeState: "ready", hash: "s0urce0hash0", branch: "ucch/s0urce0hash0", baseBranch: "main", treeHash: null }],
       [{ project: { ...project, containerState: "running" } }],
+      [{ on: false }],
       [{ id: workspace.id, credentialPolicy: "member", role: "owner", canCreateProject: null, canCreateSession: null }],
     ];
     const chain: Record<string, unknown> = {};
@@ -586,6 +587,39 @@ describe("OrchestrationEngine", () => {
     expect(result).toEqual({ ok: true, events: [] });
     // `newId` is random in the engine: the stream is the created thread's, whatever it is.
     expect(targets).toEqual([{ projectId: PROJECT, threadId: expect.not.stringMatching(THREAD) }]);
+    await engine.worker.drain();
+  });
+
+  it.each([
+    { on: true, location: "cloud", hasCommit: true, branches: true },
+    { on: false, location: "cloud", hasCommit: true, branches: false },
+    // The project's own flag, from before the choice was the person's, no longer counts.
+    { on: true, location: "cloud", hasCommit: false, branches: true },
+    // A folder on this computer with no commit has nothing to fork.
+    { on: true, location: "native", hasCommit: false, branches: false },
+    { on: true, location: "native", hasCommit: true, branches: true },
+    { on: false, location: "native", hasCommit: true, branches: false },
+  ])("branches a new session by its creator's preference: $on, $location, $hasCommit", async ({ on, location, hasCommit, branches }) => {
+    const rows: unknown[][] = [
+      [{ project: { ...project, containerState: "running", location, sessionBranches: hasCommit } }],
+      [{ on }],
+      [{ id: workspace.id, credentialPolicy: "member", role: "owner", canCreateProject: null, canCreateSession: null }],
+    ];
+    const chain: Record<string, unknown> = {};
+    for (const step of ["from", "leftJoin", "where"]) chain[step] = () => chain;
+    chain.limit = () => Promise.resolve(rows.shift() ?? []);
+    const made: DomainEvent[] = [];
+    const store = {
+      append: async (_target: unknown, events: DomainEvent[]) => {
+        made.push(...events);
+        return [];
+      },
+    } as unknown as EventStore;
+    const engine = new OrchestrationEngine({ select: () => chain } as unknown as Database, store, { react: () => {} });
+    const result = await engine.dispatch({ userId: USER, sessionId: "s", scopes: ["read", "write", "exec"] }, { type: "thread.create", projectId: PROJECT, baseBranch: "main" });
+    expect(result).toMatchObject({ ok: true });
+    const created = made.find((e) => e.type === "thread.created");
+    expect(created?.type === "thread.created" && Boolean(created.baseBranch)).toBe(branches);
     await engine.worker.drain();
   });
 

@@ -6,6 +6,8 @@ import { ComposerGlassSettings } from "@/components/composer-glass-settings"
 import { ContextHandoffSettings } from "@/components/context-handoff-settings"
 import { ChatViewSettings, CreditsVisibilitySettings, WidgetPromptSettings } from "@/components/chat-view-settings"
 import { DefaultSettings } from "@/components/default-settings"
+import { CloudSetting } from "@/components/cloud-setting"
+import { SessionBranchSettings } from "@/components/session-branch-settings"
 import { FontSizeSettings, LineHeightSettings, MobileFontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
 import { KeybindingSettings } from "@/components/keybinding-settings"
 import { MyUsage } from "@/components/usage/my-usage"
@@ -17,7 +19,7 @@ import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
 import { ThemeSettings } from "@/components/theme-settings"
 import { TypographySettings } from "@/components/typography-settings"
-import type { SettingsPageId } from "@/lib/sections"
+import { settingsPageHref, type SettingsPageId } from "@/lib/sections"
 
 /**
  * The body of one Settings page.
@@ -32,13 +34,20 @@ import type { SettingsPageId } from "@/lib/sections"
 export function SettingsPage({ page }: { page: SettingsPageId }) {
   switch (page) {
     case "account":
-      return <AccountSettings />
+      return (
+        <CloudSetting title="Account" path={settingsPageHref("account")}>
+          <AccountSettings />
+        </CloudSetting>
+      )
     case "skills":
       return <SkillsPage />
     case "preferences":
       return (
         <div className="flex flex-col gap-8">
-          <DefaultSettings />
+          <CloudSetting title="Sessions and default model" path={settingsPageHref("preferences")}>
+            <DefaultSettings />
+            <SessionBranchSettings />
+          </CloudSetting>
           <AgentPermissionSettings />
           <ContextHandoffSettings />
           <SummaryAgentSettings />

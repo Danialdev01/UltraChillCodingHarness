@@ -17,5 +17,9 @@ const agent = (store[KEY] ??= new Agent({ keepAliveTimeout: 30_000, connections:
 /** `fetch`, over the pooled connections. For server-side calls to the API only. */
 export function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
   // Node's fetch takes undici's `dispatcher`; the DOM `RequestInit` type does not list it.
-  return fetch(url, { ...init, dispatcher: agent } as RequestInit);
+  // UCCH Native's local server also asks for its per-launch secret (runtime-env.ts).
+  const secret = process.env.UCCH_LOCAL_SECRET;
+  const headers = new Headers(init.headers);
+  if (secret) headers.set("x-ucch-local", secret);
+  return fetch(url, { ...init, headers, dispatcher: agent } as RequestInit);
 }

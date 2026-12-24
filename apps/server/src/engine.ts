@@ -30,6 +30,7 @@ import {
   projectStats,
   threads,
   turns,
+  users,
   workspaceMembers,
   workspaces,
   type Database,
@@ -397,13 +398,18 @@ export class OrchestrationEngine {
         .where(eq(projects.id, projectId))
         .limit(1);
       if (row) {
+        // Each person's own choice (Settings -> Preferences), whoever made the
+        // project. A Native folder with no commit yet has nothing to fork.
+        const [person] = command.type === "thread.create"
+          ? await this.db.select({ on: users.sessionBranches }).from(users).where(eq(users.id, principal.userId)).limit(1)
+          : [];
         state.project = {
           id: row.project.id,
           hash: row.project.hash,
           workspaceId: row.project.workspaceId,
           containerState: row.project.containerState as ContainerState,
           defaultBranch: row.project.defaultBranch,
-          sessionBranches: row.project.sessionBranches,
+          sessionBranches: person?.on === true && (row.project.location !== "native" || row.project.sessionBranches),
           requiredContext: row.project.requiredContext,
         };
       }

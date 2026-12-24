@@ -11,7 +11,15 @@ chmod +x UCCH-linux-x64.AppImage
 ./UCCH-linux-x64.AppImage
 ```
 
-Choose **Sign in** in the tray menu. In your browser, check the account and device before you approve the connection. Only approve requests that you started. Check **Settings → Account → Desktop apps** to see linked devices, rename a computer or sign it out.
+Sign in to your UCCH account in the window, as you do in a browser. There is no separate local account. The first account to sign in owns the projects on this computer, and signing in also links the computer to that account. Check **Settings → Account → Desktop apps** to see linked devices, rename a computer or sign it out. A computer signed out there is not linked again until you choose **Link this computer** in the tray menu.
+
+The sidebar lists your cloud projects and the projects on this computer together. Use **+** beside either to start a session. To add a folder, choose **New project → Open folder**.
+
+- **Offline:** after the first sign-in, projects on this computer open without a connection. Cloud projects show as unavailable.
+- **Log out:** this hides the projects on this computer until their owner signs in again. The files stay where they are.
+- **In a browser:** the website does not list the projects on your computers. Inside the app, the cloud page receives their names and session titles, not their files.
+
+To build the Linux app from source instead, run `bash scripts/desktop/build-linux.sh` in a checkout. That build does not update itself: pull and run the script again.
 
 ## Choose where to work
 
@@ -20,6 +28,22 @@ Choose **Sign in** in the tray menu. In your browser, check the account and devi
 - **Sync** is intended for work that can move between your computer and the server. Only enable it for files you can share with the workspace. Verify that changes arrived on the other machine before removing a local copy.
 
 Desktop features depend on the installed build. See the [implementation checklist](plan/plan14.md#implementation-checklist) for features still in development. Keep an independent backup of local work. Signing out a device does not back up its files.
+
+## Import a project to the cloud
+
+Open a project on this computer, then choose **Manage → Git → Import to cloud**. Connect a Git account to your cloud account first, under **Settings → Git Provider**.
+
+Choose the Git provider, owner and repository name, and a project name. A project key is optional. UCCH then:
+
+1. Creates an empty repository. If the name is taken, nothing has changed yet: choose another name.
+2. Starts Git in the folder if needed, and commits every file that `.gitignore` does not exclude. You see the list first, and files that look like secrets need your agreement.
+3. Uploads the commits, branches and tags to the cloud, which pushes them without force. Branches of UCCH sessions (`ucch/…`) are not included.
+4. Points the project's `origin` at the new repository. If there was another remote, you confirm replacing it first. The history is kept.
+5. Clones the repository as a new cloud project.
+
+Your project stays on this computer. The two share the repository but do not synchronise: push and pull to move work between them. If a step fails, choose **Try again** to go on from it. Closing UCCH during an import forgets its progress; delete the unfinished repository or choose another name.
+
+Projects that use Git LFS or run in WSL cannot be imported yet. All earlier commits are uploaded, so check them for secrets.
 
 ## Updates and recovery
 

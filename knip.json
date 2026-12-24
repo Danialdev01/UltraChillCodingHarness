@@ -5,6 +5,7 @@
       "entry": ["scripts/**/*.{js,mjs,cjs,ts}", "tests/**/*.ts", "vitest.*.config.ts"],
       "ignoreDependencies": ["tsc-rs", "ws", "@playwright/test"]
     },
+    "apps/desktop": { "electron-builder": false },
     "apps/headless": { "entry": ["src/main.ts", "build.mjs"] },
     "apps/server": { "entry": ["src/index.ts", "src/docker-gateway-main.ts", "scripts/*.ts"], "ignoreDependencies": ["playwright-core"] },
     "apps/web": {

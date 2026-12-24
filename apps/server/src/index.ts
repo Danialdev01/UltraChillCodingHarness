@@ -13,7 +13,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { and, desc, eq, inArray, isNull, like, lt, ne, notLike, or, sql } from "drizzle-orm";
-import { accountKeys, databaseDriver, openDatabase, events as dbEvents, notes, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
+import { accountKeys, databaseDriver, openDatabase, events as dbEvents, notes, projectDevices, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
   GITHUB_LOGIN_ACCOUNT,
@@ -176,6 +176,8 @@ import { RESEARCH_TIMEOUT_MS, inScratchDir, researchPrompt } from "./skill-resea
 import { listSkills } from "./skills.js";
 import { gitAuthFor, type GitAuthFor, type GitAuthSource } from "./git-auth.js";
 import { DbGitAccounts, GITHUB_URL, checkTokenLive } from "./git-accounts.js";
+import { registerProjectImports } from "./project-import-routes.js";
+import { registerNativeImport } from "./native-import.js";
 import { registerGitAccountRoutes } from "./git-accounts-routes.js";
 import { hostFetch } from "./git-base-url.js";
 import { registerModelKeyRoutes } from "./model-keys-routes.js";
@@ -1807,6 +1809,12 @@ const app = Fastify({
           return;
         }
         delete req.headers[LOCAL_SECRET_HEADER];
+        // The window is the local user and never signs in, but the web app
+        // sends a visitor with no session cookie to /login.
+        const cookies = req.headers.cookie;
+        if (!cookies?.split(";").some((part) => part.trim().startsWith(`${SESSION_COOKIE}=`))) {
+          req.headers.cookie = `${cookies ? `${cookies}; ` : ""}${SESSION_COOKIE}=native`;
+        }
       }
       if (preview.handleRequest(req, res)) return;
       // Ahead of the web app, which would take `/{hash}/metric` for a workspace page.
@@ -3167,7 +3175,6 @@ const ProjectPatch = z
     baseBranch: z.string().trim().min(1).max(250).optional(),
     autoPushBase: z.boolean().optional(),
     deleteBranchOnSettle: z.boolean().optional(),
-    sessionBranches: z.boolean().optional(),
     doneGate: z.boolean().optional(),
   })
   .refine((body) => Object.values(body).some((v) => v !== undefined), { message: "nothing to change" });
@@ -3180,7 +3187,7 @@ app.patch<{ Params: { hash: string } }>("/api/projects/:hash", async (request, r
   if (!parsed.success) {
     return reply.code(400).send({ error: "a name of 1-100 characters, or a project setting, is required" });
   }
-  const { name, baseBranch, autoPushBase, deleteBranchOnSettle, sessionBranches, doneGate } = parsed.data;
+  const { name, baseBranch, autoPushBase, deleteBranchOnSettle, doneGate } = parsed.data;
 
   let project = await workspaceService.findByHash(request.params.hash, principal.userId);
   if (!project) return reply.code(404).send({ error: "project not found" });
@@ -3189,7 +3196,6 @@ app.patch<{ Params: { hash: string } }>("/api/projects/:hash", async (request, r
     baseBranch !== undefined ||
     autoPushBase !== undefined ||
     deleteBranchOnSettle !== undefined ||
-    sessionBranches !== undefined ||
     doneGate !== undefined
   ) {
     if (!can(project.membership, "project.write")) {
@@ -3204,7 +3210,7 @@ app.patch<{ Params: { hash: string } }>("/api/projects/:hash", async (request, r
         return reply.code(400).send({ error: `there is no branch "${baseBranch}" in this project, locally or on origin` });
       }
     }
-    await workspaceService.setProjectSettings(project.id, { baseBranch, autoPushBase, deleteBranchOnSettle, sessionBranches, doneGate });
+    await workspaceService.setProjectSettings(project.id, { baseBranch, autoPushBase, deleteBranchOnSettle, doneGate });
   }
   if (name !== undefined) {
     project = (await workspaceService.renameProject(request.params.hash, principal.userId, name)) ?? project;
@@ -3216,7 +3222,6 @@ app.patch<{ Params: { hash: string } }>("/api/projects/:hash", async (request, r
     ...(baseBranch !== undefined ? { baseBranch } : {}),
     ...(autoPushBase !== undefined ? { autoPushBase } : {}),
     ...(deleteBranchOnSettle !== undefined ? { deleteBranchOnSettle } : {}),
-    ...(sessionBranches !== undefined ? { sessionBranches } : {}),
     ...(doneGate !== undefined ? { doneGate } : {}),
   };
 });
@@ -5018,6 +5023,33 @@ registerModelKeyRoutes(app, {
     });
   },
 });
+
+// "Import to cloud" from UCCH Native. The desktop's own server receives none.
+if (!config.UCCH_NATIVE) {
+  await registerProjectImports(app, {
+    principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+    root: join(dirname(config.WORKSPACE_ROOT), "project-imports"),
+    maxBytes: 4 * 1024 ** 3,
+    sources: gitAuthSources,
+    canCreate: (workspaceId, userId) => workspaceService.allows(workspaceId, userId, "project.create"),
+    quotaRefusal: (workspaceId) => storageQuota.refusalForWorkspace(workspaceId),
+    create: async (principal, input) => {
+      const result = await engine.dispatch(principal, { type: "project.create", ...input });
+      if (!result.ok) return { error: result.message };
+      const created = result.events.find((e) => e.event.type === "project.created")?.event;
+      if (created?.type !== "project.created") return { error: "the project was not created" };
+      bus.publishToWorkspace(input.workspaceId, { type: "resource.changed", projectId: null, resource: "projects" });
+      await audit.record({ projectId: created.projectId, userId: principal.userId, clientId: null, action: "project.create", targetType: "project", targetId: created.projectId, summary: "Imported the project from a computer" });
+      return { id: created.projectId, hash: created.hash };
+    },
+    cloned: async (projectId) => {
+      await clones.drain();
+      const [row] = await db.select({ id: dbEvents.id }).from(dbEvents)
+        .where(and(eq(dbEvents.projectId, projectId), eq(dbEvents.type, "project.cloned"))).limit(1);
+      return Boolean(row);
+    },
+  });
+}
 
 registerGitAccountRoutes(app, {
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
@@ -7371,6 +7403,7 @@ app.get("/api/settings", async (request, reply) => {
       contextHandoffPercent: users.contextHandoffPercent,
       summaryAgentProvider: users.summaryAgentProvider,
       summaryAgentModel: users.summaryAgentModel,
+      sessionBranches: users.sessionBranches,
     })
     .from(users)
     .where(eq(users.id, principal.userId))
@@ -7406,8 +7439,19 @@ app.get("/api/settings", async (request, reply) => {
     contextHandoffChosen: isContextHandoffPercent(row?.contextHandoffPercent),
     // Who drafts commit messages in the Changes view; nulls follow the defaults.
     summaryAgent: { provider: row?.summaryAgentProvider ?? null, model: row?.summaryAgentModel ?? null },
+    sessionBranches: row?.sessionBranches ?? false,
     encryptionAvailable: Boolean(config.SECRET_KEY),
   };
+});
+
+/** Whether each session this account starts gets a branch of its own. Sessions already open keep what they have. */
+app.put("/api/settings/session-branches", async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal) return reply.code(401).send({ error: "unauthorized" });
+  const parsed = z.object({ enabled: z.boolean() }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "enabled must be true or false" });
+  await db.update(users).set({ sessionBranches: parsed.data.enabled }).where(eq(users.id, principal.userId));
+  return { sessionBranches: parsed.data.enabled };
 });
 
 /** A stored mode, or Normal for an account that never chose (or a value from a newer build). */
@@ -8164,7 +8208,7 @@ function publicOrigin(): string {
 if (localPrincipal) {
   await db
     .insert(users)
-    .values({ id: DEV_USER_ID, githubId: config.UCCH_NATIVE ? null : "dev", login: config.UCCH_NATIVE ? "desktop" : "dev", name: config.UCCH_NATIVE ? "Local User" : "Local Developer", isServerAdmin: true })
+    .values({ id: DEV_USER_ID, githubId: config.UCCH_NATIVE ? null : "dev", login: config.UCCH_NATIVE ? "desktop" : "dev", name: config.UCCH_NATIVE ? "You" : "Local Developer", isServerAdmin: true })
     .onConflictDoUpdate({ target: users.id, set: { isServerAdmin: true } });
   if (config.DEV_AUTH_BYPASS) app.log.warn("DEV_AUTH_BYPASS is enabled: every connection is authenticated as the local dev user");
 }
@@ -8250,6 +8294,23 @@ app.server.headersTimeout = 66_000;
 if (config.UCCH_NATIVE) {
   await nativeFolders(app, db, config.WORKSPACE_ROOT, launchSecret, DEV_USER_ID,
     (workspace) => workspaceService.allows(workspace, DEV_USER_ID, "project.create"), projectWorkspaces);
+  registerNativeImport(app, {
+    scratch: join(dirname(config.WORKSPACE_ROOT), "native-import"),
+    folder: async (hash) => {
+      const [row] = await db.select({ id: projects.id, path: projectDevices.localPath, distro: projectDevices.wslDistro })
+        .from(projects).innerJoin(projectDevices, eq(projectDevices.projectId, projects.id))
+        .where(and(eq(projects.hash, hash), eq(projects.location, "native"), eq(projectDevices.nodeId, LOCAL_NODE_ID))).limit(1);
+      return row ?? null;
+    },
+    busy: async (projectId) => (await db.select({ id: threads.id }).from(threads)
+      .where(and(eq(threads.projectId, projectId), inArray(threads.status, ["running", "cancelling"]))).limit(1)).length > 0,
+    author: async (projectId) => (await ownerCredentials(projectId)).author,
+    remoteChanged: async (projectId, url) => {
+      await workspaceService.setRepoUrl(projectId, url);
+      await db.update(projects).set({ sessionBranches: true }).where(eq(projects.id, projectId));
+    },
+  });
+  await db.update(workspaces).set({ name: "This computer" }).where(and(eq(workspaces.ownerUserId, DEV_USER_ID), eq(workspaces.name, "Personal")));
   const account = await nativeAccount(db, config.CREDS_ROOT);
   providerService.borrowLogin = nativeLogin(async () => (await account()).defaults?.owner);
   app.get("/api/native/account", async (_request, reply) => {

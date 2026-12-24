@@ -31,4 +31,4 @@ const common = {
 };
 
 await build({ ...common, entryPoints: { main: "src/main.ts" }, outExtension: { ".js": ".cjs" }, outdir: "dist" });
-await build({ ...common, entryPoints: { preload: "src/preload.ts" }, outExtension: { ".js": ".cjs" }, outdir: "dist" });
+await build({ ...common, entryPoints: { preload: "src/preload.ts", "account-preload": "src/account-preload.ts" }, outExtension: { ".js": ".cjs" }, outdir: "dist" });

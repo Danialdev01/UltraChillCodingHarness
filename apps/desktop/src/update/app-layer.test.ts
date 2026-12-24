@@ -207,4 +207,24 @@ describe("AppLayerManager", () => {
     expect(await t.manager.startCurrent()).toMatchObject({ sha: sha(7) });
     await expect(stat(join(t.manager.versionDir(sha(7)), "layer.json"))).resolves.toBeTruthy();
   });
+
+  it("applies a newer bundled layer at launch, and a rebuild of the same commit", async () => {
+    const t = await setup({ idle: false });
+    const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const first = await buildLayer(1);
+    await t.manager.adoptBundled(first.file, { sha: sha(1), version: "0.1.0", sha256: digest(first.bytes) });
+    const next = await buildLayer(2);
+    expect(await t.manager.adoptBundled(next.file, { sha: sha(2), version: "0.2.0", sha256: digest(next.bytes) })).toBe(true);
+    expect(await t.manager.swapPending()).toBe(true);
+    expect(t.manager.state.current).toBe(sha(2));
+
+    const server = join(t.manager.versionDir(sha(2)), "server/dist/server.mjs");
+    await writeFile(server, "// stale\n");
+    const info = { sha: sha(2), version: "0.2.0", sha256: digest(next.bytes) };
+    await t.manager.adoptBundled(next.file, info);
+    expect(await readFile(server, "utf8")).toContain("stale");
+    const rebuilt = await buildLayer(2, 90);
+    expect(await t.manager.adoptBundled(rebuilt.file, { ...info, sha256: digest(rebuilt.bytes) })).toBe(false);
+    expect(await readFile(server, "utf8")).toContain("build 2");
+  });
 });

@@ -4,14 +4,12 @@ import { useQuery } from "@tanstack/react-query"
 import { bareModelId } from "@/lib/model-keys"
 import * as React from "react"
 import {
-  ArrowDownIcon,
-  ArrowUpIcon,
   BotIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ChevronsRightIcon,
   CrosshairIcon,
-  FileDiffIcon,
+  EllipsisIcon,
   FolderIcon,
   GitBranchIcon,
   GlobeIcon,
@@ -26,6 +24,7 @@ import type { GitChanges, GitStatus } from "@ucch/protocol"
 
 import { ContextMeter } from "@/components/context-meter"
 import { useFilesPanel } from "@/components/files-panel"
+import { PreviewDialog } from "@/components/on-demand"
 import { HarnessIcon } from "@/components/harness-icon"
 import { HarnessLimit } from "@/components/harness-limit"
 import { SessionContainers } from "@/components/session-containers"
@@ -51,7 +50,7 @@ import {
 import { targetOf } from "@/lib/project-target"
 import { projectPageHref } from "@/lib/sections"
 import type { Project, ProjectSession } from "@/lib/session"
-import { useSessionActivity, type SessionTone } from "@/lib/session-activity"
+import { useSessionActivity } from "@/lib/session-activity"
 import { cn } from "@/lib/utils"
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useProjectEvents, useRealtime } from "@/lib/realtime"
@@ -196,17 +195,7 @@ function CardBody({
             </button>
           )}
         </div>
-        <SessionStatusRow />
-        <Row
-          icon={GlobeIcon}
-          href={project.previewUrl ?? undefined}
-          title={project.previewPort ? "Open the preview" : "Set up a preview from the globe in the header"}
-        >
-          <span>Preview</span>
-          <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums">
-            {project.previewPort ? `:${project.previewPort}` : "off"}
-          </span>
-        </Row>
+        <PreviewRow project={project} />
         <DesignRow project={project} session={session} onOpen={() => setMode("design")} />
         {manageable && (
           <>
@@ -224,28 +213,14 @@ function CardBody({
       {/* Git: a session without a repository has nothing to say here. */}
       {!noRepo && (
         <div className="flex flex-col border-t px-1.5 py-1.5">
-          <ChangesRow project={project} onOpen={() => setMode("git")} />
-          <Row icon={GitBranchIcon} onClick={() => setMode("git")} title="Open Git">
-            <span className="truncate font-medium">{branch ?? "…"}</span>
-            {status && (status.ahead > 0 || status.behind > 0) && (
-              <span className="text-muted-foreground ml-auto flex shrink-0 items-center gap-1.5 text-2xs tabular-nums">
-                {status.ahead > 0 && (
-                  <span className="flex items-center">
-                    <ArrowUpIcon className="size-3" />
-                    {status.ahead}
-                  </span>
-                )}
-                {status.behind > 0 && (
-                  <span className="flex items-center">
-                    <ArrowDownIcon className="size-3" />
-                    {status.behind}
-                  </span>
-                )}
-              </span>
-            )}
-          </Row>
-          <GitOwnership project={project} session={session} />
-
+          <BranchRow
+            project={project}
+            session={session}
+            branch={branch}
+            status={status}
+            onOpen={() => setMode("git")}
+          />
+          <SettleFailure session={session} />
         </div>
       )}
 
@@ -623,45 +598,39 @@ function lineageTitle(run: LineageEntry["run"]): string {
     .join(" · ")
 }
 
-const STATUS_DOT: Record<SessionTone, string> = {
-  active: "bg-ucch-active",
-  waiting: "bg-warning",
-  success: "bg-success",
-  warning: "bg-warning",
-  danger: "bg-danger",
-  muted: "bg-muted-foreground",
-}
-
 /**
- * Where the session stands, said once at the top of the card: working,
- * waiting on its subagents or on the person, done, or done with something
- * left unanswered. "Done" only when nothing is still out.
+ * The preview: the row opens it, and the ⋯ that takes the port's place on
+ * hover (always there on touch) opens its settings. With no preview set up
+ * yet, the row opens the settings too.
  */
-function SessionStatusRow() {
-  const activity = useSessionActivity()
-  if (!activity) return null
-  const { label, detail, tone, live } = activity.status
+function PreviewRow({ project }: { project: Project }) {
+  const [open, setOpen] = React.useState(false)
+  const label = project.previewStaticDir != null ? "static" : project.previewPort ? `:${project.previewPort}` : "off"
+  const configured = label !== "off"
   return (
-    <div className="flex min-w-0 items-start gap-2 px-1.5 py-1.5" role="status" aria-live="polite" data-testid="session-status">
-      <span className="grid h-5 w-4 shrink-0 place-items-center" aria-hidden>
-        <span className={cn("size-2 rounded-full", STATUS_DOT[tone], live && "motion-safe:animate-pulse")} />
-      </span>
-      <span className="flex min-w-0 flex-col">
-        <span
-          className={cn(
-            "leading-5 font-medium",
-            tone === "danger" && "text-destructive",
-            (tone === "warning" || tone === "waiting") && "text-warning",
-          )}
-        >
+    <div className="group/preview relative" data-testid="session-preview">
+      <Row
+        icon={GlobeIcon}
+        href={configured ? (project.previewUrl ?? undefined) : undefined}
+        onClick={() => setOpen(true)}
+        title={configured ? "Open the preview" : "Set up a preview"}
+      >
+        <span>Preview</span>
+        <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums group-focus-within/preview:invisible group-hover/preview:invisible pointer-coarse:visible! pointer-coarse:mr-7">
           {label}
         </span>
-        {detail && (
-          <span className="text-muted-foreground line-clamp-2 text-xs" title={detail}>
-            {detail}
-          </span>
-        )}
-      </span>
+      </Row>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        title="Preview settings"
+        aria-label="Preview settings"
+        aria-haspopup="dialog"
+        className="text-muted-foreground hover:text-foreground hover:bg-background focus-visible:ring-ring absolute top-1 right-1 grid size-6 place-items-center rounded-md opacity-0 outline-none group-focus-within/preview:opacity-100 group-hover/preview:opacity-100 focus-visible:ring-2 pointer-coarse:opacity-100"
+      >
+        <EllipsisIcon className="size-4" />
+      </button>
+      <PreviewDialog project={project} open={open} onOpenChange={setOpen} />
     </div>
   )
 }
@@ -750,70 +719,44 @@ function useGitStatus(project: { id: string; hash: string; sessionHash?: string 
 }
 
 /**
- * Whose repository this is and where the session's work goes:
- * `ucch/x → main` while it works, `merged into main @ abc1234` once
- * settled, and the files that conflicted when a settle failed.
+ * "main +34 −19": the branch, and the lines added and removed since it left
+ * its base, committed and not. Opens Git. The rest -- the base, the files,
+ * what is unpushed, where settling goes -- is in the hover line.
  */
-function GitOwnership({ project, session }: { project: Project; session?: ProjectSession | null }) {
-  const base = session?.settleBaseBranch ?? project.defaultBranch ?? session?.baseBranch ?? null
-  const repo = project.repoUrl ? repoLabel(project.repoUrl) : "local repository"
-  return (
-    <div className="text-muted-foreground -mt-0.5 flex min-w-0 flex-col gap-0.5 pb-1 pl-8 text-2xs">
-      <span className="truncate" title={project.repoUrl ?? undefined}>
-        {project.name} · {repo}
-      </span>
-      {session?.settleState === "settled" ? (
-        <span className="truncate font-mono">
-          merged into {base}
-          {session.mergeCommitSha ? ` @ ${session.mergeCommitSha.slice(0, 7)}` : ""}
-        </span>
-      ) : session?.branch ? (
-        <span className="truncate font-mono" title={`Settling merges ${session.branch} into ${base ?? "the base branch"}`}>
-          {session.branch} → {base ?? "base"}
-        </span>
-      ) : base ? (
-        <span className="truncate font-mono">on {base}</span>
-      ) : null}
-      {session?.settleState === "failed" && (
-        <span className="text-destructive flex flex-col gap-0.5" role="status">
-          <span>Settle failed{session.settleConflicts?.length ? " – conflicts" : ""}</span>
-          {session.settleConflicts?.slice(0, 10).map((path) => (
-            <span key={path} className="truncate font-mono">
-              {path}
-            </span>
-          ))}
-        </span>
-      )}
-    </div>
-  )
-}
-
-/** `host/owner/name` from a repository URL, with no scheme, credentials or `.git`. */
-function repoLabel(url: string): string {
-  try {
-    const parsed = new URL(url)
-    return `${parsed.host}${parsed.pathname}`.replace(/\.git$/, "").replace(/\/$/, "")
-  } catch {
-    return url.replace(/^[^@]*@/, "").replace(":", "/").replace(/\.git$/, "")
-  }
-}
-
-/**
- * "Changes vs origin/main +7,525 −77": lines added and removed since the
- * branch left its base, committed and not. Read with the status -- on the
- * same events and the same 20 s beat -- and opens Git.
- */
-function ChangesRow({ project, onOpen }: { project: Project & { sessionHash?: string | null }; onOpen: () => void }) {
+function BranchRow({
+  project,
+  session,
+  branch,
+  status,
+  onOpen,
+}: {
+  project: Project & { sessionHash?: string | null }
+  session?: ProjectSession | null
+  branch: string | null
+  status: GitStatus | null
+  onOpen: () => void
+}) {
   const changes = useGitChanges(project)
+  const base = session?.settleBaseBranch ?? project.defaultBranch ?? session?.baseBranch ?? "the base branch"
+  const title = [
+    branch,
+    changes && `${changes.files} ${changes.files === 1 ? "file" : "files"} changed since ${changes.base}`,
+    status && status.ahead > 0 && `${status.ahead} to push`,
+    status && status.behind > 0 && `${status.behind} to pull`,
+    session?.settleState === "settled"
+      ? `merged into ${base}${session.mergeCommitSha ? ` @ ${session.mergeCommitSha.slice(0, 7)}` : ""}`
+      : session?.branch && `settles into ${base}`,
+  ]
+    .filter(Boolean)
+    .join(" · ")
   return (
-    <Row
-      icon={FileDiffIcon}
-      onClick={onOpen}
-      title={changes ? `${changes.files} ${changes.files === 1 ? "file" : "files"} changed since ${changes.base}` : "Changes since the base branch"}
-    >
-      <span className="shrink-0 font-medium">Changes</span>
-      {changes && <span className="text-muted-foreground min-w-0 truncate text-xs">vs {changes.base}</span>}
-      <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums" aria-live="polite">
+    <Row icon={GitBranchIcon} onClick={onOpen} title={title || "Open Git"}>
+      <span className="min-w-0 truncate font-medium">{branch ?? "…"}</span>
+      <span
+        className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums"
+        aria-live="polite"
+        data-testid="session-changes"
+      >
         {!changes ? (
           <span className="text-muted-foreground">…</span>
         ) : (
@@ -824,6 +767,21 @@ function ChangesRow({ project, onOpen }: { project: Project & { sessionHash?: st
         )}
       </span>
     </Row>
+  )
+}
+
+/** Under the branch only when settling failed: the files that conflicted. */
+function SettleFailure({ session }: { session?: ProjectSession | null }) {
+  if (session?.settleState !== "failed") return null
+  return (
+    <div className="text-destructive flex min-w-0 flex-col gap-0.5 pb-1 pl-8 text-2xs" role="status">
+      <span>Settle failed{session.settleConflicts?.length ? " – conflicts" : ""}</span>
+      {session.settleConflicts?.slice(0, 10).map((path) => (
+        <span key={path} className="truncate font-mono">
+          {path}
+        </span>
+      ))}
+    </div>
   )
 }
 

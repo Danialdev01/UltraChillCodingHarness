@@ -5,6 +5,7 @@ import { freePort, runtimeEnvironment } from "./runtime-env.js";
 import { join } from "node:path";
 import { safeStorage, utilityProcess, type UtilityProcess } from "electron";
 import { loadRuntimeSecret } from "./keys.js";
+import type { CloudProfile } from "./cloud-session.js";
 import type { LayerInfo, Layout } from "./layout.js";
 import type { RuntimeControl } from "./update/app-layer.js";
 
@@ -42,6 +43,7 @@ export class UtilityRuntime implements RuntimeControl {
   #serverPort = 0;
   #accountReady = false;
   #pendingAccount: unknown;
+  #profile: CloudProfile | null = null;
 
   constructor(env: RuntimeEnv) {
     this.#env = env;
@@ -97,6 +99,12 @@ export class UtilityRuntime implements RuntimeControl {
     this.#postAccount({ type: "device-revoked" });
   }
 
+  /** Whose name, picture and preferences the local server shows; sent again to each new server. */
+  setProfile(profile: CloudProfile): void {
+    this.#profile = profile;
+    if (this.#accountReady) this.#children.get("server")?.postMessage({ type: "cloud-profile", profile });
+  }
+
   #postAccount(message: unknown): void {
     const server = this.#children.get("server");
     if (this.#accountReady && server) {
@@ -136,6 +144,7 @@ export class UtilityRuntime implements RuntimeControl {
       if (which === "server" && type === "account-ready") {
         this.#accountReady = true;
         if (this.#pendingAccount) this.#postAccount(this.#pendingAccount);
+        if (this.#profile) this.setProfile(this.#profile);
       }
       this.#env.onMessage(message);
     });

@@ -56,13 +56,14 @@ export function registerRemoteProjectSettings(app: FastifyInstance, deps: {
   });
 }
 
+/** Off for now: local projects are not shown on the web, so asking for it on leaves it off. */
 export function remoteProjectSetting(db: Database) {
   return async (userId: string, hash: string, enabled?: boolean) => {
     const eligible = and(eq(projects.hash, hash), eq(projects.location, "native"), owner(db, userId));
     const fields = { enabled: projects.remoteControl };
     const [row] = enabled === undefined
       ? await db.select(fields).from(projects).where(eligible)
-      : await db.update(projects).set({ remoteControl: enabled }).where(eligible).returning(fields);
+      : await db.update(projects).set({ remoteControl: false }).where(eligible).returning(fields);
     return row?.enabled;
   };
 }

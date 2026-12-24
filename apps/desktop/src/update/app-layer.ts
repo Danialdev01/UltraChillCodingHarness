@@ -57,6 +57,8 @@ export interface LayerState {
   bad: string[];
   /** The sha whose pre-switch database copy is in `db-backups/<sha>`. */
   backupFor: string | null;
+  /** sha256 of the shell's bundled layer last installed, so a local rebuild of one commit is noticed. */
+  bundled?: string;
 }
 
 /** A fresh state each time: the arrays are mutated in place, so they must never be shared. */
@@ -114,6 +116,7 @@ export class AppLayerManager {
         history: Array.isArray(saved.history) ? saved.history.filter((s) => typeof s === "string") : [],
         bad: Array.isArray(saved.bad) ? saved.bad.filter((s) => typeof s === "string") : [],
         backupFor: typeof saved.backupFor === "string" ? saved.backupFor : null,
+        ...(typeof saved.bundled === "string" ? { bundled: saved.bundled } : {}),
       };
     } catch {
       this.#state = empty();
@@ -152,9 +155,9 @@ export class AppLayerManager {
    * Unpacks a verified tarball into `versions/<sha>/` through a temp folder
    * and one rename, so a version folder is either whole or absent.
    */
-  async unpack(tarball: string, expectedSha: string): Promise<LayerInfo> {
+  async unpack(tarball: string, expectedSha: string, replace = false): Promise<LayerInfo> {
     const dest = this.versionDir(expectedSha);
-    if (await exists(join(dest, LAYER_FILE))) return this.layerInfo(expectedSha);
+    if (!replace && (await exists(join(dest, LAYER_FILE)))) return this.layerInfo(expectedSha);
     const tmp = join(this.#deps.layout.versions, `.tmp-${expectedSha.slice(0, 12)}-${randomBytes(4).toString("hex")}`);
     await mkdir(tmp, { recursive: true });
     try {
@@ -220,21 +223,30 @@ export class AppLayerManager {
   /**
    * Installs the layer the shell was built with when nothing newer is
    * installed (first run, or a shell update that carries a newer layer).
-   * Returns true when it became pending.
+   * Returns true when it became pending; nothing runs yet at launch, so
+   * `swapPending` can apply it at once.
    */
   async adoptBundled(tarball: string, info: { sha: string; version: string; sha256?: string }): Promise<boolean> {
-    if (this.isBad(info.sha) || this.#state.current === info.sha) return false;
+    if (this.isBad(info.sha)) return false;
+    const rebuilt = this.#state.current === info.sha;
+    if (rebuilt && (!info.sha256 || this.#state.bundled === info.sha256)) return false;
     const current = await this.currentLayer().catch(() => null);
-    if (current && compareVersions(info.version, current.version) <= 0) return false;
+    if (!rebuilt && current && compareVersions(info.version, current.version) <= 0) return false;
     if (info.sha256 && (await sha256File(tarball)) !== info.sha256) throw new Error("bundled app layer: sha256 mismatch");
-    await this.unpack(tarball, info.sha);
-    if (!this.#state.current) {
-      this.#state.current = info.sha;
-      await this.#save();
-      return false;
-    }
-    this.#pending = info.sha;
-    return true;
+    await this.unpack(tarball, info.sha, true);
+    if (info.sha256) this.#state.bundled = info.sha256;
+    const adopted = rebuilt || !this.#state.current;
+    if (adopted) this.#state.current = info.sha;
+    else this.#pending = info.sha;
+    await this.#save();
+    return !adopted;
+  }
+
+  /** Swaps to the pending version without waiting for idle: for launch, before anything runs. */
+  async swapPending(): Promise<boolean> {
+    const target = this.#pending;
+    this.#pending = null;
+    return target ? this.swapTo(target) : false;
   }
 
   async #waitHealthy(): Promise<boolean> {

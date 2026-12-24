@@ -15,10 +15,18 @@ export interface ShellSettings {
   autostart: boolean;
   /** Where new projects go: `~/UCCH` or `%USERPROFILE%\UCCH`. */
   projectsDir: string | null;
+  /** The view last open: the account on main, as in a browser, or this computer's local runtime. */
+  view: "account" | "local";
+  /** The cloud account this computer's projects belong to: the first to sign in. */
+  owner: string | null;
+  /** The cloud account signed in now, as far as is known; null once signed out. */
+  signedInAs: string | null;
+  /** The person signed this computer out from the web: it is not linked again until they ask. */
+  linkPaused: boolean;
 }
 
 export function defaultSettings(mainUrl: string): ShellSettings {
-  return { mainUrl, device: null, autostart: true, projectsDir: null };
+  return { mainUrl, device: null, autostart: true, projectsDir: null, view: "account", owner: null, signedInAs: null, linkPaused: false };
 }
 
 export function parseSettings(value: unknown, fallbackMain: string): ShellSettings {
@@ -29,6 +37,10 @@ export function parseSettings(value: unknown, fallbackMain: string): ShellSettin
     device: d && typeof d.nodeId === "string" && typeof d.wsUrl === "string" ? { nodeId: d.nodeId, name: typeof d.name === "string" ? d.name : "", wsUrl: d.wsUrl } : null,
     autostart: typeof v.autostart === "boolean" ? v.autostart : true,
     projectsDir: typeof v.projectsDir === "string" ? v.projectsDir : null,
+    view: v.view === "local" ? "local" : "account",
+    owner: typeof v.owner === "string" ? v.owner : null,
+    signedInAs: typeof v.signedInAs === "string" ? v.signedInAs : null,
+    linkPaused: v.linkPaused === true,
   };
 }
 

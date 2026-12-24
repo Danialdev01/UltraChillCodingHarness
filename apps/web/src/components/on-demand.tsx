@@ -27,6 +27,7 @@ const loaders = {
   newProject: () => import("@/components/new-project-dialog"),
   newDatabase: () => import("@/components/new-database-dialog"),
   newWorkspace: () => import("@/components/new-workspace-dialog"),
+  importToCloud: () => import("@/components/import-to-cloud-dialog"),
   newSession: () => import("@/components/new-session-dialog"),
   manageWorkspace: () => import("@/components/manage-workspace-dialog"),
   connectionSettings: () => import("@/components/database/connection-settings-dialog"),
@@ -53,6 +54,7 @@ export const ON_DEMAND: ReadonlyArray<() => Promise<unknown>> = Object.values(lo
 export const NewProjectDialog = dynamic(() => loaders.newProject().then((m) => m.NewProjectDialog), { ssr: false })
 export const NewDatabaseDialog = dynamic(() => loaders.newDatabase().then((m) => m.NewDatabaseDialog), { ssr: false })
 export const NewWorkspaceDialog = dynamic(() => loaders.newWorkspace().then((m) => m.NewWorkspaceDialog), { ssr: false })
+export const ImportToCloudDialog = dynamic(() => loaders.importToCloud().then((m) => m.ImportToCloudDialog), { ssr: false })
 export const NewSessionDialog = dynamic(() => loaders.newSession().then((m) => m.NewSessionDialog), { ssr: false })
 export const ManageWorkspaceDialog = dynamic(() => loaders.manageWorkspace().then((m) => m.ManageWorkspaceDialog), { ssr: false })
 export const ConnectionSettingsDialog = dynamic(() => loaders.connectionSettings().then((m) => m.ConnectionSettingsDialog), { ssr: false })

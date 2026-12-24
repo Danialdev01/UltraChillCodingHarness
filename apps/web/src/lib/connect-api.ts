@@ -154,17 +154,6 @@ export function deviceUsage(days: number) {
   return call<{ since: string; devices: DeviceTotal[] }>(`/api/account/device-usage?days=${days}`)
 }
 
-export interface NativeStub {
-  projectId: string
-  name: string
-  remoteControl: boolean
-  device: { id: string; name: string; online: boolean }
-}
-
-export function nativeProjects() {
-  return call<{ projects: NativeStub[] }>("/api/account/native-projects")
-}
-
 export interface SyncState {
   mode: "cloud" | "sync" | "native"
   devices: { nodeId: string; name: string; state: string; behind?: number }[]
@@ -174,7 +163,6 @@ export interface SyncState {
 }
 
 export type SyncAction =
-  | { action: "enable"; nodeId: string; workspaceId: string }
   | { action: "clone"; nodeId: string; localPath: string }
   | { action: "detach" | "remove"; nodeId: string }
   | { action: "runner"; nodeId: string | null; threadId: string }
@@ -188,18 +176,4 @@ export function readSync(hash: string, threadId?: string) {
 
 export function changeSync(hash: string, action: SyncAction) {
   return call<unknown>(`${projectApi(hash)}/sync`, { method: "POST", body: JSON.stringify(action) })
-}
-
-export function remoteControl(hash: string, enabled?: boolean) {
-  return call<{ enabled: boolean }>(`${projectApi(hash)}/remote-control`, enabled === undefined ? {} :
-    { method: "PATCH", body: JSON.stringify({ enabled }) })
-}
-
-export async function openRemote(stub: NativeStub) {
-  const { url } = await call<{ url: string }>(`/api/account/native-projects/${encodeURIComponent(stub.projectId)}/open`, {
-    method: "POST", body: JSON.stringify({ nodeId: stub.device.id }),
-  })
-  const target = new URL(url, location.origin)
-  if (!url || target.origin !== location.origin) throw new Error("Invalid remote project address.")
-  location.assign(target.href)
 }

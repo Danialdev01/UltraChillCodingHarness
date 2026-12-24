@@ -8,6 +8,7 @@ import { DeleteProjectDialog, NewProjectDialog, NewSessionDialog } from "@/compo
 import { SessionCard } from "@/components/session-sidebar/session-card"
 import { useSessionActions } from "@/components/session-sidebar/use-session-actions"
 import { FilterPopover } from "@/components/session-sidebar/filter-popover"
+import { PeerProjects, SideHeading } from "@/components/session-sidebar/peer-projects"
 import { ProjectGroupHeader } from "@/components/session-sidebar/project-group"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
@@ -46,6 +47,7 @@ import {
   type SidebarMode,
   type SidebarSession,
 } from "@/lib/session-sidebar"
+import { useDesktopSide } from "@/lib/native-client"
 import { useInvalidate } from "@/lib/use-invalidate"
 import { useNewSession } from "@/lib/use-new-session"
 import { useMinuteClock } from "@/lib/uptime"
@@ -81,6 +83,8 @@ export function SessionSidebar({
   onNavigate?: () => void
 }) {
   const sessionWorkspace = workspace.kind === "session"
+  /** Inside UCCH Native, the Projects tab lists the cloud's and this computer's together. */
+  const desktopSide = useDesktopSide()
   const ws = useWorkspaceHash()
   const router = useTransitionRouter()
   const invalidate = useInvalidate()
@@ -379,7 +383,18 @@ export function SessionSidebar({
         className="flex min-h-0 flex-1 flex-col"
       >
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5 [scrollbar-width:thin]">
-          <div className="flex flex-col">{body}</div>
+          {desktopSide && (mode === "projects" || sessionWorkspace) ? (
+            <div className="flex flex-col gap-4">
+              {desktopSide === "local" && <PeerProjects side="cloud" />}
+              <section className="flex flex-col">
+                <SideHeading side={desktopSide} />
+                {body}
+              </section>
+              {desktopSide === "cloud" && <PeerProjects side="local" />}
+            </div>
+          ) : (
+            <div className="flex flex-col">{body}</div>
+          )}
         </div>
         {!isPending && (
           // Dropdowns stacked at the foot. An open one lists its sessions

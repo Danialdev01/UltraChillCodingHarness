@@ -249,7 +249,7 @@ export function registerGitRoutes(app: FastifyInstance, deps: GitRouteDeps): voi
     return cached(request, reply, project.id, tree, "status", () => git.status(tree));
   });
 
-  // Lines added and removed since the branch left its base: the session card's "Changes" row.
+  // Lines added and removed since the branch left its base: the session card's branch row.
   app.get<{ Params: Hash }>("/api/projects/:hash/git/changes", async (request, reply) => {
     const project = await projectFor(request);
     if (!project) return reply.code(404).send(notFound);
@@ -785,6 +785,6 @@ function failure(error: unknown, reply: FastifyReply): void {
 }
 
 /** A URL with embedded credentials, should git ever echo one, loses them. */
-function scrub(text: string): string {
+export function scrub(text: string): string {
   return text.replace(/\/\/[^/@\s]+@/g, "//");
 }

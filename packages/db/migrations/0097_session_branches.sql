@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "session_branches" boolean DEFAULT false NOT NULL;

@@ -11,8 +11,7 @@ import { TransitionLink } from "@/lib/view-transitions"
 /**
  * A project's header in the grouped list: its mark and name (a link to the
  * project), how many sessions it has, a chevron that folds its sessions
- * away, and a menu for managing or deleting it. Session workspaces keep
- * their new-session shortcut.
+ * away, a new-session shortcut, and a menu for managing or deleting it.
  */
 export function ProjectGroupHeader({
   project,
@@ -68,7 +67,18 @@ export function ProjectGroupHeader({
           {count}
         </span>
       </TransitionLink>
-      {onManage ? (
+      {onNewSession && (
+        <button
+          type="button"
+          onClick={onNewSession}
+          aria-label={`New session in ${project.name}`}
+          title={`New session in ${project.name}`}
+          className={action}
+        >
+          <PlusIcon className="size-3.5" />
+        </button>
+      )}
+      {onManage && (
         <DropdownMenu>
           <DropdownMenuTrigger aria-label={`Options for ${project.name}`} className={action}>
             <EllipsisIcon className="size-3.5" />
@@ -78,19 +88,6 @@ export function ProjectGroupHeader({
             {onDelete && <DropdownMenuItem variant="destructive" onClick={onDelete}><Trash2Icon />Delete Project</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>
-      ) : onNewSession && (
-        <button
-          type="button"
-          onClick={onNewSession}
-          aria-label={`New session in ${project.name}`}
-          title={`New session in ${project.name}`}
-          className={cn(
-            action,
-            "pointer-fine:opacity-0 pointer-fine:group-hover/project:opacity-100 pointer-fine:focus-visible:opacity-100",
-          )}
-        >
-          <PlusIcon className="size-3.5" />
-        </button>
       )}
     </div>
   )

@@ -1,6 +1,7 @@
 import { rm, writeFile } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import type { CodexMcpServer } from "@ucch/providers";
+import { shellQuote } from "./ssh-executor.js";
 
 /**
  * The OMP bridge as a Claude Code or Codex turn is given it (solution §10.3):
@@ -76,11 +77,21 @@ export interface BridgeServerInput {
   ssh?: boolean;
 }
 
+/** In UCCH Native the server's own `node` is the Electron binary, which is Node only when told so. */
+const RUN_AS_NODE: Record<string, string> = process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {};
+
+/** A shell command running one of the bridge's hook scripts with the server's own Node. */
+export function hookCommand(file: string, env: Record<string, string> = RUN_AS_NODE): string {
+  const prefix = Object.entries(env).map(([name, value]) => `${name}=${value} `).join("");
+  return prefix + [process.execPath, file].map(shellQuote).join(" ");
+}
+
 export function bridgeServer(input: BridgeServerInput): BridgeServer {
   return {
     command: input.node,
     args: [input.bridgeBin],
     env: {
+      ...RUN_AS_NODE,
       UCCH_OMP_BIN: input.ompBin,
       ...(input.omp
         ? {

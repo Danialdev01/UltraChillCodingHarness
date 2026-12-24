@@ -133,8 +133,9 @@ function GitSettings({ project }: { project: Project }) {
       title="Git"
       description={
         <>
-          Each session works on its own branch, <span className="font-mono">ucch/…</span>, in a worktree of this
-          project&apos;s repository. It is forked from the base branch, and settling it merges it back into the base.
+          Sessions work on the base branch. With <em>New branch for every session</em> on in your account&apos;s
+          Preferences, each works on its own branch, <span className="font-mono">ucch/…</span>, forked from the base
+          and merged back when it is settled.
         </>
       }
       bare
@@ -161,7 +162,7 @@ function GitSettings({ project }: { project: Project }) {
             </select>
           )}
           <FieldDescription>
-            New sessions fork from it and settling merges into it. Sessions already open keep the branch they
+            New sessions start from it and settling merges into it. Sessions already open keep the branch they
             started from, but settle into this one.
           </FieldDescription>
         </Field>

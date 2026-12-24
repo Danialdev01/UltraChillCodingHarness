@@ -24,6 +24,7 @@ import type { Project } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useWorkspaceHash } from "@/lib/workspace-context"
+import { useSessionBranches } from "@/lib/queries/session-branches"
 import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults"
 
 type RunMode = "queue" | "together"
@@ -108,6 +109,10 @@ export function NewSessionDialog({
   const toast = useToast()
   const router = useTransitionRouter()
   const ws = useWorkspaceHash()
+  // Off, the session works in the project's checkout and there is no base to pick.
+  const branchSetting = useSessionBranches(open)
+  const ownBranch = branchSetting.data === true
+  const where = ownBranch ? "on its own branch" : "on the project's base branch"
   const [branches, setBranches] = React.useState<string[] | null>(null)
   const [branch, setBranch] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
@@ -115,7 +120,7 @@ export function NewSessionDialog({
 
   // Read afresh each time it opens: a branch made since is one to fork from.
   React.useEffect(() => {
-    if (!open) return
+    if (!open || !ownBranch) return
     let cancelled = false
     setBranches(null)
     setBranch("")
@@ -139,7 +144,7 @@ export function NewSessionDialog({
     return () => {
       cancelled = true
     }
-  }, [open, project.hash, project.defaultBranch])
+  }, [open, ownBranch, project.hash, project.defaultBranch])
 
   // The workspace's default harness for new sessions, else the one this
   // project was last used with, else the first one that can take a turn.
@@ -166,9 +171,11 @@ export function NewSessionDialog({
     // `models` is read off `provider` and `cards`, which are the deps.
   }, [provider, cards, project.id, workspaceDefaults.provider, workspaceDefaults.model])
 
+  const ready = Boolean(client) && (ownBranch ? Boolean(branch) : branchSetting.data === false) && !queueProblem
+
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!client || !branch || pending || queueProblem) return
+    if (!client || !ready || pending || queueProblem) return
     setPending(true)
     setError(null)
     try {
@@ -179,7 +186,7 @@ export function NewSessionDialog({
         if (model) rememberLastModel(modelKey(project.id, provider), model)
       }
       const session = await startProjectSession(client, project, {
-        baseBranch: branch,
+        ...(ownBranch ? { baseBranch: branch } : {}),
         ...(work.length > 0 ? { title: tasksSessionTitle(work) } : {}),
       })
       if (queued) {
@@ -224,7 +231,6 @@ export function NewSessionDialog({
     }
   }
 
-  const ready = Boolean(branch && client) && !queueProblem
   const anyBlocked = Boolean(cards) && HARNESS_CHOICES.some((id) => !cards![id] || providerBlocker(cards![id]))
 
   return (
@@ -236,16 +242,18 @@ export function NewSessionDialog({
       title={several ? `Start working on ${work.length} tasks` : work.length > 0 ? "Start working on the task" : "New session"}
       description={
         queued
-          ? `One session in ${project.name}, on its own branch. The tasks run one after the other in the order below, each sent once the one before it is answered.`
+          ? `One session in ${project.name}, ${where}. The tasks run one after the other in the order below, each sent once the one before it is answered.`
           : several
-          ? `One session in ${project.name}, on its own branch, with the ${work.length} tasks' plans and files in the message box. Edit them or add more, then send to start.`
+          ? `One session in ${project.name}, ${where}, with the ${work.length} tasks' plans and files in the message box. Edit them or add more, then send to start.`
           : work.length > 0
-          ? `A session in ${project.name}, on its own branch, with the task's plan and files in the message box. Edit it or add more, then send to start.`
-          : `A conversation of its own in ${project.name}, on its own branch and worktree, running alongside the others.`
+          ? `A session in ${project.name}, ${where}, with the task's plan and files in the message box. Edit it or add more, then send to start.`
+          : ownBranch
+            ? `A conversation of its own in ${project.name}, on its own branch and worktree, running alongside the others.`
+            : `A conversation of its own in ${project.name}, on the project's base branch. Sessions there share the same files.`
       }
       onSubmit={(event) => void submit(event)}
       footer={
-        <FormDialogFooter busy={pending} disabled={!ready} hint="Forks a new branch from the base" hintIcon={GitForkIcon}>
+        <FormDialogFooter busy={pending} disabled={!ready} {...(ownBranch ? { hint: "Forks a new branch from the base", hintIcon: GitForkIcon } : {})}>
           {pending ? "Opening…" : queued ? `Run ${work.length} tasks` : several ? "Open with the plans" : work.length > 0 ? "Open with the plan" : "Start session"}
         </FormDialogFooter>
       }
@@ -331,22 +339,30 @@ export function NewSessionDialog({
         </FormField>
       )}
 
-      <FormField
-        label="Base branch"
-        labelId="new-session-branch-label"
-        helper="The session gets a new branch of its own, forked from this one. Sessions can share a base."
-        error={error}
-      >
-        <BranchPicker
-          branches={branches ?? []}
-          value={branch}
-          onChange={setBranch}
-          disabled={pending}
-          loading={branches === null}
-          placeholder="This project has no branches yet"
-          labelledBy="new-session-branch-label"
-        />
-      </FormField>
+      {ownBranch ? (
+        <FormField
+          label="Base branch"
+          labelId="new-session-branch-label"
+          helper="The session gets a new branch of its own, forked from this one. Sessions can share a base."
+          error={error}
+        >
+          <BranchPicker
+            branches={branches ?? []}
+            value={branch}
+            onChange={setBranch}
+            disabled={pending}
+            loading={branches === null}
+            placeholder="This project has no branches yet"
+            labelledBy="new-session-branch-label"
+          />
+        </FormField>
+      ) : (
+        (error ?? branchSetting.error) && (
+          <p role="alert" className="text-destructive text-[11.5px]">
+            {error ?? branchSetting.error?.message}
+          </p>
+        )
+      )}
     </FormDialog>
   )
 }

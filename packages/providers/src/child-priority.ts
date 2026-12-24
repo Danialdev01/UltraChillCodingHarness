@@ -88,7 +88,8 @@ export function wrapperFor(tools: PriorityTools, priority: ChildPriority): ArgvW
 export function probePriorityTools(
   priority: ChildPriority,
   run: (argv: string[]) => void = ([file, ...args]) => {
-    execFileSync(file!, args, { stdio: "ignore", timeout: 10_000 });
+    // In UCCH Native `process.execPath` is the app: without this it opens a second one.
+    execFileSync(file!, args, { stdio: "ignore", timeout: 10_000, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
   },
 ): { tools: PriorityTools } | { tools: null; reason: string } {
   const found = { choom: which("choom"), nice: which("nice"), ionice: which("ionice") };

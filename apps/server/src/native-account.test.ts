@@ -21,6 +21,12 @@ it("applies only account metadata and forgets it on sign-out, including after re
     expect(await (await nativeAccount(db, root))()).toEqual({ defaults });
     port.emit("message", { data: { type: "device-revoked" } });
     expect(await account()).toEqual({ defaults: null });
+    // Unlinked, it is still the same person's computer.
+    expect(set).toHaveBeenLastCalledWith({ defaultProvider: null, defaultModel: null, sidebarMode: null });
+    const profile = { name: null, login: "ada", email: "ada@example.org", avatarUrl: null, sessionBranches: true };
+    port.emit("message", { data: { type: "cloud-profile", profile: { ...profile, userId: "u", isServerAdmin: true } } });
+    await account();
+    expect(set).toHaveBeenLastCalledWith({ name: "ada", email: "ada@example.org", avatarUrl: null, sessionBranches: true });
     expect(await (await nativeAccount(db, root))()).toEqual({ defaults: null });
   } finally {
     await rm(root, { force: true, recursive: true });

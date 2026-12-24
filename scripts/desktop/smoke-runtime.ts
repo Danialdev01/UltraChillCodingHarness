@@ -17,9 +17,9 @@ const layer = parseLayerInfo(JSON.parse(await readFile(join(dir, "layer.json"), 
 const layout = layoutFor(await mkdtemp(resolve(".desktop-smoke-")));
 const encryptionKey = randomBytes(32).toString("hex");
 
-function upgrade(origin: string, secret?: string): Promise<number> {
+function upgrade(origin: string, secret?: string, ticket = ""): Promise<number> {
   return new Promise((done, reject) => {
-    const req = request(origin + "/ws", {
+    const req = request(`${origin}/ws?ticket=${ticket}`, {
       headers: {
         Connection: "Upgrade",
         Upgrade: "websocket",
@@ -70,10 +70,13 @@ async function boot(label: string) {
       assert.equal((await fetch(origin + path)).status, 403);
       const response = await fetch(origin + path, { headers: { "x-ucch-local": secret } });
       assert.equal(response.status, 200, path);
+      assert.notEqual(new URL(response.url).pathname, "/login", "the local user must not be asked to sign in");
       await response.arrayBuffer();
     }
     assert.equal(await upgrade(origin), 403);
-    assert.equal(await upgrade(origin, secret), 101);
+    const issued = await fetch(origin + "/api/ws-ticket", { method: "POST", headers: { "x-ucch-local": secret, origin } });
+    const { ticket } = (await issued.json()) as { ticket: string };
+    assert.equal(await upgrade(origin, secret, ticket), 101);
     await delay(8000);
     const rss = await Promise.all(children.map(async (child) => {
       const status = await readFile(`/proc/${child.pid}/status`, "utf8");

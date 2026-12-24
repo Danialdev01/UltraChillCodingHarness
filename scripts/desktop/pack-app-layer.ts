@@ -61,6 +61,7 @@ try {
   for (const entry of Object.values(DEFAULT_ENTRIES)) {
     if (!(await stat(join(stage, entry))).isFile()) throw new Error(`Missing runtime entry: ${entry}`);
   }
+  if (!(await stat(join(stage, "server", "bridge", "omp-bridge.mjs"))).isFile()) throw new Error("Missing the agent tools bridge");
   // Only use a new staging directory. Never read the build host database.
   const template = join(stage, "db-template");
   try {

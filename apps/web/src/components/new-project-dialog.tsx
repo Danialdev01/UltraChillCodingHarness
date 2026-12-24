@@ -16,7 +16,6 @@ import {
 import {
   DATABASE_ENGINE_LABELS,
   DEV_DATABASE_NAME,
-  GIT_PROVIDERS,
   GIT_PROVIDER_LABELS,
   GITHUB_LOGIN_ACCOUNT,
   PROJECT_MODE_LABELS,
@@ -35,6 +34,7 @@ import type {
 } from "@ucch/protocol";
 
 import { GitProviderMark as ProviderMark } from "@/components/git-provider-mark";
+import { HostChoice } from "@/components/git-host-choice";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -195,8 +195,6 @@ export function NewProjectDialog({
   /** Optional; encrypts the project's environment variables. Set up once the project exists. */
   const [projectKey, setProjectKey] = React.useState("");
   const [projectKeyConfirm, setProjectKeyConfirm] = React.useState("");
-  /** Each session on a `ucch/{hash}` branch of its own; off, they commit to the base branch. */
-  const [sessionBranches, setSessionBranches] = React.useState(true);
   /**
    * The framework profile (plan3 §4.1): "other" -- auto-detect, nothing
    * written -- for a repository, nothing chosen yet for a start from empty.
@@ -261,7 +259,6 @@ export function NewProjectDialog({
     setDbNameTouched(false);
     setProjectKey("");
     setProjectKeyConfirm("");
-    setSessionBranches(true);
     setFramework("other");
     setFrameworkOptions({});
     setStarter(true);
@@ -496,7 +493,6 @@ export function NewProjectDialog({
         branch?: string;
         mode: ProjectMode;
         database?: ProjectDatabase;
-        sessionBranches: boolean;
         framework?: { id: Exclude<FrameworkPick, "other" | null>; options: FrameworkOptions; scaffold?: boolean };
       }
     | null => {
@@ -511,7 +507,7 @@ export function NewProjectDialog({
             },
           }
         : {};
-    const what = { mode, sessionBranches, ...(database ? { database } : {}), ...chosen };
+    const what = { mode, ...(database ? { database } : {}), ...chosen };
     if (source === "git" && gitMode === "list") {
       if (!picked || !name.trim()) return null;
       return { repoUrl: picked.cloneUrl, ...accountOf(picked.accountId), name: name.trim(), branch: pickedBranch || picked.defaultBranch, ...what };
@@ -527,7 +523,7 @@ export function NewProjectDialog({
     return { name: name.trim(), ...what };
     // `database` is rebuilt each render; its parts are the real dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, gitMode, picked, name, pickedBranch, repoUrl, branch, mode, engine, dbName, dbNameValid, sessionBranches, hostUsable, repoOwner, framework, frameworkOptions, starter, frameworkServer?.scaffold]);
+  }, [source, gitMode, picked, name, pickedBranch, repoUrl, branch, mode, engine, dbName, dbNameValid, hostUsable, repoOwner, framework, frameworkOptions, starter, frameworkServer?.scaffold]);
 
   // Blank is fine: the key is optional. Typed, it must be one that can be set up.
   const projectKeyError = projectKey || projectKeyConfirm ? newKeyProblem(projectKey, projectKeyConfirm) : null;
@@ -688,7 +684,7 @@ export function NewProjectDialog({
         </FormDialogFooter>
       }
     >
-            <OpenNativeFolder workspaceId={workspaceId} disabled={busy} onOpened={(hash) => { onOpenChange(false); router.push(hrefOf(hash)); }} />
+            <OpenNativeFolder workspaceId={workspaceId} disabled={busy} onOpened={(hash) => { onOpenChange(false); router.push(hrefOf(hash)); }} onOpenedElsewhere={() => onOpenChange(false)} />
             <OptionTabs
               value={source}
               onChange={(value) => {
@@ -1059,27 +1055,6 @@ export function NewProjectDialog({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-4 rounded-[8px] border border-(--fd-border-subtle) bg-(--fd-field-muted) px-3 py-2.5">
-              <div className="flex min-w-0 flex-col gap-1">
-                <span id="new-project-session-branches-label" className={cn(LABEL, "flex items-center gap-1.5")}>
-                  <GitBranchIcon className="size-3.5 text-(--fd-icon-dim)" />
-                  New branch for every session
-                </span>
-                {!sessionBranches && (
-                  <p className={HELPER}>
-                    Every session commits straight to the base branch in the project&apos;s
-                    checkout. Changeable later in Project Settings.
-                  </p>
-                )}
-              </div>
-              <Switch
-                checked={sessionBranches}
-                onCheckedChange={setSessionBranches}
-                disabled={busy}
-                aria-labelledby="new-project-session-branches-label"
-              />
-            </div>
-
             {error && (
               <p role="alert" className="text-destructive text-[11.5px]">
                 {error}
@@ -1091,67 +1066,6 @@ export function NewProjectDialog({
 
 /** Sent with the project; the sign-in account is the server's own fallback and has no id to send. */
 const accountOf = (id: string) => (id === GITHUB_LOGIN_ACCOUNT ? {} : { gitAccountId: id });
-
-/**
- * The hosts a repository can be created on, side by side.
- *
- * Every host is shown; choosing one that is not connected says where to
- * connect it.
- */
-function HostChoice({
-  hosts,
-  value,
-  onChange,
-  disabled,
-  labelledBy,
-}: {
-  /** Null until read. */
-  hosts: GitAccount[] | null;
-  value: GitProvider;
-  onChange: (provider: GitProvider) => void;
-  disabled?: boolean;
-  labelledBy: string;
-}) {
-  if (hosts === null) {
-    return (
-      <div className="grid grid-cols-3 gap-1.5">
-        {[0, 1, 2].map((i) => (
-          <Skeleton key={i} className="h-[34px] rounded-[8px]" />
-        ))}
-      </div>
-    );
-  }
-
-  return (
-    <div role="radiogroup" aria-labelledby={labelledBy} className="grid grid-cols-3 gap-1.5">
-      {GIT_PROVIDERS.map((provider) => {
-        const checked = provider === value;
-        return (
-          <button
-            key={provider}
-            type="button"
-            role="radio"
-            aria-checked={checked}
-            disabled={disabled}
-            onClick={() => onChange(provider)}
-            className={cn(
-              "flex h-[34px] min-w-0 items-center rounded-[8px] border border-(--fd-border) bg-(--fd-field) px-2.5 text-left transition-[border-color,box-shadow,background-color] disabled:cursor-not-allowed disabled:opacity-60",
-              FOCUS,
-              checked
-                ? "border-(--fd-accent) bg-(--fd-accent-tint) ring-[3px] ring-(--fd-ring-soft)"
-                : "enabled:hover:border-(--fd-border-hover)",
-            )}
-          >
-            <span className="flex items-center gap-1.5 text-[12px] font-medium text-(--fd-text)">
-              <ProviderMark provider={provider} className="size-3.5 shrink-0" />
-              {GIT_PROVIDER_LABELS[provider]}
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 /**
  * What a tab shows when it needs an account that is not connected.

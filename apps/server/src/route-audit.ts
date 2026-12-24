@@ -85,6 +85,8 @@ export const SELF_AUDITED = new Set([
   "PUT /api/settings/resend",
   // Git accounts: `git_account.*`, exactly one each (git-accounts-routes.ts).
   "PUT /api/settings/github",
+  // An import from UCCH Native logs itself as the project it creates.
+  "POST /api/project-imports/:id/project",
   "POST /api/account/git-accounts",
   "PATCH /api/account/git-accounts/:id",
   "DELETE /api/account/git-accounts/:id",
@@ -98,6 +100,14 @@ const IGNORED = new Set([
   "POST /api/internal/collab/files/read",
   "POST /api/auth/login",
   "POST /api/auth/logout",
+  // The steps of an import before there is a project (project-import-routes.ts).
+  "POST /api/project-imports",
+  "PUT /api/project-imports/:id/bundle",
+  "POST /api/project-imports/:id/push",
+  "DELETE /api/project-imports/:id",
+  // The desktop's own import: the commit it makes is the record.
+  "POST /api/native/import/:hash/prepare",
+  "POST /api/native/import/:hash/finish",
   // Answering or stopping the server agent: the commands it runs are the record.
   "POST /api/remote-chats/:chatId/permission",
   "POST /api/remote-chats/:chatId/stop",
@@ -472,6 +482,8 @@ const TABLE: Record<string, Describe> = {
       "settings.context_handoff",
       typeof b?.percent === "number" ? `Set auto handoff to ${b.percent}% of the context window` : "Reset auto handoff to the default",
     ),
+  "PUT /api/settings/session-branches": (_p, b) =>
+    account("settings.session_branches", b?.enabled === true ? "Turned on a new branch for every session" : "Turned off a new branch for every session"),
   "PUT /api/settings/summary-agent": () => account("settings.summary_agent", "Changed the summary agent"),
   "PUT /api/settings/default-model": () => account("settings.model", "Changed the default model"),
   "PUT /api/settings/default-provider": () => account("settings.provider", "Changed the default provider"),

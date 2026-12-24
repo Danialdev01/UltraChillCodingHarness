@@ -367,13 +367,12 @@ export class WorkspaceService {
   /** The base branch, settle options and done gate, as Project Settings sets them. */
   async setProjectSettings(
     projectId: string,
-    settings: { baseBranch?: string; autoPushBase?: boolean; deleteBranchOnSettle?: boolean; sessionBranches?: boolean; doneGate?: boolean },
+    settings: { baseBranch?: string; autoPushBase?: boolean; deleteBranchOnSettle?: boolean; doneGate?: boolean },
   ): Promise<void> {
     const set: Partial<typeof projects.$inferInsert> = {};
     if (settings.baseBranch !== undefined) set.defaultBranch = settings.baseBranch;
     if (settings.autoPushBase !== undefined) set.autoPushBase = settings.autoPushBase;
     if (settings.deleteBranchOnSettle !== undefined) set.deleteBranchOnSettle = settings.deleteBranchOnSettle;
-    if (settings.sessionBranches !== undefined) set.sessionBranches = settings.sessionBranches;
     if (settings.doneGate !== undefined) set.doneGate = settings.doneGate;
     if (Object.keys(set).length === 0) return;
     await this.db.update(projects).set(set).where(eq(projects.id, projectId));

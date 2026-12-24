@@ -32,3 +32,5 @@ reports/stryker-incremental.json
 # UCCH Native build outputs (plan14)
 apps/desktop/release/
 apps/desktop/app-layer/
+out/
+dist-desktop/

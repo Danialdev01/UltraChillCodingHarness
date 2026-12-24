@@ -22,6 +22,10 @@ async function directory(path: string) {
   if (!(await lstat(path)).isDirectory()) throw new Error("Expected a directory without symlinks at " + path);
 }
 
+async function hasCommit(path: string): Promise<boolean> {
+  return run("git", ["rev-parse", "--verify", "HEAD"], { cwd: path, windowsHide: true }).then(() => true, () => false);
+}
+
 export async function prepareFolder(path: string, gitInit: boolean) {
   const git = async (...args: string[]) => (await run("git", args, { cwd: path, windowsHide: true })).stdout.trim();
   const meta = join(path, ".git");
@@ -47,7 +51,7 @@ export async function prepareFolder(path: string, gitInit: boolean) {
   await directory(join(path, ".ucch"));
   await directory(join(path, ".ucch", "worktrees"));
   const defaultBranch = await git("symbolic-ref", "--short", "HEAD").catch(() => "main");
-  const sessionBranches = await git("rev-parse", "--verify", "HEAD").then(() => true, () => false);
+  const sessionBranches = await hasCommit(path);
   return { defaultBranch, sessionBranches };
 }
 
@@ -57,7 +61,13 @@ export async function nativeFolders(app: FastifyInstance, db: Database, root: st
     path: projectDevices.localPath, distro: projectDevices.wslDistro })
     .from(projects).innerJoin(projectDevices, eq(projectDevices.projectId, projects.id))
     .where(and(eq(projects.location, "native"), eq(projectDevices.nodeId, LOCAL_NODE_ID)));
-  for (const row of await rows()) setNativeFolder(root, row.id, row);
+  await db.update(projects).set({ remoteControl: false }).where(eq(projects.location, "native"));
+  for (const row of await rows()) {
+    setNativeFolder(root, row.id, row);
+    // A first commit made since it was opened: its sessions can have branches now.
+    const sessionBranches = await hasCommit(row.path);
+    await db.update(projects).set({ sessionBranches }).where(eq(projects.id, row.id));
+  }
   let opening = false;
   app.post("/api/native/folders", async (request, reply) => {
     if (!secret || !hasLocalSecret(secret, request.headers["x-ucch-picker"])) return reply.code(403).send({ error: "Use the desktop picker" });

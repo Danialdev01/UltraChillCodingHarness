@@ -680,6 +680,13 @@
       "when": 1797989293851,
       "tag": "0096_remote_chats",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1798041797266,
+      "tag": "0097_session_branches",
+      "breakpoints": true
     }
   ]
 }
