@@ -82,6 +82,16 @@ describe("copying", () => {
     expect(appended[0]!.removed).toBe(true);
   });
 
+  it("gives the focus back to what had it", async () => {
+    vi.stubGlobal("navigator", {});
+    stubDocument(() => true);
+    const focus = vi.fn();
+    (document as unknown as { activeElement: unknown }).activeElement = { focus };
+
+    await copyText("from the editor");
+    expect(focus).toHaveBeenCalledOnce();
+  });
+
   it("does not throw where there is no document at all", async () => {
     vi.stubGlobal("navigator", {});
     vi.stubGlobal("document", undefined);

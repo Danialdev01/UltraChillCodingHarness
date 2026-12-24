@@ -50,10 +50,11 @@ export function deviceAccountHandlers(nodeId: string, nodes: Pick<NodeStore, "ge
       if (personal) vault.requireLease(nodeId, p);
       return vault.writeback(nodeId, p, personal);
     },
-    "device.account": async (): Promise<NodeResult<"device.account">> => {
+    "device.account": async (input?: { defaultsOnly?: boolean }): Promise<NodeResult<"device.account">> => {
       const owner = await authorize();
       const box = boxKey();
       if (!owner || !box) throw new NodeCallError("EUNSUPPORTED", "signed device key required");
+      if (input?.defaultsOnly) return { defaults: await defaults(owner), credentials: [] };
       const credentials = [];
       for (const [provider, envVar] of Object.entries(providers)) {
         const key = { subject: owner, provider, dirName: provider };

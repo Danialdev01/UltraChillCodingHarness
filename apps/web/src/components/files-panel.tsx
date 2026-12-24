@@ -666,7 +666,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       setSelectedPaths(new Set([path]))
       setMode("file")
 
-      // An image or a PDF has no text to read and no buffer to hold: the
+      // An image, a PDF or a video has no text to read and no buffer to hold: the
       // preview loads the bytes itself from `/file/raw`. Reading it here
       // would fetch a megabyte of JPEG only for the server to refuse it as
       // "not text", and leave that refusal on screen as an error.

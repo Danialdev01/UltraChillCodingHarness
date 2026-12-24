@@ -52,7 +52,7 @@ describe("what it refuses to serve inline", () => {
   });
 
   it("refuses a type it does not know rather than guessing one", () => {
-    for (const name of ["clip.mkv", "archive.zip", "font.woff2", "binary", "a.exe"]) {
+    for (const name of ["clip.avi", "archive.zip", "font.woff2", "binary", "a.exe"]) {
       expect(mediaTypeFor(name), name).toBeNull();
     }
   });
@@ -61,6 +61,20 @@ describe("what it refuses to serve inline", () => {
     expect(mediaTypeFor(".agent/browser/videos/flow.webm")).toBe("video/webm");
     expect(mediaTypeFor("demo.MP4")).toBe("video/mp4");
     expect(previewKindFor("flow.webm")).toBe("video");
+  });
+
+  it("plays the other video containers a browser can open", () => {
+    for (const [name, type] of [
+      ["a.m4v", "video/mp4"],
+      ["IMG_0001.MOV", "video/quicktime"],
+      ["a.mkv", "video/x-matroska"],
+      ["a.ogv", "video/ogg"],
+    ] as const) {
+      expect(mediaTypeFor(name), name).toBe(type);
+      expect(previewKindFor(name), name).toBe("video");
+    }
+    // TypeScript, not an MPEG transport stream.
+    expect(previewKindFor("index.ts")).toBeNull();
   });
 
   it("decides from the extension alone, so a rename cannot change the type", () => {

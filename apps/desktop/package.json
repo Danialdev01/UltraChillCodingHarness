@@ -1,6 +1,7 @@
 {
   "name": "@ucch/desktop",
   "version": "0.0.0",
+  "ucchShellMin": "1.0.0",
   "private": true,
   "type": "module",
   "description": "UCCH Native: the desktop app for Windows and Linux.",

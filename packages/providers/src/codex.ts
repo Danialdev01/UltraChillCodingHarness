@@ -242,6 +242,11 @@ export async function probeCodexSandbox(ctx: RunContext, bin: string): Promise<b
   return NO_NAMESPACES.test(`${result.stderr}\n${result.stdout}`) ? false : undefined;
 }
 
+function codexWindowArgs(model?: string | null): string[] {
+  if (model !== "gpt-6.3-astra") return [];
+  return ["-c", `model_context_window=${cliContextWindow("codex", model)}`];
+}
+
 export function codexArgv(input: {
   bin: string;
   model?: string;
@@ -262,7 +267,7 @@ export function codexArgv(input: {
   hooks?: boolean;
 }): string[] {
   const argv = [input.bin, "exec"];
-  argv.push("--json");
+  argv.push("--json", ...codexWindowArgs(input.model));
   // The default sandbox is read-only, which makes the agent look broken.
   // Full access only where Codex's own sandbox cannot start, which is inside
   // a container (codexSandboxMode).
@@ -1043,12 +1048,12 @@ export class CodexProvider implements AgentProvider {
     const appServer = this.transport === "app-server" && !codexRulesPresent(input.ctx.cwd, home);
     const spec = appServer
       ? {
-          argv: codexAppServerArgv({
+          argv: [...codexAppServerArgv({
             bin: this.bin,
             ...(input.noWeb ? { noWeb: true } : {}),
             ...(input.codexMcp ? { mcp: input.codexMcp } : {}),
             ...(hook && caps.hookTrust ? { hookTrust: caps.hookTrust } : {}),
-          }),
+          }), ...codexWindowArgs(input.model)],
           stdin: CODEX_APP_SERVER_INITIALIZE,
           holdStdin: true,
         }
@@ -1110,7 +1115,7 @@ const CODEX_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export async function compactCodexThread(input: ProviderCompactInput, bin: string): Promise<DomainEvent[]> {
   if (!/^[a-zA-Z0-9-]+$/.test(input.resumeToken)) throw new Error("not a Codex session id");
   const ctx = input.ctx;
-  const server = openCodexServer(ctx, bin);
+  const server = openCodexServer(ctx, bin, codexWindowArgs(input.model));
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Codex took too long to compact the session")), input.timeoutMs ?? CODEX_COMPACT_TIMEOUT_MS);

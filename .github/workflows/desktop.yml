@@ -28,7 +28,8 @@ permissions:
 
 env:
   SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-  VERSION: 0.${{ github.run_number }}.0
+  # Shell 1 introduces project navigation and the streaming router IPC.
+  VERSION: 1.${{ github.run_number }}.0
 
 jobs:
   build:

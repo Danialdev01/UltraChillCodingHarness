@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { applyRange, unsatisfiable } from "./http-range.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { mediaTypeFor, normalizeWorkspacePath } from "@ucch/protocol";
+import { mediaTypeFor, normalizeWorkspacePath, previewKindFor } from "@ucch/protocol";
 import { EmailBody, NEW_PASSWORD_MIN, SignInBody, type EmailSignIn } from "./email-sign-in.js";
 import {
   SHARE_MAX_PATHS,
@@ -360,7 +360,9 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
   /**
    * A shared file's bytes: inline for a picture or PDF the share page
    * previews, under the same sandboxing headers as the project's own
-   * preview; as a download otherwise, or whenever `download=1` asks.
+   * preview; as a download otherwise, or whenever `download=1` asks. The
+   * preview cap holds only what the page loads whole: a download or a video
+   * is streamed, and may be any size.
    */
   app.get<{ Params: Token; Querystring: { path?: string; download?: string } }>(
     "/api/shares/:token/raw",
@@ -371,10 +373,15 @@ export function registerFileShareRoutes(app: FastifyInstance, deps: FileShareRou
       if (!path) return reply;
       const mediaType = request.query.download ? null : mediaTypeFor(path);
       try {
-        const result = await files.readBytesPublic(seen.share.projectId, path, request.headers.range);
+        const result = await files.readBytesPublic(
+          seen.share.projectId,
+          path,
+          request.headers.range,
+          !mediaType || previewKindFor(path) === "video" ? Infinity : undefined,
+        );
         if (result.kind === "unsatisfiable") return unsatisfiable(reply, result.size);
         if (result.kind === "too_large") {
-          return reply.code(413).send({ error: `this file is ${result.size} bytes, too large to download here` });
+          return reply.code(413).send({ error: `this file is ${result.size} bytes, too large to preview here` });
         }
         if (result.kind !== "file") return reply.code(404).send({ error: "this file is no longer in the project" });
         applyRange(reply, result.range, result.size);

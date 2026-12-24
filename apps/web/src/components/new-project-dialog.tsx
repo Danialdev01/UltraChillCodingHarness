@@ -1,4 +1,6 @@
 "use client";
+import { ProjectLocation } from "./project-location";
+import { peerBridge, useDesktopSide } from "@/lib/native-client";
 import { OpenNativeFolder } from "./open-native-folder";
 
 import * as React from "react";
@@ -174,6 +176,9 @@ export function NewProjectDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const router = useTransitionRouter();
+  const side = useDesktopSide();
+  const canSwitch = Boolean(side && peerBridge()?.createPeerProject);
+  const local = canSwitch && side === "local";
   const hrefOf = useProjectHref();
   const toast = useToast();
   const [source, setSource] = React.useState<Source>("git");
@@ -667,8 +672,8 @@ export function NewProjectDialog({
       busy={busy}
       icon={FolderPlusIcon}
       title="Create a new project"
-      onSubmit={submit}
-      footer={
+      onSubmit={local ? (event) => event.preventDefault() : submit}
+      footer={local ? null :
         <FormDialogFooter hint="Isolated workspace" hintIcon={LockIcon} busy={busy} disabled={!command || Boolean(projectKeyError)}>
           {stage === "repo"
             ? "Creating repository…"
@@ -684,7 +689,9 @@ export function NewProjectDialog({
         </FormDialogFooter>
       }
     >
-            <OpenNativeFolder workspaceId={workspaceId} disabled={busy} onOpened={(hash) => { onOpenChange(false); router.push(hrefOf(hash)); }} onOpenedElsewhere={() => onOpenChange(false)} />
+      <ProjectLocation disabled={busy} onClose={() => onOpenChange(false)} />
+      {(!canSwitch || local) && <OpenNativeFolder workspaceId={workspaceId} disabled={busy} onOpened={(hash) => { onOpenChange(false); router.push(hrefOf(hash)); }} onOpenedElsewhere={() => onOpenChange(false)} />}
+      {!local && <>
             <OptionTabs
               value={source}
               onChange={(value) => {
@@ -1060,6 +1067,7 @@ export function NewProjectDialog({
                 {error}
               </p>
             )}
+      </>}
     </FormDialog>
   );
 }

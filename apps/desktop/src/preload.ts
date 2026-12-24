@@ -12,7 +12,9 @@ contextBridge.exposeInMainWorld("ucchNative", {
   cancelSignIn: () => ipcRenderer.invoke("ucch:sign-in-cancel"),
   openAccount: (path?: string) => ipcRenderer.invoke("ucch:open-account", path),
   signOut: () => ipcRenderer.invoke("ucch:sign-out"),
-  openFolder: (input: { workspaceId: string; path: string; gitInit: boolean }) => ipcRenderer.invoke("ucch:open-folder", input),
+  nativeSync: (hash: string, action: string, workspaceId?: string) => ipcRenderer.invoke("ucch:native-sync", hash, action, workspaceId),
+  canCreateFolder: true,
+  openFolder: (input: { workspaceId: string; path: string; gitInit: boolean; create?: { name: string; remote?: string } }) => ipcRenderer.invoke("ucch:open-folder", input),
   pickFolder: () => ipcRenderer.invoke("ucch:pick-folder") as Promise<string | null>,
   cloudImport: {
     options: () => ipcRenderer.invoke("ucch:import-options"),

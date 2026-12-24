@@ -58,6 +58,15 @@ export async function listProjects(get: Get, which: { workspace: string | null }
   return { projects, places, workspaceId: (live.find((w) => w.id === boot.activeWorkspaceId) ?? live[0])?.id ?? null };
 }
 
+/** Resolve the destination here so a remote page can never supply a local URL. */
+export async function creationPath(get: Get, workspace: string | null): Promise<string> {
+  const boot = await get(`/api/bootstrap${workspace ? `?ws=${encodeURIComponent(workspace)}` : ""}`) as { workspaces: Workspace[]; activeWorkspaceId: string | null };
+  const live = boot.workspaces.filter(w => !w.archived && w.kind !== "session" && HASH.test(w.hash));
+  const target = live.find(w => w.id === boot.activeWorkspaceId) ?? live[0];
+  if (!target) throw new Error("Create a project workspace first");
+  return `/${target.hash}?newProject=1`;
+}
+
 /** The address of a listed project, one of its sessions, or its new-session dialog. Null for anything not listed. */
 export function peerPath(places: PeerPlaces, input: unknown): string | null {
   const { project, session, newSession } = (input ?? {}) as { project?: unknown; session?: unknown; newSession?: unknown };

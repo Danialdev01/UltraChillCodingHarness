@@ -1,3 +1,4 @@
+import { routerRelay, type RouterSession } from "./router-relay.js";
 import { prepareDatabase } from "./database-template.js";
 import { rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -38,6 +39,7 @@ export interface RuntimeEnv {
 export class UtilityRuntime implements RuntimeControl {
   readonly #env: RuntimeEnv;
   readonly secret = randomBytes(32).toString("base64url");
+  routerSession: () => RouterSession | null = () => null;
   #children = new Map<string, UtilityProcess>();
   #stopping = false;
   #serverPort = 0;
@@ -121,23 +123,25 @@ export class UtilityRuntime implements RuntimeControl {
     });
     child.stdout?.on("data", (d: Buffer) => this.#env.log(`[${which}] ${d.toString().trimEnd()}`));
     child.stderr?.on("data", (d: Buffer) => this.#env.log(`[${which}] ${d.toString().trimEnd()}`));
+    const relay = routerRelay(() => this.routerSession(), message => {
+      if (this.#children.get(which) === child) child.postMessage(message);
+    });
+    child.once("exit", () => relay.close());
     child.on("message", (message: unknown) => {
       if (this.#children.get(which) !== child) return;
       const type = (message as { type?: string })?.type;
-      if (which === "server" && (type === "login-acquire" || type === "login-release")) {
-        const headless = this.#children.get("headless");
-        if (headless) headless.postMessage(message);
-        else if (type === "login-acquire") child.postMessage({ type: "login-result", runId: (message as { runId: string }).runId, dir: null });
+      if (which === "server" && type === "router-request") {
+        relay.request(message as Parameters<typeof relay.request>[0]);
+        return;
+      }
+      if (which === "server" && type === "router-cancel") {
+        relay.cancel((message as { id: string }).id);
         return;
       }
       // The server's usage records for the headless roll-up and outbox. With no
       // device signed in there is nobody to upload to; the next write resends the day.
       if (which === "server" && type === "usage-days") {
         this.#children.get("headless")?.postMessage(message);
-        return;
-      }
-      if (which === "headless" && type === "login-result") {
-        this.#children.get("server")?.postMessage(message);
         return;
       }
       if (which === "headless" && type === "device-account") this.#postAccount(message);

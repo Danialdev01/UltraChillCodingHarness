@@ -13,7 +13,11 @@ chmod +x UCCH-linux-x64.AppImage
 
 Sign in to your UCCH account in the window, as you do in a browser. There is no separate local account. The first account to sign in owns the projects on this computer, and signing in also links the computer to that account. Check **Settings → Account → Desktop apps** to see linked devices, rename a computer or sign it out. A computer signed out there is not linked again until you choose **Link this computer** in the tray menu.
 
-The sidebar lists your cloud projects and the projects on this computer together. Use **+** beside either to start a session. To add a folder, choose **New project → Open folder**.
+The sidebar lists your cloud projects and the projects on this computer together. Use **+** beside either to start a session. Use the dashboard’s **All**, **Local** and **Cloud** filters to narrow the list. In **New project**, choose **This device**, then open an existing folder, create an empty folder, enter a GitHub repository as `owner/repository`, or paste an HTTPS or SSH Git URL. Clones use local Git authentication. For a new folder or clone, select its parent directory.
+
+Open **Settings → AI providers** from a local project. Sign in separately to Claude Code, Codex and Antigravity on the device. Install the Antigravity CLI (`agy`) on the device’s PATH before starting UCCH. Local CLI sessions use their own profiles, including for subagents. The native agent loop uses the cloud account’s OpenRouter and AnonRouter keys. Prompts and relevant context go through the cloud even with file sync disabled. Tools run locally.
+
+File sync is optional. Select a cloud workspace during creation or in the project’s device settings. Review what the workspace will receive before enabling it. Stopping sync leaves both copies in place.
 
 - **Offline:** after the first sign-in, projects on this computer open without a connection. Cloud projects show as unavailable.
 - **Log out:** this hides the projects on this computer until their owner signs in again. The files stay where they are.

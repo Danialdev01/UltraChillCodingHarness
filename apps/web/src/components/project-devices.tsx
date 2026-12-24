@@ -1,5 +1,6 @@
 "use client"
 
+import { NativeSync } from "./native-sync"
 import { useState } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { CloudIcon, LaptopIcon } from "lucide-react"
@@ -67,7 +68,9 @@ export function ProjectDevices({ project, threadId, running, openFile }: {
           {conflicts.length > 0 && <span className="text-destructive whitespace-nowrap"> · Conflicts ({conflicts.length})</span>}
         </summary>
         <div className="max-h-[40dvh] space-y-3 overflow-auto py-2">
-          {mode === "native" && info && <p className="text-muted-foreground">Files and sessions stay on this computer. To work on it from anywhere, import it to the cloud under Manage → Git.</p>}
+          {mode === "native" && info && (nodeId && desktopBridge()?.nativeSync
+            ? <NativeSync hash={project.hash} offline={offline} />
+            : <p className="text-muted-foreground">Files and sessions stay on this computer. Link your device to enable file sync.</p>)}
           {info && (!nodeId || info.loginExpired) && <Button size="sm" disabled={offline || update.isPending} onClick={() => update.mutate("sign-in")}>Sign in</Button>}
           {mode === "sync" && sync?.devices.map((device) => (
             <p key={device.nodeId} className="break-words">{device.name} · <span className="capitalize">{device.state.replaceAll("_", " ")}</span>

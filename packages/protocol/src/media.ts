@@ -41,6 +41,12 @@ const PREVIEWABLE: ReadonlyMap<string, { type: string; kind: PreviewKind }> = ne
   // recordings (`browser_record`) are WebM.
   ["webm", { type: "video/webm", kind: "video" }],
   ["mp4", { type: "video/mp4", kind: "video" }],
+  ["m4v", { type: "video/mp4", kind: "video" }],
+  // Containers a browser may or may not play, depending on the codec inside:
+  // the preview says so, and offers the download, when it cannot.
+  ["mov", { type: "video/quicktime", kind: "video" }],
+  ["mkv", { type: "video/x-matroska", kind: "video" }],
+  ["ogv", { type: "video/ogg", kind: "video" }],
 ] as const);
 
 /** The extension in lowercase, without the dot. Empty when there is none. */

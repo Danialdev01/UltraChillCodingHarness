@@ -466,7 +466,7 @@ export const NODE_METHODS = {
   "bridge.connect": { params: z.object({}), result: z.object({}) },
   "creds.writeback": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({ accepted: z.boolean(), version: z.number().int() }) },
   "device.account": {
-    params: z.object({}),
+    params: z.object({ defaultsOnly: z.boolean().optional() }),
     result: z.object({
       defaults: z.object({
         owner: z.string(), harness: z.string(), model: z.string(),

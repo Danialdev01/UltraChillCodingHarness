@@ -174,6 +174,8 @@ function extensions(
     // Vim's own selection is drawn rather than native, which is what makes
     // block-wise visual mode possible: it is several ranges at once.
     drawSelection(),
+    // Without this only one line of a block would be kept.
+    EditorState.allowMultipleSelections.of(true),
     // Its colours, and the current line drawn beneath it.
     editorSelection(),
     rectangularSelection(),

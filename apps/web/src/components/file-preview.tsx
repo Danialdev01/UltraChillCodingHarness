@@ -1,17 +1,18 @@
 "use client"
 
 import * as React from "react"
-import { AlertCircleIcon, FileTextIcon, ImageIcon } from "lucide-react"
+import { AlertCircleIcon, DownloadIcon } from "lucide-react"
 import { extensionOf, previewKindFor } from "@ucch/protocol/plain"
 
 import { ImageViewer } from "@/components/image-viewer"
 import { PdfViewer } from "@/components/pdf-viewer"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { basename, rawFileUrl } from "@/lib/files-api"
+import { basename, downloadUrl, rawFileUrl } from "@/lib/files-api"
 import type { ProjectTarget } from "@/lib/project-target"
 
 /**
- * An image or a PDF, where the text editor would otherwise be.
+ * An image, a PDF or a video, where the text editor would otherwise be.
  *
  * The bytes come from `/file/raw`, which serves them under a type derived
  * from the extension and behind a CSP that sandboxes the response. The
@@ -25,6 +26,9 @@ import type { ProjectTarget } from "@/lib/project-target"
  * A PDF goes in the browser's own viewer, which is the only sensible way to
  * page through one -- through `PdfViewer`, which says why that cannot be a
  * plain sandboxed `<iframe>` on this URL.
+ *
+ * A video goes in a `<video>`, which runs nothing and asks for the bytes by
+ * range, so one of any size starts and seeks without being loaded whole.
  */
 export function FilePreview({ hash, path, src }: { hash: ProjectTarget; path: string; src?: string }) {
   const kind = previewKindFor(path)
@@ -49,14 +53,28 @@ export function FilePreview({ hash, path, src }: { hash: ProjectTarget; path: st
         <div className="text-muted-foreground flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-sm">
           <AlertCircleIcon className="text-destructive size-5" />
           <p>{basename(path)} could not be displayed.</p>
-          <p className="text-xs">
-            It may be too large to preview, or not a valid {kind === "pdf" ? "PDF" : kind === "video" ? "video" : "image"}.
+          <p className="text-center text-xs">
+            {kind === "video"
+              ? "This browser may not support its format, or the file is not a valid video."
+              : `It may be too large to preview, or not a valid ${kind === "pdf" ? "PDF" : "image"}.`}
           </p>
+          {kind === "video" && !src && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              render={<a href={downloadUrl(hash, path)} download={basename(path)} />}
+            >
+              <DownloadIcon /> Download
+            </Button>
+          )}
         </div>
       ) : kind === "video" ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4">
           <video
+            key={source}
             src={source}
+            aria-label={basename(path)}
             controls
             playsInline
             preload="metadata"

@@ -1,12 +1,12 @@
+import { deviceModels, nativeRouter } from "./native-router.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { statfs } from "node:fs/promises";
 import { mkdir } from "@ucch/workspace-fs/fs";
 import { readFile } from "@ucch/workspace-fs/fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
-import { buffer as streamBuffer } from "node:stream/consumers";
 import compress from "@fastify/compress";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
@@ -28,6 +28,7 @@ import {
   MAX_AVATAR_BYTES,
   MAX_INLINE_ATTACHMENT_CHARS,
   mediaTypeFor,
+  previewKindFor,
   projectUrl,
   ProviderId,
   readAgentSettings,
@@ -138,7 +139,6 @@ import { registerDeviceRoutes } from "./nodes/device-routes.js";
 import { DrizzleNativeStore, nativeHandlers } from "./nodes/native-store.js";
 import { ensureCli, nativeLaunch, prepareGit } from "./native-tools.js";
 import { nativeFolders } from "./native-folders.js";
-import { nativeLogin } from "./native-login.js";
 import { nativeAccount } from "./native-account.js";
 import { hasLocalSecret, LOCAL_SECRET_HEADER } from "./native-shell.js";
 import { diskThreshold, isFull, rank } from "./nodes/placement.js";
@@ -188,7 +188,7 @@ import {
   anonCatalogue,
   checkBalanceKeyLive,
   checkModelKeyLive,
-  setModelKeyBase,
+  setModelKeyBase, baseUrlFor,
 } from "./model-keys.js";
 import { anonRouterCredits, openRouterCredits, type KeyCredits } from "./key-credits.js";
 import { accountQuotasFor } from "./account-quotas.js";
@@ -301,7 +301,7 @@ import { PairingService } from "./connect/pairing.js";
 import { needsApproval, registerConnectRoutes } from "./connect/connect-routes.js";
 import { allowedOriginsWith, clientIp, isConnectRequest, requestIsHttps, type RequestLike } from "./connect/request-origin.js";
 
-const config = loadConfig();
+const config = { ...loadConfig() };
 const localPrincipal = config.DEV_AUTH_BYPASS || config.UCCH_NATIVE === "1";
 const launchSecret = process.env.UCCH_LOCAL_SECRET;
 delete process.env.UCCH_LOCAL_SECRET;
@@ -706,6 +706,12 @@ const uploads = new UploadStore(
  * rollback: the provider is gone, its turns refused, its history kept.
  */
 // With ANTIGRAVITY_BIN unset, the `agy` the image installed, through the link updates replace.
+if (config.UCCH_NATIVE) {
+  config.ANTIGRAVITY_PILOT_USER_ID = DEV_USER_ID;
+  config.ANTIGRAVITY_BIN ||= process.env.PATH?.split(delimiter)
+    .filter(dir => isAbsolute(dir)).map(dir => join(dir, process.platform === "win32" ? "agy.exe" : "agy"))
+    .find(file => existsSync(file)) ?? harnessUpdater.managedAgy;
+}
 const antigravityAtBoot = antigravityPilot({ ...config, ANTIGRAVITY_BIN: config.ANTIGRAVITY_BIN || harnessUpdater.managedAgy });
 if (antigravityAtBoot.enabled) console.log(JSON.stringify({ msg: "Antigravity pilot enabled for one user", sandbox: antigravityAtBoot.sandbox }));
 else if (config.ANTIGRAVITY_BIN || config.ANTIGRAVITY_PILOT_USER_ID) console.warn(JSON.stringify({ msg: `Antigravity pilot disabled: ${antigravityAtBoot.reason}` }));
@@ -6252,7 +6258,14 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string; download?: str
     if (!mediaType) return reply.code(415).send({ error: "this file cannot be previewed" });
 
     try {
-      const result = await workspaceFiles.readBytesRanged(tree, request.query.path, request.headers.range);
+      // The preview cap is for what the page loads whole. A download goes to
+      // disk and a video is played by range, so either may be any size.
+      const result = await workspaceFiles.readBytesRanged(
+        tree,
+        request.query.path,
+        request.headers.range,
+        download || previewKindFor(request.query.path) === "video" ? Infinity : undefined,
+      );
       switch (result.kind) {
         case "unsatisfiable":
           return unsatisfiable(reply, result.size);
@@ -6290,9 +6303,9 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string; download?: str
  *
  * Walked the way the tree is -- `.git` left out and `node_modules` and the
  * like not entered -- and streamed one file at a time, so a large folder is
- * never one buffer. A file that cannot be read (gone since the walk, a link
- * out of the tree, over the preview cap) is left out rather than failing
- * the whole archive.
+ * never one buffer, whatever is in it. A file that cannot be opened (gone
+ * since the walk, a link out of the tree) is left out rather than failing the
+ * whole archive.
  */
 app.get<{ Params: { hash: string }; Querystring: { path?: string } }>(
   "/api/projects/:hash/folder/zip",
@@ -6312,9 +6325,9 @@ app.get<{ Params: { hash: string }; Querystring: { path?: string } }>(
       const entries = listed.paths.map((path) => ({
         // Named from the folder down, so it unpacks as the folder itself.
         name: path.slice(prefix.length),
-        read: async () => {
-          const result = await workspaceFiles.readBytes(tree, path);
-          return result.kind === "file" ? streamBuffer(result.stream) : null;
+        open: async () => {
+          const result = await workspaceFiles.readBytesRanged(tree, path, undefined, Infinity);
+          return result.kind === "file" ? result : null;
         },
       }));
       return reply
@@ -7710,10 +7723,50 @@ app.put("/api/settings/default-provider", async (request, reply) => {
  * more often than that. A failed fetch serves the last good list rather than
  * emptying the picker.
  */
+if (!config.UCCH_NATIVE) app.post("/api/native-router/chat", { bodyLimit: 32 * 1024 * 1024 }, async (request, reply) => {
+  const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
+  if (!principal || request.headers["x-router-owner"] !== principal.userId) return reply.code(401).send();
+  const keyId = request.headers["x-router-key"];
+  const payload = z.object({ model: z.string().min(1), messages: z.array(z.unknown()), stream: z.literal(true) }).passthrough().safeParse(request.body);
+  if (!payload.success || (keyId && !z.string().uuid().safeParse(keyId).success)) return reply.code(400).send();
+  let source;
+  if (typeof keyId === "string" && keyId) source = await modelKeyStore.use(principal.userId, keyId);
+  else {
+    const [row] = await db.select({ encrypted: accountOpenRouterKey }).from(users).where(eq(users.id, principal.userId)).limit(1);
+    const key = decryptOrNull(row?.encrypted ?? null);
+    if (key) {
+      keyUsage.touch(principal.userId, "openrouter");
+      source = { kind: "openrouter" as const, key };
+    }
+  }
+  if (!source) return reply.code(422).send();
+  const controller = new AbortController();
+  reply.raw.once("close", () => controller.abort());
+  const upstream = await fetch(baseUrlFor(source.kind) + "/chat/completions", {
+    method: "POST", redirect: "error", signal: controller.signal,
+    headers: { authorization: "Bearer " + source.key, "content-type": "application/json", "x-title": "UCCH" },
+    body: JSON.stringify(payload.data),
+  }).catch(() => null);
+  if (!upstream?.ok || !upstream.body) {
+    await upstream?.body?.cancel();
+    return reply.code(502).send();
+  }
+  return reply.type("text/event-stream").header("cache-control", "no-store").send(Readable.from(upstream.body));
+});
+
 app.get("/api/models", async (request, reply) => {
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
 
+  if (request.headers["x-router-owner"] && request.headers["x-router-owner"] !== principal.userId) return reply.code(403).send();
+  if (nativeRouter) {
+    try {
+      return await deviceModels();
+    } catch {
+      // Keep the offline picker usable for local harnesses.
+      return { models: [], defaultKey: false, keys: [], catalogues: { openrouter: [], anonrouter: [] } };
+    }
+  }
   // The cache lives in `openrouter.ts` now: the agent needs the same
   // catalogue to read each model's window before deciding to compact, and
   // two caches would have meant two answers to the same question.
@@ -8312,7 +8365,6 @@ if (config.UCCH_NATIVE) {
   });
   await db.update(workspaces).set({ name: "This computer" }).where(and(eq(workspaces.ownerUserId, DEV_USER_ID), eq(workspaces.name, "Personal")));
   const account = await nativeAccount(db, config.CREDS_ROOT);
-  providerService.borrowLogin = nativeLogin(async () => (await account()).defaults?.owner);
   app.get("/api/native/account", async (_request, reply) => {
     reply.header("cache-control", "no-store");
     return account();

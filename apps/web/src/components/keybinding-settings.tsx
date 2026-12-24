@@ -17,7 +17,7 @@ const CHOICES: { id: EditorKeybindings; label: string; hint: string }[] = [
   {
     id: "vim-emacs",
     label: "Vim + Emacs",
-    hint: "Vim modes, motions and the : command line, with emacs chords and Doom's space leader on top: SPC s s searches the file, SPC . finds one, SPC , switches.",
+    hint: "Vim modes, motions and the : command line, with emacs chords and Doom's space leader on top: SPC s s searches the file, SPC . finds one, SPC , switches. Yank, delete and p use the system clipboard.",
   },
   { id: "none", label: "Off", hint: "Plain editing: arrows, shift-select, ctrl-Z." },
 ]

@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { InlineError } from "@/components/layout/inline-error"
+import { desktopBridge, useDesktopSide } from "@/lib/native-client"
 import dynamic from "next/dynamic"
 import {
   AlertTriangleIcon,
@@ -177,6 +178,7 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number |
  * label is the most any of it reveals.
  */
 export function ProviderSettings() {
+  const local = useDesktopSide() === "local"
   const [data, setData] = React.useState<ProvidersResponse | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [refreshing, setRefreshing] = React.useState(false)
@@ -184,6 +186,11 @@ export function ProviderSettings() {
   const [login, setLogin] = React.useState<{ program: LoginProgram; profileId?: string } | null>(null)
   const [accounts, setAccounts] = React.useState<AgentAccount[] | null>(null)
   const [selected, setSelected] = React.useState<ListedId | null>(null)
+  React.useEffect(() => {
+    if (!local) return
+    const login = new URLSearchParams(window.location.search).get("login")
+    if (login === "claude" || login === "codex" || login === "antigravity") setSelected(login)
+  }, [local])
   const isServerAdmin = useMe()?.isServerAdmin ?? false
   const [updating, setUpdating] = React.useState(false)
   const [updateResults, setUpdateResults] = React.useState<HarnessUpdateResult[] | null>(null)
@@ -253,9 +260,9 @@ export function ProviderSettings() {
     <div className="flex flex-col gap-7">
       <section aria-labelledby="providers-heading" className="flex w-full flex-col gap-3">
         {/* A: header row */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 id="providers-heading" className="text-lg font-semibold">
-            AI providers
+            {local ? "AI providers on this device" : "AI providers"}
           </h1>
           <div className="flex items-center gap-1">
             {isServerAdmin && <UpdateHarnessesButton busy={updating} onRun={() => void runUpdate()} />}
@@ -276,6 +283,11 @@ export function ProviderSettings() {
           </div>
         </div>
 
+        {local && (
+          <p className="text-muted-foreground text-sm">
+            Sign in to Claude Code, Codex and Antigravity separately on this device. These logins stay here and apply to local projects.
+          </p>
+        )}
         {(updateResults || updateError) && (
           <HarnessUpdateResults
             results={updateResults}
@@ -822,7 +834,8 @@ interface CliRowsProps {
 }
 
 function ClaudeRows({ card, accounts, compact, onLogin, onChanged }: CliRowsProps) {
-  const usable = Boolean(card?.enabled && card.installed)
+  const local = useDesktopSide() === "local"
+  const usable = Boolean(card?.enabled && (card.installed || local))
   return (
     <>
       <StatusRow card={card} />
@@ -870,7 +883,8 @@ function CodexRows({ card, accounts, compact, onLogin, onChanged }: CliRowsProps
     }
   }
 
-  const usable = Boolean(card?.enabled && card.installed)
+  const local = useDesktopSide() === "local"
+  const usable = Boolean(card?.enabled && (card.installed || local))
   // The first warning is the spec's own text; the rest are probe findings.
   const [advisory, ...findings] = card?.warnings ?? []
 
@@ -915,6 +929,14 @@ function CodexRows({ card, accounts, compact, onLogin, onChanged }: CliRowsProps
 }
 
 function NativeRows({ onChanged }: { onChanged: () => void }) {
+  if (useDesktopSide() === "local" && desktopBridge()?.openAccount) {
+    return (
+      <div className="flex flex-col items-start gap-3 border-t px-5 py-4">
+        <p className="text-muted-foreground text-sm">OpenRouter and AnonRouter use your cloud account. Requests send prompts and relevant project context through UCCH even when sync is off. Tools run on this device.</p>
+        <Button variant="outline" size="sm" onClick={() => void desktopBridge()?.openAccount?.("/setting/ai-provider")}>Manage cloud API keys</Button>
+      </div>
+    )
+  }
   return (
     <>
       <h3 className="flex items-center gap-2 border-t px-5 pt-5 pb-1 text-sm font-semibold">

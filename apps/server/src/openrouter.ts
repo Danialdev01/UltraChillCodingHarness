@@ -398,12 +398,39 @@ export async function streamCompletion(
    * Another OpenAI-compatible provider's API root (AnonRouter, for a turn on
    * a named key of that kind). OpenRouter's own when absent.
    */
-  options: { baseUrl?: string } = {},
+  options: { baseUrl?: string; relay?: (body: string) => Response } = {},
 ): Promise<CompletionResult> {
   const tools = request.tools ?? [];
   const plugins = request.plugins ?? [];
 
-  const response = await fetch(`${options.baseUrl ?? base}/chat/completions`, {
+  const body = JSON.stringify({
+    model: request.model,
+    messages: withCacheBreakpoints(request.messages, request.model),
+    stream: true,
+    // Without a ceiling the reply is bounded by whatever the provider
+    // defaults to, and the room the context budget holds back for it is a
+    // number nothing enforces.
+    ...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
+    // Without this the stream carries no cache or cost figures, and the
+    // cache canary in the harness would read zero for ever and call it a
+    // tuning problem rather than the missing flag it was.
+    usage: { include: true },
+    ...(request.effort && request.effort !== "off"
+      ? { reasoning: { effort: request.effort } }
+      : {}),
+    // An empty array is not the same as an absent field: several providers
+    // reject `tools: []`, and one that accepts it may still switch to a
+    // tool-calling prompt template and change the reply. `tool_choice`
+    // without tools is meaningless, so it is nested inside.
+    ...(tools.length > 0
+      ? {
+          tools,
+          ...(request.toolChoice ? { tool_choice: request.toolChoice } : {}),
+        }
+      : {}),
+    ...(plugins.length > 0 ? { plugins } : {}),
+  });
+  const response = options.relay ? options.relay(body) : await fetch(`${options.baseUrl ?? base}/chat/completions`, {
     method: "POST",
     signal: request.signal,
     headers: {
@@ -413,33 +440,7 @@ export async function streamCompletion(
       // for them and they cost nothing to send.
       "x-title": "UCCH",
     },
-    body: JSON.stringify({
-      model: request.model,
-      messages: withCacheBreakpoints(request.messages, request.model),
-      stream: true,
-      // Without a ceiling the reply is bounded by whatever the provider
-      // defaults to, and the room the context budget holds back for it is a
-      // number nothing enforces.
-      ...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
-      // Without this the stream carries no cache or cost figures, and the
-      // cache canary in the harness would read zero for ever and call it a
-      // tuning problem rather than the missing flag it was.
-      usage: { include: true },
-      ...(request.effort && request.effort !== "off"
-        ? { reasoning: { effort: request.effort } }
-        : {}),
-      // An empty array is not the same as an absent field: several providers
-      // reject `tools: []`, and one that accepts it may still switch to a
-      // tool-calling prompt template and change the reply. `tool_choice`
-      // without tools is meaningless, so it is nested inside.
-      ...(tools.length > 0
-        ? {
-            tools,
-            ...(request.toolChoice ? { tool_choice: request.toolChoice } : {}),
-          }
-        : {}),
-      ...(plugins.length > 0 ? { plugins } : {}),
-    }),
+    body,
   });
 
   if (!response.ok || !response.body) {

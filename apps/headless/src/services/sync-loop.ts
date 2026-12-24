@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { NodeResult } from "@ucch/protocol";
@@ -248,16 +248,29 @@ export class DeviceSyncLoop {
   async syncProject(call: SyncCall, projectId: string, root: string): Promise<SyncReport> {
     const nodeId = this.options.nodeId();
     if (!nodeId) throw new Error("this device has no node id yet");
+    let ignore = createIgnore();
+    const native = root.startsWith("ucch-native:");
+    if (native) {
+      const hash = root.slice("ucch-native:".length);
+      if (!/^[a-z0-9]{6,40}$/i.test(hash)) throw new Error("Invalid native project");
+      const link = JSON.parse(await readFile(join(this.dir, "links", hash + ".json"), "utf8")) as { id: string; path: string };
+      if (link.id !== projectId || await realpath(link.path) !== link.path) throw new Error("Native project folder changed");
+      root = link.path;
+      ignore = await nativeIgnore(root);
+      // Re-read ignore rules on every round.
+      this.sides.delete(projectId);
+    }
     let entry = this.sides.get(projectId);
     if (!entry || entry.root !== root) {
       const refresh = this.options.refreshGit ?? refreshGitIndex;
+      const Side = native ? NativeSide : FolderSide;
       entry = {
         root,
-        side: new FolderSide({
+        side: new Side({
           nodeId,
           root,
           versions: jsonVersionStore(join(this.dir, "versions", `${projectId}.json`), this.options.fs),
-          ignore: createIgnore(),
+          ignore,
           ...(this.options.fs ? { fs: this.options.fs } : {}),
           afterPull: async (paths) => {
             if (touchesGit(paths)) await refresh(root);
@@ -267,7 +280,7 @@ export class DeviceSyncLoop {
       this.sides.set(projectId, entry);
     }
     const relay = new RemoteChunkStore(call);
-    return syncOnce(entry.side, new RemoteMainSide(call, projectId, relay), { relay });
+    return syncOnce(entry.side, new RemoteMainSide(call, projectId, relay), { relay, ignore });
   }
 
   /** Every 10 s: learns which sessions it holds (a Run here moves one to it), renews them, takes their messages. */
@@ -360,5 +373,50 @@ export class DeviceSyncLoop {
 
   private persistCursors(): Promise<void> {
     return this.persist("cursors.json", () => JSON.stringify({ v: 1, cursors: this.cursors } satisfies CursorFile));
+  }
+}
+
+/** Working files only. Git history, local keys and agent state stay private. */
+export async function nativeIgnore(root: string) {
+  const text = await readFile(join(root, ".ucchignore"), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return "";
+  });
+  const base = createIgnore({ ignoreFiles: { "": text } });
+  const ignored = new Set<string>();
+  const hasGit = await realpath(join(root, ".git")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (hasGit) {
+    const { stdout } = await promisify(execFile)("git", ["ls-files", "-zo", "--ignored", "--exclude-standard", "--directory"], { cwd: root, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    for (const path of stdout.split("\0")) if (path) ignored.add(path.replace(/\/$/, ""));
+  }
+  return (path: string) => {
+    if (base(path) || /[\\:\x00]/.test(path)) return true;
+    const parts = path.split("/");
+    return parts.some((part, i) => !part || /[. ]$/.test(part) || ignored.has(parts.slice(0, i + 1).join("/")) ||
+      /^(?:\.git|\.gitignore|\.ucchignore|\.ucch|\.agent|\.ssh|\.aws|\.env(?:\..*)?|\.npmrc|\.netrc|\.git-credentials|credentials(?:\.json)?|id_(?:rsa|ed25519)|.*\.(?:pem|key|p12|pfx))$/i.test(part));
+  };
+}
+
+/** The scanner skips symlinks. A pull must also refuse writes through them. */
+class NativeSide extends FolderSide {
+  override async write(...args: Parameters<FolderSide["write"]>) {
+    let current = this.root;
+    for (const part of args[0].split("/")) {
+      current = join(current, part);
+      const info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return null;
+      });
+      if (info?.isSymbolicLink()) throw new Error("Cannot sync through a symbolic link.");
+    }
+    const temp = await lstat(current + ".ucch-sync.tmp").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (temp?.isSymbolicLink()) throw new Error("Cannot sync through a symbolic link.");
+    return super.write(...args);
   }
 }

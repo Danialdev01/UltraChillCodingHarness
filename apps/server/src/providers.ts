@@ -1,3 +1,4 @@
+import { deviceModels, nativeRouter } from "./native-router.js";
 import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { routeOf } from "@ucch/workspace-fs";
 import { readdir, rm } from "@ucch/workspace-fs/fs";
@@ -230,7 +231,6 @@ export class ProviderService {
    * folder, billed to an API key.
    */
   /** Where every login folder lives: `CREDS_ROOT`. */
-  borrowLogin?: import("./native-login.js").BorrowLogin;
 
   get credsRoot(): string {
     return this.config.CREDS_ROOT;
@@ -397,7 +397,7 @@ export class ProviderService {
   async resolve(
     userId: string,
     id: CliProviderId,
-    options: { openrouterKey?: string; ompPreset?: string; profile?: ProfileRef | null; launchCwd?: string; onLogin?: (release: () => void) => void } = {},
+    options: { openrouterKey?: string; ompPreset?: string; profile?: ProfileRef | null; launchCwd?: string } = {},
   ): Promise<{ provider: AgentProvider; ctx: (cwd: string, scope?: { threadId?: string }) => RunContext }> {
     const provider = this.providers[id];
     if (!provider) throw new Error(`The ${id} provider is not available on this server.`);
@@ -411,13 +411,6 @@ export class ProviderService {
       ...(id === "omp" && options.openrouterKey ? { openrouterKey: options.openrouterKey } : {}),
       ...(id === "omp" && options.ompPreset ? { ompPreset: options.ompPreset } : {}),
     });
-    if (options.onLogin && this.borrowLogin && (id === "claude" || id === "codex") && isDefaultProfile(id, options.profile)) {
-      const login = await this.borrowLogin(userId, id);
-      if (login) {
-        env[id === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"] = login.dir;
-        options.onLogin(login.release);
-      }
-    }
     return {
       provider,
       ctx: (cwd, scope) => {
@@ -475,13 +468,14 @@ export class ProviderService {
   }
 
   async #probeCards(userId: string): Promise<Record<ProviderId, ProviderCard>> {
-    const row = await this.#storedKeys(userId);
+    const keys = nativeRouter
+      ? deviceModels().then(data => data.defaultKey || data.keys.length > 0, () => false)
+      : this.#storedKeys(userId).then(row => Boolean(row?.openrouter || row?.named));
 
     const enabled = cliProvidersEnabled(this.config);
     const probe = async (id: CliProviderId): Promise<ProviderHealth & { models?: AgentProvider["models"] }> => {
-      let release: (() => void) | undefined;
       try {
-        const { provider, ctx } = await this.resolve(userId, id, { onLogin: done => { release = done; } });
+        const { provider, ctx } = await this.resolve(userId, id);
         const context = ctx(this.config.WORKSPACE_ROOT);
         const health = await provider.probe(context);
         if (health.installed && health.authenticated && provider.listModels) {
@@ -499,12 +493,11 @@ export class ProviderService {
           authMode: "none",
           error: error instanceof Error ? error.message : String(error),
         };
-      } finally {
-        release?.();
+
       }
     };
 
-    const [claude, codex, antigravity] = await Promise.all([probe("claude"), probe("codex"), this.#antigravityCard(userId)]);
+    const [claude, codex, antigravity, hasKeys] = await Promise.all([probe("claude"), probe("codex"), this.#antigravityCard(userId), keys]);
 
     const cards: Record<ProviderId, ProviderCard> = {
       native: {
@@ -512,8 +505,8 @@ export class ProviderService {
         label: PROVIDER_LABELS.native,
         installed: true,
         // The default OpenRouter key, or any named key the composer can pick.
-        authenticated: Boolean(row?.openrouter || row?.named),
-        authMode: row?.openrouter || row?.named ? "api-key" : "none",
+        authenticated: hasKeys,
+        authMode: hasKeys ? "api-key" : "none",
         enabled: true,
         models: [],
       },

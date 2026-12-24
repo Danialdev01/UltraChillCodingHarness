@@ -53,7 +53,7 @@ export interface ProjectImportDeps {
   /** Why the workspace takes no more data, or null. */
   quotaRefusal(workspaceId: string): Promise<string | null>;
   /** Creates the project; its clone starts on its own. */
-  create(principal: Principal, input: { workspaceId: string; name: string; repoUrl: string; branch: string; gitAccountId?: string }): Promise<{ id: string; hash: string } | { error: string }>;
+  create(principal: Principal, input: { workspaceId: string; name: string; repoUrl?: string; branch?: string; gitAccountId?: string; sessionBranches?: boolean; syncTarget?: boolean }): Promise<{ id: string; hash: string } | { error: string }>;
   /** Resolves once the project's clone has ended: whether its files are there. */
   cloned(projectId: string): Promise<boolean>;
   now?: () => number;
@@ -110,6 +110,24 @@ export async function registerProjectImports(app: FastifyInstance, deps: Project
 
   /** Also how the desktop learns that this server can import at all. */
   app.get("/api/project-imports", async (request, reply) => ((await person(request, reply)) ? { maxBytes: deps.maxBytes } : reply));
+
+  // A sync target starts empty. The device keeps its checkout and its Git history.
+  app.post("/api/project-imports/sync-target", async (request, reply) => {
+    const principal = await person(request, reply);
+    if (!principal) return reply;
+    const parsed = z.object({ workspaceId: z.string().uuid(), name: z.string().trim().min(1).max(100) }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid sync target" });
+    const { workspaceId, name } = parsed.data;
+    if (!principal.scopes.includes("exec") || !(await deps.canCreate(workspaceId, principal.userId))) {
+      return reply.code(403).send({ error: "You cannot sync to this workspace." });
+    }
+    const refusal = await deps.quotaRefusal(workspaceId);
+    if (refusal) return reply.code(413).send({ error: refusal });
+    const project = await deps.create(principal, { workspaceId, name, sessionBranches: false, syncTarget: true });
+    if ("error" in project) return reply.code(400).send(project);
+    if (!(await deps.cloned(project.id))) return reply.code(409).send({ error: "The cloud project could not be initialized." });
+    return project;
+  });
 
   app.post("/api/project-imports", async (request, reply) => {
     const principal = await person(request, reply);

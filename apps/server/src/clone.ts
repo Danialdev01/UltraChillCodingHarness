@@ -342,7 +342,7 @@ export class CloneReactor {
     // that already has files -- a retry, or a restore -- is committed as it
     // stands rather than having a README written over the top of it.
     const readme = join(dest, "README.md");
-    if (!(await exists(readme))) await writeFile(readme, readmeFor(event.name), "utf8");
+    if (!event.syncTarget && !(await exists(readme))) await writeFile(readme, readmeFor(event.name), "utf8");
     await beforeCommit();
 
     const author = credentials.author ?? FALLBACK_AUTHOR;
@@ -357,6 +357,7 @@ export class CloneReactor {
         "-c",
         `user.email=${author.email}`,
         "commit",
+        ...(event.syncTarget ? ["--allow-empty"] : []),
         "--no-verify",
         "-m",
         `Initialise ${event.name}`,

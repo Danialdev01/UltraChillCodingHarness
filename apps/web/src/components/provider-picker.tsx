@@ -3,6 +3,8 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 
+import { useDesktopSide } from "@/lib/native-client"
+import { useTransitionRouter } from "@/lib/view-transitions"
 import { HarnessIcon } from "@/components/harness-icon"
 import { KindTile } from "@/components/model-key-settings"
 import { PickerChevron, pickerTrigger, type ModelSource, type PickerLook } from "@/components/model-picker"
@@ -152,6 +154,8 @@ export function ProviderSelect({
 }) {
   const [open, setOpen] = React.useState(false)
   const [refreshing, setRefreshing] = React.useState(false)
+  const local = useDesktopSide() === "local"
+  const router = useTransitionRouter()
   const cards = providers.cards
   // Offered only when it could help: some harness is missing on the server.
   const missing = cards !== null && orderFor(cards).some((id) => id !== "native" && cards[id] && !cards[id].installed)
@@ -218,6 +222,17 @@ export function ProviderSelect({
               {orderFor(cards).map((id) => {
                 const card = cards?.[id]
                 const why = card ? providerBlocker(card) : id === "native" ? null : "Checking…"
+                if (local && card && id !== "native" && card.enabled && !card.authenticated) {
+                  return (
+                    <CommandItem key={id} value={id} onSelect={() => {
+                      setOpen(false)
+                      router.push(`/setting/ai-provider?login=${id}`)
+                    }}>
+                      <HarnessIcon harness={id} size={16} />
+                      <span>Sign in to {card.label}</span>
+                    </CommandItem>
+                  )
+                }
                 // Custom with named keys: one row per key, by its name, in
                 // place of the one Custom row. Picking a key is picking Custom
                 // and billing that key, in one go.

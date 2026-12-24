@@ -312,6 +312,15 @@ describe("listRemoteBranches", () => {
 });
 
 describe("a project started rather than cloned", () => {
+  it("starts native sync with a HEAD and no competing README", async () => {
+    const root = join(scratch, "native-sync");
+    const { clones, errors, emitted } = reactor(root, created({ repoUrl: null, syncTarget: true }));
+    await clones.drain();
+    expect(errors).toEqual([]);
+    expect(emitted[0]?.headSha).toBeTruthy();
+    await expect(readFile(join(root, PROJECT, "README.md"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("leaves a git repository with one commit and a README", async () => {
     const root = join(scratch, "init-1");
     const { clones, emitted, errors } = reactor(

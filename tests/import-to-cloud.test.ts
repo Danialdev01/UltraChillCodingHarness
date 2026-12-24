@@ -32,7 +32,7 @@ let intercept: (method: string, path: string) => { status: number; body: unknown
 let imports: CloudImports;
 let userId: string;
 let busy: boolean;
-let created: { name: string; repoUrl: string; branch: string; gitAccountId?: string }[];
+let created: { name: string; repoUrl?: string; branch?: string; gitAccountId?: string }[];
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=Ada", "-c", "user.email=ada@example.org", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -72,7 +72,7 @@ beforeEach(async () => {
   cloud = Fastify();
   cloud.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_r, body, done) => done(null, body));
   await registerProjectImports(cloud, {
-    principal: async () => ({ userId, scopes: ["read", "write"] }) as never,
+    principal: async () => ({ userId, scopes: ["read", "write", "exec"] }) as never,
     root: join(dir, "imports"),
     maxBytes: 50 * 1024 ** 2,
     sources: async () => [{ id: ACCOUNT, provider: "gitea", baseUrl: `file://${host}`, login: "ada", token: () => null }],
@@ -250,6 +250,13 @@ describe("import to cloud", { timeout: 60_000 }, () => {
 });
 
 describe("the cloud's import routes", () => {
+  it("provisions a sync target only in an authorized workspace", async () => {
+    const provision = (workspaceId: string) => cloud.inject({ method: "POST", url: "/api/project-imports/sync-target", payload: { workspaceId, name: "Local" } });
+    expect((await provision(ACCOUNT)).statusCode).toBe(403);
+    expect((await provision(WORKSPACE)).json()).toEqual({ id: "c1", hash: "cloudproject" });
+    expect(created).toEqual([{ workspaceId: WORKSPACE, name: "Local", sessionBranches: false, syncTarget: true }]);
+  });
+
   const start = (body: object = {}) =>
     cloud.inject({ method: "POST", url: "/api/project-imports", payload: { workspaceId: WORKSPACE, accountId: ACCOUNT, url: `file://${host}/app.git`, branch: "main", size: 4, ...body } });
   const put = (id: string, offset: number, bytes: string) =>

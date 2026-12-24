@@ -12,69 +12,32 @@ _Nothing here._
 
 _Nothing here._
 
-## In progress (6)
+## In progress (2)
 
-### Fix inside the ai provider section the layout is broken.
+### I want the ability to preview videos inside the code editor section.
 
-<!-- task:fee447c4-8a97-416f-9302-ad663fca7010 -->
-- stage: in_progress · status: idle · updated: 2026-12-20T23:49:04.606Z
+<!-- task:6e358947-56e1-49a3-8fe8-8cfa69b6862f -->
+- stage: in_progress · status: idle · updated: 2026-12-24T09:37:18.112Z
+
+.
+
+### I want the ability to download any files.
+
+<!-- task:cb62edbc-0094-489d-81b8-00b903069c2b -->
+- stage: in_progress · status: idle · updated: 2026-12-24T10:07:40.816Z
 
 .
 
 References:
 
-- ![ArcoLinux_2026-12-18_15-57-59.png](references/todo/fee447c4-8a97-416f-9302-ad663fca7010/ArcoLinux_2026-12-18_15-57-59.png)
-
-### Make it so that every planned item after done it will be archived.
-
-<!-- task:19957258-a745-4757-a124-7efe9526c619 -->
-- stage: in_progress · status: idle · updated: 2026-12-21T00:15:05.568Z
-
-All done item that is draged from the progress to done inside the kanban will have a waiting period of 1 week, then it will be stored inside the system log. it will store the title, description, project name, and when is the task completed. it will store the info in a log file. its for future reference.
-
-### Make it so that the /metrics api function knows everything
-
-<!-- task:24b179c6-4c60-4a99-9e20-cdf1c97cce0e -->
-- stage: in_progress · status: idle · updated: 2026-12-21T09:45:21.417Z
-
-I can give the /metrics api to my ai agent for it to debug my system logs and usage. i want it to have all available resources and logs to improve the quality of the application. I want it to have the production data. But all of it is mostly read only for now.
-
-### Fix the task is not running but it says its running.
-
-<!-- task:faa4efee-80c3-4a35-a80f-85f27abe6d15 -->
-- stage: in_progress · status: idle · updated: 2026-12-22T11:11:49.395Z
-
-If the device running the application resource limit is reached. set the status as queued. make it yellow like pause but set it as queued.
-
-References:
-
-- ![ArcoLinux_2026-12-20_11-13-40.png](references/todo/faa4efee-80c3-4a35-a80f-85f27abe6d15/ArcoLinux_2026-12-20_11-13-40.png)
-
-### Remove the workspace ai sub for team.
-
-<!-- task:955b0ac0-ec33-4325-bd78-bc4520cdcb8f -->
-- stage: in_progress · status: idle · updated: 2026-12-23T00:19:05.035Z
-
-.
-
-### Update the sidebar item
-
-<!-- task:3d40e979-728e-4c14-bf32-50ccf67ab93c -->
-- stage: in_progress · status: idle · updated: 2026-12-23T00:36:21.658Z
-
-Remove the CC/CX/{harnness type} beside the icon.  
-replace the branch indicator into device indicator. there is 3 types. Cloud, Hybrid, or {Device name}(Native). refer the example.
-
-References:
-
-- ![ArcoLinux_2026-12-22_19-13-48.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-13-48.png)
-- ![ArcoLinux_2026-12-22_19-16-09.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-16-09.png)
+- ![ArcoLinux_2026-12-24_17-35-43.png](references/todo/cb62edbc-0094-489d-81b8-00b903069c2b/ArcoLinux_2026-12-24_17-35-43.png)
+- ![ArcoLinux_2026-12-24_17-35-30.png](references/todo/cb62edbc-0094-489d-81b8-00b903069c2b/ArcoLinux_2026-12-24_17-35-30.png)
 
 ## In review (0)
 
 _Nothing here._
 
-## Done (6)
+## Done (12)
 
 ### Fix unclear what happend
 
@@ -86,6 +49,62 @@ From the image, it looks like inside the main chat section the ultrabrain is don
 References:
 
 - ![ArcoLinux_2026-12-15_16-42-11.png](references/todo/ffb381e4-1d7d-4037-baa4-99a80e88686b/ArcoLinux_2026-12-15_16-42-11.png)
+
+### Update the sidebar item
+
+<!-- task:3d40e979-728e-4c14-bf32-50ccf67ab93c -->
+- stage: done · status: idle · updated: 2026-12-24T09:06:23.791Z
+
+Remove the CC/CX/{harnness type} beside the icon.  
+replace the branch indicator into device indicator. there is 3 types. Cloud, Hybrid, or {Device name}(Native). refer the example.
+
+References:
+
+- ![ArcoLinux_2026-12-22_19-13-48.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-13-48.png)
+- ![ArcoLinux_2026-12-22_19-16-09.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-16-09.png)
+
+### Remove the workspace ai sub for team.
+
+<!-- task:955b0ac0-ec33-4325-bd78-bc4520cdcb8f -->
+- stage: done · status: idle · updated: 2026-12-24T09:06:22.207Z
+
+.
+
+### Fix the task is not running but it says its running.
+
+<!-- task:faa4efee-80c3-4a35-a80f-85f27abe6d15 -->
+- stage: done · status: idle · updated: 2026-12-24T09:06:20.572Z
+
+If the device running the application resource limit is reached. set the status as queued. make it yellow like pause but set it as queued.
+
+References:
+
+- ![ArcoLinux_2026-12-20_11-13-40.png](references/todo/faa4efee-80c3-4a35-a80f-85f27abe6d15/ArcoLinux_2026-12-20_11-13-40.png)
+
+### Make it so that the /metrics api function knows everything
+
+<!-- task:24b179c6-4c60-4a99-9e20-cdf1c97cce0e -->
+- stage: done · status: idle · updated: 2026-12-24T09:06:19.040Z
+
+I can give the /metrics api to my ai agent for it to debug my system logs and usage. i want it to have all available resources and logs to improve the quality of the application. I want it to have the production data. But all of it is mostly read only for now.
+
+### Make it so that every planned item after done it will be archived.
+
+<!-- task:19957258-a745-4757-a124-7efe9526c619 -->
+- stage: done · status: idle · updated: 2026-12-24T09:06:17.687Z
+
+All done item that is draged from the progress to done inside the kanban will have a waiting period of 1 week, then it will be stored inside the system log. it will store the title, description, project name, and when is the task completed. it will store the info in a log file. its for future reference.
+
+### Fix inside the ai provider section the layout is broken.
+
+<!-- task:fee447c4-8a97-416f-9302-ad663fca7010 -->
+- stage: done · status: idle · updated: 2026-12-24T09:06:16.023Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-18_15-57-59.png](references/todo/fee447c4-8a97-416f-9302-ad663fca7010/ArcoLinux_2026-12-18_15-57-59.png)
 
 ### redesign the Session starter section.
 

@@ -100,13 +100,14 @@ export function codexCompactThreshold(windowTokens: number): number {
  * run yet. Every current Claude model -- the 4.6 generation on, and the
  * bare `opus` / `sonnet` / `haiku` aliases, which the CLI resolves to the
  * newest -- has a 1M window; the older dated models are 200k unless the
- * alias asks for 1M (`[1m]`). Codex: 272k of input, a fallback only. Null
+ * alias asks for 1M (`[1m]`). Codex: model input budget, a fallback only. Null
  * for a harness that reports its own (OMP) or whose models come from a
  * catalogue (the native loop).
  */
 export function cliContextWindow(provider: ProviderId | string | null | undefined, model?: string | null): number | null {
   if (provider === "claude") return claudeContextWindow(model);
-  if (provider === "codex") return 272_000;
+  // Reserve Astra's 128k output allowance from its 1,050k total window.
+  if (provider === "codex") return model === "gpt-6.3-astra" ? 922_000 : 272_000;
   return null;
 }
 

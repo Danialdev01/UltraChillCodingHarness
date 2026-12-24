@@ -67,7 +67,8 @@ const MAX_WRITE_BYTES = 5 * 1024 * 1024;
  *
  * Larger than the editor's own cap because a photograph legitimately is: the
  * text limit exists so a bundle does not reach CodeMirror, and this one so a
- * video someone renamed does not reach the browser whole.
+ * video someone renamed does not reach the browser whole. A video under its
+ * own name, and any download, is not held to it: those are only streamed.
  */
 const MAX_PREVIEW_BYTES = 16 * 1024 * 1024;
 
@@ -180,8 +181,16 @@ export class WorkspaceFiles {
     return result.kind === "unsatisfiable" ? { kind: "missing" } : result;
   }
 
-  /** `readBytes` for the request's `Range` header (plan10 F3). */
-  async readBytesRanged(projectId: TreeTarget, path: string, rangeHeader: string | undefined): Promise<RawReadResult | { kind: "unsatisfiable"; size: number }> {
+  /**
+   * `readBytes` for the request's `Range` header (plan10 F3). `maxBytes` is
+   * for a caller that only streams, and so can take a file of any size.
+   */
+  async readBytesRanged(
+    projectId: TreeTarget,
+    path: string,
+    rangeHeader: string | undefined,
+    maxBytes: number = MAX_PREVIEW_BYTES,
+  ): Promise<RawReadResult | { kind: "unsatisfiable"; size: number }> {
     const absolute = this.resolve(projectId, path);
 
     let info;
@@ -191,7 +200,7 @@ export class WorkspaceFiles {
       return { kind: "missing" };
     }
     if (info.isDirectory()) return { kind: "directory" };
-    if (info.size > MAX_PREVIEW_BYTES) return { kind: "too_large", size: info.size };
+    if (info.size > maxBytes) return { kind: "too_large", size: info.size };
     await this.#refuseEscapingSymlink(projectId, absolute);
 
     const range = parseRange(rangeHeader, info.size);
@@ -206,8 +215,13 @@ export class WorkspaceFiles {
   }
 
   /** `readBytes`, likewise. */
-  async readBytesPublic(projectId: TreeTarget, path: string, rangeHeader?: string): Promise<RawReadResult | { kind: "unsatisfiable"; size: number }> {
-    return (await this.#isSecret(projectId, path)) ? { kind: "missing" } : this.readBytesRanged(projectId, path, rangeHeader);
+  async readBytesPublic(
+    projectId: TreeTarget,
+    path: string,
+    rangeHeader?: string,
+    maxBytes?: number,
+  ): Promise<RawReadResult | { kind: "unsatisfiable"; size: number }> {
+    return (await this.#isSecret(projectId, path)) ? { kind: "missing" } : this.readBytesRanged(projectId, path, rangeHeader, maxBytes);
   }
 
   /**

@@ -76,6 +76,8 @@ const ProjectCreated = z.object({
   database: ProjectDatabase.nullable().optional(),
   /** Each session on a branch of its own; absent (older events) reads as true. */
   sessionBranches: z.boolean().optional(),
+  /** A native sync destination receives its README from the device. */
+  syncTarget: z.boolean().optional(),
   /** The owner's git account to authenticate with. Absent: whichever matches the URL. */
   gitAccountId: z.string().uuid().optional(),
   /** The framework profile to set up (plan3); absent on older events and for "auto-detect". */

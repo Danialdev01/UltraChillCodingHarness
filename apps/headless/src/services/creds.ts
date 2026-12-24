@@ -113,6 +113,12 @@ export class NodeCredentials implements CredentialMaterialiser {
     await writeFile(join(dir, "ref.json"), JSON.stringify({ subject: p.subject, provider: p.provider, dirName: p.dirName }), { mode: 0o600 });
   }
 
+  /** Native projects have their own CLI profiles, even when main still sends login bundles. */
+  async accountDefaults(channel: LinkChannel) {
+    const result = await channel.call("device.account", { defaultsOnly: true });
+    return NODE_METHODS["device.account"].result.parse(result).defaults;
+  }
+
   /** A reconnect must upload offline refreshes before replacing the cache. */
   async syncAccount(channel: LinkChannel) {
     const request = async () => NODE_METHODS["device.account"].result.parse(await channel.call("device.account", {}));

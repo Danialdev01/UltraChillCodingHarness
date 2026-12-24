@@ -150,3 +150,17 @@ describe("DeviceSyncLoop", () => {
     expect(got).toHaveLength(1);
   });
 });
+
+it("filters native project secrets, history and local ignore entries", async () => {
+  const { nativeIgnore } = await import("./sync-loop.js");
+  const { writeFile } = await import("node:fs/promises");
+  const root = await mkdtemp(join(tmpdir(), "native-ignore-"));
+  try {
+    await writeFile(join(root, ".ucchignore"), "private\n");
+    const ignore = await nativeIgnore(root);
+    for (const path of ["../x", "a/../b", ".git/config", ".env.production", "cert.pem", "private/data", ".agent/env.val", "node_modules/a"]) expect(ignore(path)).toBe(true);
+    expect(ignore("src/main.ts")).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

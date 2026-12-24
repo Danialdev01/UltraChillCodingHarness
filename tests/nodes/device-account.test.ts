@@ -40,6 +40,9 @@ it("limits desktop logins to their owner and persists a refresh across offline r
         box: () => box, mainBoxKey: () => vault.box.publicKey, channel: () => connected ? link : null });
     };
     const creds = await create();
+    expect(await creds.accountDefaults(link)).toEqual(defaults);
+    expect(await readdir(cacheDir).catch(() => [])).toEqual([]);
+    expect((await handlers["device.account"]({ defaultsOnly: true })).credentials).toEqual([]);
     expect(await creds.syncAccount(link)).toEqual(defaults);
     const ref = { ...key, version: 1, envVar: "CODEX_HOME" };
     await expect(handlers["creds.lease"]({ ...key, subject: "other" })).rejects.toThrow();

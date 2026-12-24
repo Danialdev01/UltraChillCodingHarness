@@ -273,9 +273,9 @@ All of these need `OMP_ENABLED`, the pinned `omp` binary (in the image) and an O
 ## 10. Files and editor
 
 **UI.** The project view's file tree (right column) and editor, the same in every session (each session sees its own worktree).
-- **Tree**: create, rename, move (drag), delete, upload by drop. Material file icons (`/file-icons`). Font size is a preference.
-- **Editor**: CodeMirror 6 with syntax highlighting, loaded on first use. Optional **modal keybindings** (vim, with Doom-style emacs chords and a leader-key picker; Settings → Preferences). Configurable syntax colours, fonts and themes.
-- **Previews**: images (pan and zoom: keyboard, wheel, pinch, touch) and PDFs replace the editor. Text, Markdown and Mermaid render where useful.
+- **Tree**: create, rename, move (drag), delete, download, upload by drop. **Download** takes any file at any size, and a folder as a .zip; both are streamed. Material file icons (`/file-icons`). Font size is a preference.
+- **Editor**: CodeMirror 6 with syntax highlighting, loaded on first use. Optional **modal keybindings** (vim, with Doom-style emacs chords and a leader-key picker; Settings → Preferences). In vim mode, yank, delete and change copy to the system clipboard and `p`/`P` paste from it; named registers and `"_` do not touch it. Where the browser refuses clipboard reads (plain HTTP), `p` pastes what vim last copied. Configurable syntax colours, fonts and themes.
+- **Previews**: images (pan and zoom: keyboard, wheel, pinch, touch), PDFs and videos (MP4, M4V, WebM, MOV, MKV, OGV) replace the editor. Videos stream by range, so size does not matter; one the browser cannot decode offers a download instead. Text, Markdown and Mermaid render where useful.
 - **Co-editing**: an open file is a Yjs document on the collab service. Everyone's carets show in their colour. A change on disk (agent, terminal, `git checkout`) is merged into the open document without losing typing (§13).
 
 **Flow.**

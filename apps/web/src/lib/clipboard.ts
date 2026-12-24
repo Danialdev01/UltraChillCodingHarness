@@ -32,10 +32,16 @@ export async function copyText(text: string): Promise<boolean> {
  * The element has to be in the document and selectable, so it is positioned
  * off-screen rather than hidden -- `display: none` cannot hold a selection.
  * `readOnly` keeps a mobile keyboard from opening for the instant it exists.
+ * Focus and selection go back where they were, so a copy made while typing
+ * in an editor does not end the typing.
  */
 function legacyCopy(text: string): boolean {
   const document = globalThis.document;
   if (!document?.body) return false;
+
+  const focused = document.activeElement as HTMLElement | null;
+  const selection = document.getSelection?.();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
 
   const holder = document.createElement("textarea");
   holder.value = text;
@@ -54,5 +60,10 @@ function legacyCopy(text: string): boolean {
     return false;
   } finally {
     holder.remove();
+    if (focused && focused !== document.body) focused.focus?.({ preventScroll: true });
+    if (selection && range) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
   }
 }

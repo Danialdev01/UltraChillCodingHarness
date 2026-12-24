@@ -13,7 +13,37 @@ import { prepareGit } from "./native-tools.js";
 import { hasLocalSecret } from "./native-shell.js";
 
 const run = promisify(execFile);
-const input = z.object({ workspaceId: z.string().uuid(), path: z.string().min(1), gitInit: z.boolean(), distro: z.string().nullable().default(null) });
+const createFolder = z.object({
+  name: z.string().trim().min(1).max(200).regex(/^[^<>:"/\\|?*\p{Cc}]+$/u).refine((name) =>
+    !name.endsWith(".") && !/^(?:\.git|\.ucch|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name)),
+  remote: z.string().max(2048).refine(validRemote).optional(),
+});
+
+function validRemote(remote: string) {
+  if (/[\s\\?#\p{Cc}]/u.test(remote)) return false;
+  if (/^git@[a-z\d][a-z\d.-]*:[\w./-]+$/i.test(remote)) return true;
+  if (!/^(?:https|ssh):\/\//i.test(remote) || !URL.canParse(remote)) return false;
+  const url = new URL(remote);
+  return !!url.hostname && url.pathname.length > 1 && !url.password &&
+    (!url.username || (url.protocol === "ssh:" && /^[\w.]+$/.test(url.username)));
+}
+
+async function createProjectFolder(path: string, create: z.infer<typeof createFolder>) {
+  // Reserve a fresh target. Never clone into an existing empty directory.
+  await mkdir(path);
+  if (create.remote) {
+    try {
+      await run("git", ["clone", "--", create.remote, "."], {
+        cwd: path, windowsHide: true, timeout: 600_000,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh" },
+      });
+    } catch {
+      throw new Error("Clone failed. Check the repository URL and local Git access. Inspect the new folder before retrying.");
+    }
+  }
+}
+
+const input = z.object({ create: createFolder.optional(), workspaceId: z.string().uuid(), path: z.string().min(1), gitInit: z.boolean(), distro: z.string().nullable().default(null) });
 
 async function directory(path: string) {
   await mkdir(path).catch((error: NodeJS.ErrnoException) => {
@@ -68,6 +98,13 @@ export async function nativeFolders(app: FastifyInstance, db: Database, root: st
     const sessionBranches = await hasCommit(row.path);
     await db.update(projects).set({ sessionBranches }).where(eq(projects.id, row.id));
   }
+  app.get<{ Params: { hash: string } }>("/api/native/folders/:hash", async (request, reply) => {
+    if (!secret || !hasLocalSecret(secret, request.headers["x-ucch-picker"])) return reply.code(403).send({ error: "Use the desktop app" });
+    const folder = (await rows()).find((row) => row.hash === request.params.hash);
+    if (!folder || !(await allows(folder.workspaceId))) return reply.code(404).send({ error: "Unknown local project" });
+    return { path: folder.path, name: basename(folder.path) };
+  });
+
   let opening = false;
   app.post("/api/native/folders", async (request, reply) => {
     if (!secret || !hasLocalSecret(secret, request.headers["x-ucch-picker"])) return reply.code(403).send({ error: "Use the desktop picker" });
@@ -78,15 +115,18 @@ export async function nativeFolders(app: FastifyInstance, db: Database, root: st
     if (opening) return reply.code(409).send({ error: "Another folder is opening" });
     opening = true;
     try {
-      const path = await realpath(parsed.data.path);
+      const parent = await realpath(parsed.data.path);
+      const path = parsed.data.create ? join(parent, parsed.data.create.name) : parent;
       const rel = relative(root, path);
-      if (!rel || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep)) || !basename(path) || !(await stat(path)).isDirectory()) {
+      if (!rel || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep)) || !basename(path) || !(await stat(parent)).isDirectory()) {
         throw new Error("Pick a project folder outside the managed workspace directory");
       }
       if (distro) toWslPath(path, checkDistro(distro));
       const existing = (await rows()).find((row) => relative(row.path, path) === "");
       if (existing && existing.workspaceId !== workspaceId) throw new Error("This folder belongs to another workspace");
+      if (existing && parsed.data.create) throw new Error("This folder is already registered");
       await prepareGit(root);
+      if (parsed.data.create) await createProjectFolder(path, parsed.data.create);
       const settings = await prepareFolder(path, gitInit);
       const project = await db.transaction(async (tx) => {
         const row = existing ?? (await tx.insert(projects).values({

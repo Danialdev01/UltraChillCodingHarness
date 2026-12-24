@@ -72,9 +72,10 @@ async function build() {
         const content = disk.get(path);
         return content === undefined ? { kind: "missing" } : { kind: "text", content, version: contentVersion(content) };
       },
-      async readBytesPublic(_tree, path) {
+      async readBytesPublic(_tree, path, _range, maxBytes = 99) {
         const content = disk.get(path);
         if (content === undefined) return { kind: "missing" };
+        if (content.length > maxBytes) return { kind: "too_large", size: content.length };
         return { kind: "file", size: content.length, range: null, stream: Readable.from([content]) };
       },
       async filesUnder(_tree, folder) {
@@ -134,6 +135,24 @@ describe("share links, as a visitor", () => {
       const res = await app.inject({ method: "GET", url: `/api/shares/publicfolder0000000000/file?path=${encodeURIComponent(path)}` });
       expect(res.statusCode, path).toBe(404);
     }
+  });
+
+  it("downloads a file of any size, and holds only what is previewed whole to the cap", async () => {
+    const { app, disk } = await build();
+    const large = "x".repeat(100);
+    for (const name of ["disk.img", "film.mp4", "photo.png"]) disk.set(`docs/${name}`, large);
+    const raw = (name: string, query = "") =>
+      app.inject({ method: "GET", url: `/api/shares/publicfolder0000000000/raw?path=docs/${name}${query}` });
+
+    for (const name of ["disk.img", "film.mp4", "photo.png"]) {
+      const res = await raw(name, "&download=1");
+      expect(res.statusCode, name).toBe(200);
+      expect(res.headers["content-disposition"], name).toBe("attachment");
+      expect(res.body, name).toBe(large);
+    }
+    expect((await raw("disk.img")).statusCode).toBe(200);
+    expect((await raw("film.mp4")).statusCode).toBe(200);
+    expect((await raw("photo.png")).statusCode).toBe(413);
   });
 
   it("a public edit link saves without signing in", async () => {

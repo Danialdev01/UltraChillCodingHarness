@@ -1,3 +1,4 @@
+import { nativeRouter } from "./native-router.js";
 import { randomUUID } from "node:crypto";
 import { ReportingRunMap } from "./native-shell.js";
 import { pullRefsOf } from "./pull-mentions.js";
@@ -5041,7 +5042,6 @@ export class AgentTurnReactor {
     // the message that says where to add one.
     const openrouterKey = provider === "omp" ? this.#decryptKey(input.owner.openrouterKeyEncrypted) : undefined;
 
-    let releaseLogin: (() => void) | undefined;
     let run: AgentRun | undefined;
     let overlay: { dispose(): Promise<void> } | undefined;
     let recall: OpenedMemory | undefined;
@@ -5223,7 +5223,6 @@ export class AgentTurnReactor {
       const preset: OmpPreset = input.mode === "research" || input.mode === "documentation" ? input.mode : "standard";
       const resolved = await this.options.providers.resolve(input.ownerId, provider, {
         launchCwd: input.workspace,
-        onLogin: done => { releaseLogin = done; },
         ...(openrouterKey ? { openrouterKey, ompPreset: preset } : {}),
         ...(input.profile ? { profile: input.profile } : {}),
       });
@@ -5432,7 +5431,6 @@ export class AgentTurnReactor {
         void this.#retainAnswer({ ...input, answer }).catch(this.onError);
       }
     } finally {
-      releaseLogin?.();
       if (run) {
         this.#cliRuns.delete(run);
         this.#cliRunOwners.delete(run);
@@ -6089,7 +6087,6 @@ export class AgentTurnReactor {
     if (provider === "antigravity") await this.#antigravityGate({ providerSessionId: input.resumeToken, credentialUserId: owner.id }, owner.id, scratch);
 
     const release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId: input.chatId, signal: input.signal });
-    let releaseLogin: (() => void) | undefined;
     let run: AgentRun | undefined;
     let overlay: { dispose(): Promise<void> } | undefined;
     let bridge: { dispose(): Promise<void> } | undefined;
@@ -6139,7 +6136,6 @@ export class AgentTurnReactor {
       }
       const resolved = await providers.resolve(owner.id, provider, {
         launchCwd: scratch,
-        onLogin: (done) => { releaseLogin = done; },
         ...(openrouterKey ? { openrouterKey, ompPreset: "standard" } : {}),
         ...(profile ? { profile } : {}),
       });
@@ -6191,7 +6187,6 @@ export class AgentTurnReactor {
       }
       return remoteCliResult(tally, { provider, model, resumeToken: input.resumeToken });
     } finally {
-      releaseLogin?.();
       if (run) {
         this.#cliRuns.delete(run);
         this.#cliRunOwners.delete(run);
@@ -6386,6 +6381,19 @@ export class AgentTurnReactor {
     supportsImages: () => Promise<boolean>;
   }> {
     const keyed = parseKeyedModel(model);
+    const relay = nativeRouter;
+    if (relay) {
+      const inner = keyed?.model ?? model;
+      return {
+        model: inner,
+        apiKey: "native-cloud-session",
+        complete: (request, onDelta) => streamCompletion(request, onDelta, {
+          relay: body => relay(request.model === inner ? keyed?.keyId : undefined, body, request.signal),
+        }),
+        contextLength: () => contextLengthFor(inner),
+        supportsImages: () => supportsImages(inner),
+      };
+    }
     if (!keyed) {
       return {
         apiKey: this.#decryptKey(owner.openrouterKeyEncrypted),

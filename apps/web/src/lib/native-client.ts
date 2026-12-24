@@ -17,7 +17,9 @@ export interface DesktopInfo {
 interface DesktopBridge {
   info(): Promise<DesktopInfo>
   pickFolder(): Promise<string | null>
-  openFolder(input: { workspaceId: string; path: string; gitInit: boolean }): Promise<{ hash: string }>
+  nativeSync?(hash: string, action: "status" | "enable" | "disable", workspaceId?: string): Promise<{ enabled: boolean; state: string; conflicts: number; workspaceId?: string }>
+  canCreateFolder?: boolean
+  openFolder(input: { workspaceId: string; path: string; gitInit: boolean; create?: { name: string; remote?: string } }): Promise<{ hash: string }>
   signIn(): Promise<{ ok: boolean; error?: string }>
   /** Shows the account on the main server, signed in as in a browser. Absent in older shells. */
   openAccount?(path?: string): Promise<void>
@@ -122,6 +124,7 @@ interface PeerBridge {
   /** Which page this is. */
   side: "cloud" | "local"
   peers(): Promise<PeerList>
+  createPeerProject?(): Promise<void>
   openPeer(input: { project: string; session?: string; newSession?: boolean }): Promise<void>
   openLocalFolder(input: { gitInit: boolean }): Promise<boolean>
 }

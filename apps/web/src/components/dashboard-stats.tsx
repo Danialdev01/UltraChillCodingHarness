@@ -92,6 +92,11 @@ export function DashboardStats({
 
 /** The OpenRouter balance card. */
 export function QuotaCard({ quota }: { quota: QuotaResult }) {
+  if (process.env.UCCH_NATIVE === "1") {
+    return <StatCard icon={WalletIcon} label="Model API keys" value="Cloud account"
+      detail="OpenRouter and AnonRouter"
+      footnote={<TransitionLink href="/setting/ai-provider" className="text-ucch-active underline underline-offset-2">Manage providers</TransitionLink>} />
+  }
   return quota.status === "ok" ? (
         <StatCard icon={WalletIcon} label="OpenRouter quota" {...describeQuota(quota.quota)} />
       ) : (

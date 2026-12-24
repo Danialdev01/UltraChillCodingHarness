@@ -20,7 +20,13 @@ import {
 } from "@/lib/stats-format";
 import type { Project } from "@/lib/session";
 import { TransitionLink } from "@/lib/view-transitions";
-import { useProjectHref } from "@/lib/workspace-context";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { NewProjectDialog } from "@/components/on-demand";
+import { peerBridge, shellError, useDesktopSide, usePeers } from "@/lib/native-client";
+import { useToast } from "@/lib/realtime";
+import { useProjectHref, useShell } from "@/lib/workspace-context";
 
 /** The columns, and how each one sorts. */
 const COLUMNS = [
@@ -47,6 +53,33 @@ type SortKey = (typeof COLUMNS)[number]["key"];
  */
 export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
   const hrefOf = useProjectHref();
+  const { workspace } = useShell();
+  const side = useDesktopSide();
+  const peers = usePeers(Boolean(side));
+  const toast = useToast();
+  const [query, setQuery] = React.useState("");
+  const [filter, setFilter] = React.useState<"all" | "cloud" | "local">("all");
+  const [creating, setCreating] = React.useState(false);
+  const canCreate = workspace?.permissions.includes("project.create");
+  React.useEffect(() => {
+    if (!side) return;
+    try {
+      const saved = localStorage.getItem("ucch.project-location");
+      if (saved === "cloud" || saved === "local") setFilter(saved);
+    } catch { /* Storage is optional. */ }
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("newProject") === "1" && canCreate) {
+      url.searchParams.delete("newProject");
+      window.history.replaceState(window.history.state, "", url);
+      setCreating(true);
+    }
+  }, [side, canCreate]);
+  const unavailable = peers.data?.unavailable;
+  const blocked = Boolean(peers.error || unavailable);
+  const openPeer = (project: string) => {
+    void peerBridge()?.openPeer({ project }).catch((cause: unknown) =>
+      toast({ title: "Could not open project", description: shellError(cause), tone: "error" }));
+  };
   const [sort, setSort] = React.useState<{ key: SortKey; desc: boolean }>({
     key: "lastActiveAt",
     desc: true,
@@ -71,14 +104,29 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
           return (p[sort.key] ?? "").toString().toLowerCase();
       }
     };
-    return [...projects].sort((a, b) => {
+    const combined: (Project & { peer?: boolean })[] = [...projects];
+    if (side && unavailable !== "other-account" && unavailable !== "signed-out") {
+      for (const project of peers.data?.projects ?? []) {
+        combined.push({
+          peer: true, id: project.hash, hash: project.hash, name: project.name,
+          stack: project.stack ?? "—", containerState: "", threadCount: project.sessions.length,
+          lastActiveAt: project.sessions.reduce<string | undefined>((last, session) =>
+            !last || Date.parse(last) < Date.parse(session.lastActivityAt) ? session.lastActivityAt : last, undefined),
+        });
+      }
+    }
+    const search = query.trim().toLowerCase();
+    return combined.filter((project) =>
+      (filter === "all" || filter === (project.peer ? peers.data?.side : side)) &&
+      project.name.toLowerCase().includes(search)
+    ).sort((a, b) => {
       const [x, y] = [value(a), value(b)];
       const order = x < y ? -1 : x > y ? 1 : 0;
       return sort.desc ? -order : order;
     });
-  }, [projects, sort]);
+  }, [projects, sort, filter, query, side, peers.data, unavailable]);
 
-  if (projects.length === 0) {
+  if (!side && projects.length === 0) {
     return (
       <div className="rounded-lg border p-6">
         <h2 className="flex items-center gap-2 text-sm font-medium">
@@ -93,8 +141,34 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
   }
 
   return (
-    <div className="rounded-lg border">
-      <Table>
+    <div className="@container rounded-lg border">
+      {side && (
+        <div className="flex flex-wrap items-center gap-2 border-b p-3">
+          <div className="mr-auto flex gap-1" role="group" aria-label="Project location">
+            {(["all", "local", "cloud"] as const).map((location) => (
+              <Button type="button" key={location} size="sm" variant={filter === location ? "secondary" : "ghost"}
+                aria-pressed={filter === location} className="capitalize" onClick={() => {
+                  setFilter(location);
+                  try { localStorage.setItem("ucch.project-location", location); } catch { /* Optional */ }
+                }}>{location}</Button>
+            ))}
+          </div>
+          <Input type="search" className="order-last min-w-32 flex-1 basis-full @lg:order-none @lg:basis-32" placeholder="Search projects" aria-label="Search projects"
+            value={query} onChange={(event) => setQuery(event.target.value)} />
+          {canCreate && <Button size="sm" type="button" onClick={() => setCreating(true)}>New project</Button>}
+          {creating && workspace && <NewProjectDialog open workspaceId={workspace.id} onOpenChange={setCreating} />}
+          {filter !== side && peers.isPending && <Skeleton className="h-8 w-full" />}
+          {filter !== side && blocked && <p role="status" className="text-muted-foreground w-full text-xs">
+            {unavailable === "offline" ? "Cloud projects are unavailable offline."
+              : unavailable === "other-account" ? "Local projects belong to another account."
+              : unavailable === "signed-out" ? "Sign in to view projects on the other side."
+              : "Could not load additional projects."}
+          </p>}
+          {!rows.length && (!peers.isPending || filter === side) && !blocked &&
+            <p className="text-muted-foreground w-full text-sm">No matching projects.</p>}
+        </div>
+      )}
+      <Table className={side ? "@max-3xl:[&_tr>:nth-child(n+2):nth-child(-n+5)]:hidden @max-md:[&_tr>:nth-child(6)]:hidden" : undefined}>
         <TableHeader>
           <TableRow className="hover:bg-transparent">
             {COLUMNS.map((column) => (
@@ -133,27 +207,35 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
           {rows.map((project) => {
             const state = describeContainerState(project.containerState);
             return (
-              <TableRow key={project.id}>
-                <TableCell className="max-w-72">
+              <TableRow key={(project.peer ? "peer:" : "home:") + project.id}>
+                <TableCell className="max-w-48 @md:max-w-72">
                   {/* The whole name is the link, and the repo under it is
                       context rather than a second target to aim at. */}
-                  <TransitionLink
-                    href={hrefOf(project.hash)}
-                    className="hover:text-ucch-active block truncate font-medium"
-                  >
-                    {project.name}
-                    {project.mode && <span className="text-muted-foreground ml-2 text-xs font-normal capitalize">{project.mode}</span>}
-                  </TransitionLink>
-                  <span className="text-muted-foreground block truncate text-xs">
+                  <div className="flex items-center gap-2">
+                    {project.peer ? (
+                      <button type="button" disabled={blocked} onClick={() => openPeer(project.hash)}
+                        className="hover:text-ucch-active truncate font-medium disabled:opacity-50">{project.name}</button>
+                    ) : (
+                      <TransitionLink href={hrefOf(project.hash)} className="hover:text-ucch-active truncate font-medium">
+                        {project.name}
+                      </TransitionLink>
+                    )}
+                    {(side || project.mode) && (
+                      <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs capitalize">
+                        {project.peer ? peers.data?.side : side ?? project.mode}
+                      </span>
+                    )}
+                  </div>
+                  {!project.peer && <span className="text-muted-foreground block truncate text-xs">
                     {shortRepo(project.repoUrl)}
                     {project.defaultBranch ? ` · ${project.defaultBranch}` : ""}
-                  </span>
+                  </span>}
                 </TableCell>
 
                 <TableCell className="text-muted-foreground">{project.stack}</TableCell>
 
                 <TableCell>
-                  <span className="flex items-center gap-2">
+                  {project.peer ? "—" : <span className="flex items-center gap-2">
                     <StateDot tone={state.tone} />
                     <span className="text-muted-foreground">{state.label}</span>
                     {project.running && (
@@ -164,7 +246,7 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
                         agent running
                       </span>
                     )}
-                  </span>
+                  </span>}
                 </TableCell>
 
                 <TableCell className="text-muted-foreground text-right tabular-nums">
@@ -176,7 +258,7 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
                     project has cost is the question behind the column. */}
                 <TableCell
                   className="text-muted-foreground text-right tabular-nums"
-                  title={`${(project.tokens ?? 0).toLocaleString("en-US")} tokens · ${formatUsd(
+                  title={project.peer ? undefined : `${(project.tokens ?? 0).toLocaleString("en-US")} tokens · ${formatUsd(
                     project.costUsd ?? 0,
                   )}`}
                 >
@@ -198,12 +280,15 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
                 </TableCell>
 
                 <TableCell className="text-right">
-                  <TransitionLink
+                  {project.peer ? (
+                    <button type="button" disabled={blocked} onClick={() => openPeer(project.hash)}
+                      className="text-ucch-active text-xs underline underline-offset-2 disabled:opacity-50">Open</button>
+                  ) : <TransitionLink
                     href={hrefOf(project.hash)}
                     className="text-ucch-active text-xs whitespace-nowrap underline underline-offset-2"
                   >
                     Open
-                  </TransitionLink>
+                  </TransitionLink>}
                 </TableCell>
               </TableRow>
             );

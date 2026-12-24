@@ -270,7 +270,7 @@ export class HeadlessNode {
 
   private async syncAccount(channel: LinkChannel): Promise<void> {
     try {
-      const defaults = await this.creds.syncAccount(channel);
+      const defaults = await this.creds.accountDefaults(channel);
       if (this.channel === channel) toShell({ type: "device-account", defaults });
     } catch (error) {
       this.log("device account sync: " + (error as Error).message);

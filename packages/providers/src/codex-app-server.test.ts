@@ -109,6 +109,7 @@ describe("a Codex turn through the app server", () => {
     expect(child.spec.stdin).toMatch(/"method":"initialize".*\n$/);
     expect(child.spec.holdStdin).toBe(true);
     expect(child.spec.argv).not.toContain("exec");
+    expect(child.spec.argv).toContain("model_context_window=922000");
     const frames = child.frames as { method?: string; params?: Record<string, unknown> }[];
     expect(frames.find((f) => f.method === "thread/start")?.params).toMatchObject({ cwd: workspace, sandbox: "workspace-write", approvalPolicy: "never", model: "gpt-6.3-astra" });
     const start = frames.find((f) => f.method === "turn/start")?.params as { threadId: string; effort: string; input: { type: string; text: string }[] };

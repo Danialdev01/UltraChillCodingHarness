@@ -41,6 +41,8 @@ const ProjectCreate = z.object({
    * to the base branch. True when absent.
    */
   sessionBranches: z.boolean().optional(),
+  /** A native sync destination receives its README from the device. */
+  syncTarget: z.boolean().optional(),
   /** The connected git account the repository was picked from; git uses it first. */
   gitAccountId: z.string().uuid().optional(),
   /** A framework profile to set up (plan3). Development projects only. */

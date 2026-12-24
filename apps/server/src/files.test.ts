@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -171,6 +171,23 @@ describe("readBytes", () => {
     await mkdir(join(dir, "folder"));
     expect(await files.readBytes(PROJECT, "folder")).toEqual({ kind: "directory" });
     expect(await files.readBytes(PROJECT, "nope.png")).toEqual({ kind: "missing" });
+  });
+
+  it("serves a range of a file over the preview cap only when the caller lifts it", async () => {
+    const size = 17 * 1024 * 1024;
+    await writeFile(join(dir, "clip.mp4"), "");
+    await truncate(join(dir, "clip.mp4"), size);
+
+    expect(await files.readBytes(PROJECT, "clip.mp4")).toEqual({ kind: "too_large", size });
+    expect(await files.readBytesRanged(PROJECT, "clip.mp4", "bytes=0-9")).toEqual({ kind: "too_large", size });
+
+    const result = await files.readBytesRanged(PROJECT, "clip.mp4", `bytes=${size - 4}-`, Infinity);
+    expect(result).toMatchObject({ kind: "file", size, range: { start: size - 4, end: size - 1 } });
+    if (result.kind === "file") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of result.stream) chunks.push(chunk as Buffer);
+      expect(Buffer.concat(chunks).length).toBe(4);
+    }
   });
 
   it("is held to the same paths as every other read", async () => {

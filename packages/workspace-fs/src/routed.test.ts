@@ -150,6 +150,28 @@ describe("routed storage", () => {
     expect(Buffer.concat(chunks).toString()).toBe("2345");
   });
 
+  it("keeps a stream open past the link's deadline while its reader is paused", async () => {
+    const size = 8 * 1024 * 1024;
+    await writeLocal(join(nodeRoot, P, "paused.mp4"), Buffer.alloc(size));
+    const stream = storage.createReadStream(remote("paused.mp4"));
+    await new Promise<void>((resolve) => stream.once("readable", () => resolve()));
+    // The link in these tests gives a call 5 s.
+    await new Promise((resolve) => setTimeout(resolve, 5_500));
+    let bytes = 0;
+    for await (const chunk of stream) bytes += (chunk as Buffer).length;
+    expect(bytes).toBe(size);
+  }, 15_000);
+
+  it("stops the node's read when the reader goes away", async () => {
+    await writeLocal(join(nodeRoot, P, "video.mp4"), Buffer.alloc(8 * 1024 * 1024));
+    const stream = storage.createReadStream(remote("video.mp4"));
+    await new Promise<void>((resolve) => stream.once("readable", () => resolve()));
+    const pending = (channel as unknown as { pending: Map<string, unknown> }).pending;
+    expect(pending.size).toBe(1);
+    stream.destroy();
+    await expect.poll(() => pending.size).toBe(0);
+  });
+
   it("writes a stream", async () => {
     const ws = storage.createWriteStream(remote("stream.txt"));
     await new Promise<void>((resolve, reject) => {

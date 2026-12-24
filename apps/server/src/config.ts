@@ -835,7 +835,7 @@ export function antigravityPilot(config: Pick<Config, "ANTIGRAVITY_BIN" | "ANTIG
   const userId = config.ANTIGRAVITY_PILOT_USER_ID?.trim() ?? "";
   if (!bin && !userId) return { enabled: false, reason: "ANTIGRAVITY_BIN and ANTIGRAVITY_PILOT_USER_ID are not set" };
   if (!bin) return { enabled: false, reason: "ANTIGRAVITY_BIN is not set" };
-  if (!bin.startsWith("/")) return { enabled: false, reason: "ANTIGRAVITY_BIN must be an absolute path" };
+  if (!isAbsolute(bin)) return { enabled: false, reason: "ANTIGRAVITY_BIN must be an absolute path" };
   if (!userId) return { enabled: false, reason: "ANTIGRAVITY_PILOT_USER_ID is not set" };
   if (!UUID.test(userId)) return { enabled: false, reason: "ANTIGRAVITY_PILOT_USER_ID is not a user id" };
   return { enabled: true, bin, userId: userId.toLowerCase(), sandbox: config.ANTIGRAVITY_SANDBOX !== false };

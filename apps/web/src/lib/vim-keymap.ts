@@ -11,6 +11,7 @@ import {
   type Pos,
   type VisualMode,
 } from "@/lib/line-moves"
+import { installVimClipboard } from "@/lib/vim-clipboard"
 
 /**
  * Shift-J/K move lines up and down; Shift-H/L move them left and right.
@@ -201,6 +202,7 @@ let registered = false
 export function registerVimKeymap(): void {
   if (registered) return
   registered = true
+  installVimClipboard()
 
   Vim.defineAction("ucchMoveLinesDown", (cm, _args, vim) => moveLines(cm, vim, 1))
   Vim.defineAction("ucchMoveLinesUp", (cm, _args, vim) => moveLines(cm, vim, -1))

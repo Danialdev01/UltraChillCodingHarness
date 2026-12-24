@@ -6,12 +6,13 @@ import { join } from "node:path";
 import { app, BaseWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, session, shell, Tray, WebContentsView } from "electron";
 import electronUpdater from "electron-updater";
 import { accountErrorPage, accountNavigation, accountPermission, openLocalUrl } from "./account.js";
+import { nativeSync } from "./native-sync.js";
 import { CloudImports, type ImportInput } from "./cloud-import.js";
 import { CloudSession, type CloudFetch } from "./cloud-session.js";
 import { forgetDeviceKey, loadOrCreateDeviceKey, type DeviceKey } from "./keys.js";
 import { isRuntimeUrl, localHeaders } from "./local-request.js";
 import { layoutFor } from "./layout.js";
-import { cloudPath, listProjects, peerPath, workspaceOf, type PeerList, type PeerPlaces } from "./peer.js";
+import { cloudPath, creationPath, listProjects, peerPath, workspaceOf, type PeerList, type PeerPlaces } from "./peer.js";
 import { UtilityRuntime } from "./runtime.js";
 import { loadSettings, saveSettings, type ShellSettings } from "./settings.js";
 import { describeOs, signIn } from "./sign-in.js";
@@ -240,10 +241,21 @@ const getJson = (request: (path: string) => Promise<{ ok: boolean; status: numbe
 
 const cloud = new CloudSession(cloudFetch, () => settings, () => saveSettings(layout.settings, settings));
 
+runtime.routerSession = () => cloud.access === "owner" && settings.owner
+  ? { session: accountSession(), origin: mainOrigin(), owner: settings.owner } : null;
+
 /** Learns who is signed in, then follows: the local page's name and lock, and this computer's link. */
 async function syncAccount(): Promise<void> {
   await cloud.refresh();
   if (cloud.access !== "owner") {
+    cloudProjects = [];
+    places.cloud.clear();
+    places.local.clear();
+    if (localView) {
+      window?.contentView.removeChildView(localView);
+      localView.webContents.close();
+      localView = null;
+    }
     // Hidden in the tray, the next opening checks for itself (showLastView).
     if (settings.view === "local" && window?.isVisible()) showCloud();
     return;
@@ -271,7 +283,7 @@ async function linkDevice(): Promise<void> {
   log(`this computer was not linked: ${result.error ?? "unknown"}`);
   if (!secureDeviceKey() && !keychainWarned) {
     keychainWarned = true;
-    dialog.showErrorBox("This computer is not linked to your account", `${result.error}. Your projects on this computer still open, but agents here cannot use the logins saved in your account.`);
+    dialog.showErrorBox("This computer is not linked to your account", `${result.error}. Your projects on this computer still open, but device synchronization is unavailable.`);
   }
 }
 
@@ -633,14 +645,14 @@ async function pickFolder(): Promise<string | null> {
   return picked.canceled ? null : (picked.filePaths[0] ?? null);
 }
 
-async function openFolder(path: string, workspaceId: string, gitInit: boolean): Promise<{ hash: string }> {
+async function openFolder(path: string, workspaceId: string, gitInit: boolean, create?: { name: string; remote?: string }): Promise<{ hash: string }> {
   const distro = await chooseDistro(path);
   if (distro === undefined) throw new Error("Folder selection cancelled");
   const response = await localFetch("/api/native/folders", {
     method: "POST",
     headers: { "content-type": "application/json", "x-ucch-picker": runtime.secret },
-    body: JSON.stringify({ workspaceId, path, gitInit, distro }),
-    timeoutMs: 60_000,
+    body: JSON.stringify({ workspaceId, path, gitInit, distro, create }),
+    timeoutMs: create?.remote ? 630_000 : 60_000,
   });
   const result = (await response.json()) as { hash?: string; error?: string };
   if (!response.ok || !result.hash) throw new Error(result.error ?? "Could not open folder");
@@ -649,6 +661,19 @@ async function openFolder(path: string, workspaceId: string, gitInit: boolean): 
 
 function registerIpc(): void {
   // Both pages.
+  ipcMain.handle("ucch:create-peer-project", async (event) => {
+    const side = sideOf(event);
+    await cloud.refresh();
+    if (cloud.access !== "owner") throw new Error("Sign in with this computer’s owner account");
+    if (side === "cloud") {
+      const path = await creationPath(getJson(localFetch), null);
+      if (cloud.access === "owner" && sideOf(event) === side) showLocal(path);
+    } else {
+      if (!cloud.online) throw new Error("Reconnect to create a cloud project");
+      const path = await creationPath(getJson(cloudFetch), cloudView ? workspaceOf(cloudView.webContents.getURL(), mainOrigin()) : null);
+      if (cloud.access === "owner" && sideOf(event) === side) showCloud(path);
+    }
+  });
   ipcMain.handle("ucch:peers", (event) => peersFor(sideOf(event)));
   ipcMain.handle("ucch:open-peer", (event, input: unknown) => openPeer(sideOf(event), input));
   ipcMain.handle("ucch:open-local-folder", async (event, input: { gitInit?: unknown } | undefined) => {
@@ -671,6 +696,13 @@ function registerIpc(): void {
       if (sideOf(event) !== "local") throw new Error("Invalid sender");
       return run(...(args as A));
     });
+  local("ucch:native-sync", async (hash: string, action: "status" | "enable" | "disable", workspaceId?: string) => {
+    if (cloud.access !== "owner" || !settings.owner || !settings.device) throw new Error("Link this device to your cloud account.");
+    return nativeSync({
+      root: layout.root, owner: settings.owner, origin: mainOrigin(), nodeId: settings.device.nodeId, cloud: cloudFetch,
+      local: (path) => localFetch(path, { headers: { "x-ucch-picker": runtime.secret } }),
+    }, hash, action, workspaceId);
+  });
   local("ucch:shell-info", () => ({
     version: app.getVersion(),
     platform: process.platform,
@@ -703,11 +735,11 @@ function registerIpc(): void {
     selection = await pickFolder();
     return selection;
   });
-  local("ucch:open-folder", async (input: { workspaceId: string; path: string; gitInit: boolean }) => {
+  local("ucch:open-folder", async (input: { workspaceId: string; path: string; gitInit: boolean; create?: { name: string; remote?: string } }) => {
     if (!selection || selection !== input.path) throw new Error("Choose the folder again");
     const path = selection;
     selection = null;
-    return openFolder(path, input.workspaceId, input.gitInit === true);
+    return openFolder(path, input.workspaceId, input.gitInit === true, input.create);
   });
 }
 

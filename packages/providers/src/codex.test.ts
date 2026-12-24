@@ -119,6 +119,14 @@ describe("codexArgv", () => {
     expect(argv).not.toContain("--skip-git-repo-check");
   });
 
+  it("requests the larger input budget only for Astra, including resume", () => {
+    for (const resumeToken of [undefined, "th-1"]) {
+      const base = { bin: "codex", isRepo: true, caps, resumeToken };
+      expect(codexArgv({ ...base, model: "gpt-6.3-astra" })).toContain("model_context_window=922000");
+      expect(codexArgv({ ...base, model: "gpt-6" }).some((arg) => arg.startsWith("model_context_window="))).toBe(false);
+    }
+  });
+
   it("leaves mid-turn compaction at Codex's own default, on new and resumed turns (plan2 §3.1)", () => {
     for (const resumeToken of [undefined, "th-1"]) {
       const argv = codexArgv({ bin: "codex", isRepo: true, caps, resumeToken });

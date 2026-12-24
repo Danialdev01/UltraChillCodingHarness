@@ -127,8 +127,8 @@ async function remoteStat(t: RemoteTarget, follow: boolean): Promise<RemoteStats
   return new RemoteStats(s);
 }
 
-function readRemote(t: RemoteTarget, offset?: number, length?: number): { stream: AsyncIterable<Buffer>; result: Promise<unknown> } {
-  const call = t.channel.open("fs.read", { path: t.rel, ...(offset !== undefined ? { offset } : {}), ...(length !== undefined ? { length } : {}) });
+function readRemote(t: RemoteTarget, offset?: number, length?: number, options: { signal?: AbortSignal; deadlineMs?: number } = {}): { stream: AsyncIterable<Buffer>; result: Promise<unknown> } {
+  const call = t.channel.open("fs.read", { path: t.rel, ...(offset !== undefined ? { offset } : {}), ...(length !== undefined ? { length } : {}) }, options);
   return { stream: call.out, result: call.result };
 }
 
@@ -326,28 +326,52 @@ export const open = (async (path: any, flags?: any, mode?: any) => {
   return new RemoteFileHandle(t, path) as unknown as fsp.FileHandle;
 }) as typeof fsp.open;
 
+/** Until `out` takes more, or is closed: a closed stream never drains. */
+function drained(out: PassThrough): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      out.off("drain", done);
+      out.off("close", done);
+      resolve();
+    };
+    if (out.destroyed) return resolve();
+    out.once("drain", done);
+    out.once("close", done);
+  });
+}
+
 /**
  * `createReadStream`, which is synchronous: a remote path becomes a stream
- * that fills once the route is known.
+ * that fills once the route is known. A reader that goes away (a video
+ * player seeking) stops the read where the file is.
  */
 export function createReadStream(path: any, options?: any): nodeFs.ReadStream {
   if (!router || typeof path !== "string") return nodeFs.createReadStream(path, options);
   const out = new PassThrough();
+  const gone = new AbortController();
+  out.once("close", () => gone.abort());
   void (async () => {
     try {
       const t = await route(path);
+      if (out.destroyed) return;
       if (!t) {
         const local = nodeFs.createReadStream(path, options);
         local.on("error", (e) => out.destroy(e));
+        gone.signal.addEventListener("abort", () => local.destroy(), { once: true });
         local.pipe(out);
         return;
       }
       const start = typeof options === "object" ? options?.start : undefined;
       const end = typeof options === "object" ? options?.end : undefined;
       const length = end !== undefined ? end - (start ?? 0) + 1 : undefined;
-      const { stream, result } = readRemote(t, start, length);
+      // No deadline: the reader sets the pace, and a paused video or a large
+      // download outlasts any. It ends with the reader, or with the link.
+      const { stream, result } = readRemote(t, start, length, { signal: gone.signal, deadlineMs: 0 });
       result.catch((e) => out.destroy(asFsError(e)));
-      for await (const chunk of stream) if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
+      for await (const chunk of stream) {
+        if (out.destroyed) return;
+        if (!out.write(chunk)) await drained(out);
+      }
       out.end();
     } catch (e) {
       out.destroy(asFsError(e));

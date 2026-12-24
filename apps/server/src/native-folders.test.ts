@@ -37,6 +37,18 @@ it("opens a selected folder, restores it and leaves its checkout and worktrees o
     const open = (secret: string) => app.inject({ method: "POST", url: "/api/native/folders", headers: { "x-ucch-picker": secret },
       payload: { path, workspaceId: ws!.id, gitInit: false } });
     expect((await open("wrong")).statusCode).toBe(403);
+    const create = (name: string, remote?: string) => app.inject({ method: "POST", url: "/api/native/folders",
+      headers: { "x-ucch-picker": "picker" }, payload: { path: dir, workspaceId: ws!.id, gitInit: true, create: { name, remote } } });
+    for (const name of ["../escape", "a/b", ".", "my folder", ".git", "C:\\temp"]) {
+      expect((await create(name)).statusCode).toBe(400);
+    }
+    for (const remote of ["file:///tmp/repo", "ext::cmd", "https://user:secret@host/repo", "--help"]) {
+      expect((await create("fresh", remote)).statusCode).toBe(400);
+    }
+    const fresh = await create("fresh");
+    expect(fresh.statusCode, fresh.body).toBe(200);
+    expect(await readFile(join(dir, "fresh", ".git", "HEAD"), "utf8")).toContain("main");
+    expect((await create("fresh")).statusCode).toBe(400);
     const response = await open("picker");
     expect(response.statusCode, response.body).toBe(200);
     const { projectId } = response.json<{ projectId: string }>();

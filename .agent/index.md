@@ -10,6 +10,8 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 - `documentation/spec.md`: how the product behaves. `documentation/architecture.md`: how it is built. `documentation/plan/`: plans.
 - `apps/web/CLAUDE.md`: rules for any change under `apps/web`.
 
+- [Native projects](../documentation/native.md) use the desktop shell for project navigation and cloud router requests. Local CLI profiles stay on the device.
+
 ## Checks
 
 - Tests need a clean environment, or inherited host settings cause false failures: `env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 pnpm exec vitest run <files>`.
@@ -49,6 +51,7 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 - `progress/3ac9a4e2.md`
 - `progress/3ca18acc.md`
 - `progress/3d21bc6b.md`
+- `progress/417d675e.md`
 - `progress/50431268.md`
 - `progress/59ed42d4.md`
 - `progress/5a823f6a.md`
