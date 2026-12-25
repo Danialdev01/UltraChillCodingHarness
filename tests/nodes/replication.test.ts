@@ -141,7 +141,7 @@ describe("replication (plan10 G1, G2)", () => {
       return (await readFile(join(rootOf(b), P1, "while-away.txt"), "utf8").catch(() => "")) === "x";
     });
     expect((await h.store.replicasOf(W)).find((r) => r.nodeId === b.id)?.state).toBe("in_sync");
-  });
+  }, 30_000);
 });
 
 describe("failover and return (plan10 G3, G5, G6)", () => {

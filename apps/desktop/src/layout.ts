@@ -2,7 +2,8 @@ import { join } from "node:path";
 
 /**
  * Where UCCH Native keeps everything, under Electron's `userData`
- * (`%APPDATA%\UCCH` on Windows, `~/.config/UCCH` on Linux):
+ * (named after the package: `~/.config/@ucch/desktop` on Linux, and the same
+ * under `%APPDATA%` on Windows; `scripts/arch.sh` removes it on request):
  *
  *   versions/<sha>/          an unpacked app layer (the newest 3 are kept)
  *     layer.json             {sha, version, migrations, entries}

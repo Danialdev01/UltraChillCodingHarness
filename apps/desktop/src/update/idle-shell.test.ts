@@ -30,6 +30,13 @@ describe("IdleTracker", () => {
     expect(idle.isIdle()).toBe(true);
   });
 
+  it("skips the quiet minute when the person asked, but never a running turn", () => {
+    const idle = new IdleTracker({ now: () => 0 });
+    expect(idle.isIdle(true)).toBe(true);
+    idle.onMessage({ type: "turn-start", threadId: "t1" });
+    expect(idle.isIdle(true)).toBe(false);
+  });
+
   it("forgets running turns when the runtime restarts, and ignores junk", () => {
     const idle = new IdleTracker({ now: () => 0 });
     idle.onMessage({ type: "turn-start", threadId: "t1" });
@@ -46,9 +53,10 @@ class FakeAutoUpdater implements AutoUpdaterLike {
   checks = 0;
   installed: unknown[] = [];
   listeners = new Map<string, (arg: never) => void>();
+  available = true;
   async checkForUpdates() {
     this.checks += 1;
-    return null;
+    return { isUpdateAvailable: this.available };
   }
   quitAndInstall(...args: unknown[]) {
     this.installed.push(args);
@@ -96,11 +104,34 @@ describe("ShellUpdater", () => {
     expect(updater.checks).toBe(1);
   });
 
-  it("returns to current after an error", async () => {
+  it("reports download progress once per percent, and says when there is nothing newer", async () => {
+    const updater = new FakeAutoUpdater();
+    const states: ShellState[] = [];
+    const shell = new ShellUpdater({ updater, version: "0.10.0", onState: (s) => states.push(s) });
+    await shell.check();
+    for (const percent of [10.2, 10.9, 50]) updater.emit("download-progress", { percent });
+    expect(states.map((s) => (s.kind === "downloading" ? s.percent : s.kind))).toEqual([0, 10, 50]);
+    // One download at a time.
+    await shell.check();
+    expect(updater.checks).toBe(1);
+
+    const none = new FakeAutoUpdater();
+    none.available = false;
+    const current = new ShellUpdater({ updater: none, version: "0.10.0" });
+    await current.check();
+    expect(current.state).toEqual({ kind: "current" });
+    // Needed and not offered: a failure, not an endless download.
+    await current.check("0.12.0");
+    expect(current.state.kind).toBe("failed");
+  });
+
+  it("says why it failed and tries again on the next check", async () => {
     const updater = new FakeAutoUpdater();
     const shell = new ShellUpdater({ updater, version: "0.10.0" });
     await shell.check("0.12.0");
     updater.emit("error", new Error("offline"));
-    expect(shell.state).toEqual({ kind: "current" });
+    expect(shell.state).toMatchObject({ kind: "failed", error: { message: "offline" } });
+    await shell.check("0.12.0");
+    expect(updater.checks).toBe(2);
   });
 });

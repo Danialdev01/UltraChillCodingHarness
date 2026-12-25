@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { composerMaxLines, MIN_COMPOSER_LINES } from "@/lib/composer-size";
 import { cn } from "@/lib/utils";
 
@@ -71,6 +71,12 @@ export function ComposerDivider() {
 }
 
 /**
+ * How the text is set. 16px on a phone: iOS zooms the page into any field set
+ * smaller, and does not zoom back out.
+ */
+export const COMPOSER_TEXT = "px-0 py-1.5 text-base sm:text-sm";
+
+/**
  * The composer's text box: borderless inside the shell's ring, one line to
  * start, and growing with its content (`useAutoGrowTextarea`).
  */
@@ -79,30 +85,52 @@ export function ComposerTextarea({
   value,
   panelHeight = 0,
   className,
+  layer,
+  layerRef,
   ...props
 }: Omit<ComponentProps<"textarea">, "ref" | "value"> & {
   ref?: RefObject<HTMLTextAreaElement | null>;
   value: string;
   /** The height of the panel it sits in: how tall it may grow (`composerMaxLines`). 0 for the default cap. */
   panelHeight?: number;
+  /** Drawn around the box, in the same frame (`WritingLayer`). */
+  layer?: ReactNode;
+  /** The layer's copy of the text: kept on the box's width and scroll, and given room. */
+  layerRef?: RefObject<HTMLDivElement | null>;
 }) {
   const own = useRef<HTMLTextAreaElement | null>(null);
   const target = ref ?? own;
-  useAutoGrowTextarea(target, value, panelHeight);
-  return (
+  useAutoGrowTextarea(target, value, panelHeight, layerRef);
+  const field = (
     <textarea
       ref={target}
       value={value}
       rows={MIN_COMPOSER_LINES}
       {...props}
+      {...(layerRef ? { onScroll: () => alignLayer(target.current, layerRef.current) } : {})}
       className={cn(
-        // 16px on a phone: iOS zooms the page into any field set smaller,
-        // and does not zoom back out.
-        "placeholder:text-muted-foreground min-w-0 flex-1 resize-none border-0 bg-transparent px-0 py-1.5 text-base sm:text-sm focus:outline-none disabled:opacity-60",
+        COMPOSER_TEXT,
+        "placeholder:text-muted-foreground min-w-0 flex-1 resize-none border-0 bg-transparent focus:outline-none disabled:opacity-60",
+        // Over the layer, which is drawn behind it.
+        layer !== undefined && "relative",
         className,
       )}
     />
   );
+  if (layer === undefined) return field;
+  return (
+    <div className="relative flex min-w-0 flex-1">
+      {layer}
+      {field}
+    </div>
+  );
+}
+
+/** A scrollbar narrows the box's lines, and scrolling moves them: the layer's follow. */
+function alignLayer(box: HTMLTextAreaElement | null, layer: HTMLDivElement | null): void {
+  if (!box || !layer) return;
+  layer.style.width = `${box.clientWidth}px`;
+  layer.scrollTop = box.scrollTop;
 }
 
 /**
@@ -115,8 +143,13 @@ export function ComposerTextarea({
  * reports the content's height *or* the box's, whichever is larger: a box
  * already held open at ten lines would otherwise never report shrinking.
  */
-export function useAutoGrowTextarea(ref: RefObject<HTMLTextAreaElement | null>, value: string, panelHeight: number) {
-  useEffect(() => {
+export function useAutoGrowTextarea(
+  ref: RefObject<HTMLTextAreaElement | null>,
+  value: string,
+  panelHeight: number,
+  layerRef?: RefObject<HTMLDivElement | null>,
+) {
+  const grow = useCallback(() => {
     const el = ref.current;
     if (!el) return;
 
@@ -139,9 +172,26 @@ export function useAutoGrowTextarea(ref: RefObject<HTMLTextAreaElement | null>, 
 
     // The floor keeps an empty composer the size it has always been, rather
     // than collapsing to a single line the moment this effect takes over.
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, min), max)}px`;
+    // A gray suggestion can need more lines than what is typed.
+    const content = Math.max(el.scrollHeight, layerRef?.current?.scrollHeight ?? 0);
+    el.style.height = `${Math.min(Math.max(content, min), max)}px`;
     // Only scrolls once it has stopped growing, so the caret stays reachable
     // past the tenth line.
-    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-  }, [ref, value, panelHeight]);
+    el.style.overflowY = content > max ? "auto" : "hidden";
+    alignLayer(el, layerRef?.current ?? null);
+  }, [ref, panelHeight, layerRef]);
+  useEffect(grow, [grow, value]);
+  // What the layer suggests comes and goes with the text unchanged.
+  useEffect(() => {
+    const layer = layerRef?.current;
+    if (!layer) return;
+    const observer = new MutationObserver(grow);
+    observer.observe(layer, { childList: true, characterData: true, subtree: true });
+    const resized = new ResizeObserver(() => alignLayer(ref.current, layer));
+    if (ref.current) resized.observe(ref.current);
+    return () => {
+      observer.disconnect();
+      resized.disconnect();
+    };
+  }, [grow, ref, layerRef]);
 }

@@ -8,9 +8,14 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (0)
+## Planned (1)
 
-_Nothing here._
+### Improve chat output.
+
+<!-- task:593c1d47-76da-40df-888a-2d6a1421ecfb -->
+- stage: planned · status: idle · updated: 2026-12-25T00:15:56.218Z
+
+for the chat section remember to "Write in plain langguage (ISO 24495-1:2023): main point first, short sentences, familiar words, easy-to-find structure, technical choices explain concretely, and no detail the user doesn't need."
 
 ## In progress (2)
 

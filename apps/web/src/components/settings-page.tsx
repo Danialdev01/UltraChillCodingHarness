@@ -19,6 +19,7 @@ import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
 import { ThemeSettings } from "@/components/theme-settings"
 import { TypographySettings } from "@/components/typography-settings"
+import { WritingAssistSettings } from "@/components/writing-assist-settings"
 import { settingsPageHref, type SettingsPageId } from "@/lib/sections"
 
 /**
@@ -52,6 +53,7 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
           <ContextHandoffSettings />
           <SummaryAgentSettings />
           <ChatViewSettings />
+          <WritingAssistSettings />
           <WidgetPromptSettings />
           <CreditsVisibilitySettings />
           <KeybindingSettings />

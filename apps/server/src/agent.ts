@@ -669,6 +669,8 @@ const observePhase = (provider: string, phase: string, since: number) =>
 /** `/btw`: how long a side question may take, and how long its answer may run. */
 const ASIDE_TIMEOUT_MS = 120_000;
 const ASIDE_MAX_TOKENS = 2_000;
+/** How long Codex's list of models is trusted for its small one. */
+const CODEX_SMALL_TTL_MS = 60 * 60_000;
 
 /** The frame a `/btw` question is asked in: the conversation, then the question. */
 export function asidePrompt(transcript: string, question: string): string {
@@ -2319,27 +2321,76 @@ export class AgentTurnReactor {
   }
 
   async #answerAside(threadId: string, question: string, signal: AbortSignal, userId?: string): Promise<string> {
+    return this.#askBeside(threadId, (history) => asidePrompt(renderTranscript(history), question), signal, { ...(userId ? { userId } : {}) });
+  }
+
+  /**
+   * One small question on a session's own harness and its cheapest model, as
+   * `userId`: the composer's writing help (`writing-assist.ts`). No tools, no
+   * turn slot, nothing kept. `prompt` is given the log since the last clear;
+   * null from it asks nothing.
+   */
+  async askCheap(input: {
+    threadId: string;
+    userId: string;
+    prompt: (history: readonly DomainEvent[]) => string | null;
+    signal: AbortSignal;
+  }): Promise<string | null> {
+    return this.#askBeside(input.threadId, input.prompt, input.signal, { userId: input.userId, cheap: true });
+  }
+
+  /** Codex's small model by account, from its own list; null where it has none. */
+  #codexSmall = new Map<string, { at: number; model: string | null }>();
+
+  async #codexSmallModel(key: string, list: () => Promise<readonly { id: string }[]>): Promise<string | null> {
+    const known = this.#codexSmall.get(key);
+    if (known && Date.now() - known.at < CODEX_SMALL_TTL_MS) return known.model;
+    const models = await list().catch(() => []);
+    const model = models.find((m) => modelProfile(m.id).tier === 3)?.id ?? null;
+    this.#codexSmall.set(key, { at: Date.now(), model });
+    return model;
+  }
+
+  /** One call beside a thread's turns, on its harness: `prompt` made from its history. */
+  async #askBeside<P extends string | null>(
+    threadId: string,
+    prompt: (history: readonly DomainEvent[]) => P,
+    signal: AbortSignal,
+    options: { userId?: string; cheap?: boolean },
+  ): Promise<string | Extract<P, null>> {
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
     if (!thread) throw new Error("this session is gone");
-    const owner = await this.#owner(thread.projectId, thread, userId);
+    const owner = await this.#owner(thread.projectId, thread, options.userId);
     if (!owner) throw new Error("there is nobody to bill this thread to");
     const history = sinceCleared((await this.store.threadHistory(threadId)).map((row) => row.event));
-    const prompt = asidePrompt(renderTranscript(history), question);
+    const asked = prompt(history);
+    if (asked === null) return asked as Extract<P, null>;
     const provider = thread.provider;
     if ((provider === "claude" || provider === "codex") && this.options.providers && this.options.cliEnabled) {
       const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
       const resolved = await this.options.providers.resolve(owner.id, provider, account ? { profile: toRef(account) } : {});
-      const asker = resolved.provider as { ask?: (input: import("@ucch/providers").ProviderAskInput) => Promise<string> };
+      const asker = resolved.provider as {
+        ask?: (input: import("@ucch/providers").ProviderAskInput) => Promise<string>;
+        listModels?: (ctx: import("@ucch/providers").RunContext) => Promise<readonly { id: string }[]>;
+      };
       if (!asker.ask) throw new Error(`this server's ${harnessLabel(provider)} provider cannot answer on the side`);
-      return asker.ask({ ctx: resolved.ctx(treeFor(this.options.workspaceRoot, thread.projectId, thread)), prompt, signal });
+      const ctx = resolved.ctx(treeFor(this.options.workspaceRoot, thread.projectId, thread));
+      // Claude Code's one-off questions already run on its cheapest.
+      const model = options.cheap && provider === "codex" && asker.listModels
+        ? await this.#codexSmallModel(account?.id ?? owner.id, () => asker.listModels!(ctx))
+        : null;
+      return asker.ask({ ctx, prompt: asked, ...(model ? { model } : {}), signal });
     }
     // The native loop and OMP: one call on OpenRouter, on the model the
-    // thread last ran.
+    // thread last ran, or the small one.
     const started = history.findLast((event) => event.type === "turn.started");
     const lastModel = started?.type === "turn.started" && (provider === "native" || provider === null) ? started.model : undefined;
-    const route = await this.#nativeRoute(owner, resolveModel(lastModel, owner.defaultModel, this.options.defaultModel));
+    const route = await this.#nativeRoute(
+      owner,
+      options.cheap ? this.options.searchModel : resolveModel(lastModel, owner.defaultModel, this.options.defaultModel),
+    );
     const completion = await route.complete(
-      { apiKey: route.apiKey, model: route.model, messages: [{ role: "user", content: prompt }], maxTokens: ASIDE_MAX_TOKENS, tools: [], signal },
+      { apiKey: route.apiKey, model: route.model, messages: [{ role: "user", content: asked }], maxTokens: ASIDE_MAX_TOKENS, tools: [], signal },
       () => {},
     );
     return completion.text;

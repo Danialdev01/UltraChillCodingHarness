@@ -226,7 +226,7 @@ function ConflictDiffView({ content, path, truncated }: { content: string; path:
 
 function Gutter({ no }: { no: number | undefined }) {
   return (
-    <td className="text-text-subtle w-10 min-w-10 border-r px-2 text-right align-top select-none">
+    <td className="text-text-subtle w-10 min-w-10 border-r px-2 text-right max-md:w-8 max-md:min-w-8 max-md:px-1 align-top select-none">
       {no ?? ""}
     </td>
   )

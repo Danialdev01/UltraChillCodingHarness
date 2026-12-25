@@ -3,7 +3,7 @@ import { projects, threads, turns, workspaces, type Database } from "@ucch/db";
 import type { ServerConsumer } from "@ucch/protocol";
 
 import type { RunningTurn } from "./resource-governor.js";
-import type { Group, TreeUsage } from "./resource-sampler.js";
+import type { BackgroundUsage, Group, TreeUsage } from "./resource-sampler.js";
 
 /** What each service or kind of process is called on the page. */
 const SERVICE_LABELS: Partial<Record<Group, string>> = {
@@ -17,6 +17,7 @@ const SERVICE_LABELS: Partial<Record<Group, string>> = {
   soffice: "LibreOffice",
   "code-index": "Code index",
   other: "Other child processes",
+  background: "Left running",
   system: "Rest of the system",
 };
 
@@ -32,11 +33,13 @@ export interface ConsumerSources {
   running(): RunningTurn[];
   treeUsage(pid: number): TreeUsage | null;
   groupUsage(): { group: Group; rssBytes: number; cpuPercentOfCore: number; processes: number }[];
+  /** What agents and terminals left running. */
+  background?(): BackgroundUsage[];
   /** Cores the server may use; null before the first CPU reading. */
   cores(): number | null;
 }
 
-/** Top consumers, heaviest memory first: open agent turns, then the server's services. */
+/** Top consumers, heaviest memory first: open agent turns, what was left running, then the server's services. */
 export async function listConsumers(sources: ConsumerSources, limit = 12): Promise<ServerConsumer[]> {
   const cores = sources.cores();
   const ofServer = (percentOfCore: number) => (cores ? Math.min(100, percentOfCore / cores) : null);
@@ -87,9 +90,43 @@ export async function listConsumers(sources: ConsumerSources, limit = 12): Promi
     };
   });
 
+  const left = sources.background?.() ?? [];
+  const leftProjects = left.length
+    ? await sources.db
+        .select({ id: projects.id, name: projects.name, hash: projects.hash, workspaceHash: workspaces.hash, workspaceKind: workspaces.kind })
+        .from(projects)
+        .innerJoin(workspaces, eq(projects.workspaceId, workspaces.id))
+        .where(inArray(projects.id, [...new Set(left.map((entry) => entry.projectId))]))
+    : [];
+  const projectById = new Map(leftProjects.map((row) => [row.id, row]));
+  const background: ServerConsumer[] = left.map((entry) => {
+    const project = projectById.get(entry.projectId);
+    return {
+      kind: "background",
+      id: entry.id,
+      label: entry.label,
+      status: "background",
+      cpuPercent: ofServer(entry.cpuPercentOfCore),
+      memoryBytes: entry.rssBytes,
+      processes: entry.processes,
+      startedAt: entry.startedAt,
+      costUsd: null,
+      project: project
+        ? {
+            name: project.name,
+            hash: project.hash,
+            workspaceHash: project.workspaceHash,
+            workspaceKind: project.workspaceKind === "session" ? "session" : "project",
+          }
+        : null,
+      threadHash: null,
+    };
+  });
+
   const services: ServerConsumer[] = sources
     .groupUsage()
-    .filter((entry) => !AGENT_GROUPS.has(entry.group) && entry.processes > 0)
+    // What was left running has rows of its own.
+    .filter((entry) => !AGENT_GROUPS.has(entry.group) && entry.group !== "background" && entry.processes > 0)
     .map((entry) => ({
       kind: "service",
       id: entry.group,
@@ -105,9 +142,7 @@ export async function listConsumers(sources: ConsumerSources, limit = 12): Promi
     }));
 
   const memory = (row: ServerConsumer) => row.memoryBytes ?? -1;
-  // Every open agent is listed, however light: it is the row that can be acted on.
-  return [...agents.sort((a, b) => memory(b) - memory(a)), ...services.sort((a, b) => memory(b) - memory(a))].slice(
-    0,
-    Math.max(limit, agents.length),
-  );
+  // The rows that can be acted on are all listed, however light.
+  const actionable = [...agents.sort((a, b) => memory(b) - memory(a)), ...background.sort((a, b) => memory(b) - memory(a))];
+  return [...actionable, ...services.sort((a, b) => memory(b) - memory(a))].slice(0, Math.max(limit, actionable.length));
 }

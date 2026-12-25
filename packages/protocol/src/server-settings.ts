@@ -158,19 +158,23 @@ export interface ServerResourceSample {
   memoryPercent: number | null;
 }
 
-/** One row of Top consumers: an open agent turn, or a service or kind of process on the server. */
+/**
+ * One row of Top consumers: an open agent turn, a service or kind of process
+ * on the server, or `background`: processes an agent or terminal started in a
+ * project and left running, which an admin can stop.
+ */
 export interface ServerConsumer {
-  kind: "agent" | "service";
-  /** The thread for an agent; the group for a service. */
+  kind: "agent" | "service" | "background";
+  /** The thread for an agent; the group for a service; the launch for what was left running. */
   id: string;
   /** The session's title, or the service's name. */
   label: string;
-  status: "running" | "paused" | "service";
+  status: "running" | "paused" | "service" | "background";
   /** Percent of what the server may use; null when it is not in a process of its own. */
   cpuPercent: number | null;
   memoryBytes: number | null;
   processes: number | null;
-  /** ISO, for an agent's turn. */
+  /** ISO, for an agent's turn or what was left running. */
   startedAt: string | null;
   /** The session's spend so far. */
   costUsd: number | null;

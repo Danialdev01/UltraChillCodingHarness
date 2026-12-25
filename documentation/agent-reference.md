@@ -9,6 +9,8 @@ Search this file for the area you are changing; the code is the truth where they
 
 - Appearance → Composer glass controls the input and the planning, pause, progress and decision cards above it through the shared composer column.
 
+- Composer writing help: `components/composer/use-writing-assist.ts` (timers, requests, keys) and `writing-layer.tsx` (drawn behind the textarea, which must keep the same text classes, `COMPOSER_TEXT`). Pure parts are in `lib/writing-ranges.ts` and `lib/next-word.ts`; `lib/grammar-checker.ts` runs Harper (`harper.js`, pinned, a 20 MB WebAssembly file, about 7.5 MB compressed, fetched on first focus) in a worker. Server: `writing-assist-routes.ts` over `AgentTurnReactor.askCheap`. Browser test: `e2e/writing-assist.spec.ts`.
+
 - Page motion is in `apps/web/src/lib/motion.ts`: pages fade in over 150 ms, the right sidebar takes its width at once and slides in while the page's column glides (180 ms in, 140 ms out), all off under reduced motion. No browser view transitions.
 
 - The last 3 sessions (1 on mobile) stay mounted and hidden in `components/workspace-page.tsx`, each with its own open files and tree (`lib/panel-state.ts`); the rules are in `apps/web/CLAUDE.md`.
@@ -38,6 +40,7 @@ Search this file for the area you are changing; the code is the truth where they
 - UCCH Native (plan 14) so far: desktop sign-in at `/pair?device=` (`apps/server/src/nodes/device-routes.ts`), Settings → Account → Desktop apps, `/download`, `.github/workflows/desktop.yml` (needs secret `DESKTOP_RELEASE_KEY` and variable `DESKTOP_RELEASE_PUBLIC_KEY`, made with `pnpm exec tsx scripts/desktop/sign-manifest.ts --keygen`). Progress and open items: `.agent/progress/75db0d9b.md`.
 
 - UCCH Native has one account, the cloud's. The shell (`apps/desktop/src/main.ts`) shows two pages in one window: the cloud's site (`account-preload.ts`) and the local server's (`preload.ts`). `cloud-session.ts` decides whether local projects may be shown: only a 401 locks them, never a lost connection. `peer.ts` gives each page the other's project names for its sidebar. The local server's user row stays internal and takes its name from the cloud (`native-account.ts`).
+- Native updates: `UpdateScheduler.checkNow` (`apps/desktop/src/update/scheduler.ts`) is the person's check; every step is an `UpdateStatus` (`update/status.ts`), sent to both pages as `ucch:update-status` and read with `useAppUpdates` (`native-client.ts`) in `sidebar-user-footer.tsx`. Background checks stay silent unless something downloads. UI test: `apps/web/e2e/native-updates.spec.ts` (against `pnpm dev:nested`, use `localhost:4001`, not `127.0.0.1`: the page does not hydrate there). Arch install and removal: `scripts/arch.sh`.
 - Import to cloud: `apps/desktop/src/cloud-import.ts` runs the steps, `apps/server/src/native-import.ts` commits and bundles on the computer, `apps/server/src/project-import-routes.ts` pushes and clones on the cloud. Git tokens stay on the cloud. All three are tested together in `import-to-cloud.test.ts`.
 - "New branch for every session" is a person's setting (`users.session_branches`, off by default), read in `engine.ts` on `thread.create`. `projects.session_branches` only says whether a Native folder has a commit to branch from.
 
@@ -115,8 +118,13 @@ already owns 3000, 3002 and 3100. The shell also inherits the host's own config
 `pnpm dev` would touch the host's data. The script unsets those, loads `.env`, and runs:
 
 - server :4001: API, /ws, and the UI streamed from next dev (`WEB_UPSTREAM`). **Preview this port.**
-- web :4000: next dev. collab :4002.
+- web :4000: next dev (Turbopack; production builds use webpack). collab :4002.
 - data in `.dev-data/` (gitignored).
+
+Stop it when you are done: started in the background it outlives the turn and keeps gigabytes. Never use a
+broad `pkill next-server` or `pkill node`: the host's own web app and server run as the same user. Signal the
+process group you started, or use Stop in Settings → Admin → Usage (`background-processes.ts`), which lists
+what was left running in projects. It is found through s6, so only in the container image.
 
 Docker (Admin → Servers → Docker containers, and the session sidebar) is off in `dev:nested`: there is no
 Docker here, so both show "not connected". The gateway is tested in `apps/server/src/docker/*.test.ts`.

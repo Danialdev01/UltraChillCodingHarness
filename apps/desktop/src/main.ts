@@ -21,6 +21,7 @@ import { IdleTracker } from "./update/idle.js";
 import { DEFAULT_RELEASE_REPO, parsePublicKey } from "./update/manifest.js";
 import { UpdateScheduler } from "./update/scheduler.js";
 import { ShellUpdater, type AutoUpdaterLike } from "./update/shell.js";
+import type { UpdateStatus } from "./update/status.js";
 
 /**
  * UCCH Native's main process (plan14 Architecture, §1, §6, §8): one
@@ -61,6 +62,7 @@ let quitting = false;
 let runtimeStarted = false;
 let showWhenStarted = !HIDDEN_START;
 let scheduler: UpdateScheduler | null = null;
+let shellUpdater: ShellUpdater | null = null;
 let signInAbort: AbortController | null = null;
 
 // Under a window manager Chromium does not recognise, it skips a running
@@ -177,16 +179,47 @@ function startUpdates(): void {
     log("no release key built in: updates are off");
     return;
   }
-  const shellUpdater = new ShellUpdater({
+  shellUpdater = new ShellUpdater({
     // The slice ShellUpdater uses; electron-updater types `on` through a typed emitter.
     updater: electronUpdater.autoUpdater as unknown as AutoUpdaterLike,
     version: app.getVersion(),
     log: { warn: log },
-    onState: (state) => localView?.webContents.send("ucch:shell-update", state),
+    onState: (state) => scheduler?.onShellState(state),
   });
-  scheduler = new UpdateScheduler({ layers, shell: shellUpdater, repo: RELEASE_REPO, publicKey: parsePublicKey(RELEASE_KEY), shellVersion: app.getVersion(), log: { info: log, warn: log } });
+  scheduler = new UpdateScheduler({
+    layers,
+    shell: shellUpdater,
+    repo: RELEASE_REPO,
+    publicKey: parsePublicKey(RELEASE_KEY),
+    shellVersion: app.getVersion(),
+    log: { info: log, warn: log },
+    onStatus: sendUpdateStatus,
+  });
   scheduler.start();
-  ipcMain.handle("ucch:restart-for-update", () => shellUpdater.restartNow());
+}
+
+function sendUpdateStatus(status: UpdateStatus): void {
+  for (const view of [localView, cloudView]) view?.webContents.send("ucch:update-status", status);
+}
+
+function checkForUpdates(): void {
+  if (scheduler) void scheduler.checkNow();
+  else sendUpdateStatus({ state: "error", message: "This copy was built from source, so it cannot update itself. Run the install script again to update." });
+}
+
+/** Installs the downloaded shell and starts it again. */
+async function restartForUpdate(): Promise<void> {
+  if (shellUpdater?.state.kind !== "ready" || quitting) return;
+  quitting = true;
+  scheduler?.stop();
+  // Everything is closed and the lock released first: the new copy starts while this one is still
+  // quitting, and would take it for a running app and exit.
+  await runtime.stop();
+  runtimeStopped = true;
+  app.releaseSingleInstanceLock();
+  shellUpdater.restartNow();
+  // An install that failed does not quit by itself, and there is no runtime left to show.
+  setTimeout(() => app.exit(0), 15_000).unref();
 }
 
 // -- The cloud account ---------------------------------------------------------
@@ -515,7 +548,7 @@ function refreshTray(): void {
       { label: "Open UCCH", click: () => showLastView() },
       { type: "separator" },
       { label: settings.device ? `Linked as ${settings.device.name}` : "Link this computer…", enabled: !settings.device, click: () => void linkFromTray() },
-      { label: "Check for updates", click: () => void scheduler?.check() },
+      { label: "Check for updates", click: () => checkForUpdates() },
       { type: "separator" },
       {
         label: "Start at login",
@@ -688,6 +721,19 @@ function registerIpc(): void {
     const address = peerPath(places.local, { project: hash });
     if (address) showLocal(address);
     return true;
+  });
+
+  ipcMain.handle("ucch:update-status", (event): UpdateStatus => {
+    sideOf(event);
+    return scheduler?.status ?? { state: "idle" };
+  });
+  ipcMain.handle("ucch:update-check", (event) => {
+    sideOf(event);
+    checkForUpdates();
+  });
+  ipcMain.handle("ucch:restart-for-update", (event) => {
+    sideOf(event);
+    return restartForUpdate();
   });
 
   // This computer's page only.

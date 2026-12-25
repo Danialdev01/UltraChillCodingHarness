@@ -56,6 +56,7 @@ import { qk } from "@/lib/query-keys"
 import { relativeTime } from "@/lib/stats-format"
 import { cn } from "@/lib/utils"
 
+import { BackBar } from "./back-bar"
 import { DiffView, EmptyPane } from "./diff-view"
 import { PullStateBadge, PullStateIcon } from "./pull-state"
 
@@ -231,10 +232,12 @@ export function PullPane({
   const p = pull.data
   const files = p.files
   const shown = files.find((f) => f.path === file) ?? null
+  // On a phone a file's diff has the pane to itself.
+  const reading = tab === "files" && shown !== null
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="pull-pane">
-      <div className="border-b px-4 pt-3 pb-2">
+      <div className={cn("border-b px-4 pt-3 pb-2", reading && "max-md:hidden")}>
         <div className="flex items-start gap-2">
           <h2 className="min-w-0 flex-1 text-sm font-semibold">
             {p.title} <span className="text-muted-foreground font-normal">#{p.number}</span>
@@ -295,7 +298,7 @@ export function PullPane({
       </div>
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as "conversation" | "files")} className="flex min-h-0 flex-1 flex-col gap-0">
-        <TabsList className="w-full justify-start rounded-none border-b bg-transparent px-2">
+        <TabsList className={cn("w-full justify-start rounded-none border-b bg-transparent px-2", reading && "max-md:hidden")}>
           <TabsTab value="conversation">
             <MessageSquareIcon className="size-3.5" />
             Conversation
@@ -325,34 +328,43 @@ export function PullPane({
           />
         </TabsPanel>
         <TabsPanel value="files" className="flex min-h-0 flex-1">
-          <ul className="flex w-60 shrink-0 flex-col overflow-y-auto border-r py-1" data-testid="pull-files">
+          <ul
+            className={cn(
+              "flex w-60 shrink-0 flex-col overflow-y-auto border-r py-1 max-md:w-full max-md:border-r-0",
+              (reading || files.length === 0) && "max-md:hidden",
+            )}
+            data-testid="pull-files"
+          >
             {files.map((f) => (
               <PullFileRow key={f.path} file={f} selected={f.path === file} onSelect={() => setFile(f.path)} />
             ))}
             {p.filesTruncated && <li className="text-muted-foreground px-3 py-1 text-xs">More files on the host.</li>}
           </ul>
-          <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-            {!shown ? (
-              <EmptyPane title={files.length ? "Select a file to see what changed." : "This pull request changes no files."} />
-            ) : (
-              <>
-                {shown.patch === null ? (
-                  <EmptyPane title="The host shows no diff for this file." hint="It may be binary or too large." />
-                ) : (
-                  <DiffView diff={{ conflict: false, patch: shown.patch, binary: false, truncated: false }} path={shown.path} />
-                )}
-                <LineComments
-                  comments={(comments.data ?? []).filter((c) => c.path === shown.path)}
-                  canComment={p.state === "open"}
-                  acting={acting}
-                  onComment={async (line, body) => {
-                    const ok = await act("Comment", () => commentOnPull(hash, number, body, { path: shown.path, line }).then(() => undefined))
-                    if (ok) await queryClient.invalidateQueries({ queryKey: qk.pulls.comments(projectHash, number) })
-                    return ok
-                  }}
-                />
-              </>
-            )}
+          <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", !reading && files.length > 0 && "max-md:hidden")}>
+            {reading && <BackBar label="Files" onBack={() => setFile(null)} />}
+            <div className="min-h-0 flex-1 overflow-auto">
+              {!shown ? (
+                <EmptyPane title={files.length ? "Select a file to see what changed." : "This pull request changes no files."} />
+              ) : (
+                <>
+                  {shown.patch === null ? (
+                    <EmptyPane title="The host shows no diff for this file." hint="It may be binary or too large." />
+                  ) : (
+                    <DiffView diff={{ conflict: false, patch: shown.patch, binary: false, truncated: false }} path={shown.path} />
+                  )}
+                  <LineComments
+                    comments={(comments.data ?? []).filter((c) => c.path === shown.path)}
+                    canComment={p.state === "open"}
+                    acting={acting}
+                    onComment={async (line, body) => {
+                      const ok = await act("Comment", () => commentOnPull(hash, number, body, { path: shown.path, line }).then(() => undefined))
+                      if (ok) await queryClient.invalidateQueries({ queryKey: qk.pulls.comments(projectHash, number) })
+                      return ok
+                    }}
+                  />
+                </>
+              )}
+            </div>
           </div>
         </TabsPanel>
       </Tabs>
@@ -570,7 +582,7 @@ function PullFileRow({ file, selected, onSelect }: { file: PullFile; selected: b
         onClick={onSelect}
         aria-current={selected || undefined}
         title={file.previousPath ? `${file.previousPath} → ${file.path}` : file.path}
-        className={cn("flex w-full items-center gap-1.5 px-3 py-1 text-left text-xs", selected ? "bg-ucch-active-bg" : "hover:bg-muted/60")}
+        className={cn("flex w-full items-center gap-1.5 px-3 py-1 text-left text-xs pointer-coarse:py-2.5", selected ? "bg-ucch-active-bg" : "hover:bg-muted/60")}
       >
         <FileTypeIcon name={name} kind="file" className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">

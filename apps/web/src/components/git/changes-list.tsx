@@ -68,11 +68,11 @@ export function ChangesList({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <label className="flex items-center gap-2 border-b px-3 py-2 text-xs">
+      <label className="flex items-center gap-2 border-b px-3 py-2 text-xs pointer-coarse:py-3">
         <input
           ref={headerRef}
           type="checkbox"
-          className="accent-ucch-active size-3.5"
+          className="accent-ucch-active size-3.5 pointer-coarse:size-5"
           checked={allStaged}
           disabled={disabled || stageable.length === 0}
           onChange={() => (allStaged ? onUnstage("all") : onStage("all"))}
@@ -152,28 +152,31 @@ function ChangeRow({
   return (
     <li
       className={cn(
-        "group/row flex items-center gap-2 px-3 py-1 text-xs",
+        "group/row flex items-center gap-2 px-3 py-1 text-xs pointer-coarse:py-1.5",
         selected ? "bg-ucch-active-bg" : "hover:bg-muted/60",
       )}
     >
       {file.conflicted ? (
         <AlertTriangleIcon className="size-3.5 shrink-0 text-warning" aria-label="Conflicted" />
       ) : (
-        <input
-          type="checkbox"
-          className="accent-ucch-active size-3.5 shrink-0"
-          checked={isStaged(file)}
-          disabled={disabled}
-          onChange={onToggle}
-          onClick={(e) => e.stopPropagation()}
-          aria-label={isStaged(file) ? `Unstage ${file.path}` : `Stage ${file.path}`}
-          title={partial ? "Partly staged: some edits are not in the index yet" : undefined}
-        />
+        // The label widens what a finger can hit without moving anything.
+        <label className="flex shrink-0 pointer-coarse:-m-2 pointer-coarse:p-2">
+          <input
+            type="checkbox"
+            className="accent-ucch-active size-3.5 shrink-0 pointer-coarse:size-5"
+            checked={isStaged(file)}
+            disabled={disabled}
+            onChange={onToggle}
+            onClick={(e) => e.stopPropagation()}
+            aria-label={isStaged(file) ? `Unstage ${file.path}` : `Stage ${file.path}`}
+            title={partial ? "Partly staged: some edits are not in the index yet" : undefined}
+          />
+        </label>
       )}
       <button
         type="button"
         onClick={onSelect}
-        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+        className="flex min-w-0 flex-1 items-center gap-1.5 text-left pointer-coarse:min-h-8"
         aria-current={selected || undefined}
       >
         <FileTypeIcon name={name} kind="file" className="size-3.5 shrink-0" />
@@ -190,7 +193,7 @@ function ChangeRow({
           render={
             <button
               type="button"
-              className="text-muted-foreground hover:text-foreground rounded p-0.5 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-open:opacity-100"
+              className="text-muted-foreground hover:text-foreground rounded p-0.5 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-open:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100"
               aria-label={`Actions for ${file.path}`}
               disabled={disabled}
             />

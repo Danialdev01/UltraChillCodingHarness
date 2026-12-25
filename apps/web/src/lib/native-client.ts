@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { useQuery } from "@tanstack/react-query"
 import type { GitAccount } from "@ucch/protocol"
 import type { GitOwner } from "@/lib/git-hosts-api"
@@ -127,7 +127,26 @@ interface PeerBridge {
   createPeerProject?(): Promise<void>
   openPeer(input: { project: string; session?: string; newSession?: boolean }): Promise<void>
   openLocalFolder(input: { gitInit: boolean }): Promise<boolean>
+  /** Absent in older shells. */
+  updates?: {
+    status(): Promise<UpdateStatus>
+    check(): Promise<void>
+    restart(): Promise<void>
+    onStatus(listener: (status: UpdateStatus) => void): () => void
+  }
 }
+
+/** Mirrors the shell's `UpdateStatus` (`update/status.ts`). */
+export type UpdateStatus =
+  | { state: "idle" }
+  | { state: "checking" }
+  | { state: "current"; version: string }
+  | { state: "downloading"; percent: number }
+  | { state: "installing" }
+  | { state: "waiting" }
+  | { state: "updated"; version: string }
+  | { state: "restart"; version: string }
+  | { state: "error"; message: string }
 
 export function peerBridge() {
   return typeof window === "undefined" ? undefined : (window as Window & { ucchDesktop?: PeerBridge }).ucchDesktop
@@ -138,6 +157,34 @@ const never = () => () => {}
 /** Which page of UCCH Native this is, or null in a browser (and while rendering on the server). */
 export function useDesktopSide(): PeerBridge["side"] | null {
   return useSyncExternalStore(never, () => peerBridge()?.side ?? null, () => null)
+}
+
+/** The app's own updates, or null in a browser and in shells too old to report them. */
+export function useAppUpdates() {
+  const updates = useSyncExternalStore(never, () => peerBridge()?.updates, () => undefined)
+  const [status, setStatus] = useState<UpdateStatus>({ state: "idle" })
+  useEffect(() => {
+    if (!updates) return
+    let heard = false
+    const stop = updates.onStatus((next) => {
+      heard = true
+      setStatus(next)
+    })
+    // An update reloads the page, so pick up where it is; the answer to an old check is not news.
+    updates.status().then((now) => {
+      if (!heard && now.state !== "current" && now.state !== "error") setStatus(now)
+    }).catch(() => {})
+    return stop
+  }, [updates])
+  if (!updates) return null
+  return {
+    status,
+    clear: () => setStatus({ state: "idle" }),
+    run: () => {
+      const action = status.state === "restart" ? updates.restart() : updates.check()
+      action.catch((cause: unknown) => setStatus({ state: "error", message: shellError(cause) }))
+    },
+  }
 }
 
 export function usePeers(enabled: boolean) {

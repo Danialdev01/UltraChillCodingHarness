@@ -13,6 +13,7 @@ import {
   GitMergeIcon,
   HistoryIcon,
   Loader2Icon,
+  MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
@@ -28,10 +29,12 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -40,6 +43,12 @@ import { relativeTime } from "@/lib/stats-format"
 import { cn } from "@/lib/utils"
 
 import type { ProjectRepoBranch } from "./use-git-state"
+
+interface ReviewControls {
+  running: boolean
+  base: string | null
+  onReview(scope: "uncommitted" | "branch"): void
+}
 
 /**
  * The strip along the top: which branch, and the one button that talks to
@@ -50,6 +59,8 @@ import type { ProjectRepoBranch } from "./use-git-state"
  * when it has no upstream, pull when behind, push when ahead, fetch
  * otherwise -- so there is never a question of which of three buttons is
  * the right one.
+ *
+ * On a phone those two are all there is room for; the rest is in `MoreMenu`.
  */
 export function GitToolbar({
   status,
@@ -80,7 +91,7 @@ export function GitToolbar({
   /** Merges another branch into the current one; squashed into one commit when asked. */
   onMerge?(branch: string, squash: boolean): void
   /** OMP's code review (OM7.8): of the working tree, or of the branch since `base`. */
-  review?: { running: boolean; base: string | null; onReview(scope: "uncommitted" | "branch"): void }
+  review?: ReviewControls
   /** In a session: the branch the project's own repository is on. */
   projectRepo?: ProjectRepoBranch | null
   /** The view is of a session's worktree rather than the project's checkout. */
@@ -104,10 +115,10 @@ export function GitToolbar({
         onCreate={onCreateBranch}
       />
       {projectRepo && (
-        <>
+        <div className="contents max-md:hidden">
           <div className="bg-border w-px" />
           <ProjectRepoSegment repo={projectRepo} defaultBranch={defaultBranch} />
-        </>
+        </div>
       )}
       <div className="bg-border w-px" />
       <ToolbarButton
@@ -131,19 +142,19 @@ export function GitToolbar({
         }
       />
       {onMerge && (
-        <>
+        <div className="contents max-md:hidden">
           <div className="bg-border w-px" />
           <MergeMenu status={status} branches={branches} busy={busy} defaultBranch={defaultBranch} onMerge={onMerge} />
-        </>
+        </div>
       )}
       {review && (
-        <>
+        <div className="contents max-md:hidden">
           <div className="bg-border w-px" />
           <ReviewMenu status={status} review={review} />
-        </>
+        </div>
       )}
       {status.isShallow && status.hasRemote && (
-        <>
+        <div className="contents max-md:hidden">
           <div className="bg-border w-px" />
           <ToolbarButton
             icon={busy === "Fetch full history" ? <Loader2Icon className="animate-spin" /> : <HistoryIcon />}
@@ -152,8 +163,18 @@ export function GitToolbar({
             disabled={busy !== null}
             onClick={() => onFetch(true)}
           />
-        </>
+        </div>
       )}
+      <MoreMenu
+        status={status}
+        branches={branches}
+        busy={busy}
+        defaultBranch={defaultBranch}
+        projectRepo={projectRepo ?? null}
+        review={review}
+        onMerge={onMerge}
+        onFetchAll={status.isShallow && status.hasRemote ? () => onFetch(true) : undefined}
+      />
     </div>
   )
 }
@@ -166,7 +187,7 @@ export function GitToolbar({
  */
 function ProjectRepoSegment({ repo, defaultBranch }: { repo: ProjectRepoBranch; defaultBranch: string | null }) {
   const checkedOut = repo.detached ? "Detached HEAD" : (repo.branch ?? "No branch")
-  const label = defaultBranch ?? checkedOut
+  const label = projectRepoLabel(repo, defaultBranch)
   const subtitle =
     defaultBranch && repo.branch !== defaultBranch ? `Project repo · checkout on ${checkedOut}` : "Project repo"
   return (
@@ -177,7 +198,7 @@ function ProjectRepoSegment({ repo, defaultBranch }: { repo: ProjectRepoBranch; 
           ? `The project's default branch is ${defaultBranch}; its repository is on ${checkedOut}`
           : `The project's repository is on ${checkedOut}`
       }
-      className="flex h-12 min-w-0 flex-1 items-center gap-3 px-3 sm:min-w-44 sm:flex-initial"
+      className="flex h-12 min-w-0 flex-1 items-center gap-3 px-3 md:min-w-44 md:flex-initial"
     >
       <span className="text-muted-foreground [&_svg]:size-4">
         <FolderGit2Icon />
@@ -191,8 +212,7 @@ function ProjectRepoSegment({ repo, defaultBranch }: { repo: ProjectRepoBranch; 
 }
 
 /** What to review: the uncommitted changes, or the branch since it left its base. */
-function ReviewMenu({ status, review }: { status: GitStatus; review: NonNullable<Parameters<typeof GitToolbar>[0]["review"]> }) {
-  const onBase = !!review.base && status.branch === review.base
+function ReviewMenu({ status, review }: { status: GitStatus; review: ReviewControls }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -208,24 +228,35 @@ function ReviewMenu({ status, review }: { status: GitStatus; review: NonNullable
         }
       />
       <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuItem disabled={status.files.length === 0} onClick={() => review.onReview("uncommitted")}>
-          <div className="grid leading-tight">
-            <span>Review changes</span>
-            <span className="text-muted-foreground text-xs">
-              {status.files.length === 0 ? "Nothing uncommitted" : `${status.files.length} changed ${status.files.length === 1 ? "file" : "files"}`}
-            </span>
-          </div>
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={!review.base || onBase} onClick={() => review.onReview("branch")}>
-          <div className="grid leading-tight">
-            <span>Review branch</span>
-            <span className="text-muted-foreground text-xs">
-              {!review.base ? "No base branch to compare with" : onBase ? `This is ${review.base} itself` : `Since it left ${review.base}`}
-            </span>
-          </div>
-        </DropdownMenuItem>
+        <ReviewItems status={status} review={review} />
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/** The two reviews to pick from, in the toolbar's own menu and in the phone's. */
+function ReviewItems({ status, review }: { status: GitStatus; review: ReviewControls }) {
+  const onBase = !!review.base && status.branch === review.base
+  const blocked = review.running || status.unborn
+  return (
+    <>
+      <DropdownMenuItem disabled={blocked || status.files.length === 0} onClick={() => review.onReview("uncommitted")}>
+        <div className="grid leading-tight">
+          <span>Review changes</span>
+          <span className="text-muted-foreground text-xs">
+            {status.files.length === 0 ? "Nothing uncommitted" : `${status.files.length} changed ${status.files.length === 1 ? "file" : "files"}`}
+          </span>
+        </div>
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={blocked || !review.base || onBase} onClick={() => review.onReview("branch")}>
+        <div className="grid leading-tight">
+          <span>Review branch</span>
+          <span className="text-muted-foreground text-xs">
+            {!review.base ? "No base branch to compare with" : onBase ? `This is ${review.base} itself` : `Since it left ${review.base}`}
+          </span>
+        </div>
+      </DropdownMenuItem>
+    </>
   )
 }
 
@@ -248,10 +279,7 @@ function MergeMenu({
 }) {
   const [open, setOpen] = React.useState(false)
   const [squash, setSquash] = React.useState(false)
-  const current = status.branch
-  const local = (branches?.local ?? []).filter((b) => b.name !== current)
-  const remote = branches?.remote ?? []
-  const blocked = status.detached || status.unborn || status.mergeInProgress || status.rebaseInProgress
+  const blocked = mergeBlocked(status)
   const pick = (name: string) => {
     setOpen(false)
     onMerge(name, squash)
@@ -264,55 +292,186 @@ function MergeMenu({
             data-testid="merge-menu"
             icon={busy === "Merge" ? <Loader2Icon className="animate-spin" /> : <GitMergeIcon />}
             title="Merge"
-            subtitle={blocked ? (status.unborn ? "No commits yet" : status.detached ? "Not on a branch" : "Finish the merge first") : `Into ${current ?? "this branch"}`}
-            disabled={busy !== null || blocked}
+            subtitle={blocked ?? `Into ${status.branch ?? "this branch"}`}
+            disabled={busy !== null || blocked !== null}
             trailing={<ChevronDownIcon className="text-muted-foreground size-3.5" />}
           />
         }
       />
       <PopoverContent side="bottom" align="start" sideOffset={4} className="w-80 p-0">
-        <Command>
-          <CommandInput placeholder={`Merge a branch into ${current ?? "this branch"}…`} />
-          <label className="flex items-center justify-between gap-3 border-b px-3 py-2 text-xs">
-            <span className="grid leading-tight">
-              <span className="font-medium">Squash</span>
-              <span className="text-muted-foreground">One commit instead of the branch's history</span>
-            </span>
-            <Switch checked={squash} onCheckedChange={setSquash} aria-label="Squash the merge" />
-          </label>
-          <CommandList>
-            <CommandEmpty>No branch matches that.</CommandEmpty>
-            {local.length > 0 && (
-              <CommandGroup heading="Branches">
-                {local.map((branch) => (
-                  <CommandItem key={branch.name} value={branch.name} onSelect={() => pick(branch.name)}>
-                    <GitBranchIcon />
-                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <span className="truncate">{isSessionBranch(branch.name) ? `${branch.name} (session)` : branch.name}</span>
-                      {branch.name === defaultBranch && <DefaultBadge />}
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-            {remote.length > 0 && (
-              <>
-                <CommandSeparator />
-                <CommandGroup heading="Remote branches">
-                  {remote.map((branch) => (
-                    <CommandItem key={branch.name} value={branch.name} onSelect={() => pick(branch.name)}>
-                      <CloudUploadIcon />
-                      <span className="truncate">{branch.name}</span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              </>
-            )}
-          </CommandList>
-        </Command>
+        <MergePicker current={status.branch} branches={branches} defaultBranch={defaultBranch} squash={squash} onSquashChange={setSquash} onPick={pick} />
       </PopoverContent>
     </Popover>
   )
+}
+
+/** Why nothing can be merged into this tree now; null when it can. */
+function mergeBlocked(status: GitStatus): string | null {
+  if (status.unborn) return "No commits yet"
+  if (status.detached) return "Not on a branch"
+  if (status.mergeInProgress || status.rebaseInProgress) return "Finish the merge first"
+  return null
+}
+
+/** The branches that can be merged into the current one, and whether to squash. */
+function MergePicker({
+  current,
+  branches,
+  defaultBranch,
+  squash,
+  onSquashChange,
+  onPick,
+}: {
+  current: string | null
+  branches: GitBranchList | null
+  defaultBranch: string | null
+  squash: boolean
+  onSquashChange(squash: boolean): void
+  onPick(branch: string): void
+}) {
+  const local = (branches?.local ?? []).filter((b) => b.name !== current)
+  const remote = branches?.remote ?? []
+  return (
+    <Command>
+      <CommandInput placeholder={`Merge a branch into ${current ?? "this branch"}…`} />
+      <label className="flex items-center justify-between gap-3 border-b px-3 py-2 text-xs">
+        <span className="grid leading-tight">
+          <span className="font-medium">Squash</span>
+          <span className="text-muted-foreground">One commit instead of the branch's history</span>
+        </span>
+        <Switch checked={squash} onCheckedChange={onSquashChange} aria-label="Squash the merge" />
+      </label>
+      <CommandList>
+        <CommandEmpty>No branch matches that.</CommandEmpty>
+        {local.length > 0 && (
+          <CommandGroup heading="Branches">
+            {local.map((branch) => (
+              <CommandItem key={branch.name} value={branch.name} onSelect={() => onPick(branch.name)}>
+                <GitBranchIcon />
+                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="truncate">{isSessionBranch(branch.name) ? `${branch.name} (session)` : branch.name}</span>
+                  {branch.name === defaultBranch && <DefaultBadge />}
+                </span>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+        {remote.length > 0 && (
+          <>
+            <CommandSeparator />
+            <CommandGroup heading="Remote branches">
+              {remote.map((branch) => (
+                <CommandItem key={branch.name} value={branch.name} onSelect={() => onPick(branch.name)}>
+                  <CloudUploadIcon />
+                  <span className="truncate">{branch.name}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </>
+        )}
+      </CommandList>
+    </Command>
+  )
+}
+
+/**
+ * On a phone, everything but the branch and the sync button: merging,
+ * reviewing, the rest of a shallow history, and which branch the project's
+ * own repository is on.
+ */
+function MoreMenu({
+  status,
+  branches,
+  busy,
+  defaultBranch,
+  projectRepo,
+  review,
+  onMerge,
+  onFetchAll,
+}: {
+  status: GitStatus
+  branches: GitBranchList | null
+  busy: string | null
+  defaultBranch: string | null
+  projectRepo: ProjectRepoBranch | null
+  review?: ReviewControls
+  onMerge?(branch: string, squash: boolean): void
+  /** Fetches the history a shallow clone left out; absent when there is none to fetch. */
+  onFetchAll?(): void
+}) {
+  const [merging, setMerging] = React.useState(false)
+  const [squash, setSquash] = React.useState(false)
+  const blocked = mergeBlocked(status)
+  const working = review?.running || busy === "Merge" || busy === "Fetch full history"
+  if (!onMerge && !review && !onFetchAll && !projectRepo) return null
+  return (
+    <>
+      <div className="bg-border w-px md:hidden" />
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button variant="ghost" aria-label="More Git actions" className="h-12 w-12 shrink-0 rounded-none md:hidden">
+              {working ? <Loader2Icon className="animate-spin" /> : <MoreHorizontalIcon />}
+            </Button>
+          }
+        />
+        <DropdownMenuContent align="end" className="w-72">
+          {projectRepo && (
+            <>
+              <div className="text-muted-foreground flex min-w-0 items-center gap-2 px-2 py-1.5 text-xs">
+                <FolderGit2Icon className="size-4 shrink-0" />
+                <span className="truncate">Project repo on {projectRepoLabel(projectRepo, defaultBranch)}</span>
+              </div>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          {onMerge && (
+            <DropdownMenuItem disabled={busy !== null || blocked !== null} onClick={() => setMerging(true)}>
+              <div className="grid min-w-0 leading-tight">
+                <span>Merge a branch…</span>
+                <span className="text-muted-foreground truncate text-xs">{blocked ?? `Into ${status.branch ?? "this branch"}`}</span>
+              </div>
+            </DropdownMenuItem>
+          )}
+          {review && <ReviewItems status={status} review={review} />}
+          {onFetchAll && (
+            <DropdownMenuItem disabled={busy !== null} onClick={onFetchAll}>
+              <div className="grid leading-tight">
+                <span>Fetch full history</span>
+                <span className="text-muted-foreground text-xs">This clone is shallow</span>
+              </div>
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {onMerge && (
+        <Dialog open={merging} onOpenChange={setMerging}>
+          <DialogContent className="gap-2 p-2">
+            <DialogHeader className="px-2 pt-2">
+              <DialogTitle>Merge a branch</DialogTitle>
+              <DialogDescription>Into {status.branch ?? "this branch"}</DialogDescription>
+            </DialogHeader>
+            <MergePicker
+              current={status.branch}
+              branches={branches}
+              defaultBranch={defaultBranch}
+              squash={squash}
+              onSquashChange={setSquash}
+              onPick={(name) => {
+                setMerging(false)
+                onMerge(name, squash)
+              }}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  )
+}
+
+/** The branch shown for the project's own repository: its default, else the one checked out. */
+function projectRepoLabel(repo: ProjectRepoBranch, defaultBranch: string | null): string {
+  return defaultBranch ?? (repo.detached ? "Detached HEAD" : (repo.branch ?? "No branch"))
 }
 
 type SyncKind = "fetch" | "pull" | "push" | "publish" | "add-remote" | "none"
@@ -367,7 +526,7 @@ function ToolbarButton({
       variant="ghost"
       size="lg"
       {...props}
-      className={cn("h-12 min-w-0 flex-1 justify-start gap-3 rounded-none px-3 sm:min-w-44 sm:flex-initial", className)}
+      className={cn("h-12 min-w-0 flex-1 justify-start gap-3 rounded-none px-3 md:min-w-44 md:flex-initial", className)}
     >
       <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>
       <span className="grid min-w-0 flex-1 text-left leading-tight">

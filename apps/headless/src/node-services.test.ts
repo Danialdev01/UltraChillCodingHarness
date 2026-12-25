@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { LinkChannel, collect, memoryTransportPair, type Handlers } from "@ucch/node-link";
 import { MAIN_TO_NODE, NODE_PATH_TOKENS, nodeAuthMessage } from "@ucch/protocol";
 import { BridgeRelay } from "./bridge-relay.js";
@@ -213,8 +213,7 @@ describe("terminal service (B5)", () => {
     let spawned: unknown;
     const main = serve(ptyHandlers({ root, paths: { root, bridge: null }, spawn: (file, args, o) => ((spawned = { file, args, cwd: o.cwd }), fake) }));
     const call = main.open("pty.open", { ptyId: "t1", argv: ["bash", "-l"], cwd: "p", env: {}, cols: 80, rows: 24 });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(spawned).toEqual({ file: "bash", args: ["-l"], cwd: join(root, "p") });
+    await vi.waitFor(() => expect(spawned).toEqual({ file: "bash", args: ["-l"], cwd: join(root, "p") }), { timeout: 5_000 });
     await expect(main.call("pty.input", { ptyId: "t1", data: "ls\r" })).resolves.toEqual({ found: true });
     await main.call("pty.resize", { ptyId: "t1", cols: 100, rows: 30 });
     await main.call("pty.close", { ptyId: "t1" });

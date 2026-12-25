@@ -7,8 +7,10 @@ import { Terminal } from "@xterm/xterm"
 
 import "@xterm/xterm/css/xterm.css"
 
+import { TerminalKeys } from "@/components/terminal-keys"
 import { useTheme } from "@/components/theme-provider"
 import { ansiPalette } from "@/lib/color-engine"
+import { controlOf, keySequence, type TerminalKey } from "@/lib/terminal-keys"
 import type { TerminalOutput } from "@/lib/terminal-output"
 import type { Mode, Tokens } from "@/lib/theme"
 
@@ -30,8 +32,11 @@ export function XtermPane({
   data,
   onInput,
   onResize,
+  touchKeys = false,
 }: {
   hidden: boolean
+  /** On a touch screen, a row of the keys its keyboard lacks, under the screen. */
+  touchKeys?: boolean
   /** Output as it arrives. Each chunk is written once, in order. */
   data: TerminalOutput
   onInput: (data: string) => void
@@ -47,6 +52,29 @@ export function XtermPane({
   // and never torn down when a parent re-renders with new closures.
   const handlers = React.useRef({ onInput, onResize })
   handlers.current = { onInput, onResize }
+
+  // Ctrl from the key row: held for the next character typed. The ref is
+  // what the terminal's own listener reads; the state draws the key.
+  const ctrlRef = React.useRef(false)
+  const [ctrl, setCtrl] = React.useState(false)
+  const holdCtrl = React.useCallback((held: boolean) => {
+    ctrlRef.current = held
+    setCtrl(held)
+  }, [])
+
+  const press = (key: TerminalKey) => {
+    const term = terminal.current
+    if (!term) return
+    if (key === "ctrl") {
+      holdCtrl(!ctrlRef.current)
+      // It is for a character still to be typed, so bring the keyboard up.
+      term.focus()
+      return
+    }
+    const sequence = keySequence(key, { application: term.modes.applicationCursorKeysMode, ctrl: ctrlRef.current })
+    holdCtrl(false)
+    term.input(sequence)
+  }
 
   const { tokens, resolvedMode } = useTheme()
   const theme = React.useMemo(() => xtermTheme(tokens, resolvedMode), [tokens, resolvedMode])
@@ -79,7 +107,15 @@ export function XtermPane({
     term.loadAddon(new WebLinksAddon())
     term.open(element)
 
-    term.onData((input) => handlers.current.onInput(input))
+    term.onData((input) => {
+      // One character only: a paste, a swiped word or the terminal's own
+      // replies to the shell are not what Ctrl was held for.
+      if (ctrlRef.current && input.length === 1) {
+        holdCtrl(false)
+        input = controlOf(input)
+      }
+      handlers.current.onInput(input)
+    })
     // The pty has to be told, or `tput cols` is wrong and anything that draws
     // a full screen wraps against the wrong width.
     term.onResize(({ cols, rows }) => handlers.current.onResize(cols, rows))
@@ -93,7 +129,7 @@ export function XtermPane({
       fit.current = null
       written.current = 0
     }
-  }, [])
+  }, [holdCtrl])
 
   // A theme or mode change repaints the open screen in place.
   React.useEffect(() => {
@@ -161,21 +197,24 @@ export function XtermPane({
   }, [hidden])
 
   return (
-    <div
-      ref={host}
-      // `hidden` rather than unmounted: a terminal switched away from and
-      // back keeps its scrollback and whatever was half-typed.
-      className={hidden ? "hidden" : "min-h-0 flex-1 overflow-hidden p-2"}
-      // xterm only fills as many rows as fit; a click in the padding or the
-      // strip left under the last row lands on this div, not on xterm, and
-      // would otherwise leave the terminal looking active but not listening.
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          event.preventDefault()
-          terminal.current?.focus()
-        }
-      }}
-    />
+    <>
+      <div
+        ref={host}
+        // `hidden` rather than unmounted: a terminal switched away from and
+        // back keeps its scrollback and whatever was half-typed.
+        className={hidden ? "hidden" : "min-h-0 flex-1 overflow-hidden p-2"}
+        // xterm only fills as many rows as fit; a click in the padding or the
+        // strip left under the last row lands on this div, not on xterm, and
+        // would otherwise leave the terminal looking active but not listening.
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            event.preventDefault()
+            terminal.current?.focus()
+          }
+        }}
+      />
+      {touchKeys && !hidden && <TerminalKeys ctrl={ctrl} onPress={press} />}
+    </>
   )
 }
 

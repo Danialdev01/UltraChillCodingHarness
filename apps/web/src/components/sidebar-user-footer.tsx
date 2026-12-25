@@ -17,17 +17,19 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useSidebar } from "@/components/ui/sidebar"
 import {
-  BellIcon,
   CircleUserRoundIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
   CloudIcon,
   CreditCardIcon,
   DownloadIcon,
   EllipsisVerticalIcon,
   LogOutIcon,
+  RefreshCwIcon,
   ShieldIcon,
 } from "lucide-react"
 
-import { desktopBridge, useDesktopSide } from "@/lib/native-client"
+import { desktopBridge, useAppUpdates, useDesktopSide, type UpdateStatus } from "@/lib/native-client"
 import { canInstall, clearPageCache, promptInstall, subscribeInstall } from "@/lib/pwa"
 import { clearUserCache } from "@/lib/query-client"
 import { ADMIN, settingsPageHref } from "@/lib/sections"
@@ -62,6 +64,10 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
   const desktop = useDesktopSide() === "local"
   // An admin of the application gets Admin where Billing would be.
   const isServerAdmin = useMe()?.isServerAdmin ?? false
+  const updates = useAppUpdates()
+  // With the menu closed the bar carries the update, so its progress is never out of sight.
+  const updateNote = updates && updates.status.state !== "idle" ? updateText(updates.status) : null
+  const accountTitle = user.email ? `${user.name} · ${user.email}` : user.name
 
   async function onLogout() {
     // The session cookie is HttpOnly, so it can only be cleared by the server.
@@ -74,10 +80,15 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
 
   return (
     <div className={cn("border-sidebar-border shrink-0 border-t p-2", collapsed && "px-0")}>
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          // An outcome that has been read makes way for the email again.
+          if (!open && updates && ["current", "updated", "error"].includes(updates.status.state)) updates.clear()
+        }}
+      >
         <DropdownMenuTrigger
           aria-label="Open account menu"
-          title={collapsed ? (user.email ? `${user.name} · ${user.email}` : user.name) : undefined}
+          title={collapsed ? (updateNote ?? accountTitle) : undefined}
           className={cn(
             "text-sidebar-foreground hover:bg-sidebar-accent data-popup-open:bg-sidebar-accent focus-visible:ring-focus-ring flex w-full items-center gap-2 rounded-lg p-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2",
             collapsed && "mx-auto size-10 justify-center p-0",
@@ -86,7 +97,7 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
           <UserAvatar user={user} />
           {!collapsed && (
             <>
-              <UserLines user={user} />
+              <UserLines user={user} note={updateNote} />
               <EllipsisVerticalIcon className="text-muted-foreground ml-auto size-4 shrink-0" aria-hidden />
             </>
           )}
@@ -134,11 +145,7 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
                 Billing
               </DropdownMenuItem>
             )}
-            {/* TODO: no notifications page exists yet; wire this up once one does. */}
-            <DropdownMenuItem disabled>
-              <BellIcon />
-              Notifications
-            </DropdownMenuItem>
+            {updates && <UpdateItem status={updates.status} onRun={updates.run} />}
             {installable && (
               <DropdownMenuItem onClick={() => void promptInstall()}>
                 <DownloadIcon />
@@ -176,11 +183,56 @@ function UserAvatar({ user }: { user: SidebarUser }) {
   )
 }
 
-function UserLines({ user }: { user: SidebarUser }) {
+/** What the update is doing, in one line. */
+function updateText(status: Exclude<UpdateStatus, { state: "idle" }>): string {
+  switch (status.state) {
+    case "checking": return "Checking for updates…"
+    case "current": return `Up to date · ${status.version}`
+    case "downloading": return `Downloading update · ${status.percent}%`
+    case "installing": return "Installing update…"
+    case "waiting": return "Update installs when the agent finishes"
+    case "updated": return `Updated to ${status.version}`
+    case "restart": return `Restart to install ${status.version}`
+    case "error": return status.message
+  }
+}
+
+/** Checks for an app update and shows how it goes. The menu stays open: the answer appears in place. */
+function UpdateItem({ status, onRun }: { status: UpdateStatus; onRun: () => void }) {
+  const { state } = status
+  const busy = state === "checking" || state === "downloading" || state === "installing"
+  const Icon = state === "current" || state === "updated" ? CircleCheckIcon : state === "error" ? CircleAlertIcon : RefreshCwIcon
+  return (
+    <DropdownMenuItem closeOnClick={false} aria-disabled={busy} onClick={() => !busy && onRun()} className="items-start">
+      <Icon className={cn("mt-0.5", busy && "motion-safe:animate-spin")} />
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        {state === "restart" ? "Restart to update" : "Check updates"}
+        <span role="status" className="text-muted-foreground max-w-56 text-xs empty:hidden">
+          {state === "idle" ? null : updateText(status)}
+        </span>
+        {state === "downloading" && (
+          <span
+            role="progressbar"
+            aria-label="Update download"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={status.percent}
+            className="bg-border my-1 h-1 overflow-hidden rounded-full"
+          >
+            <span className="bg-primary block h-full rounded-full" style={{ width: `${status.percent}%` }} />
+          </span>
+        )}
+      </span>
+    </DropdownMenuItem>
+  )
+}
+
+function UserLines({ user, note }: { user: SidebarUser; note?: string | null }) {
+  const second = note ?? user.email
   return (
     <div className="grid min-w-0 flex-1 text-left leading-tight">
       <span className="truncate text-sm font-medium">{user.name}</span>
-      {user.email && <span className="text-muted-foreground truncate text-xs">{user.email}</span>}
+      {second && <span className="text-muted-foreground truncate text-xs">{second}</span>}
     </div>
   )
 }

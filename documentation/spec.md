@@ -138,6 +138,12 @@ Prompt history is available with ↑/↓, and chat-block navigation with the fad
 | `/export-chat` | download the session as `{session name}-{session id}-{date}.md`, for debugging the harness |
 | `/reviewer`, `/council` | insert `@reviewer(` / `@council(` and open its model step; nothing is sent as a slash |
 
+**Writing help.** Three switches under Settings → Preferences → Writing help, all on by default and kept per browser. Project chat only.
+- **Grammar check** underlines mistakes in red. Hovering shows the suggestions, a click takes the first, Alt+Enter fixes the word at the caret, and on a touch screen a tap opens the suggestions. "Ignore word" is remembered in the browser. English is checked in the browser as you type (not on phones or with data saver on). After a 2-second pause the session's harness rechecks sentences it has not seen, on its cheapest model; sentences with Malay in them are checked only there. Code, links, paths and mentions are never checked.
+- **Next word** shows the likely next word in gray, from your past prompts kept in this browser. No model is asked.
+- **Next prompt** shows what you may ask next in the empty composer, one small call to the session's harness after each turn that ended by itself, while the chat is on screen.
+- Tab takes a gray suggestion, and otherwise moves the focus as usual; an open menu keeps Tab. The first Escape hides the suggestion, the next stops the agent. Suggestions are never part of the shared draft until taken, and a model that cannot answer means no suggestion, not an error.
+
 **Reviewer and Council.** The `@` menu lists **Reviewer** and **Council** above the file results. Picking one inserts `@reviewer()` or `@council()` with the caret inside, and a second step lists Done, Auto (best available), Same as this session, `fix` / `implement`, and every signed-in harness's models, up to the limit (3 reviewers, 5 members). A mistake in a mention (an unknown option, too many models, a council with no question) shows under the composer, and Send stays off until it is fixed. The server reads the mention with the same parser.
 - A **review card** under the answer shows each reviewer's model, why it was chosen, its verdict (Approved / Changes requested / Incorrect), cost, transcript link, and findings grouped by severity. A `file:line` opens the file. Each finding has a checkbox. **Ask agent to fix (n)** sends the checked ones (nits never), and the fix turn's message reads "From Reviewer (model)". The card also has **Review again**, **Review with…**, **Dismiss**, and **Stop** while running.
 - A **council card** stands where the held turn waits, then above the moderator's answer. It has a member strip (seat, model, thinking / answered / dropped, transcript link), each round folded open to every seat's recommendation, confidence bar, reasons and risks with a "changed position" marker, the consensus (Unanimous / Majority / Split) with dissent, and cost, rounds and **Stop**.
@@ -306,6 +312,7 @@ All of these need `OMP_ENABLED`, the pinned `omp` binary (in the image) and an O
 - **Diffs**: unified, with two line-number gutters, highlighted by the editor's grammar.
 - **Merge conflicts**: a banner, per-file resolution (take ours, take theirs, or mark resolved after editing), and abort.
 - **Review**: an OMP code review of the changes (§9).
+- **On a phone** (below 768 px) the list and the diff take turns: picking a file, commit or pull request opens it full width with a Back button. The toolbar keeps the branch and the remote button; merge, review and full history are in its `⋯` menu.
 
 **Flow.** REST routes under `/api/projects/:hash/git/*`:
 - reads: `status`, `diff`, `log`, `branches`, `commits/:sha`, `commits/:sha/diff`, `remote`;
@@ -322,6 +329,8 @@ The server caches reads per working tree (`git-cache.ts`) and invalidates them o
 ## 13. Terminals
 
 **UI.** Terminal tabs in the project view (xterm.js), as many as the caps allow. Full-screen programs, colours and job control all work. Each terminal's working directory is the project (or the session's worktree).
+
+On a touch screen a row of keys sits under the terminal: Esc, Tab, Ctrl, the arrows and Ctrl+C. Ctrl is held for the next character typed. On a phone the header's project commands are one terminal-icon button, with a dot while something runs or after it failed.
 
 **Flow.**
 1. `terminal.create` → the server spawns a PTY (`@lydell/node-pty`) running a login shell as the server user, with a rebuilt environment and child priority (OOM score ≤ 500, nice ≤ 5).

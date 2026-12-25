@@ -148,6 +148,7 @@ import {
   visionWarning,
 } from "@/lib/thread-position";
 import {
+  describeStop,
   overlayLive,
   toMessages,
   type SteerPart,
@@ -181,10 +182,13 @@ import { ComposerMenu, type MenuRow } from "@/components/composer-menu";
 import { AttachMenu } from "@/components/composer/attach-menu";
 import { AttachmentChips } from "@/components/composer/attachment-chips";
 import { ComposerDivider, ComposerShell, ComposerTextarea } from "@/components/composer/composer-shell";
+import { useWritingAssist } from "@/components/composer/use-writing-assist";
+import { WritingLayer } from "@/components/composer/writing-layer";
 import { MicButton } from "@/components/composer/mic-button";
 import { DeliberationHost, Message, MODE_ICON, MODE_LABEL, renderSubagentWork } from "@/components/chat-message";
 import { FileTypeIcon } from "@/components/file-type-icon";
 import { ConversationSkeleton } from "@/components/page-skeletons";
+import { stoppedShort } from "@ucch/protocol/plain";
 import type { ComposerDraft, MessageImage, MessageMode, PlanStage, QueueReason, ReasoningEffort } from "@ucch/protocol";
 import { CLAUDE_DEFAULT_EFFORT } from "@ucch/protocol/plain";
 import type { Project, ProjectSession } from "@/lib/session";
@@ -370,7 +374,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * subscription that is already open (`openThread`), and an open file the
    * model rewrote is reread underneath the editor.
    */
-  const { workspaces } = useShell();
+  const { workspaces, me } = useShell();
   const { noteChanged, tree, setMode: setView, openFile } = useFilesPanel();
   const noteChangedRef = useRef(noteChanged);
   noteChangedRef.current = noteChanged;
@@ -1550,6 +1554,28 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   useEffect(trackMenus, [draft, trackMenus]);
   useEffect(() => setMenuIndex(0), [menu]);
 
+  // The turn a next prompt is guessed after: one that ended by itself, with
+  // nothing waiting on an answer. A subagent's session is its parent's to lead.
+  const lastMessage = messages.at(-1);
+  const guessTurn =
+    chatAllowed && !credentialRefusal && historyLoaded && !session?.parentThreadId && !running && !sending && !compacting && !handingOff && !scheduledResume &&
+    !prompts.length && !choices.length && !planQuestions && !planReady &&
+    lastMessage?.role === "assistant" && !lastMessage.streaming && !lastMessage.error &&
+    !stoppedShort(lastMessage.stopReason) && describeStop(lastMessage.stopReason) === null
+      ? (lastMessage.turnId ?? null)
+      : null;
+  const assist = useWritingAssist({
+    threadId,
+    userId: me?.userId ?? null,
+    draft,
+    onReplace: setDraft,
+    box: draftRef,
+    prompts: promptHistory,
+    turn: guessTurn,
+    quiet: menu !== null || voice.state !== "idle" || attachments.length > 0 || reference !== null || untilDone,
+  });
+  const learnPrompt = assist.onSent;
+
   /** The draft as given, the caret at `caret`, and the menu re-read from there. */
   const replaceDraft = useCallback((text: string, caret: number) => {
     history.current = idleCursor;
@@ -1766,6 +1792,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     try {
       // The server titles the session from this message (engine.ts).
       await dispatchMessage(text, images, planned || planning ? "draft" : null);
+      learnPrompt(typed);
     } catch (e) {
       // Put the composer back as it was rather than losing it to a failed
       // send -- including the files, which the user would otherwise have to
@@ -1777,7 +1804,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     } finally {
       setSending(false);
     }
-  }, [abortVoice, attachments, dispatchMessage, draft, planning, reference, sending, threadId, windowTokens, worktreeBlocked]);
+  }, [abortVoice, attachments, dispatchMessage, draft, learnPrompt, planning, reference, sending, threadId, windowTokens, worktreeBlocked]);
 
   /** A subagent's session: its task again, as a new turn here. */
   const rerun = useCallback(async () => {
@@ -2127,6 +2154,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     steersSent.current.add(text);
     try {
       await client.dispatch({ type: "thread.steer", threadId, text });
+      learnPrompt(text);
       scrollToEnd();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -2141,7 +2169,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     } finally {
       setSending(false);
     }
-  }, [attachments.length, draft, reference, scrollToEnd, sending, threadId]);
+  }, [attachments.length, draft, learnPrompt, reference, scrollToEnd, sending, threadId]);
 
   useEffect(() => {
     if (!sendNext || running || sending) return;
@@ -3438,6 +3466,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   if (voice.state !== "idle") voice.abort();
                   dictation.current = null;
                   setDraft(e.target.value);
+                  assist.onTyped(e.target.value);
                 }}
                 onPaste={(e) => {
                   // A pasted screenshot is the fastest way to show the agent
@@ -3462,8 +3491,17 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   if (!pasteCarriesText(e.clipboardData)) e.preventDefault();
                   void addFiles(files);
                 }}
-                onSelect={trackMenus}
-                onBlur={() => setMenu(null)}
+                {...assist.boxProps}
+                layer={<WritingLayer {...assist.layer} />}
+                layerRef={assist.layer.layerRef}
+                onSelect={() => {
+                  trackMenus();
+                  assist.onSelect();
+                }}
+                onBlur={() => {
+                  setMenu(null);
+                  assist.onBlur();
+                }}
                 role="combobox"
                 aria-expanded={!!menu}
                 aria-controls={menu ? menuListId : undefined}
@@ -3495,6 +3533,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                       return;
                     }
                   }
+                  // Tab, Escape and Alt+Enter, while there is something to take, hide or fix.
+                  if (assist.onKeyDown(e)) return;
                   // Enter sends; Shift+Enter is a newline. A chat composer that
                   // needs the mouse to send is a chat composer nobody uses.
                   // While the agent works, Enter steers it and Ctrl/Cmd+Enter
@@ -3532,7 +3572,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 // Open while the agent works: Enter steers the turn in flight.
                 disabled={!threadId || sending}
                 placeholder={
-                  threadId
+                  assist.guessing
+                    ? ""
+                    : threadId
                     ? running
                       ? queuedAhead !== null
                         ? `${queuedLabel(queuedAhead, queueReason, queueHeld)} Type to steer it, /btw to ask aside…`

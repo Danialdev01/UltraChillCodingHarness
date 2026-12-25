@@ -33,6 +33,7 @@ describe("/proc parsers", () => {
     expect(parseStat(statLine(42, "node", 1, 150, 50, 777))).toEqual({
       pid: 42,
       ppid: 1,
+      session: 42,
       comm: "node",
       cpuTicks: 200,
       startTime: 777,
@@ -118,7 +119,7 @@ describe("classify", () => {
 /** A process for `aggregate`, with resident and shared sizes in MB. */
 function proc(pid: number, ppid: number, comm: string, argv: string[], residentMb: number, sharedMb = 0): ProcSample {
   return {
-    stat: { pid, ppid, comm, cpuTicks: 0, startTime: 0 },
+    stat: { pid, ppid, session: pid, comm, cpuTicks: 0, startTime: 0 },
     memory: { resident: residentMb * 1024 * 1024, shared: sharedMb * 1024 * 1024 },
     argv,
   };
@@ -130,10 +131,11 @@ describe("aggregate", () => {
   const table: ProcSample[] = [
     proc(1, 0, "s6-svscan", ["s6-svscan"], 2),
     proc(5, 1, "s6-supervise", ["s6-supervise", "server"], 1),
+    proc(6, 1, "s6-supervise", ["s6-supervise", "web"], 1),
     proc(10, 1, "postgres", ["/usr/lib/postgresql/16/bin/postgres"], 300, 256),
     proc(11, 10, "postgres", ["postgres: ucch ucch 127.0.0.1"], 280, 250),
     proc(12, 10, "postgres", ["postgres: checkpointer"], 100, 90),
-    proc(20, 1, "node", ["node", "server.js"], 200),
+    proc(20, 6, "node", ["node", "server.js"], 200),
     proc(30, 5, "node", ["node", "--enable-source-maps", "/app/server/dist/server.mjs"], 400, 60),
     proc(31, 30, "bash", ["-bash"], 5),
     proc(32, 31, "node", ["node", "server.js"], 150), // a user's own dev server, not the web app
@@ -161,7 +163,7 @@ describe("aggregate", () => {
     expect(groups.get("web")).toEqual({ rss: 200 * MB, processes: 1 });
     expect(groups.get("other")).toEqual({ rss: 150 * MB, processes: 1 });
     expect(groups.get("claude")).toEqual({ rss: 372 * MB, processes: 1 });
-    expect(groups.get("system")).toEqual({ rss: 3 * MB, processes: 2 });
+    expect(groups.get("system")).toEqual({ rss: 4 * MB, processes: 3 });
   });
 
   it("counts private pages, and postgres's shared buffers once, not once per backend", () => {

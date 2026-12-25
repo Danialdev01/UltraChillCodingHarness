@@ -122,6 +122,7 @@ import { UsageHistoryJob } from "./usage-history.js";
 import { nativeUsageForwarder } from "./native-usage.js";
 import { registerUsageHistoryRoutes } from "./usage-history-routes.js";
 import { ResourceHistory } from "./resource-history.js";
+import { findBackgroundLaunches, stopBackgroundLaunch } from "./background-processes.js";
 import { listConsumers } from "./resource-consumers.js";
 import { EventStore } from "./eventstore.js";
 import { WebSocketGateway } from "./ws.js";
@@ -215,6 +216,7 @@ import { diagnose } from "./edit-diagnostics.js";
 import { registerSessionQueueRoutes } from "./session-queue-routes.js";
 import { registerCommandRoutes } from "./commands-routes.js";
 import { registerTranscribeRoutes } from "./transcribe-routes.js";
+import { registerWritingAssistRoutes } from "./writing-assist-routes.js";
 import { registerRuntimeRoutes } from "./runtimes-routes.js";
 import { HarnessUpdater, prependPath } from "./harness-updates.js";
 import { RuntimeManager } from "./runtimes/manager.js";
@@ -2222,7 +2224,9 @@ if (databaseDriver() !== "pglite") registry.gauge("pg_connections", "This databa
 // Not there (macOS in development) is no figures rather than an error.
 // The last hour of readings, for the sparklines on Settings → Admin → Usage.
 const resourceHistory = new ResourceHistory();
+const projectOfPath = (path: string) => projectIdOfPath(config.WORKSPACE_ROOT, path);
 const resources = new ResourceSampler({
+  findBackground: config.UCCH_NATIVE ? undefined : (samples) => findBackgroundLaunches(samples, process.pid, projectOfPath),
   log: config.LOG_RESOURCE_SAMPLES ? (sample) => app.log.info(sample, "resource sample") : undefined,
   onSample: () => {
     const cpu = resources.cpuReading;
@@ -4863,6 +4867,12 @@ registerTranscribeRoutes(app, {
   model: config.TRANSCRIBE_MODEL,
 });
 
+registerWritingAssistRoutes(app, {
+  userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null,
+  canRead: async (userId, threadId) => Boolean(await access.threadProject(userId, threadId)),
+  ask: (input) => agentTurns.askCheap(input),
+});
+
 registerCommandRoutes(app, {
   projectFor,
   rootOf: (projectId) => projectRoot(config.WORKSPACE_ROOT, projectId),
@@ -5633,8 +5643,25 @@ registerServerSettingsRoutes(app, {
       running: () => governor.running(),
       treeUsage: (pid) => resources.treeUsage(pid),
       groupUsage: () => resources.groupUsage(),
+      background: () => resources.backgroundUsage(),
       cores: () => resources.cpuReading?.cores ?? null,
     }),
+  stopBackground: async (id, userId) => {
+    if (config.UCCH_NATIVE) return false;
+    const stopped = await stopBackgroundLaunch(id, projectOfPath);
+    if (!stopped) return false;
+    await audit.record({
+      projectId: stopped.projectId,
+      userId,
+      clientId: null,
+      action: "server.background_stop",
+      targetType: "server",
+      summary: `Stopped ${stopped.label}, left running (${stopped.pids.length} ${stopped.pids.length === 1 ? "process" : "processes"})`,
+    });
+    // The page reads the list again at once.
+    await resources.sample();
+    return true;
+  },
 });
 
 /**

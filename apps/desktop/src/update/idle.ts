@@ -59,8 +59,9 @@ export class IdleTracker {
     return this.#turns.size;
   }
 
-  isIdle(): boolean {
+  /** `asked`: the person asked for the update, so only a running turn holds it back. */
+  isIdle(asked = false): boolean {
     if (this.#turns.size > 0) return false;
-    return this.#hidden || this.#now() - this.#lastInput >= this.#quietMs;
+    return asked || this.#hidden || this.#now() - this.#lastInput >= this.#quietMs;
   }
 }

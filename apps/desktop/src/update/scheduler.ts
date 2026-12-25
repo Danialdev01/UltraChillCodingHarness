@@ -1,7 +1,8 @@
 import type { KeyObject } from "node:crypto";
 import type { AppLayerManager } from "./app-layer.js";
 import { currentPlatform, fetchManifest, selectUpdate, type FetchLike, type Manifest, type Selection } from "./manifest.js";
-import type { ShellUpdater } from "./shell.js";
+import type { ShellState, ShellUpdater } from "./shell.js";
+import { updateErrorMessage, type UpdateStatus } from "./status.js";
 
 /**
  * When and how the desktop updates (plan 14 §6, client update manager):
@@ -12,7 +13,9 @@ import type { ShellUpdater } from "./shell.js";
  *   background (`AppLayerManager.prepare`);
  * - a prepared layer is swapped in as soon as the app is idle, polled every
  *   10 s and also tried whenever the window is hidden;
- * - a layer that needs a newer shell waits, and the shell updater fetches it.
+ * - a layer that needs a newer shell waits, and the shell updater fetches it;
+ * - `checkNow` is the person's own check: it says how it went, looks for a new
+ *   shell too, and swaps as soon as no turn is running.
  */
 
 export const CHECK_EVERY_MS = 15 * 60_000;
@@ -29,8 +32,8 @@ export interface UpdateSchedulerOptions {
   /** Injected for tests; default setInterval/clearInterval. */
   timers?: { every(ms: number, fn: () => void): () => void };
   log?: { info(message: string, extra?: unknown): void; warn(message: string, extra?: unknown): void };
-  /** The last selection, for the tray's "Check for updates" status line. */
-  onChecked?: (selection: Selection, manifest: Manifest) => void;
+  /** Called whenever what the sidebar should show changes. */
+  onStatus?: (status: UpdateStatus) => void;
 }
 
 const defaultTimers = {
@@ -46,6 +49,10 @@ export class UpdateScheduler {
   readonly #stops: (() => void)[] = [];
   #checking: Promise<Selection | null> | null = null;
   #protocol = 0;
+  #status: UpdateStatus = { state: "idle" };
+  #shell: ShellState = { kind: "current" };
+  /** The person asked for this check: tell them its outcome, and do not wait for a quiet minute. */
+  #asked = false;
 
   constructor(options: UpdateSchedulerOptions) {
     this.#o = options;
@@ -55,7 +62,7 @@ export class UpdateScheduler {
     const timers = this.#o.timers ?? defaultTimers;
     void this.check();
     this.#stops.push(timers.every(CHECK_EVERY_MS, () => void this.check()));
-    this.#stops.push(timers.every(SWAP_POLL_MS, () => void this.trySwap()));
+    this.#stops.push(timers.every(SWAP_POLL_MS, () => void this.#swapPending()));
   }
 
   stop(): void {
@@ -69,7 +76,7 @@ export class UpdateScheduler {
 
   /** The window was hidden: a good moment to swap. */
   onHidden(): void {
-    void this.trySwap();
+    void this.#swapPending();
   }
 
   /** Main's `ready` frame carried its protocol; a newer one than ours means update before syncing. */
@@ -78,6 +85,72 @@ export class UpdateScheduler {
       this.#protocol = mainProtocol;
       void this.check();
     }
+  }
+
+  get status(): UpdateStatus {
+    return this.#status;
+  }
+
+  #publish(status: UpdateStatus): void {
+    this.#status = status;
+    this.#o.onStatus?.(status);
+  }
+
+  /** The end of a check the person asked for. */
+  #finish(status: UpdateStatus): void {
+    this.#asked = false;
+    this.#publish(status);
+  }
+
+  /** A failure is shown only to a person who asked; in the background the next check tries again. */
+  #fail(message: string): void {
+    if (this.#asked) this.#finish({ state: "error", message });
+    else if (this.#status.state !== "restart" && this.#status.state !== "updated") this.#publish({ state: "idle" });
+  }
+
+  /** The person's own check. Never throws; the outcome arrives through `onStatus`. */
+  async checkNow(): Promise<void> {
+    this.#asked = true;
+    if (this.#o.layers.pending) {
+      await this.#swapPending();
+      return;
+    }
+    const { state } = this.#status;
+    if (state === "downloading" || state === "installing") return;
+    this.#publish({ state: "checking" });
+    await this.check();
+    // It joined a background check that was already past the point of answering.
+    if (this.#status.state === "checking") await this.check();
+  }
+
+  /** The shell updater moved on. An optional shell is only mentioned to a person who asked. */
+  onShellState(shell: ShellState): void {
+    this.#shell = shell;
+    if (this.#o.layers.pending) return;
+    if (shell.kind === "downloading") {
+      if (this.#asked || shell.wanted) this.#publish({ state: "downloading", percent: shell.percent ?? 0 });
+    } else if (shell.kind === "ready") {
+      if (this.#asked || shell.required) this.#finish({ state: "restart", version: shell.version });
+    } else if (shell.kind === "failed" && this.#status.state === "downloading") {
+      this.#fail(updateErrorMessage(shell.error));
+    }
+  }
+
+  /** The app layer is settled; ends an asked check unless a new shell is still downloading. */
+  async #checkShell(shellMin?: string): Promise<void> {
+    await this.#o.shell.check(shellMin);
+    if (!this.#asked || this.#o.layers.pending) return;
+    const shell = this.#shell;
+    if (shell.kind === "ready") this.#finish({ state: "restart", version: shell.version });
+    else if (shell.kind === "downloading") this.#publish({ state: "downloading", percent: shell.percent ?? 0 });
+    else if (this.#status.state === "updated") this.#asked = false;
+    else if (shell.kind === "failed") this.#fail(updateErrorMessage(shell.error));
+    else this.#finish({ state: "current", version: await this.#version() });
+  }
+
+  async #version(): Promise<string> {
+    const layer = await this.#o.layers.currentLayer().catch(() => null);
+    return layer?.version ?? this.#o.shellVersion;
   }
 
   /** One check; concurrent calls share it. Never throws. */
@@ -100,29 +173,52 @@ export class UpdateScheduler {
         shellVersion: this.#o.shellVersion,
         platform: this.#o.platform ?? currentPlatform(),
       });
-      this.#o.onChecked?.(selection, manifest);
       if (selection.action === "needs-shell") {
         log?.info(`app layer ${manifest.sha.slice(0, 12)} needs shell ${selection.shellMin}`);
-        await this.#o.shell.check(selection.shellMin);
+        await this.#checkShell(selection.shellMin);
       } else if (selection.action === "install") {
-        await layers.prepare(manifest, selection.asset);
+        await layers.prepare(manifest, selection.asset, {
+          onPercent: (percent) => this.#publish({ state: "downloading", percent }),
+          onUnpack: () => this.#publish({ state: "installing" }),
+        });
         await this.trySwap();
         // A new build may also carry a new shell; electron-updater decides.
-        void this.#o.shell.check();
+        void this.#checkShell();
+      } else if (this.#asked) {
+        if (selection.reason === "bad") this.#fail("The newest version did not start on this computer, so it was skipped.");
+        else if (selection.reason === "no-asset") this.#fail("The newest version is not available for this computer.");
+        else await this.#checkShell();
+      } else if (this.#status.state === "updated") {
+        // Said since the last check; a page opened from now on need not say it again.
+        this.#publish({ state: "idle" });
       }
       return selection;
     } catch (error) {
       log?.warn("update check failed", error instanceof Error ? error.message : error);
+      this.#fail(updateErrorMessage(error));
       return null;
     }
   }
 
+  /** A layer that had to wait: once it is in, look for the shell that goes with it. */
+  async #swapPending(): Promise<void> {
+    if (this.#o.layers.pending && (await this.trySwap())) await this.#checkShell();
+  }
+
   /** Swaps a prepared layer in if the app is idle. */
   async trySwap(): Promise<boolean> {
+    const { layers } = this.#o;
+    const target = layers.pending;
     try {
-      return await this.#o.layers.swapIfIdle();
+      const swapped = await layers.swapIfIdle(this.#asked);
+      if (swapped) this.#publish({ state: "updated", version: await this.#version() });
+      else if (layers.pending) {
+        if (this.#status.state !== "waiting") this.#publish({ state: "waiting" });
+      } else if (target) this.#fail("The new version did not start, so the previous one was restored.");
+      return swapped;
     } catch (error) {
       this.#o.log?.warn("app layer swap failed", error instanceof Error ? error.message : error);
+      this.#fail("The update could not be installed.");
       return false;
     }
   }

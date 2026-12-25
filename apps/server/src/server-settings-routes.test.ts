@@ -23,7 +23,7 @@ function fakeDb(rows: () => unknown[]) {
   return { db, writes };
 }
 
-async function app(options: { member: boolean; adminEmails?: string[]; email?: string; rows?: unknown[] }) {
+async function app(options: { member: boolean; adminEmails?: string[]; email?: string; rows?: unknown[]; signedOut?: boolean; stopBackground?: (id: string, userId: string) => Promise<boolean> }) {
   const { db, writes } = fakeDb(() => options.rows ?? (options.adminEmails ? [{ email: options.email ?? null }] : options.member ? [{ flagged: true, n: 0 }] : []));
   const store = new ServerSettingsStore(db);
   const server = Fastify();
@@ -31,7 +31,8 @@ async function app(options: { member: boolean; adminEmails?: string[]; email?: s
   registerServerSettingsRoutes(server, {
     db,
     store,
-    principalFor: async () => ({ userId: "u1" }),
+    principalFor: async () => (options.signedOut ? null : { userId: "u1" }),
+    stopBackground: options.stopBackground,
     adminEmails: options.adminEmails ?? [],
     live: () => ({ cpuPercent: 12, cores: 4, memoryPercent: 40, memoryUsedBytes: 4, memoryLimitBytes: 10, holding: false, sampledAt: null, history: [] }),
   });
@@ -69,5 +70,24 @@ describe("/api/server/resources", () => {
     expect((await admin.server.inject({ method: "PATCH", url: "/api/server/resources", payload: { enabled: true } })).statusCode).toBe(200);
     const other = await app({ member: true, adminEmails: ["ops@example.com"], email: "dev@example.com" });
     expect((await other.server.inject({ method: "PATCH", url: "/api/server/resources", payload: { enabled: true } })).statusCode).toBe(403);
+  });
+});
+
+describe("POST /api/server/background/:id/stop", () => {
+  const stop = { method: "POST", url: "/api/server/background/50-7000/stop" } as const;
+
+  it("stops for a server admin only, and says when it is already gone", async () => {
+    const asked: string[] = [];
+    const stopBackground = async (id: string, userId: string) => {
+      asked.push(`${userId} ${id}`);
+      return asked.length === 1;
+    };
+    expect((await (await app({ member: true, signedOut: true, stopBackground })).server.inject(stop)).statusCode).toBe(401);
+    expect((await (await app({ member: false, stopBackground })).server.inject(stop)).statusCode).toBe(403);
+    expect(asked).toEqual([]);
+    const { server } = await app({ member: true, stopBackground });
+    expect((await server.inject(stop)).json()).toEqual({ ok: true });
+    expect((await server.inject(stop)).statusCode).toBe(404);
+    expect(asked).toEqual(["u1 50-7000", "u1 50-7000"]);
   });
 });

@@ -34,21 +34,21 @@ export function ConflictBanner({
   const [confirming, setConfirming] = React.useState(false)
   const what = rebase ? "rebase" : "merge"
   return (
-    <div className="flex items-center gap-2 border-b bg-warning-soft px-3 py-2 text-xs">
+    <div className="flex items-center gap-2 border-b bg-warning-soft px-3 py-2 text-xs max-md:flex-wrap">
       <AlertTriangleIcon className="text-warning size-4 shrink-0" aria-hidden />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 max-md:basis-[calc(100%-1.5rem)]">
         <p className="font-medium">
           {unresolved > 0
             ? `${unresolved} conflicted ${unresolved === 1 ? "file" : "files"} to resolve`
             : `All conflicts resolved`}
         </p>
-        <p className="text-muted-foreground truncate">
+        <p className="text-muted-foreground truncate max-md:whitespace-normal">
           {unresolved > 0
             ? `Pick "Use ours", "Use theirs" or edit the file and mark it resolved, then commit to finish the ${what}.`
             : `Commit to finish the ${what}.`}
         </p>
       </div>
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
+      <Button variant="outline" size="sm" className="max-md:ml-6" disabled={busy} onClick={() => setConfirming(true)}>
         Abort {what}
       </Button>
       <Dialog open={confirming} onOpenChange={setConfirming}>

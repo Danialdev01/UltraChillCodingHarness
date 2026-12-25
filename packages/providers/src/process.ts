@@ -111,9 +111,11 @@ const KILL_GRACE_MS = 2_000;
 /**
  * Runs children on the host.
  *
- * Each child is its own process group, so a signal reaches everything the
- * CLI itself started -- the bash tool trees Claude Code runs, for one -- and
- * a backgrounded server cannot outlive the turn that started it.
+ * Each child is its own process group, so a signal reaches what the CLI
+ * started in that group. Not all of it: Claude Code runs each shell command
+ * in a session of its own, so a dev server it put in the background outlives
+ * the turn. Settings → Admin → Usage lists those, to be stopped by hand
+ * (apps/server/src/background-processes.ts).
  */
 export interface HostProcessHostOptions {
   /**

@@ -122,6 +122,8 @@ export interface ServerSettingsRouteDeps {
   disk?(): Promise<{ usedBytes: number; totalBytes: number } | null>;
   /** Top consumers; only asked for an admin, since it names every workspace's sessions. */
   consumers?(): Promise<ServerConsumer[]>;
+  /** Stops one `background` consumer; false when it is no longer there. */
+  stopBackground?(id: string, userId: string): Promise<boolean>;
   /** `COLLABORA_URL`: the Collabora server used while the setting is empty. */
   collaboraEnvUrl?: string;
 }
@@ -196,6 +198,17 @@ export function registerServerSettingsRoutes(app: FastifyInstance, deps: ServerS
     if (!(await canEdit(principal.userId))) return reply.code(403).send({ error: "only a server admin can change the server's limits" });
     await deps.store.setResources(parsed.data);
     return view(principal.userId);
+  });
+
+  /** Stops what an agent or terminal left running: a `background` row of the consumers. */
+  app.post<{ Params: { id: string } }>("/api/server/background/:id/stop", async (request, reply) => {
+    const principal = await deps.principalFor(request.cookies);
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    if (!(await canEdit(principal.userId))) return reply.code(403).send({ error: "only a server admin can stop processes" });
+    if (!(await deps.stopBackground?.(request.params.id, principal.userId))) {
+      return reply.code(404).send({ error: "These processes are no longer running." });
+    }
+    return { ok: true };
   });
 
   /*

@@ -72,6 +72,16 @@ in `.dev-data/logs`.
 
 Code: `metrics-logs.ts`, `metrics-data.ts`, `metrics-system.ts` in `apps/server/src/`.
 
+## Memory by group
+
+`resource_rss_bytes` and `resource_processes` in `current` are per group (`resource-sampler.ts`):
+
+- `web` is the application's own Next server, the one s6 supervises: one process, about 0.1 GB.
+- `background` is what an agent or terminal started in a project and left running, such as a forgotten
+  `next dev`. Before 2026-12-24 those counted as `web` and `system`, so older figures there run to gigabytes.
+  Nothing stops them automatically: Settings → Admin → Usage → *Top consumers* lists each with a Stop button.
+- What an agent still at work has started counts under its own kind (`claude`, `shell`, `other`, ...).
+
 ## The digest
 
 ```jsonc

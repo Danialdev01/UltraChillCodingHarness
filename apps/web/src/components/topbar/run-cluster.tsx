@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { ChevronRightIcon, Loader2Icon, PlusIcon, SquareIcon } from "lucide-react"
+import { ChevronRightIcon, Loader2Icon, PlusIcon, SquareIcon, SquareTerminalIcon } from "lucide-react"
 import type { ProjectCommand } from "@ucch/protocol"
 
 import { CommandsMenu, useProjectCommands } from "@/components/commands/command-buttons"
@@ -194,6 +194,23 @@ const PICKER: Record<RunState, { tone: string; word: string } | null> = {
   error: { tone: "text-danger", word: "failed" },
 }
 
+/** The phone button's dot. */
+const DOT: Record<RunState, string> = {
+  stopped: "",
+  starting: "bg-warning",
+  running: "bg-success",
+  error: "bg-danger",
+}
+
+/** The run the phone button's dot speaks for: a failure first, then one starting, then one running. */
+function mostNotable(runs: readonly CommandRun[]): CommandRun | null {
+  for (const state of ["error", "starting", "running"] as const) {
+    const found = runs.find((r) => r.state === state)
+    if (found) return found
+  }
+  return null
+}
+
 /**
  * How many segments the bar has room for, by the bar's own width: the
  * first always, then one more at each step. The rest are in the picker.
@@ -225,6 +242,9 @@ function describe(run: CommandRun): string {
  * Segments the bar has no room for fold into the `›` picker, which lists
  * every command. The `+` segment adds one. With no commands, there is
  * only a dashed `+ Command`; ⌘⇧P still opens the picker.
+ *
+ * On a phone all of it is one terminal button that opens the picker, with
+ * a dot for what is going on inside.
  */
 export function RunCluster({ project }: { project: Project }) {
   const mac = useIsMac()
@@ -246,6 +266,7 @@ export function RunCluster({ project }: { project: Project }) {
   useRunAnnouncements(runs)
 
   const empty = runs.length === 0
+  const notable = mostNotable(runs)
   const picker = (
     <CommandsMenu
       project={project}
@@ -267,19 +288,27 @@ export function RunCluster({ project }: { project: Project }) {
       trigger={
         <button
           type="button"
-          aria-label="Commands"
+          aria-label={notable ? `Commands, ${notable.command.label} ${PICKER[notable.state]?.word}` : "Commands"}
           title={`Commands  ${shortcut(mac, "P", true)}`}
           aria-keyshortcuts={mac ? "Meta+Shift+P" : "Control+Shift+P"}
           // With nothing to show the picker still needs somewhere to open from.
+          // `invisible` also keeps it from the keyboard and screen readers.
           className={cn(
-            empty
-              ? "pointer-events-none size-0 overflow-hidden"
-              : cn(SEGMENT, LOOK.stopped, "aria-expanded:bg-muted aria-expanded:text-foreground"),
+            SEGMENT,
+            LOOK.stopped,
+            "aria-expanded:bg-muted aria-expanded:text-foreground relative max-md:w-9 max-md:px-0",
+            empty && "md:invisible md:size-0 md:overflow-hidden md:p-0",
           )}
-          tabIndex={empty ? -1 : undefined}
-          aria-hidden={empty || undefined}
         >
-          {!empty && <ChevronRightIcon className="size-3.5" />}
+          <ChevronRightIcon className="size-3.5 max-md:hidden" />
+          <SquareTerminalIcon className="size-4 md:hidden" />
+          {notable && (
+            <span
+              aria-hidden
+              data-state={notable.state}
+              className={cn("absolute top-1 right-1 size-1.5 rounded-full md:hidden", DOT[notable.state])}
+            />
+          )}
         </button>
       }
     />
@@ -291,7 +320,7 @@ export function RunCluster({ project }: { project: Project }) {
         type="button"
         aria-label="Add a command"
         onClick={() => setManaging("add")}
-        className={cn(SEGMENT, LOOK.stopped, empty && "gap-1 px-2.5")}
+        className={cn(SEGMENT, LOOK.stopped, empty && "gap-1 px-2.5", "max-md:hidden")}
       >
         <PlusIcon className="size-3.5" />
         {empty && <span className="hidden @xl:inline">Command</span>}
@@ -304,7 +333,7 @@ export function RunCluster({ project }: { project: Project }) {
   if (empty) {
     if (!loaded) return null
     return (
-      <div className="border-border light:border-border-strong flex h-8 shrink-0 items-stretch overflow-hidden rounded-[9px] border border-dashed">
+      <div className="border-border light:border-border-strong flex h-8 shrink-0 items-stretch overflow-hidden rounded-[9px] border border-dashed max-md:border-solid">
         {add}
         {picker}
       </div>
@@ -318,7 +347,7 @@ export function RunCluster({ project }: { project: Project }) {
       className="border-border light:border-border-strong divide-border light:divide-border-strong flex h-8 min-w-0 shrink-0 items-stretch divide-x overflow-hidden rounded-[9px] border"
     >
       {runs.slice(0, FITS.length).map((run, i) => (
-        <Segment key={run.command.id} run={run} lead={i === 0} className={FITS[i]} onClick={() => toggle(run.command)} />
+        <Segment key={run.command.id} run={run} lead={i === 0} className={cn(FITS[i], "max-md:hidden!")} onClick={() => toggle(run.command)} />
       ))}
       {add}
       {picker}

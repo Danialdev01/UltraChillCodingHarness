@@ -323,6 +323,11 @@ export function setServerIntegrations(patch: ServerIntegrationSettingsPatch): Pr
   return json(`/api/server/integrations`, { method: "PATCH", body: JSON.stringify(patch) });
 }
 
+/** Stops what an agent or terminal left running; server admins only. */
+export function stopBackgroundProcesses(id: string): Promise<{ ok: true }> {
+  return json(`/api/server/background/${encodeURIComponent(id)}/stop`, { method: "POST", body: "{}" });
+}
+
 /** "Resume now" on a session paused for the server's limits. */
 export function resumeSessionNow(projectHash: string, threadId: string): Promise<{ ok: true }> {
   return json(`/api/projects/${projectHash}/threads/${threadId}/resume-now`, { method: "POST", body: "{}" });

@@ -85,6 +85,18 @@ const config: NextConfig = {
       },
     ];
   },
+  // `next dev` runs on Turbopack, a fraction of webpack's memory; `next build`
+  // stays on webpack (documentation/type-checking.md). The loader does for
+  // Turbopack what `extensionAlias` below does for webpack.
+  turbopack: {
+    rules: {
+      "*.ts": {
+        // Only files that import that way, there and in `src/lib`.
+        condition: { all: [{ path: /(?:packages\/protocol\/src|apps\/web\/src\/lib)\/.+\.ts$/ }, { content: /\.js["']/ }] },
+        loaders: ["./scripts/ts-specifiers-loader.cjs"],
+      },
+    },
+  },
   webpack(config) {
     // `@ucch/protocol` is NodeNext TypeScript: its internal imports carry
     // explicit `.js` specifiers that resolve to `.ts` files on disk. The

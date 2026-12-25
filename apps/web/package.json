@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev --webpack -p 3000",
+    "dev": "next dev --turbopack -p 3000",
     "build": "next build --webpack",
     "start": "next start -p 3000",
     "typecheck": "next typegen && bash ../../scripts/typecheck.sh",
@@ -61,6 +61,7 @@
     "docx-preview": "^0.4.1",
     "dompurify": "3.5.0",
     "exceljs": "4.4.0",
+    "harper.js": "3.2.0",
     "idb-keyval": "6.3.0",
     "lowlight": "^3.3.0",
     "lucide-react": "^1.39.0",

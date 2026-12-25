@@ -58,7 +58,7 @@ trap cleanup INT TERM EXIT
 
 (cd apps/server && exec npx tsx watch src/index.ts) > >(keep server) 2>&1 & pids+=($!)
 (cd apps/server && exec npx tsx watch src/collab.ts) > >(keep collab) 2>&1 & pids+=($!)
-(cd apps/web && exec npx next dev --webpack -p "${WEB_PORT:-4000}") > >(keep web) 2>&1 & pids+=($!)
+(cd apps/web && exec npx next dev --turbopack -p "${WEB_PORT:-4000}") > >(keep web) 2>&1 & pids+=($!)
 
 echo "[dev-nested] server :$PORT (open this one), web :${WEB_PORT:-4000}, collab :${COLLAB_PORT:-3002}"
 wait -n

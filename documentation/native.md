@@ -11,6 +11,16 @@ chmod +x UCCH-linux-x64.AppImage
 ./UCCH-linux-x64.AppImage
 ```
 
+On Arch Linux, use the script in a checkout instead. It installs for your user, adds UCCH to the app menu, and installs FUSE 2 if it is missing:
+
+```sh
+bash scripts/arch.sh install
+bash scripts/arch.sh uninstall           # keeps your projects and settings
+bash scripts/arch.sh uninstall --purge   # deletes them too, after asking
+```
+
+If no release is published, `install` builds the app from source. Run `install` again to update a source build.
+
 Sign in to your UCCH account in the window, as you do in a browser. There is no separate local account. The first account to sign in owns the projects on this computer, and signing in also links the computer to that account. Check **Settings → Account → Desktop apps** to see linked devices, rename a computer or sign it out. A computer signed out there is not linked again until you choose **Link this computer** in the tray menu.
 
 The sidebar lists your cloud projects and the projects on this computer together. Use **+** beside either to start a session. Use the dashboard’s **All**, **Local** and **Cloud** filters to narrow the list. In **New project**, choose **This device**, then open an existing folder, create an empty folder, enter a GitHub repository as `owner/repository`, or paste an HTTPS or SSH Git URL. Clones use local Git authentication. For a new folder or clone, select its parent directory.
@@ -51,7 +61,9 @@ Projects that use Git LFS or run in WSL cannot be imported yet. All earlier comm
 
 ## Updates and recovery
 
-Use **Check for updates** in the tray menu to request an immediate check. The app also checks every 15 minutes. Application updates wait for an idle period. A shell update can require a restart. If the new application fails its health check, the updater attempts to restore the previous version.
+Choose **Check updates** in the account menu at the bottom of the sidebar. It says whether UCCH is up to date. If it is not, the update downloads and installs by itself, and the menu and the account bar show its progress. An update you ask for waits only for running agents, and the window reloads when it is in. If the desktop shell itself changed, choose **Restart to update** when it appears, or quit UCCH later: the update installs then.
+
+The app also checks every 15 minutes, and installs those updates in an idle period. **Check for updates** in the tray menu does the same as the button. A build from source cannot update itself. If the new application fails its health check, the updater attempts to restore the previous version.
 
 If startup repeatedly fails, quit UCCH from the tray and preserve the entire application data directory before reinstalling. Keep the database and its backups together. Never send the keys directory or cached credentials in a support request.
 

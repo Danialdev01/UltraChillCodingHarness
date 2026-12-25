@@ -42,6 +42,7 @@ import { cn } from "@/lib/utils"
 import { gitRepairPrompt } from "@/lib/git-repair"
 import { usePresenceLocation } from "@/lib/realtime"
 
+import { BackBar } from "./back-bar"
 import { ChangesList, newlyChanged, StatusBadge } from "./changes-list"
 import { CommitForm } from "./commit-form"
 import { ConflictBanner } from "./conflict-banner"
@@ -149,6 +150,9 @@ export function GitView({
   const merging = status.mergeInProgress || status.rebaseInProgress
   // What settling merges into: the project's base as set now.
   const base = project.defaultBranch ?? session?.baseBranch ?? null
+  // On a phone the list and what is picked in it take turns on the screen.
+  const detail = tab === "pulls" ? pull !== null : selection !== null
+  const commitFiles = selection?.kind === "commit" && selection.path === null && (git.commit?.files.length ?? 0) > 0
 
   return (
     <div data-slot="git-view" className="flex min-h-0 flex-1 flex-col">
@@ -239,7 +243,8 @@ export function GitView({
         <Tabs
           value={tab}
           onValueChange={(value) => setTab(value as Tab)}
-          className="flex w-72 shrink-0 flex-col gap-0 border-r sm:w-80"
+          // Hidden rather than unmounted: a commit message being written stays.
+          className={cn("flex w-full shrink-0 flex-col gap-0 md:w-80 md:border-r", detail && "max-md:hidden")}
         >
           <TabsList className="grid w-full grid-cols-3 rounded-none border-b bg-transparent p-0">
             <TabsTab value="changes" className="rounded-none">
@@ -304,7 +309,8 @@ export function GitView({
           </TabsPanel>
         </Tabs>
 
-        <div className={cn("min-h-0 min-w-0 flex-1 flex-col", tab === "pulls" ? "flex" : "hidden")}>
+        <div className={cn("min-h-0 min-w-0 flex-1 flex-col", tab === "pulls" ? "flex" : "hidden", !detail && "max-md:hidden")}>
+          <BackBar label="Pull requests" onBack={() => setPull(null)} />
           {tab === "pulls" &&
             (pull === null ? (
               <EmptyPane title="Select a pull request to review it." />
@@ -322,7 +328,12 @@ export function GitView({
               </PullRefsProvider>
             ))}
         </div>
-        <div className={cn("min-h-0 min-w-0 flex-1 flex-col", tab === "pulls" ? "hidden" : "flex")}>
+        <div className={cn("min-h-0 min-w-0 flex-1 flex-col", tab === "pulls" ? "hidden" : "flex", !detail && "max-md:hidden")}>
+          {selection?.kind === "commit" && selection.path !== null ? (
+            <BackBar label="Commit" onBack={() => git.select({ ...selection, path: null })} />
+          ) : (
+            <BackBar label={selection?.kind === "commit" ? "History" : "Changes"} onBack={() => git.select(null)} />
+          )}
           {git.selection?.kind === "commit" && git.commit ? (
             <CommitPane
               commit={git.commit}
@@ -332,7 +343,7 @@ export function GitView({
               onReview={() => void reviews.run("commit", git.commit!.commit.sha)}
             />
           ) : null}
-          <div className="relative min-h-0 flex-1 overflow-auto">
+          <div className={cn("relative min-h-0 flex-1 overflow-auto", commitFiles && "max-md:hidden")}>
             {git.diffLoading && (
               <div className="bg-background absolute inset-0 z-20">
                 <CodeLinesSkeleton rows={12} />
@@ -428,7 +439,14 @@ function CommitPane({
 }) {
   const { commit: meta, files } = commit
   return (
-    <div className="border-b">
+    // On a phone: the whole pane until a file is picked, then out of the diff's way.
+    <div
+      data-slot="commit-pane"
+      className={cn(
+        "border-b",
+        selectedPath !== null ? "max-md:hidden" : files.length > 0 && "max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:border-b-0",
+      )}
+    >
       <div className="px-4 pt-3 pb-2">
         <div className="flex items-start gap-2">
           <h2 className="min-w-0 flex-1 text-sm font-semibold">{meta.subject || "(no message)"}</h2>
@@ -454,7 +472,7 @@ function CommitPane({
           )}
         </p>
       </div>
-      <ul className="flex max-h-40 flex-col overflow-y-auto border-t py-1">
+      <ul className="flex max-h-40 flex-col overflow-y-auto border-t py-1 max-md:max-h-none max-md:overflow-visible">
         {files.map((file) => (
           <CommitFileRow key={file.path} file={file} selected={file.path === selectedPath} onSelect={() => onSelectFile(file.path)} />
         ))}
@@ -474,7 +492,7 @@ function CommitFileRow({ file, selected, onSelect }: { file: GitCommitFile; sele
         onClick={onSelect}
         aria-current={selected || undefined}
         className={cn(
-          "flex w-full items-center gap-1.5 px-4 py-1 text-left text-xs",
+          "flex w-full items-center gap-1.5 px-4 py-1 text-left text-xs pointer-coarse:py-2.5",
           selected ? "bg-ucch-active-bg" : "hover:bg-muted/60",
         )}
       >

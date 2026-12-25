@@ -67,6 +67,7 @@ export function TerminalView({ project, active }: { project: Project; active: bo
   const [output, setOutput] = React.useState<Record<string, TerminalOutput>>({})
   const [ready, setReady] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const stripRef = React.useRef<HTMLDivElement>(null)
   /** The project's terminal limit and how many are open, every member's; null until listed. */
   const [room, setRoom] = React.useState<{ limit: number; open: number } | null>(null)
   /** Whether the server's list has been read since mounting: until then, no first shell. */
@@ -376,19 +377,28 @@ export function TerminalView({ project, active }: { project: Project; active: bo
     clientRef.current?.terminalResize(id, cols, rows)
   }
 
+  // A tab opened or picked past the strip's edge comes into view.
+  React.useEffect(() => {
+    if (!active || !activeId) return
+    const tab = stripRef.current?.querySelector("[data-active-tab]")
+    tab?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }, [active, activeId, tabs.length])
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* The tab strip, with the new-terminal button after the last tab --
           where a browser puts it, and where the next one will appear. */}
       <div
+        ref={stripRef}
         role="tablist"
-        className="no-scrollbar flex h-10 shrink-0 items-center gap-px overflow-x-auto border-b"
+        className="no-scrollbar flex h-10 pointer-coarse:h-11 shrink-0 items-center gap-px overflow-x-auto border-b"
       >
         {tabs.map((tab) => {
           const origin = originOf(tab)
           return (
           <div
             key={tab.id}
+            data-active-tab={tab.id === activeId || undefined}
             title={origin ? `Opened in ${origin}; runs in its worktree` : undefined}
             className={cn(
               "group/tab flex h-full shrink-0 items-center gap-2 border-r pr-1 pl-3 text-sm",
@@ -406,9 +416,9 @@ export function TerminalView({ project, active }: { project: Project; active: bo
               // takes it as it is shown, and a focused button would keep it
               // away from the shell the user just asked for.
               onMouseDown={(event) => event.preventDefault()}
-              className="flex items-center gap-1.5 outline-hidden"
+              className="flex h-full items-center gap-1.5 outline-hidden"
             >
-              {tab.title}
+              <span className="max-w-48 truncate max-md:max-w-36">{tab.title}</span>
               {origin && (
                 <span className="bg-muted text-muted-foreground max-w-32 truncate rounded px-1 text-[10px] leading-4">
                   {origin}
@@ -419,7 +429,7 @@ export function TerminalView({ project, active }: { project: Project; active: bo
               type="button"
               onClick={() => close(tab.id)}
               className={cn(
-                "hover:bg-muted rounded-sm p-0.5 opacity-0 group-hover/tab:opacity-100",
+                "hover:bg-muted rounded-sm p-0.5 opacity-0 group-hover/tab:opacity-100 pointer-coarse:p-2.5 pointer-coarse:opacity-100",
                 tab.id === activeId && "opacity-100",
               )}
             >
@@ -435,7 +445,7 @@ export function TerminalView({ project, active }: { project: Project; active: bo
           onClick={() => void open()}
           disabled={!ready || full}
           title={full ? `This project has ${room!.limit} terminals open, its limit` : "New terminal"}
-          className="text-muted-foreground hover:bg-muted/50 hover:text-foreground ml-1 flex size-7 shrink-0 items-center justify-center rounded-md disabled:opacity-40"
+          className="text-muted-foreground hover:bg-muted/50 hover:text-foreground ml-1 flex size-7 pointer-coarse:size-10 shrink-0 items-center justify-center rounded-md disabled:opacity-40"
         >
           <PlusIcon className="size-4" />
           <span className="sr-only">New terminal</span>
@@ -473,6 +483,7 @@ export function TerminalView({ project, active }: { project: Project; active: bo
             // its own tab would not refit or refocus when the user switches
             // from the file browser back to the terminal.
             hidden={!active || tab.id !== activeId}
+            touchKeys
             data={output[tab.id] ?? EMPTY_OUTPUT}
             onInput={(data) => send(tab.id, data)}
             onResize={(cols, rows) => resize(tab.id, cols, rows)}

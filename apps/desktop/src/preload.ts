@@ -25,8 +25,7 @@ contextBridge.exposeInMainWorld("ucchNative", {
     reset: (project: string) => ipcRenderer.invoke("ucch:import-reset", project),
     open: (project: string) => ipcRenderer.invoke("ucch:import-open", project),
   },
-  restartForUpdate: () => ipcRenderer.invoke("ucch:restart-for-update"),
-  on: (channel: "ucch:updated" | "ucch:shell-update" | "ucch:sign-in-code", listener: (payload: unknown) => void) => {
+  on: (channel: "ucch:updated" | "ucch:sign-in-code", listener: (payload: unknown) => void) => {
     const handler = (_event: unknown, payload: unknown) => listener(payload);
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.removeListener(channel, handler);

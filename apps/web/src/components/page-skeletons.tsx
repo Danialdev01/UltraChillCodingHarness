@@ -283,7 +283,7 @@ export function GitSkeleton() {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-12 items-stretch border-b">
         {[0, 1].map((i) => (
-          <div key={i} className="flex w-44 items-center gap-3 border-r px-3">
+          <div key={i} className="flex w-44 max-md:w-auto max-md:flex-1 items-center gap-3 border-r px-3">
             <Skeleton className="size-4 rounded-sm" />
             <div className="flex flex-1 flex-col gap-1.5">
               <Skeleton className="h-3" style={{ width: i === 0 ? "55%" : "70%" }} />
@@ -293,7 +293,7 @@ export function GitSkeleton() {
         ))}
       </div>
       <div className="flex min-h-0 flex-1">
-        <div className="flex w-72 shrink-0 flex-col border-r sm:w-80">
+        <div className="flex w-full shrink-0 flex-col md:w-80 md:border-r">
           <div className="grid h-9 grid-cols-2 border-b">
             <div className="flex items-center justify-center">
               <Skeleton className="h-3 w-16" />
@@ -322,7 +322,7 @@ export function GitSkeleton() {
             <Skeleton className="h-7 w-full" />
           </div>
         </div>
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col max-md:hidden">
           <div className="flex h-8 items-center gap-2 border-b px-3">
             <Skeleton className="size-3.5 rounded-sm" />
             <Skeleton className="h-3 w-40" />

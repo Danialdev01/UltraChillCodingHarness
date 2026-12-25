@@ -4,6 +4,7 @@ import * as React from "react"
 import type { ServerConsumer, ServerResourceSettings as Limits, ServerResourcesView } from "@ucch/protocol"
 import { MinusIcon, PlusIcon } from "lucide-react"
 
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
@@ -13,7 +14,7 @@ import { formatBytes, formatUsd } from "@/lib/stats-format"
 import { formatDuration, memoryHeadroom } from "@/lib/usage-dashboard"
 import { cn } from "@/lib/utils"
 import { TransitionLink } from "@/lib/view-transitions"
-import { fetchServerResources, resumeSessionNow, setServerResources } from "@/lib/workspace-api"
+import { fetchServerResources, resumeSessionNow, setServerResources, stopBackgroundProcesses } from "@/lib/workspace-api"
 
 import { NUM, Pill, ScrollTable, TD, TH, Track, UsageCard, type Tone } from "./usage-parts"
 
@@ -236,6 +237,8 @@ export function ServerUsage({ resources }: { resources: ServerResources }) {
 function Consumers({ rows, onChanged }: { rows: ServerConsumer[]; onChanged: () => void }) {
   const [busy, setBusy] = React.useState<string | null>(null)
   const [failure, setFailure] = React.useState<string | null>(null)
+  const [stopping, setStopping] = React.useState<ServerConsumer | null>(null)
+  const [stopOpen, setStopOpen] = React.useState(false)
   const now = Date.now()
 
   async function resume(row: ServerConsumer) {
@@ -303,6 +306,8 @@ function Consumers({ rows, onChanged }: { rows: ServerConsumer[]; onChanged: () 
                       <Pill tone="idle">Service</Pill>
                     ) : row.status === "paused" ? (
                       <Pill tone="paused">Paused</Pill>
+                    ) : row.status === "background" ? (
+                      <Pill tone="paused">Left running</Pill>
                     ) : (
                       <Pill tone="running">Running</Pill>
                     )}
@@ -319,6 +324,19 @@ function Consumers({ rows, onChanged }: { rows: ServerConsumer[]; onChanged: () 
                         Resume
                       </Button>
                     )}
+                    {row.kind === "background" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-label={`Stop ${row.label}${row.project ? ` in ${row.project.name}` : ""}`}
+                        onClick={() => {
+                          setStopping(row)
+                          setStopOpen(true)
+                        }}
+                      >
+                        Stop
+                      </Button>
+                    )}
                   </td>
                 </tr>
               )
@@ -331,6 +349,18 @@ function Consumers({ rows, onChanged }: { rows: ServerConsumer[]; onChanged: () 
           {failure}
         </p>
       )}
+      <ConfirmDialog
+        open={stopOpen}
+        onOpenChange={setStopOpen}
+        title={`Stop what was left running in ${stopping?.project?.name ?? "this project"}?`}
+        description={`This ends ${stopping?.label ?? "it"} and everything it started. If it is the project's dev server, its preview goes offline until you start it again.`}
+        confirmLabel="Stop"
+        onConfirm={async () => {
+          if (!stopping) return
+          await stopBackgroundProcesses(stopping.id)
+          onChanged()
+        }}
+      />
     </div>
   )
 }

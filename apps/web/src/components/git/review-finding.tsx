@@ -59,7 +59,8 @@ export function FindingNote({ finding }: { finding: ReviewFinding }) {
     <div
       data-testid="review-finding"
       data-priority={finding.priority}
-      className="bg-background my-1 mr-3 ml-[5.5rem] rounded-md border px-3 py-2 font-sans whitespace-normal shadow-xs"
+      // On a phone it keeps to the screen while the diff's long lines scroll under it.
+      className="bg-background my-1 mr-3 ml-[5.5rem] rounded-md border px-3 py-2 font-sans whitespace-normal shadow-xs max-md:sticky max-md:left-2 max-md:mx-2 max-md:max-w-[calc(100vw-1rem)]"
     >
       <div className="flex flex-wrap items-center gap-2">
         <PriorityBadge priority={finding.priority} />

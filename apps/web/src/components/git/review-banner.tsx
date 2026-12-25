@@ -90,13 +90,13 @@ function Verdict({
       data-verdict={review.verdict?.verdict ?? "unknown"}
       className={cn("border-b text-xs", correct ? "bg-success-soft" : "bg-danger-soft")}
     >
-      <div className="flex items-start gap-2 px-3 py-2">
+      <div className="flex items-start gap-2 px-3 py-2 max-md:flex-wrap">
         {correct ? (
           <CheckCircle2Icon className="text-success mt-px size-4 shrink-0" />
         ) : (
           <ShieldAlertIcon className="text-danger mt-px size-4 shrink-0" />
         )}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 max-md:basis-[calc(100%-1.5rem)]">
           <p className="font-medium">
             {correct ? "The reviewer judged" : "The reviewer found problems in"} {reviewSubject(review)}
             {correct ? " correct" : ""}
@@ -123,7 +123,7 @@ function Verdict({
             </p>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 max-md:ml-6">
           {picker}
           {review.findings.length > 0 && (
             <Button variant="ghost" size="xs" onClick={() => setOpen((o) => !o)} aria-expanded={open}>

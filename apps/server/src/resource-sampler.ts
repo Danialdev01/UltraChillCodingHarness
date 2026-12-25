@@ -1,3 +1,4 @@
+import { readlink } from "node:fs/promises";
 import { readdir, readFile } from "@ucch/workspace-fs/fs";
 import { availableParallelism } from "node:os";
 import { basename } from "node:path";
@@ -18,6 +19,10 @@ import { registry as defaultRegistry, type Registry } from "./metrics.js";
  * (`claude`, `shell`, `git`, ...), since that is what decides its cost. Any
  * process under no root (s6, the shell running a service script) is
  * `system`.
+ *
+ * What an agent or terminal left running once it ended is `background`: its
+ * parent is gone, so it hangs off pid 1 instead of this server
+ * (background-processes.ts).
  *
  * Memory is each process's private pages: resident minus shared. The
  * shared part is mostly the program and its libraries -- the same `node`
@@ -42,11 +47,13 @@ const PAGE_SIZE = 4096;
 
 export type Service = "server" | "web" | "postgres" | "mysqld";
 export type ChildClass = "claude" | "codex" | "shell" | "git" | "rg" | "python" | "soffice" | "chromium" | "code-index" | "other";
-export type Group = Service | ChildClass | "system";
+export type Group = Service | ChildClass | "background" | "system";
 
 export interface ProcStat {
   pid: number;
   ppid: number;
+  /** The kernel session it is in (setsid), which outlives its parents. */
+  session: number;
   /** The kernel's short name for the process (`comm`), at most 15 bytes. */
   comm: string;
   /** User plus system CPU time, in clock ticks. */
@@ -78,11 +85,12 @@ export function parseStat(text: string): ProcStat | null {
     .split(/\s+/);
   // `rest[0]` is field 3 (state); field n is `rest[n - 3]`.
   const ppid = Number(rest[1]);
+  const session = Number(rest[3]);
   const utime = Number(rest[11]);
   const stime = Number(rest[12]);
   const startTime = Number(rest[19]);
-  if (![pid, ppid, utime, stime, startTime].every(Number.isFinite)) return null;
-  return { pid, ppid, comm: text.slice(open + 1, close), cpuTicks: utime + stime, startTime };
+  if (![pid, ppid, session, utime, stime, startTime].every(Number.isFinite)) return null;
+  return { pid, ppid, session, comm: text.slice(open + 1, close), cpuTicks: utime + stime, startTime };
 }
 
 /** `/proc/<pid>/statm`: sizes in pages; the second field is resident, the third shared. */
@@ -126,6 +134,9 @@ export function parseMemoryMax(text: string): number | null {
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
+
+/** s6's process above each of the container's services. */
+export const SUPERVISOR = "s6-supervise";
 
 const SHELLS = new Set(["bash", "sh", "dash", "zsh", "fish", "ksh", "tcsh", "csh"]);
 
@@ -175,10 +186,25 @@ export function serviceOf(proc: ProcStat, argv: readonly string[]): Exclude<Serv
   return null;
 }
 
+/** The pids from `pid` up to the top of what is visible, nearest first. */
+export function ancestryOf(byPid: ReadonlyMap<number, { stat: ProcStat }>, pid: number): number[] {
+  // With a seen set: a pid reused between two reads could, in principle,
+  // point a process at its own child.
+  const chain: number[] = [];
+  const seen = new Set<number>();
+  for (let current = pid; byPid.has(current) && !seen.has(current); current = byPid.get(current)!.stat.ppid) {
+    seen.add(current);
+    chain.push(current);
+  }
+  return chain;
+}
+
 export interface ProcSample {
   stat: ProcStat;
   memory: ProcMemory;
   argv: string[];
+  /** Its working folder; read only for what is outside this server's tree, null where it cannot be. */
+  cwd?: string | null;
 }
 
 export interface GroupTotals {
@@ -194,34 +220,27 @@ export interface GroupTotals {
  * A process under this server is labelled by what it is itself, so a shell's
  * `git` is `git` and an agent's `rg` is `rg`. Anything else takes the
  * service at the top of its chain -- the first ancestor that is one, so a
- * postgres backend climbs to the postmaster -- or `system`.
+ * postgres backend climbs to the postmaster -- or `system`, unless it is
+ * among `background`, the pids left running.
  */
 export function aggregate(
   samples: readonly ProcSample[],
   selfPid: number,
+  background: ReadonlySet<number> = new Set(),
 ): { groups: Map<Group, GroupTotals>; groupOf: Map<number, Group> } {
   const byPid = new Map(samples.map((sample) => [sample.stat.pid, sample]));
 
-  /** The pids from `pid` up to the top of what is visible, nearest first. */
-  const ancestry = (pid: number): number[] => {
-    // With a seen set: a pid reused between two reads could, in principle,
-    // point a process at its own child.
-    const chain: number[] = [];
-    const seen = new Set<number>();
-    for (let current = pid; byPid.has(current) && !seen.has(current); current = byPid.get(current)!.stat.ppid) {
-      seen.add(current);
-      chain.push(current);
-    }
-    return chain;
-  };
-
+  // Under s6 the web app is the `next-server` it supervises, not any other.
+  const isSupervisor = (pid: number) => byPid.get(pid)!.stat.comm === SUPERVISOR;
+  const s6 = samples.some((sample) => isSupervisor(sample.stat.pid));
   const groupOf = new Map<number, Group>();
   for (const sample of samples) {
     const { pid } = sample.stat;
-    const chain = ancestry(pid);
+    const chain = ancestryOf(byPid, pid);
     let group: Group;
     if (pid === selfPid) group = "server";
     else if (chain.includes(selfPid)) group = classify(sample.stat.comm, sample.argv);
+    else if (background.has(pid)) group = "background";
     else {
       // The outermost service wins, so a postgres backend counts as the
       // postmaster's and a child of the web app as the web app's.
@@ -230,6 +249,7 @@ export function aggregate(
         const at = byPid.get(ancestor)!;
         group = serviceOf(at.stat, at.argv) ?? group;
       }
+      if (group === "web" && s6 && !chain.some(isSupervisor)) group = "system";
     }
     groupOf.set(pid, group);
   }
@@ -261,7 +281,7 @@ const CHILD_CLASSES: readonly ChildClass[] = [
   "code-index",
   "other",
 ];
-export const GROUPS: readonly Group[] = ["server", "web", "postgres", "mysqld", ...CHILD_CLASSES, "system"];
+export const GROUPS: readonly Group[] = ["server", "web", "postgres", "mysqld", ...CHILD_CLASSES, "background", "system"];
 
 export interface CgroupSample {
   current: number | null;
@@ -280,6 +300,8 @@ export interface ResourceSamplerOptions {
   intervalMs?: number;
   selfPid?: number;
   registry?: Registry;
+  /** Finds what was left running (background-processes.ts). Without it nothing is `background`. */
+  findBackground?: (samples: readonly ProcSample[]) => BackgroundLaunch[];
   /** Called with each sample when `LOG_RESOURCE_SAMPLES` is on. */
   log?: (sample: { groups: Record<string, GroupTotals>; cgroup: CgroupSample }) => void;
   /** Called after every sample: the turn scheduler looks at its queue again. */
@@ -359,6 +381,26 @@ export interface CpuReading {
   at: number;
 }
 
+/** What one agent or terminal command left running (background-processes.ts). */
+export interface BackgroundLaunch {
+  /** The kernel session and the start time of its oldest process: never a reused pid's. */
+  id: string;
+  projectId: string;
+  /** Its programs by name, heaviest first. Never arguments: they can hold secrets. */
+  label: string;
+  pids: number[];
+  /** Its oldest process's, in ticks after boot. */
+  startTime: number;
+}
+
+/** One launch's share, from the last sample: a row of Settings → Admin → Usage. */
+export interface BackgroundUsage extends TreeUsage {
+  id: string;
+  projectId: string;
+  label: string;
+  startedAt: string | null;
+}
+
 /** A process tree's share, from the last sample (plan6 §2): which agent to pause. */
 export interface TreeUsage {
   /** Private resident bytes of the root and everything under it. */
@@ -366,6 +408,44 @@ export interface TreeUsage {
   /** CPU over the last interval, percent of one core. */
   cpuPercentOfCore: number;
   processes: number;
+}
+
+/** Every process that can be read, with the working folder of those outside `selfPid`'s tree. */
+export async function readProcessTable(procRoot: string, selfPid: number): Promise<ProcSample[]> {
+  let entries: string[];
+  try {
+    entries = await readdir(procRoot);
+  } catch {
+    return [];
+  }
+  const pids = entries.filter((name) => /^\d+$/.test(name)).slice(0, MAX_PIDS);
+  const read = await Promise.all(
+    pids.map(async (pid): Promise<ProcSample | null> => {
+      try {
+        const [statText, statmText, cmdline] = await Promise.all([
+          readFile(`${procRoot}/${pid}/stat`, "utf8"),
+          readFile(`${procRoot}/${pid}/statm`, "utf8"),
+          readFile(`${procRoot}/${pid}/cmdline`, "utf8"),
+        ]);
+        const stat = parseStat(statText);
+        const memory = parseStatm(statmText);
+        if (!stat || !memory) return null;
+        return { stat, memory, argv: parseCmdline(cmdline) };
+      } catch {
+        // Gone between the listing and the read, or not ours to read.
+        return null;
+      }
+    }),
+  );
+  const samples = read.filter((sample): sample is ProcSample => sample !== null);
+  const byPid = new Map(samples.map((sample) => [sample.stat.pid, sample]));
+  await Promise.all(
+    samples.map(async (sample) => {
+      if (ancestryOf(byPid, sample.stat.pid).includes(selfPid)) return;
+      sample.cwd = await readlink(`${procRoot}/${sample.stat.pid}/cwd`).catch(() => null);
+    }),
+  );
+  return samples;
 }
 
 export class ResourceSampler {
@@ -376,6 +456,8 @@ export class ResourceSampler {
   readonly #log: ResourceSamplerOptions["log"];
   readonly #onSample: ResourceSamplerOptions["onSample"];
   readonly #now: () => number;
+  readonly #findBackground: ResourceSamplerOptions["findBackground"];
+  #lastBackground: BackgroundLaunch[] = [];
   #lastHost: { total: number; available: number } | null = null;
   #lastPressure: number | null = null;
   #lastSampleAt: number | null = null;
@@ -391,6 +473,8 @@ export class ResourceSampler {
   /** The last sample's processes, for `treeUsage`. */
   #lastProcs: { pid: number; ppid: number; rss: number; ticks: number }[] = [];
   #lastIntervalMs = 0;
+  /** When the machine booted, in ms: what a process's start time counts from. */
+  #lastBootMs: number | null = null;
   #currentIntervalMs: number;
   /** The last sample's totals per group, with the CPU ticks each used since the one before. */
   #lastGroups: { group: Group; rss: number; processes: number; ticks: number }[] = [];
@@ -410,6 +494,7 @@ export class ResourceSampler {
     this.#log = options.log;
     this.#onSample = options.onSample;
     this.#now = options.now ?? Date.now;
+    this.#findBackground = options.findBackground;
     const registry = options.registry ?? defaultRegistry;
     this.#rss = registry.gauge("resource_rss_bytes", "Private resident memory by service or kind of child process; postgres includes its shared buffers once", ["group"]);
     this.#processes = registry.gauge("resource_processes", "Live processes by service or kind of child process", [
@@ -507,6 +592,25 @@ export class ResourceSampler {
     }));
   }
 
+  /** What agents and terminals left running, from the last sample. */
+  backgroundUsage(): BackgroundUsage[] {
+    const seconds = this.#lastIntervalMs / 1000;
+    const byPid = new Map(this.#lastProcs.map((proc) => [proc.pid, proc]));
+    return this.#lastBackground.map((launch) => {
+      const procs = launch.pids.flatMap((pid) => byPid.get(pid) ?? []);
+      const ticks = procs.reduce((sum, proc) => sum + proc.ticks, 0);
+      return {
+        id: launch.id,
+        projectId: launch.projectId,
+        label: launch.label,
+        startedAt: this.#lastBootMs === null ? null : new Date(this.#lastBootMs + (launch.startTime / TICKS_PER_SECOND) * 1000).toISOString(),
+        rssBytes: procs.reduce((sum, proc) => sum + proc.rss, 0),
+        cpuPercentOfCore: seconds > 0 ? (ticks / TICKS_PER_SECOND / seconds) * 100 : 0,
+        processes: procs.length,
+      };
+    });
+  }
+
   stop(): void {
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = null;
@@ -535,8 +639,12 @@ export class ResourceSampler {
     this.#running = true;
     const startedAt = this.#now();
     try {
-      const procs = await this.#readProcesses();
-      const { groups, groupOf } = aggregate(procs, this.#selfPid);
+      const procs = await readProcessTable(this.#procRoot, this.#selfPid);
+      const launches = this.#findBackground?.(procs) ?? [];
+      const { groups, groupOf } = aggregate(procs, this.#selfPid, new Set(launches.flatMap((launch) => launch.pids)));
+      this.#lastBackground = launches;
+      const bootSeconds = Number(/^btime (\d+)/m.exec(await readFile(`${this.#procRoot}/stat`, "utf8").catch(() => ""))?.[1]);
+      this.#lastBootMs = bootSeconds > 0 ? bootSeconds * 1000 : null;
 
       this.#rss.reset();
       this.#processes.reset();
@@ -642,35 +750,6 @@ export class ResourceSampler {
     const previous = this.#cpuReading;
     const percent = previous ? previous.percent + CPU_SMOOTHING * (rawPercent - previous.percent) : rawPercent;
     this.#cpuReading = { percent, rawPercent, cores, at };
-  }
-
-  async #readProcesses(): Promise<ProcSample[]> {
-    let entries: string[];
-    try {
-      entries = await readdir(this.#procRoot);
-    } catch {
-      return [];
-    }
-    const pids = entries.filter((name) => /^\d+$/.test(name)).slice(0, MAX_PIDS);
-    const samples = await Promise.all(
-      pids.map(async (pid): Promise<ProcSample | null> => {
-        try {
-          const [statText, statmText, cmdline] = await Promise.all([
-            readFile(`${this.#procRoot}/${pid}/stat`, "utf8"),
-            readFile(`${this.#procRoot}/${pid}/statm`, "utf8"),
-            readFile(`${this.#procRoot}/${pid}/cmdline`, "utf8"),
-          ]);
-          const stat = parseStat(statText);
-          const memory = parseStatm(statmText);
-          if (!stat || !memory) return null;
-          return { stat, memory, argv: parseCmdline(cmdline) };
-        } catch {
-          // Gone between the listing and the read, or not ours to read.
-          return null;
-        }
-      }),
-    );
-    return samples.filter((sample): sample is ProcSample => sample !== null);
   }
 
   async #readCgroup(): Promise<CgroupSample> {

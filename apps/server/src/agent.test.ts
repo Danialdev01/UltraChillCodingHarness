@@ -563,6 +563,27 @@ describe("/btw", () => {
     expect(asked[0]!.trimEnd().endsWith("which file?")).toBe(true);
   });
 
+  it("asks a writing-help question on Codex's small model, listing them once, and keeps nothing", async () => {
+    const asked: { prompt: string; model?: string }[] = [];
+    let listed = 0;
+    const providers = {
+      resolve: async () => ({
+        ctx: () => ({}),
+        provider: {
+          ask: async (input: { prompt: string; model?: string }) => (asked.push(input), "ok"),
+          listModels: async () => (listed++, [{ id: "gpt-6" }, { id: "gpt-6-mini" }]),
+        },
+      }),
+    } as unknown as AgentOptions["providers"];
+    const codex = { ...thread, provider: "codex" };
+    const { agent, appended } = reactorWith({ cliEnabled: true, providers }, [codex], [owner], [person], [codex], [owner], [person]);
+    const ask = () => agent.askCheap({ threadId: THREAD, userId: person.id, prompt: () => "guess", signal: new AbortController().signal });
+    expect([await ask(), await ask()]).toEqual(["ok", "ok"]);
+    expect(asked.map((a) => a.model)).toEqual(["gpt-6-mini", "gpt-6-mini"]);
+    expect(listed).toBe(1);
+    expect(appended).toEqual([]);
+  });
+
   it("says why when it cannot answer", async () => {
     const { agent, appended } = reactorWith({}, [], [thread]);
     agent.react({ type: "thread.aside", threadId: THREAD, asideId: "88888888-8888-4888-8888-888888888888", question: "which file?" }, []);

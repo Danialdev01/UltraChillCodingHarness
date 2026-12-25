@@ -50,7 +50,7 @@ export function HistoryList({
               onClick={() => onSelect(commit.sha)}
               aria-current={selected || undefined}
               className={cn(
-                "flex w-full flex-col gap-0.5 px-3 py-1.5 text-left text-xs",
+                "flex w-full flex-col gap-0.5 px-3 py-1.5 text-left text-xs pointer-coarse:py-2.5",
                 selected ? "bg-ucch-active-bg" : "hover:bg-muted/60",
               )}
             >

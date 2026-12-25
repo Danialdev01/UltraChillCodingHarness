@@ -77,14 +77,20 @@ checks took 25.1 s.
 
 - `src/proxy.ts` (`export function proxy`) is what was `src/middleware.ts`. It runs in Node only.
   The body limit for requests it proxies is now `experimental.proxyClientMaxBodySize`.
-- `next dev` and `next build` run with **`--webpack`**. Next 16 defaults to Turbopack, and a build
-  with a `webpack` config fails without the flag. UCCH needs webpack for three things:
+- **`next build` runs on webpack (`--webpack`), `next dev` on Turbopack.** The build needs webpack for:
   - `resolve.extensionAlias`, which resolves `.js` specifiers to `.ts` in `@ucch/protocol`.
-  - `@serwist/next`.
+  - `@serwist/next` (the service worker, so there is none under `next dev`).
   - `@next/bundle-analyzer`.
 
   `PRECACHE` in `next.config.ts` and `scripts/bundle-budget.mjs` also match webpack chunk names.
-  Moving to Turbopack is separate work.
+  Moving the build to Turbopack is separate work.
+- Turbopack has no `extensionAlias`. `turbopack.rules` in `next.config.ts` runs
+  `apps/web/scripts/ts-specifiers-loader.cjs` instead, on files in `packages/protocol/src` and
+  `apps/web/src/lib` that import with `.js`. A file elsewhere that does so fails with "Can't resolve './x.js'":
+  drop the extension, or widen the rule.
+- Why dev moved (2026-12-24): opening login, the dashboard and settings took `next dev --webpack` to
+  7.6 GB resident (Next's own trace) and Turbopack to 3.5 GB (all its processes together).
+  With ten more pages open Turbopack peaked at 4.0 GB, about half of it private memory.
 - Next 16 no longer writes `app-build-manifest.json`. `scripts/bundle-budget.mjs` reads each
   page's chunks from its `page_client-reference-manifest.js` instead. On a Next 15 build, that
   gave the same table as the old manifest, to the kilobyte.

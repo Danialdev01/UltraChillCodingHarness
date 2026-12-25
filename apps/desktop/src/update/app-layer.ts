@@ -35,7 +35,7 @@ export interface Logger {
 export interface AppLayerDeps {
   layout: Layout;
   runtime: RuntimeControl;
-  idle: { isIdle(): boolean };
+  idle: { isIdle(asked?: boolean): boolean };
   repo: string;
   fetch?: FetchLike;
   now?: () => number;
@@ -174,7 +174,7 @@ export class AppLayerManager {
   }
 
   /** Downloads an asset to `downloads/`, refusing it unless size and sha256 match the manifest. */
-  async download(manifest: Manifest, asset: ManifestAsset): Promise<string> {
+  async download(manifest: Manifest, asset: ManifestAsset, onPercent?: (percent: number) => void): Promise<string> {
     const fetcher = this.#deps.fetch ?? defaultFetch;
     await mkdir(this.#deps.layout.downloads, { recursive: true });
     const file = join(this.#deps.layout.downloads, `${asset.name}.${randomBytes(4).toString("hex")}.part`);
@@ -184,11 +184,15 @@ export class AppLayerManager {
     const hash = createHash("sha256");
     const out = createWriteStream(file, { mode: 0o600 });
     let size = 0;
+    let percent = 0;
+    onPercent?.(0);
     try {
       for await (const chunk of response.body) {
         size += chunk.length;
         if (size > asset.size) throw new Error(`${asset.name}: larger than the manifest says`);
         hash.update(chunk);
+        const now = Math.floor((size / asset.size) * 100);
+        if (now > percent) onPercent?.((percent = now));
         if (!out.write(chunk)) await once(out, "drain");
       }
       out.end();
@@ -207,10 +211,11 @@ export class AppLayerManager {
   }
 
   /** Download, verify, unpack; the swap waits for `swapIfIdle`. */
-  async prepare(manifest: Manifest, asset: ManifestAsset): Promise<void> {
+  async prepare(manifest: Manifest, asset: ManifestAsset, progress: { onPercent?: (percent: number) => void; onUnpack?: () => void } = {}): Promise<void> {
     if (this.isBad(manifest.sha) || this.#state.current === manifest.sha) return;
     if (this.#pending === manifest.sha) return;
-    const file = await this.download(manifest, asset);
+    const file = await this.download(manifest, asset, progress.onPercent);
+    progress.onUnpack?.();
     try {
       await this.unpack(file, manifest.sha);
     } finally {
@@ -297,8 +302,8 @@ export class AppLayerManager {
   }
 
   /** Swaps to the pending version if the app is idle. Returns true when it swapped. */
-  async swapIfIdle(): Promise<boolean> {
-    if (!this.#pending || this.#busy || !this.#deps.idle.isIdle()) return false;
+  async swapIfIdle(asked = false): Promise<boolean> {
+    if (!this.#pending || this.#busy || !this.#deps.idle.isIdle(asked)) return false;
     const target = this.#pending;
     this.#pending = null;
     return this.swapTo(target);

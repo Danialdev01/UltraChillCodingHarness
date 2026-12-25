@@ -436,6 +436,7 @@ Defined in `packages/protocol/src/rpc.ts`, served by `apps/server/src/ws.ts`. Ge
 | `project-activity.ts` | **`ProjectActivityPublisher`**, `activityOf` | sidebar agent state |
 | `audit.ts`, `route-audit.ts` | **`AuditLog`**, `describeRoute`, `mergeDetails`, `textDelta` | activity log |
 | `metrics.ts` | **`Registry`**, `Counter`, `Gauge`, `Histogram`, `startRuntimeMetrics`, `routeTemplate`, `recordVitals`, `metricsAccess` | `/metrics` |
+| `background-processes.ts` | `findBackgroundLaunches`, `stopBackgroundLaunch` | what agents and terminals left running, and stopping it |
 | `resource-sampler.ts` | **`ResourceSampler`**, `classify`, `aggregate`, `/proc` parsers | memory/CPU by group |
 | `watchdog.ts` | **`Watchdog`**, `serverReadings`, `windowQuantileMs` | alerts |
 
