@@ -3,6 +3,7 @@ import { exists, mkdir, readFile, readdir, rm, stat, writeFile } from "@ucch/wor
 import { join, resolve } from "node:path";
 import { capFileDiffs, diffFromPatch, type FileDiff } from "@ucch/protocol";
 import { runGit } from "./git-exec.js";
+import { worktreeIdOf } from "./trees.js";
 
 /**
  * What a turn changed in its tree, whoever wrote it: `sed`, a formatter and
@@ -58,6 +59,9 @@ export class TurnSnapshots {
   }
 
   shadowDir(projectId: string, tree: string): string {
+    // A session's is named by it, so both are on the server the session is on.
+    const session = worktreeIdOf(this.workspaceRoot, { projectId, tree });
+    if (session) return join(TurnSnapshots.dirOf(this.workspaceRoot, projectId), session);
     return join(TurnSnapshots.dirOf(this.workspaceRoot, projectId), createHash("sha256").update(tree).digest("hex").slice(0, 16));
   }
 
@@ -83,7 +87,8 @@ export class TurnSnapshots {
     if (await this.#oversized(dir)) await rm(dir, { recursive: true, force: true });
     if (!(await exists(join(dir, "HEAD")))) {
       await mkdir(dir, { recursive: true });
-      await runGit(["init", "--bare", "--quiet", dir], root, this.timeouts.before);
+      // From inside it: the one folder sure to be on the same server.
+      await runGit(["init", "--bare", "--quiet", dir], dir, this.timeouts.before);
       await writeFile(join(dir, "ucch-tree"), tree);
     }
     const own = await runGit(["rev-parse", "--git-path", "info/exclude"], tree, this.timeouts.before, { read: true })

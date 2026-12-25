@@ -3,6 +3,7 @@ export const MANAGE_TABS = [
   { id: "git", label: "Git" },
   { id: "activity", label: "Activity" },
   { id: "runtimes", label: "Environment" },
+  { id: "server", label: "Server" },
   { id: "project-key", label: "Project key" },
   { id: "accounts", label: "Accounts" },
   { id: "preferences", label: "Preferences" },

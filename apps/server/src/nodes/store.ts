@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
-import { devicePairings, knowledgeBases, nodeJoinTokens, nodes, projects, workspaceReplicas, workspaces, type Database } from "@ucch/db";
+import { and, eq, gt, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { devicePairings, knowledgeBases, nodeJoinTokens, nodes, placementCleanups, projects, threads, workspaceReplicas, workspaces, type Database } from "@ucch/db";
 import { LOCAL_NODE_ID, type NodeAvailability, type NodeCapacity, type NodeKind, type NodeStatus, type PlacementState, type Redundancy, type ReplicaState } from "@ucch/protocol";
 import { DEVICE_SCOPES, hashPairingCode, newDeviceCode, newUserCode, normalizeUserCode } from "../connect/pairing.js";
 
@@ -113,6 +113,36 @@ export interface ReplicaRow {
 
 export type OwnerKind = "project" | "workspace" | "kbase";
 
+/** Where a project is: a server of its own, or (`nodeId` null) its workspace's. */
+export interface ProjectPlacement {
+  projectId: string;
+  workspaceId: string;
+  nodeId: string | null;
+  generation: number;
+  placementState: "ok" | "moving";
+}
+
+/** The session a worktree folder belongs to, and its server when that is not the project's. */
+export interface SessionPlacement {
+  threadId: string;
+  nodeId: string | null;
+}
+
+/** What is on a server by itself, beside its workspaces: the Servers page, and the check before a revoke. */
+export interface HostedWork {
+  projects: { id: string; name: string; hash: string }[];
+  sessions: { id: string; title: string; hash: string; projectId: string }[];
+}
+
+/** An old copy to delete once its day is up. `scope` is the placement key it was written under. */
+export interface PlacementCleanup {
+  id: string;
+  scope: string;
+  nodeId: string;
+  roots: string[];
+  deleteAfter: Date;
+}
+
 export interface NodeStore {
   listNodes(): Promise<NodeRow[]>;
   getNode(id: string): Promise<NodeRow | null>;
@@ -126,7 +156,11 @@ export interface NodeStore {
   ): Promise<NodeRow | null>;
   updateNode(id: string, patch: NodePatch): Promise<NodeRow | null>;
   touchNode(id: string, patch: { lastSeenAt: Date; capacity?: NodeCapacity }): Promise<void>;
-  /** Every workspace with a copy on a node, and the node's role there. */
+  /**
+   * Every placement key with files on a node, and the node's role there: a
+   * workspace's id, a project's when it has a server of its own, and a
+   * session's thread id when it is on another server than its project.
+   */
   placementsOn(nodeId: string): Promise<{ workspaceId: string; role: "primary" | "secondary"; generation: number }[]>;
   workspaceCountOn(nodeId: string): Promise<number>;
   /** The workspaces with a copy on a node, by name: the Servers page's Workspaces tab. */
@@ -142,6 +176,25 @@ export interface NodeStore {
   workspaceOf(kind: OwnerKind, id: string): Promise<string | null>;
   /** A workspace's top folders under the workspace root: what replication and moves copy (plan10 G1). */
   rootsOf(workspaceId: string): Promise<string[]>;
+  // -- Projects and sessions with a server of their own --
+  projectPlacement(projectId: string): Promise<ProjectPlacement | null>;
+  setProjectPlacement(projectId: string, patch: { nodeId?: string | null; placementState?: "ok" | "moving" }): Promise<void>;
+  /** Bumps a project's write fence and returns the new generation. */
+  bumpProjectGeneration(projectId: string): Promise<number>;
+  /** The session whose worktree folder `hash` names in a project; null when there is none. */
+  sessionPlacement(projectId: string, hash: string): Promise<SessionPlacement | null>;
+  /**
+   * The folders of a project on its own server: not those of its sessions
+   * elsewhere. `named`: every worktree by name even when none is elsewhere.
+   */
+  projectRootsOf(projectId: string, options?: { named?: boolean }): Promise<string[]>;
+  hostedOn(nodeId: string): Promise<HostedWork>;
+  addCleanup(row: Omit<PlacementCleanup, "id">): Promise<void>;
+  dueCleanups(now: Date): Promise<PlacementCleanup[]>;
+  /** Forgets the cleanups of a scope on a node: it is wanted there again. */
+  cancelCleanups(scope: string, nodeId: string): Promise<void>;
+  removeCleanup(id: string): Promise<void>;
+
   /** Every workspace with a second copy: what the replication relay keeps in step. */
   mirrored(): Promise<WorkspacePlacement[]>;
 
@@ -169,12 +222,34 @@ export interface NodeStore {
 }
 
 /** The folders under the workspace root that belong to a workspace with these projects and knowledge bases. */
-export function workspaceRoots(workspaceId: string, projectIds: readonly string[], baseIds: readonly string[]): string[] {
+export function workspaceRoots(workspaceId: string, projects: readonly { id: string; hashes: readonly string[]; elsewhere: boolean }[], baseIds: readonly string[]): string[] {
   return [
-    ...projectIds.flatMap((p) => [p, `.worktrees/${p}`, `.uploads/${p}`, `.snapshots/${p}`]),
+    ...projects.flatMap((p) => projectRoots(p.id, p)),
     `.resources/${workspaceId}`,
     ...baseIds.map((b) => `.knowledge/${b}`),
   ];
+}
+
+/** Sessions never move between servers, so their fence stays at one. */
+export const SESSION_GENERATION = 1;
+
+/** The worktree folders a project's threads have on the project's own server, and whether any are elsewhere. */
+export function sessionFolders(rows: readonly { hash: string; treeHash: string | null; nodeId: string | null; branch: string | null }[]): { hashes: string[]; elsewhere: boolean } {
+  return {
+    hashes: [...new Set(rows.filter((r) => r.nodeId === null && r.branch !== null).map((r) => r.treeHash ?? r.hash))],
+    elsewhere: rows.some((r) => r.nodeId !== null),
+  };
+}
+
+/**
+ * One project's folders on its own server. With sessions on other servers
+ * its worktrees are named one by one: such a session's clone has the same
+ * path on its server, which may be the very one being copied to.
+ */
+export function projectRoots(projectId: string, sessions: { hashes: readonly string[]; elsewhere: boolean }): string[] {
+  const base = [projectId, `.uploads/${projectId}`];
+  if (!sessions.elsewhere) return [...base, `.worktrees/${projectId}`, `.snapshots/${projectId}`];
+  return [...base, ...sessions.hashes.flatMap((h) => [`.worktrees/${projectId}/${h}`, `.snapshots/${projectId}/${h}`])];
 }
 
 export const JOIN_TOKEN_TTL_MS = 15 * 60 * 1000;
@@ -340,7 +415,83 @@ export class DrizzleNodeStore implements NodeStore {
       .select({ id: workspaces.id, primary: workspaces.primaryNodeId, secondary: workspaces.secondaryNodeId, generation: workspaces.generation })
       .from(workspaces)
       .where(or(eq(workspaces.primaryNodeId, nodeId), eq(workspaces.secondaryNodeId, nodeId)));
-    return rows.map((r) => ({ workspaceId: r.id, role: (r.primary === nodeId ? "primary" : "secondary") as "primary" | "secondary", generation: r.generation }));
+    const own = await this.db.select({ id: projects.id, generation: projects.placementGeneration }).from(projects).where(eq(projects.nodeId, nodeId));
+    const sessions = await this.db.select({ id: threads.id }).from(threads).where(eq(threads.nodeId, nodeId));
+    return [
+      ...rows.map((r) => ({ workspaceId: r.id, role: (r.primary === nodeId ? "primary" : "secondary") as "primary" | "secondary", generation: r.generation })),
+      ...own.map((p) => ({ workspaceId: p.id, role: "primary" as const, generation: p.generation })),
+      ...sessions.map((s) => ({ workspaceId: s.id, role: "primary" as const, generation: SESSION_GENERATION })),
+    ];
+  }
+
+  async projectPlacement(projectId: string): Promise<ProjectPlacement | null> {
+    const [r] = await this.db
+      .select({ workspaceId: projects.workspaceId, nodeId: projects.nodeId, generation: projects.placementGeneration, state: projects.placementState })
+      .from(projects)
+      .where(eq(projects.id, projectId));
+    return r ? { projectId, workspaceId: r.workspaceId, nodeId: r.nodeId, generation: r.generation, placementState: r.state as "ok" | "moving" } : null;
+  }
+
+  async setProjectPlacement(projectId: string, patch: { nodeId?: string | null; placementState?: "ok" | "moving" }) {
+    await this.db.update(projects).set(patch).where(eq(projects.id, projectId));
+  }
+
+  async bumpProjectGeneration(projectId: string) {
+    const [r] = await this.db
+      .update(projects)
+      .set({ placementGeneration: sql`${projects.placementGeneration} + 1` })
+      .where(eq(projects.id, projectId))
+      .returning({ generation: projects.placementGeneration });
+    if (!r) throw new Error(`no project ${projectId}`);
+    return r.generation;
+  }
+
+  async sessionPlacement(projectId: string, hash: string): Promise<SessionPlacement | null> {
+    // By `tree_hash` too: a handoff's thread carries on in a folder whose own thread may be gone.
+    const rows = await this.db
+      .select({ threadId: threads.id, nodeId: threads.nodeId, hash: threads.hash })
+      .from(threads)
+      .where(and(eq(threads.projectId, projectId), or(eq(threads.hash, hash), eq(threads.treeHash, hash))));
+    return rows.find((r) => r.hash === hash) ?? rows[0] ?? null;
+  }
+
+  async projectRootsOf(projectId: string, options: { named?: boolean } = {}) {
+    const rows = await this.db
+      .select({ hash: threads.hash, treeHash: threads.treeHash, nodeId: threads.nodeId, branch: threads.branch })
+      .from(threads)
+      .where(eq(threads.projectId, projectId));
+    const folders = sessionFolders(rows);
+    return projectRoots(projectId, { ...folders, elsewhere: folders.elsewhere || options.named === true });
+  }
+
+  async hostedOn(nodeId: string): Promise<HostedWork> {
+    const own = await this.db.select({ id: projects.id, name: projects.name, hash: projects.hash }).from(projects).where(eq(projects.nodeId, nodeId)).orderBy(projects.name);
+    const sessions = await this.db
+      .select({ id: threads.id, title: threads.title, hash: threads.hash, projectId: threads.projectId })
+      .from(threads)
+      // A settled session's clone is gone: nothing of it is on the server.
+      .where(and(eq(threads.nodeId, nodeId), isNull(threads.treeHash), or(isNull(threads.worktreeState), ne(threads.worktreeState, "settled"))))
+      .orderBy(threads.title);
+    return { projects: own, sessions };
+  }
+
+  async addCleanup(row: Omit<PlacementCleanup, "id">) {
+    await this.db.insert(placementCleanups).values(row);
+  }
+
+  async dueCleanups(now: Date) {
+    return this.db
+      .select({ id: placementCleanups.id, scope: placementCleanups.scope, nodeId: placementCleanups.nodeId, roots: placementCleanups.roots, deleteAfter: placementCleanups.deleteAfter })
+      .from(placementCleanups)
+      .where(lte(placementCleanups.deleteAfter, now));
+  }
+
+  async cancelCleanups(scope: string, nodeId: string) {
+    await this.db.delete(placementCleanups).where(and(eq(placementCleanups.scope, scope), eq(placementCleanups.nodeId, nodeId)));
+  }
+
+  async removeCleanup(id: string) {
+    await this.db.delete(placementCleanups).where(eq(placementCleanups.id, id));
   }
 
   async workspaceCountOn(nodeId: string) {
@@ -417,9 +568,17 @@ export class DrizzleNodeStore implements NodeStore {
   }
 
   async rootsOf(workspaceId: string) {
-    const ps = await this.db.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId));
+    // A project with a server of its own is not the workspace's to copy.
+    const ps = await this.db.select({ id: projects.id }).from(projects).where(and(eq(projects.workspaceId, workspaceId), isNull(projects.nodeId)));
     const bs = await this.db.select({ id: knowledgeBases.id }).from(knowledgeBases).where(eq(knowledgeBases.workspaceId, workspaceId));
-    return workspaceRoots(workspaceId, ps.map((p) => p.id), bs.map((b) => b.id));
+    const rows = await this.db
+      .select({ projectId: threads.projectId, hash: threads.hash, treeHash: threads.treeHash, nodeId: threads.nodeId, branch: threads.branch })
+      .from(threads)
+      .innerJoin(projects, eq(projects.id, threads.projectId))
+      .where(and(eq(projects.workspaceId, workspaceId), isNull(projects.nodeId)));
+    const byProject = new Map<string, typeof rows>();
+    for (const r of rows) byProject.set(r.projectId, [...(byProject.get(r.projectId) ?? []), r]);
+    return workspaceRoots(workspaceId, ps.map((p) => ({ id: p.id, ...sessionFolders(byProject.get(p.id) ?? []) })), bs.map((b) => b.id));
   }
 
   async mirrored() {
@@ -568,6 +727,10 @@ export class MemoryNodeStore implements NodeStore {
   replicas = new Map<string, ReplicaRow>();
   owners = new Map<string, string>();
   names = new Map<string, string>();
+  projectNodes = new Map<string, { nodeId: string | null; generation: number; placementState: "ok" | "moving" }>();
+  /** Sessions by `project/hash`. */
+  sessions = new Map<string, SessionPlacement>();
+  cleanups = new Map<string, PlacementCleanup>();
 
   constructor(private readonly now: () => number = Date.now) {
     this.nodes.set(LOCAL_NODE_ID, {
@@ -668,10 +831,60 @@ export class MemoryNodeStore implements NodeStore {
   async placementsOn(nodeId: string) {
     return [...this.workspaces.values()]
       .filter((w) => w.primaryNodeId === nodeId || w.secondaryNodeId === nodeId)
-      .map((w) => ({ workspaceId: w.workspaceId, role: (w.primaryNodeId === nodeId ? "primary" : "secondary") as "primary" | "secondary", generation: w.generation }));
+      .map((w) => ({ workspaceId: w.workspaceId, role: (w.primaryNodeId === nodeId ? "primary" : "secondary") as "primary" | "secondary", generation: w.generation }))
+      .concat(
+        [...this.projectNodes].filter(([, p]) => p.nodeId === nodeId).map(([id, p]) => ({ workspaceId: id, role: "primary" as const, generation: p.generation })),
+        [...this.sessions.values()].filter((s) => s.nodeId === nodeId).map((s) => ({ workspaceId: s.threadId, role: "primary" as const, generation: SESSION_GENERATION })),
+      );
   }
   async workspaceCountOn(nodeId: string) {
-    return (await this.placementsOn(nodeId)).length;
+    return [...this.workspaces.values()].filter((w) => w.primaryNodeId === nodeId || w.secondaryNodeId === nodeId).length;
+  }
+  async projectPlacement(projectId: string) {
+    const workspaceId = this.owners.get(`project:${projectId}`);
+    if (!workspaceId) return null;
+    return { projectId, workspaceId, ...(this.projectNodes.get(projectId) ?? { nodeId: null, generation: 1, placementState: "ok" as const }) };
+  }
+  private ownPlacement(projectId: string) {
+    const p = this.projectNodes.get(projectId) ?? { nodeId: null, generation: 1, placementState: "ok" as const };
+    this.projectNodes.set(projectId, p);
+    return p;
+  }
+  async setProjectPlacement(projectId: string, patch: { nodeId?: string | null; placementState?: "ok" | "moving" }) {
+    Object.assign(this.ownPlacement(projectId), patch);
+  }
+  async bumpProjectGeneration(projectId: string) {
+    return ++this.ownPlacement(projectId).generation;
+  }
+  async sessionPlacement(projectId: string, hash: string) {
+    return this.sessions.get(`${projectId}/${hash}`) ?? null;
+  }
+  private foldersOf(projectId: string) {
+    const rows = [...this.sessions].filter(([k]) => k.startsWith(`${projectId}/`)).map(([k, s]) => ({ hash: k.slice(projectId.length + 1), treeHash: null, nodeId: s.nodeId, branch: "b" }));
+    return sessionFolders(rows);
+  }
+  async projectRootsOf(projectId: string, options: { named?: boolean } = {}) {
+    const folders = this.foldersOf(projectId);
+    return projectRoots(projectId, { ...folders, elsewhere: folders.elsewhere || options.named === true });
+  }
+  async hostedOn(nodeId: string) {
+    return {
+      projects: [...this.projectNodes].filter(([, p]) => p.nodeId === nodeId).map(([id]) => ({ id, name: this.names.get(id) ?? id, hash: id })),
+      sessions: [...this.sessions].filter(([, s]) => s.nodeId === nodeId).map(([k, s]) => ({ id: s.threadId, title: k, hash: k.split("/")[1]!, projectId: k.split("/")[0]! })),
+    };
+  }
+  async addCleanup(row: Omit<PlacementCleanup, "id">) {
+    const id = randomUUID();
+    this.cleanups.set(id, { id, ...row });
+  }
+  async dueCleanups(now: Date) {
+    return [...this.cleanups.values()].filter((c) => c.deleteAfter <= now);
+  }
+  async cancelCleanups(scope: string, nodeId: string) {
+    for (const [id, c] of this.cleanups) if (c.scope === scope && c.nodeId === nodeId) this.cleanups.delete(id);
+  }
+  async removeCleanup(id: string) {
+    this.cleanups.delete(id);
   }
   async workspacesOn(nodeId: string) {
     return [...this.workspaces.values()]
@@ -717,7 +930,8 @@ export class MemoryNodeStore implements NodeStore {
   }
   async rootsOf(workspaceId: string) {
     const of = (kind: string) => [...this.owners].filter(([k, w]) => w === workspaceId && k.startsWith(`${kind}:`)).map(([k]) => k.slice(kind.length + 1));
-    return workspaceRoots(workspaceId, of("project"), of("kbase"));
+    const own = of("project").filter((p) => !this.projectNodes.get(p)?.nodeId);
+    return workspaceRoots(workspaceId, own.map((id) => ({ id, ...this.foldersOf(id) })), of("kbase"));
   }
   async mirrored() {
     return [...this.workspaces.values()].filter((w) => w.secondaryNodeId !== null);

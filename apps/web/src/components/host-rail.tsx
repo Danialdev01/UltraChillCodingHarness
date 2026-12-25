@@ -14,8 +14,8 @@ import { cn } from "@/lib/utils"
 export const HOST_POLL_MS = 15_000
 const POLL_MS = HOST_POLL_MS
 
-export async function fetchHostLoad(workspaceId: string, signal: AbortSignal): Promise<WorkspaceHostLoad> {
-  const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/host`, { credentials: "include", signal })
+export async function fetchHostLoad(workspaceId: string, signal: AbortSignal, threadId?: string): Promise<WorkspaceHostLoad> {
+  const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/host${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`, { credentials: "include", signal })
   if (!response.ok) throw new Error(`host load: ${response.status}`)
   return (await response.json()) as WorkspaceHostLoad
 }

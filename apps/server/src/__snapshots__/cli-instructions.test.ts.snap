@@ -218,6 +218,7 @@ Use \`ucch_agent\` with background=true for agents that need messaging or coordi
 Never clone or retry a running subagent; the server carries it past limits.
 For coordinated work use background=true, continue independent work, and use ucch_message and ucch_agent_status to coordinate. End your turn when waiting; completion messages resume you without holding a scheduler slot.
 If a model name is ambiguous, pick the closest candidate listed, or ask the person.
+When the person names a server for a subagent, pass it as \`server\`; never choose one yourself, and never run the work elsewhere when that server is unavailable: quote the error and ask. Its changes come back as a branch: review it, commit your own work, then run the command the result gives.
 
 ## Project agent communication
 Use ucch_sessions to find sessions anywhere in this workspace -- every project, active, archived or settled (pass query to search titles) -- and ucch_session_read to read a session's latest conversation. When asked whether a session about something exists, search with ucch_sessions rather than answering from this session alone. Use ucch_message to send a prompt or information to a session ID; an archived or settled session is reopened and runs it. Replies should include replyTo from the incoming message.

@@ -4,6 +4,7 @@ import { SHARED_AGENT_PATHS, WITHOUT_SHARED_AGENT_FILES, withSharedAgentFilesAsi
 import type { GitAuth } from "./git-auth.js";
 import { GitError, runGit, type GitRunOptions } from "./git-exec.js";
 import type { GitAuthor } from "./git.js";
+import { bringBranch, createClone, isClone, snapshotCommit } from "./nodes/repo-transfer.js";
 import { projectRoot, sessionTree, sessionTreesOf } from "./trees.js";
 
 const TIMEOUT_MS = 60_000;
@@ -71,6 +72,8 @@ export class ProjectGit {
   constructor(
     readonly workspaceRoot: string,
     private readonly timeoutMs = TIMEOUT_MS,
+    /** Whether a session's folder is on another server than the project's: a clone, not a worktree. */
+    private readonly elsewhere: (projectId: string, hash: string) => Promise<boolean> = async () => false,
   ) {}
 
   repo(projectId: string): string {
@@ -166,6 +169,10 @@ export class ProjectGit {
       const tree = sessionTree(this.workspaceRoot, projectId, hash);
       const where = await this.branchExists(projectId, baseBranch);
       const start = where === "remote" ? `origin/${baseBranch}` : baseBranch;
+      if (await this.elsewhere(projectId, hash)) {
+        await this.#clone(projectId, tree, branch, baseBranch, start);
+        return tree;
+      }
       await mkdir(dirname(tree), { recursive: true });
       try {
         // `--` keeps a base branch from ever being read as an option.
@@ -181,6 +188,69 @@ export class ProjectGit {
     });
   }
 
+  /** A session's folder on another server, from a commit of the project's repository. */
+  async #clone(projectId: string, tree: string, branch: string, baseBranch: string, start: string): Promise<void> {
+    const sha = (await this.git(projectId, ["rev-parse", "--verify", `${start}^{commit}`], { read: true })).trim();
+    await createClone({ from: this.repo(projectId), tree, sha, branch, baseBranch });
+  }
+
+  /** The repository a folder's commits are in: a clone's own, else the project's. */
+  async #repositoryOf(projectId: string, tree: string): Promise<string> {
+    return tree !== this.repo(projectId) && (await isClone(tree)) ? tree : this.repo(projectId);
+  }
+
+  /**
+   * A subagent's folder on another server: a clone that starts from its
+   * parent's work as it stands, uncommitted edits included. The parent's
+   * folder is not changed.
+   */
+  cloneFrom(projectId: string, parentTree: string, hash: string, branch: string, baseBranch: string): Promise<void> {
+    return this.withLock(projectId, async () => {
+      const sha = await snapshotCommit(parentTree, `Work in progress handed to ${branch}`);
+      await createClone({ from: await this.#repositoryOf(projectId, parentTree), tree: sessionTree(this.workspaceRoot, projectId, hash), sha, branch, baseBranch });
+    });
+  }
+
+  /**
+   * Commits what a clone has left uncommitted and brings its branch into
+   * the repository `parentTree` works in. Says what came back: the commit it
+   * started from, where the branch is now, and the files between them.
+   */
+  importClone(projectId: string, hash: string, branch: string, parentTree: string, title: string): Promise<{ base: string; head: string; files: string[] }> {
+    return this.withLock(projectId, async () => {
+      const tree = sessionTree(this.workspaceRoot, projectId, hash);
+      await this.#commitLeftovers(tree, `Subagent: ${title}`, "Changes left uncommitted when the subagent finished", hash, [
+        "-c", "user.name=UCCH", "-c", "user.email=ucch@localhost",
+      ]);
+      const base = (await this.#run(tree, ["rev-parse", "refs/ucch/base"], { read: true })).trim();
+      const head = await bringBranch({ tree, to: await this.#repositoryOf(projectId, parentTree), branch });
+      const files = (await this.#run(tree, ["diff", "--name-only", base, head], { read: true })).split("\n").filter(Boolean);
+      return { base, head, files };
+    });
+  }
+
+  /** Commits whatever a folder has uncommitted, its copies of the project's shared files aside. */
+  async #commitLeftovers(tree: string, subject: string, intro: string, hash: string, who: string[]): Promise<void> {
+    const dirty = (await this.#run(tree, ["status", "--porcelain", "--", ...WITHOUT_SHARED_AGENT_FILES], { read: true })).trim();
+    if (!dirty) return;
+    const files = dirty
+      .split("\n")
+      .map((line) => line.slice(3))
+      .slice(0, 50);
+    await this.#run(tree, ["add", "-A", "--", ...WITHOUT_SHARED_AGENT_FILES]);
+    await this.#run(tree, [
+      ...who,
+      "commit",
+      "--no-verify",
+      "-m",
+      subject,
+      "-m",
+      `${intro}:\n\n${files.map((f) => `- ${f}`).join("\n")}`,
+      "-m",
+      `UCCH-Session: ${hash}`,
+    ]);
+  }
+
   /**
    * Gives a settled session its checkout back, so it can run again: on its
    * own branch when settling kept it, else on a new one forked from the
@@ -190,6 +260,12 @@ export class ProjectGit {
     return this.withLock(projectId, async () => {
       const tree = sessionTree(this.workspaceRoot, projectId, hash);
       await this.git(projectId, ["worktree", "prune"]).catch(() => {});
+      if (await this.elsewhere(projectId, hash)) {
+        const kept = (await this.branchExists(projectId, branch)) === "local";
+        const start = kept ? branch : (await this.branchExists(projectId, baseBranch)) === "remote" ? `origin/${baseBranch}` : baseBranch;
+        await this.#clone(projectId, tree, branch, baseBranch, start);
+        return tree;
+      }
       await mkdir(dirname(tree), { recursive: true });
       try {
         if ((await this.branchExists(projectId, branch)) === "local") {
@@ -216,7 +292,8 @@ export class ProjectGit {
   }
 
   async #removeWorktree(projectId: string, tree: string, branch: string | null): Promise<void> {
-    await this.git(projectId, ["worktree", "remove", "--force", "--", tree], { okExitCodes: [0, 128] });
+    // A clone is no worktree of the project's: the folder is all there is of it.
+    if (!(await isClone(tree))) await this.git(projectId, ["worktree", "remove", "--force", "--", tree], { okExitCodes: [0, 128] });
     await rm(tree, { recursive: true, force: true });
     await this.git(projectId, ["worktree", "prune"]);
     if (branch) await this.git(projectId, ["branch", "-D", "--", branch], { okExitCodes: [0, 1] });
@@ -270,29 +347,14 @@ export class ProjectGit {
     // 1. Commit what the session left uncommitted. Not its copies of the
     // project's commands and variables: those are the project's, kept in
     // step with its checkout (`agent-shared-files.ts`), not the session's work.
+    const clone = input.tree !== null && (await isClone(input.tree));
     if (input.tree && (await exists(input.tree))) {
-      const dirty = (
-        await this.#run(input.tree, ["status", "--porcelain", "--", ...WITHOUT_SHARED_AGENT_FILES], { read: true })
-      ).trim();
-      if (dirty) {
-        const files = dirty
-          .split("\n")
-          .map((line) => line.slice(3))
-          .slice(0, 50);
-        await this.#run(input.tree, ["add", "-A", "--", ...WITHOUT_SHARED_AGENT_FILES]);
-        await this.#run(input.tree, [
-          ...who,
-          "commit",
-          "--no-verify",
-          "-m",
-          `Settle session: ${input.title}`,
-          "-m",
-          `Changes left uncommitted when the session was settled:\n\n${files.map((f) => `- ${f}`).join("\n")}`,
-          "-m",
-          `UCCH-Session: ${input.hash}`,
-        ]);
-      }
+      await this.#commitLeftovers(input.tree, `Settle session: ${input.title}`, "Changes left uncommitted when the session was settled", input.hash, who);
     }
+
+    // On another server: its commits come here first, and from then on it is
+    // merged like any other. The clone stays until the merge has gone through.
+    if (clone) await bringBranch({ tree: input.tree!, to: repo, branch });
 
     if (!(await this.#refExists(repo, `refs/heads/${branch}`))) {
       throw new SettleRefusedError(`the session's branch ${branch} no longer exists in this project`);

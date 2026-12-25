@@ -30,6 +30,16 @@ export interface SubagentRequest {
   task: string;
   model?: string | undefined;
   background?: boolean | undefined;
+  /** A server the person named, by its name. Absent: where the parent is. */
+  server?: string | undefined;
+}
+
+/** Running a subagent on a server it was asked onto, and getting its work back. */
+export interface SubagentServers {
+  /** The server a name means and whether it can take a session now. Never another one instead. */
+  find(parentThreadId: string, name: string): Promise<{ nodeId: string; name: string } | { error: string }>;
+  /** Brings a finished subagent's commits to its parent's repository, and says so for its answer; "" when it worked in the parent's own folder. */
+  bringBack(childThreadId: string): Promise<string>;
 }
 
 /** The parent's turn and the tool call that asked, for the card's place in the chat. */
@@ -55,6 +65,7 @@ export interface SubagentDeps {
   manage?(threadId: string): void;
   release?(threadId: string): void;
   notify?(parentThreadId: string, childThreadId: string, text: string): Promise<void>;
+  servers?: SubagentServers;
   /** The OpenRouter catalogue, for models no CLI of the person's runs. */
   catalogue(): Promise<CatalogueModel[]>;
   /** What runs OpenRouter models on this server. */
@@ -97,6 +108,7 @@ interface RunningSubagent {
   description: string;
   task: string;
   model?: string | undefined;
+  server?: string | undefined;
   /** Its card's handle once launched; null when it never launched. */
   handle: Promise<SubagentHandle | null>;
   done: Promise<{ text: string } | { error: string }>;
@@ -117,6 +129,7 @@ interface LaunchRequest {
   task?: string | undefined;
   model?: string | undefined;
   background?: boolean | undefined;
+  server?: string | undefined;
   /** A person may be asked how to go on at a usage limit. */
   attended: boolean;
   /** Its session changes nothing, and is asked nothing. */
@@ -245,14 +258,17 @@ export class SubagentRunner {
       this.active.delete(childId);
       controller.abort();
       this.deps.release?.(childId);
-      const events: DomainEvent[] = [{
-        type: "agent.subagent_finished", threadId: parentThreadId, turnId: run.turnId, subagentId: run.id, status,
-        result: result.slice(0, RESULT_CHARS), usage, costUsd, toolCalls, durationMs: Date.now() - started,
-      }];
-      void this.deps.store
-        .append({ projectId: run.projectId, threadId: parentThreadId }, events, (tx) => applyProjection(tx, events, null))
-        .then(() => this.deps.notify?.(parentThreadId, childId,
-          `Agent ${childId} (${run.description}) ${status === "completed" ? "completed" : status === "aborted" ? "was stopped" : "failed"} after a server restart continued it:\n${result}`))
+      void (this.deps.servers?.bringBack(childId) ?? Promise.resolve(""))
+        .then(async (note) => {
+          const full = note ? `${result}\n\n${note}` : result;
+          const events: DomainEvent[] = [{
+            type: "agent.subagent_finished", threadId: parentThreadId, turnId: run.turnId, subagentId: run.id, status,
+            result: full.slice(0, RESULT_CHARS), usage, costUsd, toolCalls, durationMs: Date.now() - started,
+          }];
+          await this.deps.store.append({ projectId: run.projectId, threadId: parentThreadId }, events, (tx) => applyProjection(tx, events, null));
+          await this.deps.notify?.(parentThreadId, childId,
+            `Agent ${childId} (${run.description}) ${status === "completed" ? "completed" : status === "aborted" ? "was stopped" : "failed"} after a server restart continued it:\n${full}`);
+        })
         .catch(this.deps.onError);
     };
     const unsubscribe = this.deps.bus.subscribe({ name: "thread", threadId: childId }, ({ event }) => {
@@ -338,6 +354,7 @@ export class SubagentRunner {
       description: request.description,
       task: request.task,
       model: request.model,
+      server: request.server,
       handle: new Promise((resolve) => { setHandle = resolve; }),
       done: Promise.resolve({ error: "" }),
     };
@@ -533,6 +550,9 @@ export class SubagentRunner {
       .limit(1);
     if (!parent) return { error: "the session that asked for this subagent is gone" };
     if (parent.parentThreadId) return { error: "a subagent cannot start subagents of its own" };
+    // Before anything is made: a server that cannot take it is an error, never another server.
+    const server = request.server ? await this.deps.servers?.find(parentThreadId, request.server) ?? { error: "this server has no other servers" } : null;
+    if (server && "error" in server) return server;
     const parentProvider = request.author?.provider ?? knownProvider(parent.provider) ?? this.deps.customProvider;
 
     const [lastTurn] = request.author
@@ -595,6 +615,7 @@ export class SubagentRunner {
       title: request.description.slice(0, 200),
       parentThreadId,
       ...(request.readOnly ? { readOnly: true } : {}),
+      ...(server ? { serverNodeId: server.nodeId } : {}),
       ...(subscription?.profileId ? { profileId: subscription.profileId } : {}),
     });
     if (!created.ok) return { error: `could not start the subagent's session: ${created.message}` };
@@ -614,13 +635,17 @@ export class SubagentRunner {
 
     const subagentId = randomUUID();
     const started = Date.now();
-    const onParent = (events: DomainEvent[]) =>
-      this.deps.store
+    /** For its card, whatever harness it is on. */
+    const where = server ? ` on ${server.name}` : "";
+    const onParent = (batch: DomainEvent[]) => {
+      const events = batch.map((event) => (event.type === "agent.subagent_routed" && where ? { ...event, routing: `${event.routing}${where}` } : event));
+      return this.deps.store
         .append(
           { projectId: parent.projectId, threadId: parentThreadId },
           events,
           events.every((event) => isTransient(event.type)) ? undefined : (tx) => applyProjection(tx, events, null),
         );
+    };
     await onParent([
       {
         type: "agent.subagent_started",
@@ -634,7 +659,7 @@ export class SubagentRunner {
         provider: routing.provider,
         childThreadId: childId,
         childHash: made.hash,
-        routing: routing.label,
+        routing: `${routing.label}${where}`,
         background: request.background ?? false,
         ...(request.deliberationId ? { deliberationId: request.deliberationId } : {}),
         quota,
@@ -692,7 +717,18 @@ export class SubagentRunner {
     const task = (text: string) => `${PREAMBLE}${sources}\n\n<task>\n${text.trim()}\n</task>`;
 
     let turnsRun = 0;
+    /** One turn, and on another server its work brought back with the answer -- a failed or stopped one's too. */
     const run = async (text: string): Promise<RunOutcome> => {
+      if (server) {
+        const failed = await this.#folderReady(childId, childSignal);
+        if (failed) return childSignal.aborted ? { kind: "cancelled", error: failed } : { kind: "failed", error: `could not start on ${server.name}: ${failed}` };
+      }
+      const outcome = await work(text);
+      const note = server && this.deps.servers ? await this.deps.servers.bringBack(childId) : "";
+      if (!note) return outcome;
+      return outcome.kind === "done" ? { ...outcome, text: `${outcome.text}\n\n${note}` } : { ...outcome, error: `${outcome.error}\n\n${note}` };
+    };
+    const work = async (text: string): Promise<RunOutcome> => {
       const first = turnsRun++ === 0;
       const costBefore = costUsd;
       // The message; after a limit, the switch's own.
@@ -862,7 +898,7 @@ export class SubagentRunner {
       subagentId,
       provider: routing.provider,
       model: routing.model,
-      routing: routing.label,
+      routing: `${routing.label}${where}`,
       task,
       run,
       finish,
@@ -873,6 +909,29 @@ export class SubagentRunner {
         this.deps.release?.(childId);
       },
     };
+  }
+
+  /** Waits for a session's folder on another server: null once it is there, else why it is not. */
+  async #folderReady(threadId: string, signal: AbortSignal): Promise<string | null> {
+    let settle!: (failure: string | null) => void;
+    const done = new Promise<string | null>((resolve) => { settle = resolve; });
+    const unsubscribe = this.deps.bus.subscribe({ name: "thread", threadId }, ({ event }) => {
+      if (event.type === "thread.worktree_ready") settle(null);
+      else if (event.type === "thread.worktree_failed") settle(event.error);
+    });
+    const onAbort = () => settle("the subagent was stopped");
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (signal.aborted) onAbort();
+      // It may have been ready before anyone listened.
+      const [row] = await this.deps.db.select({ state: threads.worktreeState, error: threads.worktreeError }).from(threads).where(eq(threads.id, threadId)).limit(1);
+      if (row?.state === "failed") settle(row.error ?? "its folder could not be made");
+      else if (row?.state !== "creating") settle(null);
+      return await done;
+    } finally {
+      unsubscribe();
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 
   /**

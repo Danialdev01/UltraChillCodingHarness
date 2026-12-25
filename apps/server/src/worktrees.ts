@@ -13,6 +13,8 @@ export interface WorktreeOptions {
    * same per-project lock. One of its own when absent.
    */
   projectGit?: ProjectGit;
+  /** The folder a thread works in: what a subagent on another server starts from. */
+  treeOf?: (threadId: string) => Promise<string | null>;
 }
 
 /**
@@ -59,7 +61,13 @@ export class WorktreeReactor {
     try {
       // The branch is `ucch/{hash}`, made by `decide()`, forked in the
       // project's own repository from the base the session was created on.
-      await this.#git.addWorktree(event.projectId, event.hash!, event.branch!, event.baseBranch!);
+      if (event.parentThreadId) {
+        const parent = await this.options.treeOf?.(event.parentThreadId);
+        if (!parent) throw new Error("the session that asked for this subagent has no folder to start from");
+        await this.#git.cloneFrom(event.projectId, parent, event.hash!, event.branch!, event.baseBranch!);
+      } else {
+        await this.#git.addWorktree(event.projectId, event.hash!, event.branch!, event.baseBranch!);
+      }
       await this.append({ type: "thread.worktree_ready", threadId: event.threadId }, event.projectId);
     } catch (error) {
       await this.append(

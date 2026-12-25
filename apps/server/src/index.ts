@@ -12,7 +12,7 @@ import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import { and, desc, eq, inArray, isNull, like, lt, ne, notLike, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, like, lt, ne, notInArray, notLike, or, sql } from "drizzle-orm";
 import { accountKeys, databaseDriver, openDatabase, events as dbEvents, notes, projectDevices, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
@@ -51,6 +51,9 @@ import {
 } from "@ucch/protocol";
 import { HostProcessHost, createProviders } from "@ucch/providers";
 import { AgentTurnReactor, type SyncTurnGate } from "./agent.js";
+import { FleetScheduler } from "./fleet-scheduler.js";
+import { ProjectMover } from "./nodes/project-move.js";
+import { PROJECT_CAPABILITIES } from "./nodes/placement.js";
 import { TurnScheduler } from "./turn-scheduler.js";
 import { BridgeLeases } from "./bridge-leases.js";
 import { documentsBackends } from "./documents.js";
@@ -110,7 +113,7 @@ import { registerDockerRoutes } from "./docker-routes.js";
 import { BASELINE_HEADERS, originAllowed } from "./http-guards.js";
 import { admitGithubUser } from "./github-admission.js";
 import { ProviderService } from "./providers.js";
-import { OrchestrationEngine, applyProjection, type Reactors } from "./engine.js";
+import { OrchestrationEngine, applyProjection, type PlacedCommand, type Reactors } from "./engine.js";
 import { recoverInterruptedTurns } from "./restart-recovery.js";
 import { recordBoot } from "./boot-record.js";
 import { ResourceGovernor } from "./resource-governor.js";
@@ -151,12 +154,15 @@ import { SyncService } from "./sync/service.js";
 import { eventStoreAppender, registerSyncRoutes, syncHandlers } from "./sync/routes.js";
 import { localJournals, ReplicationRelay } from "./nodes/replication.js";
 import { PlacementControl, type PlacementProgress } from "./nodes/placement-control.js";
+import { registerProjectServerRoutes } from "./nodes/project-server-routes.js";
 import { registerPlacementRoutes } from "./nodes/placement-routes.js";
 import { applyRange, unsatisfiable } from "./http-range.js";
 import { exists as routedExists } from "@ucch/workspace-fs/fs";
 import { accountDefaults, deviceAccountHandlers } from "./nodes/device-account.js";
 import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
 import { bridgeHandlers } from "./nodes/bridge.js";
+import { databaseUrlOn, devDatabaseHandlers } from "./nodes/dev-db.js";
+import { PreviewTunnels } from "./nodes/preview-tunnel.js";
 import { LOCAL_NODE_ID, NODE_RELEASE, SETTLED_SESSION_RETENTION_DAYS, type NodeCapacity, type WorkspaceHostLoad } from "@ucch/protocol";
 import { loadFromCapacity } from "./nodes/host-load.js";
 import { DrizzleNodeStore } from "./nodes/store.js";
@@ -257,7 +263,7 @@ import { FileWatcher } from "./file-watcher.js";
 import { registerDbManagerRoutes } from "./db-manager-routes.js";
 import { adapterFor } from "./db-manager/index.js";
 import { DatabaseConnectionService } from "./database-connections.js";
-import { devServersFromConfig, ensureProjectInfo, refreshIndexFiles, renderDefaultInfo } from "./dev-database.js";
+import { devServersFromConfig, writeDatabaseUrl, ensureProjectInfo, refreshIndexFiles, renderDefaultInfo } from "./dev-database.js";
 import { probe } from "./database-probe.js";
 import { GitService } from "./git.js";
 import { registerGitRoutes } from "./git-routes.js";
@@ -372,6 +378,7 @@ const nodeRegistry: NodeRegistry = new NodeRegistry({
     ...bridgeHandlers(join(config.CREDS_ROOT, "omp-scheduler.sock")),
     ...nativeHandlers(nodeId, { nodes: nodeStore, native: nativeStore }),
     ...syncHandlers(nodeId, syncService),
+    ...devDatabaseHandlers(devServersFromConfig(config), (engine) => usesDevDatabase(nodeId, engine)),
   }),
   log: (message) => console.log(`[nodes] ${message}`),
 });
@@ -412,6 +419,128 @@ async function placementRefusal(primaryNodeId: string, secondaryNodeId: string |
     if (secondary.blocked) return `the backup server cannot hold the copy: ${secondary.blocked}`;
   }
   return null;
+}
+
+/** The same for one project or session: D1 weighed for CPU and memory, on servers new enough to hold one. */
+async function workRefusal(nodeId: string): Promise<string | null> {
+  const candidates = await placementCandidates(nodeStore, nodeRegistry, localCapacity);
+  const found = rank(candidates, { role: "primary", weigh: "work", capabilities: PROJECT_CAPABILITIES }).find((r) => r.nodeId === nodeId);
+  if (!found) return "that server does not exist";
+  return found.blocked ? `that server cannot take it: ${found.blocked}` : null;
+}
+
+/** The server `project.create` or `thread.create` names, checked; null when the work would be there anyway. */
+async function resolveCommandServer(command: PlacedCommand): Promise<{ nodeId: string | null } | { refusal: string }> {
+  const nodeId = command.serverNodeId;
+  if (command.type === "project.create") {
+    if (((await storageResolver.placementOf(command.workspaceId))?.primaryNodeId ?? LOCAL_NODE_ID) === nodeId) return { nodeId: null };
+  } else {
+    const project = await storageResolver.projectPlacementOf(command.projectId);
+    if (project?.placementState === "moving") return { refusal: "this project is being moved to another server; try again when that is done" };
+    const home = await storageResolver.nodeOfProject(command.projectId);
+    if (command.parentThreadId) {
+      if ((await serverOfThreadId(command.parentThreadId)) === nodeId) return { nodeId: null };
+    } else if (home === nodeId) return { nodeId: null };
+    const [row] = await db.select({ location: projects.location }).from(projects).where(eq(projects.id, command.projectId)).limit(1);
+    if (row && row.location !== "cloud") return { refusal: "only a cloud project's sessions can run on another server" };
+  }
+  const refusal = await workRefusal(nodeId);
+  return refusal ? { refusal } : { nodeId };
+}
+
+/** The server the person named for a subagent. Anything but a match that can take it now is an error that lists them. */
+async function findSubagentServer(parentThreadId: string, name: string): Promise<{ nodeId: string; name: string } | { error: string }> {
+  const ranked = rank(await placementCandidates(nodeStore, nodeRegistry, localCapacity), { role: "primary", weigh: "work", capabilities: PROJECT_CAPABILITIES });
+  const wanted = name.trim().toLowerCase();
+  const names = new Map((await nodeStore.listNodes()).map((n) => [n.id, n.name]));
+  const found = ranked.filter((r) => names.get(r.nodeId)?.toLowerCase() === wanted || (r.nodeId === LOCAL_NODE_ID && ["main", "local"].includes(wanted)));
+  const listed = ranked.map((r) => {
+    const label = r.nodeId === LOCAL_NODE_ID ? `main (${names.get(r.nodeId) ?? "this server"})` : names.get(r.nodeId);
+    return `${label}: ${r.blocked ?? (r.reasons.join(", ") || "available")}`;
+  });
+  if (found.length !== 1) return { error: `${found.length ? "more than one server is" : "no server is"} named "${name}". Servers: ${listed.join("; ")}` };
+  const label = names.get(found[0]!.nodeId) ?? name;
+  // Where the parent already is, it needs no room of its own.
+  if (found[0]!.blocked && (await serverOfThreadId(parentThreadId)) !== found[0]!.nodeId) return { error: `${label} cannot take it: ${found[0]!.blocked}. Ask the person how to go on. Servers: ${listed.join("; ")}` };
+  return { nodeId: found[0]!.nodeId, name: label };
+}
+
+/** What a subagent on another server changed, as a branch in its parent's repository, told for its answer. */
+async function bringSubagentBack(childThreadId: string): Promise<string> {
+  const [child] = await db.select().from(threads).where(eq(threads.id, childThreadId)).limit(1);
+  if (!child?.nodeId || child.treeHash || !child.branch || !child.parentThreadId || child.worktreeState !== "ready") return "";
+  try {
+    const [parent] = await db.select().from(threads).where(eq(threads.id, child.parentThreadId)).limit(1);
+    const { base, files } = await projectGit.importClone(child.projectId, child.hash, child.branch, parent ? treeFor(config.WORKSPACE_ROOT, child.projectId, parent) : projectRoot(config.WORKSPACE_ROOT, child.projectId), child.title);
+    if (!files.length) return "It changed no files.";
+    const shown = files.slice(0, 50).map((f) => `- ${f}`);
+    if (files.length > shown.length) shown.push(`- and ${files.length - shown.length} more`);
+    return [
+      `Its changes are on the branch ${child.branch} in this repository. They are not in your files yet. It started from ${base.slice(0, 12)} and changed:`,
+      ...shown,
+      `To apply them, commit your own work, then run: git cherry-pick ${base}..${child.branch}`,
+    ].join("\n");
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return `Its changes could NOT be brought back: ${reason}\nThey are kept on ${await nodeName(child.nodeId)}, in its session ${child.hash}.`;
+  }
+}
+
+/** A message into a session whose folder is being copied to another server would write behind the copy. */
+async function refuseWhileMoving(threadId: string): Promise<void> {
+  const [row] = await db.select({ state: projects.placementState, nodeId: threads.nodeId }).from(threads).innerJoin(projects, eq(projects.id, threads.projectId)).where(eq(threads.id, threadId)).limit(1);
+  if (row?.state === "moving" && !row.nodeId && runGate.pausedReason((await access.projectOfThread(threadId)) ?? "")) throw new Error("its project is being moved to another server; try again in a minute");
+}
+
+/** Whether anything on a worker was made with a development database of that engine. A personal device never gets one. */
+async function usesDevDatabase(nodeId: string, engine: string): Promise<boolean> {
+  if ((await nodeStore.getNode(nodeId))?.kind !== "server") return false;
+  const [row] = await db.select({ id: dbEvents.id }).from(dbEvents)
+    .innerJoin(projects, eq(projects.id, dbEvents.projectId))
+    .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+    .where(and(eq(dbEvents.type, "project.created"), sql`${dbEvents.payload}->'database'->>'engine' = ${engine}`,
+      or(sql`coalesce(${projects.nodeId}, ${workspaces.primaryNodeId}) = ${nodeId}`,
+        sql`exists (select 1 from ${threads} where ${threads.projectId} = ${projects.id} and ${threads.nodeId} = ${nodeId})`)))
+    .limit(1);
+  return Boolean(row);
+}
+
+/** After a move: `DATABASE_URL` in `.env` changes only when it is exactly what UCCH wrote for the old server. */
+async function rewriteDatabaseUrl(projectId: string, from: string, to: string): Promise<void> {
+  const [row] = await db.select({ payload: dbEvents.payload }).from(dbEvents).where(and(eq(dbEvents.projectId, projectId), eq(dbEvents.type, "project.created"))).limit(1);
+  const database = (row?.payload as { database?: { engine: "postgresql" | "mysql"; name: string } } | undefined)?.database;
+  const server = database && devServersFromConfig(config)[database.engine];
+  if (!database || !server) return;
+  const dir = projectRoot(config.WORKSPACE_ROOT, projectId);
+  const written = databaseUrlOn(server, database.name, from !== LOCAL_NODE_ID);
+  const text = await readFile(join(dir, ".env"), "utf8").catch(() => "");
+  if (text.split("\n").includes(`DATABASE_URL=${written}`)) await writeDatabaseUrl(dir, databaseUrlOn(server, database.name, to !== LOCAL_NODE_ID));
+}
+
+/** A project's sessions whose folder is a clone on a server of its own. */
+async function sessionsElsewhere(projectId: string): Promise<{ id: string; projectId: string; hash: string; nodeId: string }[]> {
+  const rows = await db.select({ id: threads.id, projectId: threads.projectId, hash: threads.hash, nodeId: threads.nodeId }).from(threads)
+    .where(and(eq(threads.projectId, projectId), isNotNull(threads.nodeId), isNull(threads.treeHash), eq(threads.worktreeState, "ready")));
+  return rows.map((r) => ({ ...r, nodeId: r.nodeId! }));
+}
+
+/** Files on a server that nothing will route to once their row is gone. */
+type LeftBehind = { scope: string; nodeId: string; roots: string[] };
+
+function cloneOf(session: { id: string; projectId: string; hash: string; nodeId: string }): LeftBehind {
+  return { scope: session.id, nodeId: session.nodeId, roots: [`.worktrees/${session.projectId}/${session.hash}`, `.snapshots/${session.projectId}/${session.hash}`] };
+}
+
+/** Everything of a project that is not on main, read before its rows go. */
+async function filesElsewhere(projectId: string): Promise<LeftBehind[]> {
+  const home = await storageResolver.nodeOfProject(projectId);
+  const clones = (await sessionsElsewhere(projectId)).map(cloneOf);
+  return [...clones, ...(home === LOCAL_NODE_ID ? [] : [{ scope: projectId, nodeId: home, roots: await nodeStore.projectRootsOf(projectId) }])];
+}
+
+/** Deleted by the next sweep, or once the server is back. */
+async function queueCleanups(left: readonly LeftBehind[]): Promise<void> {
+  for (const row of left) await nodeStore.addCleanup({ ...row, deleteAfter: new Date() });
 }
 const store = new EventStore(db, bus, {
   historyCacheEvents: config.HISTORY_CACHE_EVENTS,
@@ -461,6 +590,13 @@ const governor = new ResourceGovernor({
 const runtimesRoot = config.RUNTIMES_ROOT ?? join(dirname(config.CREDS_ROOT), "runtimes");
 await mkdir(runtimesRoot, { recursive: true });
 const previewBindings = new PreviewBindings(join(runtimesRoot, "preview-hosts"), config.WORKSPACE_ROOT);
+/** A project's dev server wherever it runs: on main, on the project's server, or on one a session of it works on. */
+const previewTunnels = new PreviewTunnels({
+  registry: nodeRegistry,
+  host: (projectId) => previewBindings.host(projectId),
+  local: (projectId, port) => previewBindings.target(projectId, port),
+  serversOf: async (projectId) => [...new Set([await storageResolver.nodeOfProject(projectId), ...(await sessionsElsewhere(projectId)).map((s) => s.nodeId)])],
+});
 /**
  * Each project's workspace, for its package caches (plan3 §2.6): read once
  * at boot, and filled in as projects are created. Unknown, a project gets
@@ -733,7 +869,7 @@ const providerService = new ProviderService(
     credentials: (nodeId, ref, channel) => credentialVault.ensure(nodeId, ref, channel),
     credentialsDone: (nodeId, ref) => credentialVault.runEnded(nodeId, ref),
     gate: runGate,
-    workspaceOf: async (path) => (await storageResolver.locate(path))?.workspaceId ?? null,
+    workspaceOf: (path) => storageResolver.holdsOf(path),
   }),
   createProviders({
     claudeBin: config.CLAUDE_BIN,
@@ -881,12 +1017,36 @@ const turnScheduler = new TurnScheduler({
   waitTimeoutMs: config.AGENT_WAIT_TIMEOUT_MS ?? (memoryAdmission ? 300_000 : undefined),
 });
 
+/** Every server's turns: main's scheduler above, and one for each worker. */
+const fleet = new FleetScheduler({
+  local: turnScheduler,
+  read: (nodeId) => {
+    const live = nodeRegistry.state(nodeId);
+    const metrics = live?.metrics;
+    return {
+      online: live !== null,
+      maxRuns: metrics?.maxRuns ?? metrics?.cpus ?? null,
+      memFree: metrics?.memFree ?? 0,
+      memTotal: metrics?.memTotal ?? 0,
+    };
+  },
+  cliPerUser: config.AGENT_MAX_CONCURRENT_PER_USER,
+  maxWaiting: config.AGENT_MAX_WAITING,
+});
+nodeRegistry.on((e) => {
+  if (e.type !== "event") fleet.recheck(e.nodeId);
+});
+async function serverOfThreadId(threadId: string): Promise<string> {
+  const [thread] = await db.select({ projectId: threads.projectId, nodeId: threads.nodeId }).from(threads).where(eq(threads.id, threadId)).limit(1);
+  return thread ? storageResolver.nodeOfThread(thread) : LOCAL_NODE_ID;
+}
+
 /**
  * Where a Claude Code or Codex turn's `omp-bridge` takes an OMP slot for
  * each tool call (solution §10.5), so bridge calls count against
  * OMP_TURN_TOTAL with OMP turns. Listening starts with the HTTP server.
  */
-const bridgeLeases = new BridgeLeases(turnScheduler);
+const bridgeLeases = new BridgeLeases(fleet, { serverOf: serverOfThreadId });
 const BRIDGE_SOCKET = join(config.CREDS_ROOT, "omp-scheduler.sock");
 
 /**
@@ -1045,7 +1205,7 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     research: researchBackends(config),
     documents,
     previewProbe: async (port, projectId) => {
-      const target = await previewBindings.target(projectId, port);
+      const target = await previewTunnels.target(projectId, port);
       return PreviewGateway.reachable(target.hosts, target.port);
     },
     previewUrl: (hash, port) => projectUrl(hash, port, config.ROOT_DOMAIN, config.PUBLIC_SCHEME, config.PUBLIC_PREVIEW_PORT),
@@ -1062,7 +1222,9 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     memory: sessionMemory,
     profiles: agentProfiles,
     cliEnabled: cliProvidersEnabled(config),
-    scheduler: turnScheduler,
+    scheduler: fleet,
+    serverOf: (thread) => storageResolver.nodeOfThread(thread),
+    subagentServers: { find: findSubagentServer, bringBack: bringSubagentBack },
     governor,
     streamFlushMs: config.STREAM_FLUSH_MS,
     ompWorkersPerTurn: config.OMP_WORKERS_PER_TURN,
@@ -1266,7 +1428,7 @@ const clones = new CloneReactor(
  * with one lock per project, shared by everything that changes a repository's
  * refs or worktree list.
  */
-const projectGit = new ProjectGit(config.WORKSPACE_ROOT);
+const projectGit = new ProjectGit(config.WORKSPACE_ROOT, undefined, (projectId, hash) => storageResolver.sessionElsewhere(projectId, hash));
 
 /**
  * A git worktree for each project session, so sessions on the same project
@@ -1278,7 +1440,14 @@ const worktrees = new WorktreeReactor(
       applyProjection(tx, [event], null),
     );
   },
-  { workspaceRoot: config.WORKSPACE_ROOT, projectGit },
+  {
+    workspaceRoot: config.WORKSPACE_ROOT,
+    projectGit,
+    treeOf: async (threadId) => {
+      const [thread] = await db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+      return thread ? treeFor(config.WORKSPACE_ROOT, thread.projectId, thread) : null;
+    },
+  },
   (error, event) => app.log.error({ err: error, threadId: event.threadId }, "worktree failed"),
 );
 
@@ -1432,7 +1601,11 @@ const engine = new OrchestrationEngine(
     projectOfThread: (threadId) => access.projectOfThread(threadId),
     // A message into an archived or settled session makes it active again.
     checkModels: (principal, command) => agentTurns.checkModels(principal, command),
-    beforeSend: (principal, threadId) => reviveSession({ db, store, projectGit }, principal, threadId),
+    beforeSend: async (principal, threadId) => {
+      await refuseWhileMoving(threadId);
+      await reviveSession({ db, store, projectGit }, principal, threadId);
+    },
+    resolveServer: resolveCommandServer,
     checkChat: (principal) => accountAccess.chatRefusal(principal.userId),
     checkCredentials: (principal, threadId) => agentTurns.credentialRefusal(principal, threadId),
     checkQuota: async (command) => {
@@ -1454,6 +1627,7 @@ const watcherEvents = new WeakSet<object>();
  */
 const sharedAgentFiles = new SharedAgentFiles({
   workspaceRoot: config.WORKSPACE_ROOT,
+  treesElsewhere: (projectId) => sessionsElsewhere(projectId).then((rows) => rows.map((r) => r.hash)),
   onProjectChanged: async (projectId, file) => {
     await refreshIndexFiles(projectRoot(config.WORKSPACE_ROOT, projectId)).catch(() => {});
     if (file === "commands.json") {
@@ -1536,7 +1710,7 @@ const gateway = new WebSocketGateway(auth, engine, store, bus, {
   terminalScrollback: (userId, terminalId) => terminals.scrollback(terminalId, userId),
   terminals,
   queuedAhead: (threadId) => {
-    const wait = turnScheduler.waitOf(threadId);
+    const wait = fleet.waitOf(threadId);
     return wait && bridgeLeases.isHeld(threadId) ? { ...wait, held: true } : wait;
   },
   contextReading: async (threadId) =>
@@ -1750,7 +1924,7 @@ const preview = new PreviewGateway({
   webOrigin: webOrigin(config),
   secret: config.SECRET_KEY,
   resolve: (hash) => workspaceService.previewTarget(hash),
-  target: (project, port) => previewBindings.target(project.id, port),
+  target: (project, port) => previewTunnels.target(project.id, port),
   // Through the same path rules as the editor, so a static site reaches no
   // file the owner could not open -- and not the ones a share must not show.
   readStatic: async (project, path) => {
@@ -1971,7 +2145,9 @@ app.addHook("onResponse", async (request, reply) => {
 // Fastify's default answer to a thrown error includes its message, which for
 // a 500 is whatever a driver or the filesystem said -- a path, a host, a SQL
 // fragment. Those belong in the log; the caller gets the status.
-app.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => {
+app.setErrorHandler((error: Error & { statusCode?: number; code?: string }, request, reply) => {
+  // Files on a worker that is away: nothing is wrong here, and it says which one.
+  if (error.code === "ENODE_DOWN") return reply.code(503).send({ error: `${error.message}. Try again when it is back.`, code: "server_offline" });
   const status = error.statusCode && error.statusCode >= 400 ? error.statusCode : 500;
   if (status >= 500) {
     request.log.error({ err: error }, "request failed");
@@ -2170,7 +2346,7 @@ registry.gauge("agent_turns_active", "Agent turns in flight", [], (gauge) => {
   gauge.set(undefined, agentTurns.activeTurns);
 });
 registry.gauge("agent_turns_scheduled", "Agent turns running and waiting for a slot, by kind", ["state", "kind"], (gauge) => {
-  const { running, waiting } = turnScheduler.stats();
+  const { running, waiting } = fleet.stats();
   for (const kind of ["cli", "native", "omp"] as const) {
     gauge.set({ state: "running", kind }, running[kind]);
     gauge.set({ state: "waiting", kind }, waiting[kind]);
@@ -2819,7 +2995,7 @@ app.get<{ Params: { id: string } }>("/api/workspaces/:id/stats", async (request,
  * says how busy their own workspace's machine is, not what else runs there.
  * Main measures itself; a joined node's numbers are its last heartbeat's.
  */
-app.get<{ Params: { id: string } }>("/api/workspaces/:id/host", async (request, reply) => {
+app.get<{ Params: { id: string }; Querystring: { threadId?: string } }>("/api/workspaces/:id/host", async (request, reply) => {
   reply.header("cache-control", "private, no-store");
   const principal = await auth.resolveSession(request.cookies[SESSION_COOKIE]);
   if (!principal) return reply.code(401).send({ error: "unauthorized" });
@@ -2827,7 +3003,15 @@ app.get<{ Params: { id: string } }>("/api/workspaces/:id/host", async (request, 
     return reply.code(404).send({ error: "workspace not found" });
   }
 
-  const nodeId = (await storageResolver.placementOf(request.params.id))?.primaryNodeId ?? LOCAL_NODE_ID;
+  // A session's own server when one is named, else the workspace's.
+  let nodeId = (await storageResolver.placementOf(request.params.id))?.primaryNodeId ?? LOCAL_NODE_ID;
+  if (request.query.threadId) {
+    if (!z.string().uuid().safeParse(request.query.threadId).success) return reply.code(404).send({ error: "session not found" });
+    const [thread] = await db.select({ projectId: threads.projectId, nodeId: threads.nodeId }).from(threads).innerJoin(projects, eq(projects.id, threads.projectId))
+      .where(and(eq(threads.id, request.query.threadId), eq(projects.workspaceId, request.params.id))).limit(1);
+    if (!thread) return reply.code(404).send({ error: "session not found" });
+    nodeId = await storageResolver.nodeOfThread(thread);
+  }
   const node = await nodeStore.getNode(nodeId);
   const server = {
     id: nodeId,
@@ -3240,7 +3424,7 @@ app.get<{ Params: { hash: string } }>("/api/projects/:hash/deletion-check", asyn
   const project = await projectFor(request);
   if (!project) return reply.code(404).send({ error: "project not found" });
   if (!can(project.membership, "workspace.manage")) return reply.code(403).send({ error: "only a workspace admin can delete a project" });
-  return projectDeletionCheck(config.WORKSPACE_ROOT, project.id, gitService);
+  return projectDeletionCheck(config.WORKSPACE_ROOT, project.id, gitService, (await sessionsElsewhere(project.id)).map((s) => s.hash));
 });
 
 app.delete<{ Params: { hash: string }; Body: unknown }>("/api/projects/:hash", async (request, reply) => {
@@ -3254,11 +3438,12 @@ app.delete<{ Params: { hash: string }; Body: unknown }>("/api/projects/:hash", a
   if (!body.success || body.data.name.trim() !== project.name.trim()) {
     return reply.code(400).send({ error: "type the project name to confirm deletion" });
   }
-  const check = await projectDeletionCheck(config.WORKSPACE_ROOT, project.id, gitService);
+  const check = await projectDeletionCheck(config.WORKSPACE_ROOT, project.id, gitService, (await sessionsElsewhere(project.id)).map((s) => s.hash));
   if (check.trees.length && !body.data.discardChanges) {
     return reply.code(409).send({ error: "This project has uncommitted changes. Commit them first or confirm discarding them.", trees: check.trees });
   }
 
+  const elsewhere = await filesElsewhere(project.id);
   const result = await workspaceService.deleteProject(request.params.hash, principal.userId);
   if ("error" in result) {
     if (result.error === "busy") {
@@ -3278,7 +3463,7 @@ app.delete<{ Params: { hash: string }; Body: unknown }>("/api/projects/:hash", a
   );
 
   // The project is gone either way; anything left is retried (`emptyTrash`).
-  const leftFiles = !(await removeProjectFiles(result.projectId));
+  const leftFiles = !(await removeProjectFiles(result.projectId, elsewhere));
   return { ok: true, leftFiles };
 });
 
@@ -3290,11 +3475,12 @@ app.delete<{ Params: { hash: string }; Body: unknown }>("/api/projects/:hash", a
  * than anything the caller supplied, so it cannot climb out of the workspace
  * root. One part failing does not stop the rest. False when something was left.
  */
-async function removeProjectFiles(projectId: string): Promise<boolean> {
+async function removeProjectFiles(projectId: string, elsewhere: readonly LeftBehind[]): Promise<boolean> {
   const errors: unknown[] = [];
   const attempt = (work: Promise<unknown>) => work.catch((error: unknown) => void errors.push(error));
 
   await attempt(terminals.closeProject(projectId));
+  await attempt(queueCleanups(elsewhere));
   // Its code index goes too (plan7 §4): there is no project.deleted event.
   await attempt(codeIndex.remove(projectId));
   await attempt(stopProjectProcesses(config.WORKSPACE_ROOT, projectId, runtimes.binDir(projectId)));
@@ -3417,6 +3603,7 @@ app.delete<{ Params: { id: string } }>("/api/workspaces/:id/settled-sessions", a
   let skipped = 0;
   let leftFiles = 0;
   for (const project of settled) {
+    const elsewhere = await filesElsewhere(project.id);
     const result = await workspaceService.deleteProject(project.hash, principal.userId);
     if ("error" in result) {
       skipped += 1;
@@ -3426,7 +3613,7 @@ app.delete<{ Params: { id: string } }>("/api/workspaces/:id/settled-sessions", a
     void gateway.revalidate({ projectId: result.projectId }).catch((error) =>
       app.log.error({ err: error }, "could not re-check access"),
     );
-    if (!(await removeProjectFiles(result.projectId))) leftFiles += 1;
+    if (!(await removeProjectFiles(result.projectId, elsewhere))) leftFiles += 1;
   }
   return { deleted, skipped, leftFiles };
 });
@@ -3460,12 +3647,13 @@ app.delete<{ Params: { hash: string } }>("/api/projects/:hash/settled-session", 
   if (busy) return reply.code(409).send({ error: "a turn is still running in this session -- stop it, then delete" });
 
   // Its creator need not be an admin: the row goes directly, then its files.
+  const elsewhere = await filesElsewhere(project.id);
   await db.delete(projects).where(eq(projects.id, project.id));
   void gateway.revalidate({ projectId: project.id }).catch((error) => app.log.error({ err: error }, "could not re-check access"));
   if (project.workspaceId) {
     bus.publishToWorkspace(project.workspaceId, { type: "resource.changed", projectId: null, resource: "projects" });
   }
-  return { deleted: true, leftFiles: !(await removeProjectFiles(project.id)) };
+  return { deleted: true, leftFiles: !(await removeProjectFiles(project.id, elsewhere)) };
 });
 
 // -- Repositories ------------------------------------------------------------
@@ -3973,6 +4161,21 @@ const sessionLifecycle = new SessionLifecycle({
             },
       )
       .where(eq(threads.id, session.id));
+    if (outcome.state !== "settled") return;
+    // Its subagents' clones on other servers. Their work came back as each
+    // finished; once more for what a later message had one do. One that
+    // cannot be reached keeps its clone until it is deleted.
+    const children = await db.select().from(threads)
+      .where(and(eq(threads.parentThreadId, session.id), isNotNull(threads.nodeId), isNull(threads.treeHash), isNotNull(threads.branch), eq(threads.worktreeState, "ready")));
+    for (const child of children) {
+      try {
+        await projectGit.importClone(child.projectId, child.hash, child.branch!, projectRoot(config.WORKSPACE_ROOT, child.projectId), child.title);
+        await db.update(threads).set({ worktreeState: "settled" }).where(eq(threads.id, child.id));
+        await queueCleanups([cloneOf({ ...child, nodeId: child.nodeId! })]);
+      } catch (error) {
+        app.log.warn({ err: error, threadId: child.id }, "kept a subagent's clone: its work could not be brought back");
+      }
+    }
   },
   hasActivity: async (session) => {
     const [row] = await db.select({ usedAt: threads.usedAt, status: threads.status }).from(threads).where(eq(threads.id, session.id)).limit(1);
@@ -4064,12 +4267,22 @@ async function deleteThreadsCompletely(threadId: string, onlyIfEmpty?: boolean):
       .select({
         projectId: threads.projectId,
         hash: threads.hash,
+        id: threads.id,
+        nodeId: threads.nodeId,
         treeHash: threads.treeHash,
         branch: threads.branch,
         worktreeState: threads.worktreeState,
       })
       .from(threads)
       .where(inArray(threads.id, ids));
+    // Their clones on other servers -- a subagent's has nobody else to remove
+    // it -- unless a session that stays works in one.
+    const clones: LeftBehind[] = [];
+    for (const t of trees) {
+      if (!t.nodeId || !t.branch || t.treeHash) continue;
+      const [kept] = await tx.select({ id: threads.id }).from(threads).where(and(eq(threads.treeHash, t.hash), notInArray(threads.id, ids))).limit(1);
+      if (!kept) clones.push(cloneOf({ id: t.id, projectId: t.projectId, hash: t.hash, nodeId: t.nodeId }));
+    }
     const mentions = await tx
       .select({ text: sql<string>`${dbEvents.payload}::text` })
       .from(dbEvents)
@@ -4080,12 +4293,14 @@ async function deleteThreadsCompletely(threadId: string, onlyIfEmpty?: boolean):
     return {
       projectId: row.projectId,
       ids,
+      clones,
       sessionIds: family.map((r) => r.session_id).filter((id): id is string => Boolean(id)),
       artifacts,
       folders: [...new Set(trees.map((t) => treeFor(config.WORKSPACE_ROOT, t.projectId, { ...t, hash: t.hash ?? "" })))],
     };
   });
   if (!gone) return false;
+  await queueCleanups(gone.clones).catch((error: unknown) => app.log.error({ err: error, threadId }, "could not note a session's clone for removal"));
   // Its screenshots and attachment copies, wherever it worked (a worktree of
   // its own goes whole with the session anyway).
   for (const folder of gone.folders) {
@@ -4182,12 +4397,13 @@ async function purgeExpiredSessionsNow(workspaceId: string): Promise<void> {
       );
     for (const project of expired) {
       // As its owner: nobody has to be an admin for a session to expire.
+      const elsewhere = await filesElsewhere(project.id);
       const result = await workspaceService.deleteProject(project.hash, workspace.ownerUserId);
       if ("error" in result) continue;
       void gateway.revalidate({ projectId: result.projectId }).catch((error) =>
         app.log.error({ err: error }, "could not re-check access"),
       );
-      if (!(await removeProjectFiles(result.projectId))) {
+      if (!(await removeProjectFiles(result.projectId, elsewhere))) {
         app.log.error({ projectId: result.projectId }, "an expired session was deleted, but some of its files were left");
       }
     }
@@ -4232,6 +4448,7 @@ async function removeEmptyWorkspaceSession(projectId: string): Promise<boolean> 
   }
   if (await sessionProjectHasWork(config.WORKSPACE_ROOT, projectId, cloned.payload.headSha, gitService)) return false;
   if (presence.list(projectId).length > 0) return false;
+  const elsewhere = await filesElsewhere(projectId);
   // Recheck durable activity before deleting. Cascades remove events, turns,
   // other project data rather than retaining tombstones.
   const [removed] = await db.delete(projects).where(and(eq(projects.id, projectId), isNull(projects.sessionUsedAt),
@@ -4241,7 +4458,7 @@ async function removeEmptyWorkspaceSession(projectId: string): Promise<boolean> 
       where ${threads.projectId} = ${projectId})`,
   )).returning({ id: projects.id });
   if (!removed) return false;
-  await removeProjectFiles(projectId);
+  await removeProjectFiles(projectId, elsewhere);
   bus.publishToWorkspace(project.workspaceId, { type: "resource.changed", projectId: null, resource: "projects" });
   void gateway.revalidate({ projectId }).catch((error) => app.log.error({ err: error }, "could not re-check access"));
   return true;
@@ -5305,12 +5522,14 @@ registerAdminUserRoutes(app, {
     bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId: null, resource: "workspace_members" });
   },
   deleteProject: async (hash, ownerId) => {
+    const [target] = await db.select({ id: projects.id }).from(projects).where(eq(projects.hash, hash)).limit(1);
+    const elsewhere = target ? await filesElsewhere(target.id) : [];
     const result = await workspaceService.deleteProject(hash, ownerId);
     if ("error" in result) return result.error !== "busy";
     void gateway.revalidate({ projectId: result.projectId }).catch((error) =>
       app.log.error({ err: error }, "could not re-check access"),
     );
-    await removeProjectFiles(result.projectId);
+    await removeProjectFiles(result.projectId, elsewhere);
     return true;
   },
 });
@@ -5348,6 +5567,13 @@ registerNodeRoutes(app, {
   },
   localCapacity,
   canCreateWorkspaces: (userId) => auth.canCreateWorkspaces(userId),
+  placeFor: async (kind, id, userId) => {
+    if (!z.string().uuid().safeParse(id).success) return null;
+    const workspaceId = kind === "project" ? id : await access.workspaceOfProject(id);
+    const membership = workspaceId ? await workspaceService.membership(workspaceId, userId) : null;
+    if (!workspaceId || !membership || !can(membership, kind === "project" ? "project.create" : "session.create")) return null;
+    return { nodeId: kind === "project" ? ((await storageResolver.placementOf(workspaceId))?.primaryNodeId ?? LOCAL_NODE_ID) : await storageResolver.nodeOfProject(id) };
+  },
 });
 if (launchSecret) {
   registerRemoteProjectSettings(app, {
@@ -5472,13 +5698,39 @@ nodeRegistry.on((e) => {
     const running = agentTurns.runningThreads();
     if (!running.length) return;
     const rows = await db
-      .select({ threadId: threads.id, workspaceId: projects.workspaceId })
+      .select({ threadId: threads.id, projectId: threads.projectId, nodeId: threads.nodeId, ownNode: projects.nodeId, workspaceId: projects.workspaceId, secondary: workspaces.secondaryNodeId })
       .from(threads)
       .innerJoin(projects, eq(projects.id, threads.projectId))
       .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
-      .where(and(inArray(threads.id, running), eq(workspaces.primaryNodeId, e.nodeId)));
-    for (const r of rows) cutOff.set(r.workspaceId, [...(cutOff.get(r.workspaceId) ?? []), r.threadId]);
+      .where(inArray(threads.id, running));
+    for (const r of rows) {
+      if ((await storageResolver.nodeOfThread(r)) !== e.nodeId) continue;
+      // With a second copy, the workspace fails over and its turns go on there.
+      if (!r.nodeId && !r.ownNode && r.secondary) cutOff.set(r.workspaceId, [...(cutOff.get(r.workspaceId) ?? []), r.threadId]);
+      else {
+        const [last] = await db.select({ id: turns.id }).from(turns).where(eq(turns.threadId, r.threadId)).orderBy(desc(turns.seq)).limit(1);
+        if (last) waitingForServer.set(r.threadId, { nodeId: e.nodeId, turnId: last.id });
+      }
+    }
   })().catch((error: unknown) => app.log.warn({ err: error }, "could not note the turns a server took down"));
+});
+/**
+ * The turns a server without a stand-in took down with it, by thread. They
+ * go on when it returns, unless something else was said there since.
+ */
+const waitingForServer = new Map<string, { nodeId: string; turnId: string }>();
+nodeRegistry.on((e) => {
+  if (e.type !== "up") return;
+  const back = [...waitingForServer].filter(([, w]) => w.nodeId === e.nodeId);
+  back.forEach(([threadId, w], i) => {
+    waitingForServer.delete(threadId);
+    void (async () => {
+      const [last] = await db.select({ id: turns.id, status: threads.status }).from(turns).innerJoin(threads, eq(threads.id, turns.threadId))
+        .where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1);
+      if (last?.id !== w.turnId || last.status === "queued") return;
+      await agentTurns.scheduleContinue(threadId, "restart", {}, { delayMs: 5_000 + i * 5_000 });
+    })().catch((error: unknown) => app.log.warn({ err: error, threadId }, "could not continue a turn after its server came back"));
+  });
 });
 const placementControl = new PlacementControl({
   store: nodeStore,
@@ -5519,8 +5771,79 @@ const placementControl = new PlacementControl({
   log: (m) => app.log.warn(m),
 });
 placementControl.listen();
+
+/** Moves one project between servers, and deletes the copies moves and deleted sessions leave. */
+const projectMover = new ProjectMover({
+  store: nodeStore,
+  registry: nodeRegistry,
+  relay: replicationRelay,
+  resolver: storageResolver,
+  gate: runGate,
+  busy: async (projectId) => {
+    const [row] = await db.select({ id: threads.id }).from(threads)
+      .where(and(eq(threads.projectId, projectId), isNull(threads.nodeId), inArray(threads.status, ["queued", "running", "paused", "cancelling"]))).limit(1);
+    return Boolean(row);
+  },
+  quiesce: async (projectId) => {
+    await terminals.closeProject(projectId);
+    if ((await storageResolver.nodeOfProject(projectId)) === LOCAL_NODE_ID) await stopProjectProcesses(config.WORKSPACE_ROOT, projectId, runtimes.binDir(projectId));
+  },
+  settled: async (projectId, from, to) => {
+    await rewriteDatabaseUrl(projectId, from, to).catch((error: unknown) => app.log.warn({ err: error, projectId }, "could not point a moved project at its database"));
+    // A worktree and its repository name each other by absolute path, which
+    // is another one on another server.
+    const rows = await db.select({ hash: threads.hash }).from(threads)
+      .where(and(eq(threads.projectId, projectId), isNull(threads.nodeId), isNull(threads.treeHash), isNotNull(threads.branch), eq(threads.worktreeState, "ready")));
+    const linked = rows.map((r) => sessionTree(config.WORKSPACE_ROOT, projectId, r.hash));
+    if (linked.length) await projectGit.git(projectId, ["worktree", "repair", ...linked]);
+    gitCache.invalidate(projectId);
+    fileWatcher.moved(projectId);
+    await previewTunnels.forget(projectId);
+    portWatcher.invalidate(projectId);
+  },
+  onProgress: ({ projectId }) => bus.publish({ seq: null, projectId, threadId: null, event: { type: "resource.changed", projectId, resource: "project_placement" } }),
+  audit: async (entry) => {
+    await audit.record({ projectId: entry.projectId, clientId: null, userId: entry.userId, action: entry.action, targetType: "project", targetId: entry.projectId, summary: entry.summary, details: entry.details ?? {} });
+  },
+  nodeName,
+  log: (m) => app.log.warn(m),
+});
+registerProjectServerRoutes(app, {
+  store: nodeStore,
+  registry: nodeRegistry,
+  mover: projectMover,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  canView: (workspaceId, userId) => workspaceService.canView(workspaceId, userId),
+  placedIn: async (workspaceId) => ({
+    projects: (await db.select({ id: projects.id, nodeId: projects.nodeId }).from(projects)
+      .where(and(eq(projects.workspaceId, workspaceId), isNotNull(projects.nodeId)))).map((p) => ({ id: p.id, nodeId: p.nodeId! })),
+    sessions: (await db.select({ id: threads.id, nodeId: threads.nodeId }).from(threads).innerJoin(projects, eq(projects.id, threads.projectId))
+      .where(and(eq(projects.workspaceId, workspaceId), isNotNull(threads.nodeId)))).map((t) => ({ id: t.id, nodeId: t.nodeId! })),
+  }),
+  project: async (hash, userId) => {
+    const found = await workspaceService.findByHash(hash, userId);
+    if (!found) return null;
+    const [row] = await db.select({ location: projects.location }).from(projects).where(eq(projects.id, found.id)).limit(1);
+    return {
+      id: found.id,
+      nodeId: await storageResolver.nodeOfProject(found.id),
+      canWrite: can(found.membership, "project.write"),
+      refusal: row?.location === "cloud" ? null : "Only a cloud project can move: this one also lives on a device.",
+    };
+  },
+  refusal: workRefusal,
+});
+// What is on a worker, known before the first terminal asks.
+await storageResolver.warm([
+  ...(await db.select({ projectId: projects.id }).from(projects).innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+    .where(or(isNotNull(projects.nodeId), ne(workspaces.primaryNodeId, LOCAL_NODE_ID)))),
+  ...(await db.select({ projectId: threads.projectId, hash: threads.hash }).from(threads).where(isNotNull(threads.nodeId))),
+]);
+// A move the restart cut off never switched: the project is where it was.
+await db.update(projects).set({ placementState: "ok" }).where(eq(projects.placementState, "moving"));
 replicationRelay.start();
 const placementTimer = setInterval(() => {
+  void projectMover.sweep().catch((error: unknown) => app.log.warn({ err: error }, "could not remove old project copies"));
   void placementControl.checkCapacity().catch((error: unknown) => app.log.warn({ err: error }, "capacity check failed"));
   void (async () => {
     const ids = (await db.select({ id: workspaceReplicas.workspaceId }).from(workspaceReplicas).where(like(workspaceReplicas.error, "retired:%"))).map((r) => r.id);
@@ -8325,9 +8648,11 @@ const shutdown = async (signal: string) => {
   boot.exited({ signal });
   // No new turns from here on (plan15 L3d): the queued ones wait for the next process.
   turnScheduler.setAdmissionGate(() => false, () => "memory");
+  fleet.hold();
   resources.stop();
   watchdog.stop();
   portWatcher.stop();
+  await previewTunnels.close();
   gateway.close();
   await engine.worker.stop();
   // After the engine: a command still in the queue can still queue a clone.
@@ -8359,6 +8684,8 @@ const shutdown = async (signal: string) => {
   await connect.stop().catch((error: unknown) => app.log.error({ err: error }, "could not stop the UCCH Connect tunnel"));
   // Saves every session's cookies for the next start.
   await browser?.close().catch((error: unknown) => app.log.error({ err: error }, "could not close the browser"));
+  // Their sockets are the server's: open, they would keep it from ever closing.
+  nodeRegistry.close();
   await app.close();
   web?.close();
   process.exit(0);

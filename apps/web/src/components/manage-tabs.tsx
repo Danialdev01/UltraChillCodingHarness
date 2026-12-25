@@ -7,6 +7,7 @@ import { GitRemoteSettings } from "@/components/git/remote-settings"
 import { ImportToCloudSettings } from "@/components/import-to-cloud-settings"
 import { ProjectAccountSettings } from "@/components/project-account-settings"
 import { ProjectKeySettings } from "@/components/project-key-settings"
+import { ProjectServerSettings } from "@/components/project-server-settings"
 import { ProjectPreferences } from "@/components/project-preferences"
 import { FrameworkSettings } from "@/components/framework-settings"
 import { RuntimeSettings } from "@/components/runtime-settings"
@@ -62,6 +63,10 @@ export function ManageTabs({ project, initialTab }: { project: Project; initialT
           <FrameworkSettings project={project} />
           <RuntimeSettings project={project} />
         </div>
+      </TabsPanel>
+
+      <TabsPanel value="server">
+        <ProjectServerSettings project={project} />
       </TabsPanel>
 
       <TabsPanel value="project-key">

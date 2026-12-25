@@ -8,7 +8,7 @@ import { STEP_UP_TTL_MS, type StepUpStore } from "../step-up.js";
 import { installPs1, installSh, instructions, nodeCompose, updaterScript, type InstallContext } from "./install.js";
 import type { NodeRegistry } from "./registry.js";
 import { JOIN_TOKEN_TTL_MS, type NodeRow, type NodeStore } from "./store.js";
-import { rank, type PlacementCandidate } from "./placement.js";
+import { PROJECT_CAPABILITIES, rank, type PlacementCandidate } from "./placement.js";
 import type { NodeConsoles } from "./console.js";
 
 /**
@@ -25,7 +25,7 @@ export async function placementCandidates(store: NodeStore, registry: NodeRegist
       .map(async (n) => {
         const live = registry.state(n.id);
         const capacity = n.id === LOCAL_NODE_ID ? ((await localCapacity?.()) ?? null) : live?.metrics ? (({ inflight: _i, journalLag: _j, ...c }) => c)(live.metrics) : n.capacity;
-        return { id: n.id, name: n.name, status: n.status, availability: n.availability, labels: n.labels, online: registry.isOnline(n.id), capacity, version: live?.version ?? n.version, kind: n.kind };
+        return { id: n.id, name: n.name, status: n.status, availability: n.availability, labels: n.labels, online: registry.isOnline(n.id), capabilities: n.capabilities, capacity, version: live?.version ?? n.version, kind: n.kind };
       }),
   );
 }
@@ -69,6 +69,12 @@ export interface NodeRouteDeps {
   localCapacity?: () => Promise<NodeCapacity | null>;
   /** Whether this account may make workspaces: who sees the server picker. */
   canCreateWorkspaces?: (userId: string) => Promise<boolean>;
+  /**
+   * For the picker of a new project (by workspace) or session (by project):
+   * the server it goes on with none chosen, or null when this account may
+   * not create one there.
+   */
+  placeFor?: (kind: "project" | "session", id: string, userId: string) => Promise<{ nodeId: string } | null>;
   diskReserveBytes?: number;
   /** Main's release: a node on another one is offered an update (plan10 B8). */
   mainVersion?: string;
@@ -262,6 +268,15 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     const node = await nodeOf(request.params.id, reply);
     if (!node) return;
     if (!(await steppedUp(principal))) return reply.code(403).send(REAUTH);
+    // Revoking is final and nothing is copied off first: work that is only there is named, and confirmed.
+    const hosted = await deps.store.hostedOn(node.id);
+    const count = hosted.projects.length + hosted.sessions.length;
+    if (count && !(request.body as { confirmHosted?: unknown } | null)?.confirmHosted) {
+      return reply.code(409).send({
+        code: "hosts_work",
+        error: `“${node.name}” still holds ${hosted.projects.length} project${hosted.projects.length === 1 ? "" : "s"} and ${hosted.sessions.length} session${hosted.sessions.length === 1 ? "" : "s"}. Move or settle them first: they cannot be reached once it is revoked.`,
+      });
+    }
     await deps.registry.revoke(node.id);
     await deps.audit({ userId: principal.userId, action: "node.revoke", targetType: "node", targetId: node.id, summary: `Revoked server “${node.name}”` });
     deps.changed?.();
@@ -316,6 +331,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
       info,
       infoError,
       workspaces,
+      hosted: await deps.store.hostedOn(node.id),
       directUrl: node.directUrl,
       capabilities: node.capabilities,
       since: live ? new Date(live.since).toISOString() : null,
@@ -359,21 +375,32 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
    * name, status, availability, disk and memory -- nothing an admin keeps to
    * themselves (no hostnames, keys or versions).
    */
-  app.get<{ Querystring: { role?: string; primary?: string; labels?: string } }>("/api/nodes/choices", async (request, reply) => {
+  app.get<{ Querystring: { role?: string; primary?: string; labels?: string; for?: string; workspaceId?: string; projectId?: string } }>("/api/nodes/choices", async (request, reply) => {
     const principal = await deps.principal(request);
     if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    if (deps.canCreateWorkspaces && !(await deps.canCreateWorkspaces(principal.userId))) return reply.code(403).send({ error: "your account cannot create workspaces" });
+    // For a project or a session: whoever may create one there may see where it could go.
+    const work = request.query.for === "project" || request.query.for === "session" ? request.query.for : null;
+    let current: string | null = null;
+    if (work) {
+      const of = work === "project" ? request.query.workspaceId : request.query.projectId;
+      const place = of ? await deps.placeFor?.(work, of, principal.userId) : null;
+      if (!place) return reply.code(404).send({ error: `${work === "project" ? "workspace" : "project"} not found` });
+      current = place.nodeId;
+    } else if (deps.canCreateWorkspaces && !(await deps.canCreateWorkspaces(principal.userId))) return reply.code(403).send({ error: "your account cannot create workspaces" });
     const role = request.query.role === "secondary" ? "secondary" : "primary";
     const candidates = await placementCandidates(deps.store, deps.registry, deps.localCapacity);
     const ranked = rank(candidates, {
       role,
       exclude: role === "secondary" ? (request.query.primary ?? null) : null,
+      ...(work ? { weigh: "work" as const, capabilities: PROJECT_CAPABILITIES } : {}),
       labels: request.query.labels ? request.query.labels.split(",").filter(Boolean) : [],
       ...(deps.diskReserveBytes !== undefined ? { diskReserveBytes: deps.diskReserveBytes } : {}),
     });
     const byId = new Map(candidates.map((c) => [c.id, c]));
     return {
       role,
+      /** Where it goes with none chosen: the workspace's server, or for a session the project's. */
+      current,
       choices: ranked.map((r) => {
         const c = byId.get(r.nodeId)!;
         return {
@@ -384,7 +411,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
           status: c.status,
           availability: c.availability,
           labels: c.labels,
-          capacity: c.capacity ? { diskTotal: c.capacity.diskTotal, diskFree: c.capacity.diskFree, memTotal: c.capacity.memTotal, memFree: c.capacity.memFree } : null,
+          capacity: c.capacity ? { diskTotal: c.capacity.diskTotal, diskFree: c.capacity.diskFree, memTotal: c.capacity.memTotal, memFree: c.capacity.memFree, cpus: c.capacity.cpus, load1: c.capacity.load1 } : null,
           score: r.score,
           reasons: r.reasons,
           blocked: r.blocked ?? null,

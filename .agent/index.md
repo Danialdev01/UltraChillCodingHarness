@@ -8,6 +8,7 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 
 - `documentation/agent-reference.md`: notes per subsystem (replay, done gate, usage limits, runs, sync and desktop, previews, Office files, live metrics). Search it for the area you are changing; do not read it whole.
 - `documentation/spec.md`: how the product behaves. `documentation/architecture.md`: how it is built. `documentation/plan/`: plans.
+- `documentation/nodes.md`: worker servers: placing workspaces, projects, sessions and delegated tasks on them.
 - `apps/web/CLAUDE.md`: rules for any change under `apps/web`.
 
 - [Native projects](../documentation/native.md) use the desktop shell for project navigation and cloud router requests. Local CLI profiles stay on the device.

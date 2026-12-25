@@ -18,10 +18,11 @@ export const ucchAgent = tool({
     task: z.string().min(1).max(60_000).describe(UCCH_AGENT_ARGS.task),
     background: z.boolean().optional().describe(UCCH_AGENT_ARGS.background),
     model: z.string().max(200).optional().describe(UCCH_AGENT_ARGS.model),
+    server: z.string().max(100).optional().describe(UCCH_AGENT_ARGS.server),
   },
   annotations: { title: "Subagent (any harness)", openWorldHint: true },
-  run: async ({ description, task, model, background }, ctx) => {
-    const outcome = await spawnSubagent(ctx.config, { description, task, model, background });
+  run: async ({ description, task, model, background, server }, ctx) => {
+    const outcome = await spawnSubagent(ctx.config, { description, task, model, background, server });
     if ("error" in outcome) return failure(`ucch_agent: ${outcome.error}`);
     return { content: [{ type: "text", text: outcome.text || "(the subagent finished without a reply)" }] };
   },

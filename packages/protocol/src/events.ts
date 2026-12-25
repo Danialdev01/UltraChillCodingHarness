@@ -82,6 +82,8 @@ const ProjectCreated = z.object({
   gitAccountId: z.string().uuid().optional(),
   /** The framework profile to set up (plan3); absent on older events and for "auto-detect". */
   framework: FrameworkChoiceSchema.optional(),
+  /** The server it was put on by itself. Absent: its workspace's. */
+  nodeId: z.string().optional(),
 });
 
 const ProjectCloned = z.object({
@@ -168,6 +170,8 @@ const ThreadCreated = z.object({
   profileId: z.string().uuid().optional(),
   /** A reviewer's or council member's session: no turn of it may change anything. */
   readOnly: z.literal(true).optional(),
+  /** The server its folder is on, a clone of its own. Absent: the project's. */
+  nodeId: z.string().optional(),
 });
 
 /** The session's worktree exists and is checked out on its branch. */
@@ -503,7 +507,7 @@ const TurnDequeued = z.object({
  * `memory` -- memory is at the server's limit; `cpu` -- CPU is, and agents
  * are paused for it. Absent from an older server.
  */
-export const QueueReason = z.enum(["account", "server", "memory", "cpu"]);
+export const QueueReason = z.enum(["account", "server", "memory", "cpu", "offline"]);
 export type QueueReason = z.infer<typeof QueueReason>;
 
 const AgentQueued = z.object({
@@ -1922,6 +1926,8 @@ export const LiveResource = z.enum([
   "workspace_members",
   /** Where a workspace lives changed, or a move, failover or copy made progress (plan10 D3, G); `id` is the workspace. */
   "workspace_placement",
+  /** A project moved to another server, or its move made progress. */
+  "project_placement",
   /** A diagram's generation started or ended; `id` is the diagram kind. */
   "diagrams",
   /**

@@ -65,6 +65,8 @@ export interface ServerDetail {
   } | null
   infoError: string | null
   workspaces: { workspaceId: string; name: string; role: "primary" | "secondary"; placementState: string }[]
+  /** Projects and sessions put on this server by themselves. */
+  hosted?: { projects: { id: string; name: string; hash: string }[]; sessions: { id: string; title: string; hash: string; projectId: string }[] }
   directUrl: string | null
   capabilities: string[]
   since: string | null
@@ -117,8 +119,8 @@ export function updateServer(
 
 export type ServerAction = "drain" | "disable" | "enable" | "revoke" | "update" | "restart"
 
-export function serverAction(id: string, action: ServerAction): Promise<{ started?: boolean; command?: string }> {
-  return call(`/api/admin/nodes/${encodeURIComponent(id)}/${action}`, { method: "POST" })
+export function serverAction(id: string, action: ServerAction, body?: { confirmHosted: true }): Promise<{ started?: boolean; command?: string }> {
+  return call(`/api/admin/nodes/${encodeURIComponent(id)}/${action}`, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) })
 }
 
 export function consoleTicket(id: string): Promise<{ ticket: string; expiresInMs: number }> {

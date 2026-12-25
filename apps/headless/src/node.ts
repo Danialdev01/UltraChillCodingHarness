@@ -5,6 +5,8 @@ import type { Handlers, LinkChannel } from "@ucch/node-link";
 import { MAIN_TO_NODE, NODE_HEARTBEAT_MS } from "@ucch/protocol";
 import { fsHandlers, watchHandlers } from "@ucch/workspace-fs";
 import { BridgeRelay } from "./bridge-relay.js";
+import { DevDbRelay } from "./dev-db.js";
+import { tcpHandlers } from "./services/tcp.js";
 import { helloFields, isNative, type NodeConfig } from "./config.js";
 import { fromShell, toShell } from "./shell-port.js";
 import { forgetNodeId, loadOrCreateIdentity, saveNodeId, type NodeIdentity } from "./identity.js";
@@ -42,12 +44,13 @@ export interface HeadlessNodeOptions {
   maxDelayMs?: number;
 }
 
-export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds", "backup", "console", "journal"];
+export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds", "backup", "console", "journal", "project-placement", "tcp", "devdb"];
 
 export class HeadlessNode {
   readonly placements: PlacementState;
   link: MainLink | null = null;
   private relay: BridgeRelay | null = null;
+  private devDb: DevDbRelay | null = null;
   private beat: ReturnType<typeof setInterval> | null = null;
   private proc: ReturnType<typeof procHandlers> | null = null;
   private readonly sampleCpu = createCpuSampler();
@@ -167,7 +170,10 @@ export class HeadlessNode {
       root: this.config.workspaceRoot,
       runRoot: join(this.config.runDir, "runs"),
       bridgeSocket: this.bridgeSocket,
-      maxRuns: this.config.maxRuns,
+      // Main's scheduler holds agent runs to `maxRuns`. What starts here is
+      // more than those -- an agent's commands, version checks -- so this is
+      // only the stop on a runaway.
+      maxRuns: Math.max(32, this.config.maxRuns * 8),
       host: new HostProcessHost({ wrapArgv: this.wrapper() }),
       credentials: this.options.credentials ? this.options.credentials(this) : this.creds,
     }));
@@ -175,6 +181,7 @@ export class HeadlessNode {
       ...fsHandlers(this.config.workspaceRoot, { ...(this.options.onFsChange ? { onChange: this.options.onFsChange } : {}) }),
       ...watches,
       ...gitHandlers(this.config.workspaceRoot),
+      ...tcpHandlers(this.config.workspaceRoot),
       ...proc,
       ...this.creds.handlers(),
       ...ptyHandlers({ root: this.config.workspaceRoot, consoleCwd: this.config.dataDir, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }),
@@ -260,6 +267,10 @@ export class HeadlessNode {
     });
     this.relay = new BridgeRelay(() => this.channel);
     await this.relay.listen(this.bridgeSocket);
+    if (this.config.kind !== "personal") {
+      this.devDb = new DevDbRelay(() => this.channel, this.log);
+      await this.devDb.listen();
+    }
     this.beat = setInterval(() => {
       const channel = this.channel;
       if (channel) void this.heartbeat(channel);
@@ -290,6 +301,7 @@ export class HeadlessNode {
   async heartbeat(channel: LinkChannel): Promise<void> {
     channel.heartbeat(await readMetrics(this.config.workspaceRoot, {
       runs: this.proc?.running() ?? 0,
+      maxRuns: this.config.maxRuns,
       inflight: channel.inflight,
       cpuPercent: this.sampleCpu(),
     }));
@@ -305,6 +317,7 @@ export class HeadlessNode {
     this.watches?.close();
     this.link?.stop();
     await this.relay?.close();
+    await this.devDb?.close();
     await this.placements.flush();
   }
 }

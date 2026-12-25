@@ -32,9 +32,10 @@ export type TurnKind = "cli" | "native" | "omp";
  * Why a waiting turn has not started: `account` -- its account runs as many
  * CLI turns as it may; `server` -- the server's total for its kind is
  * reached; `memory` -- the memory budget, measured memory or the governor
- * holds it; `cpu` -- the governor holds it for CPU.
+ * holds it; `cpu` -- the governor holds it for CPU; `offline` -- the worker
+ * its folder is on is not connected (`fleet-scheduler.ts`).
  */
-export type WaitReason = "account" | "server" | "memory" | "cpu";
+export type WaitReason = "account" | "server" | "memory" | "cpu" | "offline";
 
 export interface TurnLimits {
   cliPerUser: number;
@@ -42,6 +43,8 @@ export interface TurnLimits {
   nativeTotal: number;
   /** Unlimited when absent. */
   ompTotal?: number;
+  /** CLI and OMP turns together; unlimited when absent. */
+  processTotal?: number;
   /** Shared estimated working-set budget; absent preserves count-only scheduling. */
   memory?: { budgetMb: number; estimatesMb: Record<TurnKind, number> };
   maxWaiting?: number;
@@ -127,7 +130,7 @@ export class TurnScheduler {
   /** The resource governor's say (plan6 §3): false holds every new start back. */
   #gate: (() => boolean) | null = null;
   /** Why the gate holds, when it does: the governor's CPU or memory. */
-  #gateReason: (() => "cpu" | "memory") | null = null;
+  #gateReason: (() => WaitReason) | null = null;
   /** Under pressure: starts stay paused until use drops below `resumeRatio`. */
   #pressurePaused = false;
   /** Turns started recently, and their estimates: not yet in any reading. */
@@ -213,7 +216,7 @@ export class TurnScheduler {
    * the resource governor holds new turns back while agents are paused for
    * the server's limits, so they are not overtaken. Null removes it.
    */
-  setAdmissionGate(gate: (() => boolean) | null, reason?: () => "cpu" | "memory"): void {
+  setAdmissionGate(gate: (() => boolean) | null, reason?: () => WaitReason): void {
     this.#gate = gate;
     this.#gateReason = gate ? (reason ?? null) : null;
     this.#pump();
@@ -303,6 +306,7 @@ export class TurnScheduler {
     const memory = this.#limits.memory;
     if (memory && this.reservedMemoryMb() + memory.estimatesMb[entry.kind] > memory.budgetMb) return false;
     if (entry.kind === "native") return this.#running.native < this.#limits.nativeTotal;
+    if (this.#running.cli + this.#running.omp >= (this.#limits.processTotal ?? Infinity)) return false;
     if (entry.kind === "omp") return this.#running.omp < (this.#limits.ompTotal ?? Infinity);
     return (
       this.#running.cli < this.#limits.cliTotal &&

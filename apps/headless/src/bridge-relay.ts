@@ -1,6 +1,7 @@
 import { chmod, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import type { LinkChannel } from "@ucch/node-link";
+import { relaySocket } from "./relay-socket.js";
 
 /**
  * The OMP bridge relay (plan10 B6).
@@ -42,29 +43,7 @@ export class BridgeRelay {
       return;
     }
     this.sockets.add(socket);
-    const abort = new AbortController();
-    const call = channel.open("bridge.connect", {}, { signal: abort.signal });
-    socket.on("data", (chunk: Buffer) => {
-      socket.pause();
-      call.input.write(chunk).then(
-        () => socket.resume(),
-        () => socket.destroy(),
-      );
-    });
-    socket.on("end", () => call.input.end());
-    socket.on("error", () => socket.destroy());
-    socket.on("close", () => {
-      this.sockets.delete(socket);
-      abort.abort();
-    });
-    void (async () => {
-      try {
-        for await (const chunk of call.out) if (!socket.write(chunk)) await new Promise((r) => socket.once("drain", r));
-      } catch {
-        /* main closed it */
-      }
-      socket.end();
-    })();
-    call.result.catch(() => socket.destroy());
+    socket.on("close", () => this.sockets.delete(socket));
+    relaySocket(socket, (signal) => channel.open("bridge.connect", {}, { signal }));
   }
 }

@@ -25,6 +25,7 @@ export interface RemoteTarget {
   generation: number;
   /** Which node, for errors and for checking two paths are on the same one. */
   nodeId: string;
+  /** The placement key the write is fenced under: a workspace's id, or a project's or session's with a server of its own. */
   workspaceId: string;
 }
 

@@ -16,6 +16,9 @@ import { RunBudget, RunContextPolicy, RunEvaluate, RunFeatureChange, RunImport }
  * write to the read model directly.
  */
 
+/** A server's id, as `/api/nodes/choices` lists them; `local` is main. */
+const ServerNodeId = z.string().min(1).max(64);
+
 const ProjectCreate = z.object({
   type: z.literal("project.create"),
   /** The workspace to create it in. Must be owned by the caller. */
@@ -47,6 +50,8 @@ const ProjectCreate = z.object({
   gitAccountId: z.string().uuid().optional(),
   /** A framework profile to set up (plan3). Development projects only. */
   framework: FrameworkChoiceSchema.optional(),
+  /** The server its files and agents live on. Absent: the workspace's. */
+  serverNodeId: ServerNodeId.optional(),
 });
 
 /** Choose or change a project's framework profile; null dismisses the auto-detect offer (plan3 §3.6, §3.7). */
@@ -105,6 +110,12 @@ const ThreadCreate = z.object({
   profileId: z.string().uuid().optional(),
   /** Server-only, with `parentThreadId`: a session no turn of which may change anything. */
   readOnly: z.literal(true).optional(),
+  /**
+   * The server the session works on, in a clone of its own on a branch of
+   * its own; needs `baseBranch`, except for a subagent, which starts from
+   * its parent's work. Absent: the project's server.
+   */
+  serverNodeId: ServerNodeId.optional(),
 });
 
 /**

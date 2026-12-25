@@ -454,3 +454,41 @@ describe("SubagentRunner across pauses and restarts (plan15 L3a, L3c)", () => {
     expect(commands).toEqual([]);
   });
 });
+
+describe("a subagent on a named server", () => {
+  const servers = (over: Partial<NonNullable<SubagentDeps["servers"]>> = {}) => ({
+    find: async () => ({ nodeId: "node-2", name: "worker-2" }),
+    bringBack: async () => "Its changes are on the branch ucch/child.",
+    ...over,
+  });
+
+  it("is made there, waits for its folder, and tells the parent about its branch", async () => {
+    // The third read is the folder's state: still being made.
+    const { run, commands, onParent, emit } = runner([reply("Done.")], { servers: servers() }, [[{ state: "creating", error: null }]]);
+    const spawned = run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "worker-2" }, new AbortController().signal);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(commands.map((c) => c.type)).toEqual(["thread.create"]);
+    expect(commands[0]).toMatchObject({ serverNodeId: "node-2" });
+    emit([{ type: "thread.worktree_ready", threadId: CHILD }]);
+    expect(await spawned).toEqual({ text: "Done.\n\nIts changes are on the branch ucch/child." });
+    expect(onParent[0]).toMatchObject({ type: "agent.subagent_started", routing: expect.stringContaining(" on worker-2") });
+  });
+
+  it("starts nothing, anywhere, when the server cannot take it", async () => {
+    const { run, commands } = runner([], { servers: servers({ find: async () => ({ error: "worker-2 cannot take it: offline" }) }) });
+    expect(await run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "worker-2" }, new AbortController().signal)).toEqual({ error: "worker-2 cannot take it: offline" });
+    expect(commands).toEqual([]);
+  });
+
+  it("says so when its folder could not be made, and never sends the task", async () => {
+    const { run, commands } = runner([], { servers: servers({ bringBack: async () => "" }) }, [[{ state: "failed", error: "disk full" }]]);
+    const outcome = await run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "worker-2" }, new AbortController().signal);
+    expect(outcome).toEqual({ error: "could not start on worker-2: disk full" });
+    expect(commands.map((c) => c.type)).not.toContain("thread.send");
+  });
+
+  it("brings back what a failed one changed too", async () => {
+    const { run } = runner([[{ type: "agent.turn_failed", threadId: CHILD, turnId: TURN, error: "it broke" }]], { servers: servers() }, [[{ state: "ready", error: null }]]);
+    expect(await run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "worker-2" }, new AbortController().signal)).toEqual({ error: "it broke\n\nIts changes are on the branch ucch/child." });
+  });
+});

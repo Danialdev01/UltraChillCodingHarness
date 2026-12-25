@@ -209,9 +209,10 @@ function overlap(a: Set<string>, b: Set<string>): number {
  * comparison), not a duplicate.
  */
 export function sameSubagentWork(
-  a: { description: string; task: string; model?: string | undefined },
-  b: { description: string; task: string; model?: string | undefined },
+  a: { description: string; task: string; model?: string | undefined; server?: string | undefined },
+  b: { description: string; task: string; model?: string | undefined; server?: string | undefined },
 ): boolean {
+  if ((a.server ?? "").trim().toLowerCase() !== (b.server ?? "").trim().toLowerCase()) return false;
   const ma = a.model?.trim().toLowerCase();
   const mb = b.model?.trim().toLowerCase();
   if (ma && mb && ma !== mb) return false;

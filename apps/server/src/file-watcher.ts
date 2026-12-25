@@ -142,6 +142,21 @@ export class FileWatcher {
     this.#gitAppeared(projectId);
   }
 
+  /** The project's folders are on another server now: every watch is asked for again, there. */
+  moved(projectId: string): void {
+    const again = (old: Promise<watcher.AsyncSubscription | null>, start: () => Promise<watcher.AsyncSubscription | null>) =>
+      old.then(async (subscription) => {
+        await subscription?.unsubscribe().catch(() => {});
+        return start();
+      });
+    for (const [key, watched] of this.#watched) {
+      if (watched.projectId !== projectId) continue;
+      watched.subscription = again(watched.subscription, async () => (this.#watched.get(key) === watched ? this.#watchTree(key, watched) : null));
+    }
+    const git = this.#git.get(projectId);
+    if (git) git.subscription = again(git.subscription, async () => (this.#git.get(projectId) === git ? this.#watchGit(projectId, git) : null));
+  }
+
   /** Someone closed it; the last one out stops the watch after a while. */
   release(projectId: string, tree: string | null = null): void {
     const key = keyOf(projectId, tree);

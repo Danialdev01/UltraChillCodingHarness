@@ -557,6 +557,16 @@ export const projects = pgTable(
     location: text("location").notNull().default("cloud"),
     /** The personal device that created a `native` project. Null for every other location. */
     homeNodeId: text("home_node_id").references((): AnyPgColumn => nodes.id, { onDelete: "set null" }),
+    /**
+     * The server a `cloud` project was put on by itself. Null: wherever its
+     * workspace is, moving with it. A project with a server of its own is
+     * left out of its workspace's moves, second copy and failover.
+     */
+    nodeId: text("node_id").references((): AnyPgColumn => nodes.id),
+    /** The write fence of a project with a server of its own, as `workspaces.generation` is for a workspace. */
+    placementGeneration: bigint("placement_generation", { mode: "number" }).notNull().default(1),
+    /** `ok` or `moving`. */
+    placementState: text("placement_state").notNull().default("ok"),
     /** A `native` project may be driven from the web through main's relay (plan14 D8). Off until its owner turns it on. */
     remoteControl: boolean("remote_control").notNull().default(false),
     /**
@@ -572,6 +582,7 @@ export const projects = pgTable(
     index("projects_workspace_idx").on(t.workspaceId),
     // A device's native projects, and the set-null when the device goes.
     index("projects_home_node_idx").on(t.homeNodeId).where(sql`${t.homeNodeId} is not null`),
+    index("projects_node_idx").on(t.nodeId).where(sql`${t.nodeId} is not null`),
     // The idle reaper scans on this; it runs every minute forever.
     index("projects_last_active_idx").on(t.lastActiveAt),
   ],
@@ -672,6 +683,12 @@ export const threads = pgTable(
      * that made it is gone.
      */
     treeHash: text("tree_hash"),
+    /**
+     * The server its folder is on, when that is not the project's: the
+     * session then works in a clone of its own at the same path. Null: the
+     * project's server, wherever that is.
+     */
+    nodeId: text("node_id").references((): AnyPgColumn => nodes.id),
     /** Set on the thread a handoff started: the one whose work it carries on. */
     handoffFromThreadId: uuid("handoff_from_thread_id"),
     /**
@@ -725,6 +742,8 @@ export const threads = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    // What a server holds by itself: sent to it each time it connects.
+    index("threads_node_idx").on(t.nodeId).where(sql`${t.nodeId} is not null`),
     // The sessions a device runs, and the set-null when the device goes.
     index("threads_runner_node_idx").on(t.runnerNodeId).where(sql`${t.runnerNodeId} is not null`),
     // The sidebar's thread list: one project's, newest first.
@@ -2408,6 +2427,26 @@ export const workspaceReplicas = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.nodeId] }), index("workspace_replicas_node_idx").on(t.nodeId)],
+);
+
+/**
+ * Copies left on a server a project moved off, deleted after a day. The
+ * rows outlive the project: its old files still have to go.
+ */
+export const placementCleanups = pgTable(
+  "placement_cleanups",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** The placement key the files were written under: the project's id. */
+    scope: uuid("scope").notNull(),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => nodes.id, { onDelete: "cascade" }),
+    roots: jsonb("roots").$type<string[]>().notNull(),
+    deleteAfter: timestamp("delete_after", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("placement_cleanups_due_idx").on(t.deleteAfter)],
 );
 
 /** A `.ucchws` backup of a workspace: settings and resources, no code (plan10 H). */

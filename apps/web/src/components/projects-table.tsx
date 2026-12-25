@@ -11,6 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { ServerBadge } from "@/components/server-badge";
 import {
   compactNumber,
   describeContainerState,
@@ -220,6 +221,7 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
                         {project.name}
                       </TransitionLink>
                     )}
+                    {!project.peer && <ServerBadge projectId={project.id} />}
                     {(side || project.mode) && (
                       <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs capitalize">
                         {project.peer ? peers.data?.side : side ?? project.mode}

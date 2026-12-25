@@ -1361,3 +1361,20 @@ describe("Antigravity pilot gate (plan11)", () => {
     expect(send({}, { provider: "claude" } as Partial<Command>)).toMatchObject({ ok: true });
   });
 });
+
+describe("on another server", () => {
+  const NODE = "node-2";
+  const created = (d: ReturnType<typeof run>) => (d.ok ? d.events[0] : d);
+
+  it("records the server of a project and a session only when it is not the default one", () => {
+    const create = { type: "project.create", workspaceId: WORKSPACE, name: "x" } as Command;
+    expect(created(run({ workspace: workspace() }, create, { serverNodeId: NODE }))).toMatchObject({ type: "project.created", nodeId: NODE });
+    expect(created(run({ workspace: workspace() }, create))).not.toHaveProperty("nodeId");
+  });
+
+  it("gives a session its own branch there, whatever the account's setting, from the project's base", () => {
+    const state = { project: project({ sessionBranches: false }) };
+    expect(created(run(state, { type: "thread.create", projectId: PROJECT } as Command, { serverNodeId: NODE }))).toMatchObject({ nodeId: NODE, baseBranch: "main", branch: "ucch/abcdef123456" });
+    expect(created(run(state, { type: "thread.create", projectId: PROJECT, baseBranch: "main" } as Command))).not.toHaveProperty("branch");
+  });
+});

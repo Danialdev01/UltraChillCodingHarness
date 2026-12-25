@@ -1,4 +1,4 @@
-import type { NodeAvailability, NodeCapacity, NodeKind, NodeStatus } from "@ucch/protocol";
+import { LOCAL_NODE_ID, type NodeAvailability, type NodeCapacity, type NodeKind, type NodeStatus } from "@ucch/protocol";
 
 /**
  * Which server a workspace should live on (plan10 D1): a pure ranking, so the
@@ -14,7 +14,7 @@ import type { NodeAvailability, NodeCapacity, NodeKind, NodeStatus } from "@ucch
  *   projects its owner syncs to it, never a workspace or its copy.
  *
  * Score, 0..1 plus bonuses: free disk 0.5, free memory 0.2, 1 − load per CPU
- * 0.2, 0.1 for `always_on`, and 0.05 per label the workspace asks for.
+ * 0.2 (for a project or session: 0.1, 0.45 and 0.35), 0.1 for `always_on`, and 0.05 per label the workspace asks for.
  */
 
 export interface PlacementCandidate {
@@ -27,6 +27,7 @@ export interface PlacementCandidate {
   capacity: NodeCapacity | null;
   /** Absent: `server`. */
   kind?: NodeKind;
+  capabilities?: readonly string[];
 }
 
 export interface PlacementNeed {
@@ -34,6 +35,14 @@ export interface PlacementNeed {
   labels?: string[];
   /** Never this node: the primary, when ranking for the secondary. */
   exclude?: string | null;
+  /**
+   * What the choice is for. A workspace is mostly files, so free disk leads.
+   * A project's or session's agents, builds and tests are mostly CPU and
+   * memory, so those do. Absent: a workspace.
+   */
+  weigh?: "files" | "work";
+  /** Every capability a node must have: an older one cannot hold what is asked. Main has them all. */
+  capabilities?: readonly string[];
   /** Bytes of disk a node must keep free (`UCCH_DISK_RESERVE_GB`). */
   diskReserveBytes?: number;
 }
@@ -47,6 +56,10 @@ export interface Ranked {
 
 export const DEFAULT_DISK_RESERVE = 5 * 1024 ** 3;
 export const LABEL_BONUS = 0.05;
+/** How much each figure counts; `always_on` adds 0.1 either way. */
+const WEIGHTS = { files: { disk: 0.5, memory: 0.2, load: 0.2 }, work: { disk: 0.1, memory: 0.45, load: 0.35 } } as const;
+/** What a server must be able to do to hold a project or session by itself. */
+export const PROJECT_CAPABILITIES = ["project-placement"] as const;
 
 /** The free disk under which a node takes no new workspace and counts as full. */
 export function diskThreshold(capacity: Pick<NodeCapacity, "diskTotal">, reserve = DEFAULT_DISK_RESERVE): number {
@@ -63,6 +76,7 @@ export function blockedReason(node: PlacementCandidate, need: PlacementNeed): st
   if (node.status !== "active") return `the server is ${node.status}`;
   if (!node.online) return "the server is offline";
   if (need.role === "secondary" && node.availability === "intermittent") return "a computer that may be off cannot hold the backup copy";
+  if (node.id !== LOCAL_NODE_ID && need.capabilities?.some((name) => !node.capabilities?.includes(name))) return "the server's UCCH needs an update";
   const c = node.capacity;
   if (c && c.diskFree < diskThreshold(c, need.diskReserveBytes)) return `only ${gb(c.diskFree)} of disk free`;
   return undefined;
@@ -72,17 +86,18 @@ export function scoreOf(node: PlacementCandidate, need: PlacementNeed): { score:
   const reasons: string[] = [];
   let score = 0;
   const c = node.capacity;
+  const weight = WEIGHTS[need.weigh ?? "files"];
   if (c && c.diskTotal > 0) {
-    score += 0.5 * (c.diskFree / c.diskTotal);
+    score += weight.disk * (c.diskFree / c.diskTotal);
     reasons.push(`${gb(c.diskFree)} disk free`);
   }
   if (c && c.memTotal > 0) {
-    score += 0.2 * (c.memFree / c.memTotal);
+    score += weight.memory * (c.memFree / c.memTotal);
     reasons.push(`${Math.round((100 * c.memFree) / c.memTotal)} % memory free`);
   }
   if (c && c.cpus > 0) {
     const perCpu = c.load1 / c.cpus;
-    score += 0.2 * Math.max(0, 1 - perCpu);
+    score += weight.load * Math.max(0, 1 - perCpu);
     reasons.push(`load ${perCpu.toFixed(2)} per CPU`);
   }
   if (node.availability === "always_on") {

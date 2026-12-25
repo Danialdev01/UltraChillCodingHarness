@@ -4,6 +4,7 @@ import * as React from "react";
 import { ServerIcon, TriangleAlertIcon } from "lucide-react";
 
 import { HELPER } from "@/components/form-dialog";
+import type { ServerChoice } from "@/lib/project-server";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
@@ -14,17 +15,7 @@ import { cn } from "@/lib/utils";
  * nothing to choose and nothing is drawn.
  */
 
-export interface ServerChoice {
-  id: string;
-  name: string;
-  local: boolean;
-  online: boolean;
-  status: string;
-  availability: "always_on" | "intermittent";
-  capacity: { diskTotal: number; diskFree: number; memTotal: number; memFree: number } | null;
-  reasons: string[];
-  blocked: string | null;
-}
+export type { ServerChoice };
 
 export interface Placement {
   primaryNodeId: string;
@@ -87,7 +78,7 @@ export function ServerCard({ choice, selected, onSelect, name }: { choice: Serve
       {!choice.blocked && choice.availability === "intermittent" && (
         <span className="flex items-center gap-1 text-[11.5px] text-warning">
           <TriangleAlertIcon className="size-3" aria-hidden />
-          This computer may be off; the workspace is unavailable while it is.
+          This computer may be off; work on it waits while it is.
         </span>
       )}
     </label>

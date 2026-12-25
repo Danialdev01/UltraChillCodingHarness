@@ -8,7 +8,8 @@ main as before; only where the work happens changes.
 
 Use servers to:
 
-- spread agents across machines when one box runs out of CPU, memory or disk;
+- spread agents across machines when one box runs out of CPU, memory or disk:
+  a whole workspace, one project, one session or one delegated task;
 - keep a client's code on a machine you choose;
 - use office desktops' spare capacity while they are on.
 
@@ -25,7 +26,7 @@ troubleshooting.
 | **join token** | A single-use code from **Add server**, valid 15 minutes. The server swaps it for its own key on first start; after that the token is spent. |
 | **availability** | `always_on` (a VPS) or `intermittent` (a desktop that sleeps). |
 | **status** | `active`, `draining` (no new workspaces), `disabled` (nothing runs) or `revoked` (key refused forever). Separately, a server is online or down. |
-| **placement** | Which server a workspace's files live on: its *primary*. |
+| **placement** | Which server files live on. A workspace has a *primary*; a project or a session may have a server of its own instead. |
 
 What lives where:
 
@@ -128,7 +129,7 @@ Set these in the server's `.env` (or Dokploy's Environment):
 | `UCCH_MAIN_URL` | Main's address. Required. |
 | `UCCH_JOIN_TOKEN` | First start only. |
 | `UCCH_NODE_NAME` | The name shown in UCCH; defaults to the host name. |
-| `UCCH_MAX_RUNS` | Most agent runs at once (default 8). |
+| `UCCH_MAX_RUNS` | Most agent runs at once (default: the number of CPUs). Each server has its own limit, so adding one adds room. |
 | `UCCH_DISK_RESERVE_GB` | Disk kept free; below it, no new workspaces go here. |
 | `UCCH_DIRECT_URL` | Optional, for server-to-server connections. |
 | `UCCH_ALLOW_INSECURE_MAIN` | `1` to allow an `http://` main on a LAN. |
@@ -143,7 +144,8 @@ its workspaces and when it was last seen. Click a server for:
 - **System**: OS, CPU, memory, uptime, Docker version.
 - **Console**: a root-less shell inside the server's container, in its data
   folder. It needs your password again and is written to the audit log.
-- **Workspaces**: what lives there.
+- **Hosted here**: the workspaces, projects and sessions on it. **Revoke**
+  asks again while a project or session is still there.
 - **Actions**: rename and labels, **Update**, **Restart**, **Drain** (no new
   workspaces), **Disable**, **Enable** and **Revoke**.
 
@@ -218,6 +220,52 @@ or memory under 5 % for five minutes), the workspace switches over on its
 own; if both are full, new agent runs wait and the owner is told.
 
 An intermittent server cannot hold the second copy.
+
+## Projects and sessions on another server
+
+A server needs release 0.2.0 or later for this; an older one shows **Update
+available** and cannot be picked. Personal devices are never offered.
+
+**A project.** **New project** has a server picker when there is more than
+one server, with the least loaded one chosen (free memory first, then CPU
+load). A project put on its workspace's own server simply follows the
+workspace. One with a server of its own stays there when the workspace
+moves, and is not covered by the workspace's second copy or failover.
+
+**Moving a project.** **Manage → Server → Move to another server** copies the
+checkout, uncommitted work and session branches, holds new runs, waits up to
+10 minutes for running ones, closes terminals, copies the last changes,
+compares the two copies and switches. A failure before the switch changes
+nothing. The old copy is deleted a day later. Projects that also live on a
+device cannot move.
+
+**A session.** **New session → Run on** starts a session on another server
+than its project. It works in a clone of its own, on its `ucch/…` branch;
+settling brings the commits to the project and merges them as usual. Files
+git ignores, such as `.env` and `node_modules`, are not in the clone. A
+session stays on the server it was started on.
+
+**A delegated task.** Name a server when you ask for a subagent ("run the
+tests on worker-2"). It starts from a copy of the asking session's files,
+uncommitted changes included. Its changes come back as a branch in that
+session's repository, with the command that applies them; nothing is merged
+by itself. If the server is unknown, full or offline the agent is told so
+and the task does not run anywhere else.
+
+**Previews** of dev servers on a server open as usual, hot reload included.
+Main carries the traffic and the server connects only to a port the project's
+own process listens on. Agents' browser runs on main; when a session is on
+another server than its project, it cannot open that session's dev server by
+its local address.
+
+**Development databases** stay on main. A server offers them to its projects
+at `127.0.0.1:55432` (PostgreSQL) and `127.0.0.1:53306` (MySQL). UCCH writes
+that address to a new project's `.env`, and corrects it after a move if the
+line is still the one it wrote.
+
+**Offline.** Chats stay readable. New messages wait and say which server they
+wait for. A turn that was cut off continues when the server is back, unless
+something else was said in the meantime.
 
 ## Backups and restore
 
@@ -309,6 +357,9 @@ expire, it shows **Sign in again** on main, once for every server.
 - A server never receives main's `SECRET_KEY` or database access.
 - A server proves who it is with an Ed25519 key on every connection. Join
   tokens are single-use, stored hashed, and expire after 15 minutes.
+- A server reaches main's development databases by engine name only, and only
+  while something on it uses that engine. Those databases share one account, so
+  treat a server as able to read all of them.
 - Every request main makes of a server is on an allowlist and schema-checked;
   every path is confined to the server's data folder; git takes arguments,
   never a shell line.
@@ -323,6 +374,7 @@ expire, it shows **Sign in again** on main, once for every server.
   lose up to about a minute of edits. Server-to-server connections
   (`UCCH_DIRECT_URL`) are not used yet.
 - App databases on a server are not replicated.
+- Projects with a server of their own have no second copy.
 - An intermittent server's workspaces are unavailable while that computer is
   off.
 - Remote access (UCCH Connect) is hidden at the moment, so servers need main

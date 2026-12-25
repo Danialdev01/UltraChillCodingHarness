@@ -2,15 +2,19 @@ import { NodeCallError } from "@ucch/node-link";
 import { LOCAL_NODE_ID } from "@ucch/protocol";
 import { ownerOfPath, relativeToRoot, setStorageRouter, type RemoteTarget, type StorageRouter } from "@ucch/workspace-fs";
 import type { NodeRegistry } from "./registry.js";
-import type { NodeStore, OwnerKind, WorkspacePlacement } from "./store.js";
+import { SESSION_GENERATION, type NodeStore, type OwnerKind, type ProjectPlacement, type SessionPlacement, type WorkspacePlacement } from "./store.js";
 
 /**
  * `storageFor` (plan10 C6): which node holds a path under `WORKSPACE_ROOT`.
  *
+ * The most specific answer wins: a session on a server of its own, then a
+ * project's own server, then its workspace's. A resource store or knowledge
+ * base is always its workspace's.
+ *
  * A project, resource store or knowledge base belongs to one workspace for
- * life, so that answer is cached for good. Where the workspace lives changes
- * (a move, a failover), so placements are cached until `forget` is called
- * with the workspace -- which every placement change does.
+ * life, and a session to one server, so those are cached for good. Where a
+ * workspace or project lives changes (a move, a failover), so placements are
+ * cached until `forget` or `forgetProject` -- which every change calls.
  *
  * A workspace on `local` routes nowhere: its paths stay plain `node:fs`. A
  * workspace on a node that is offline fails fast with that node's name
@@ -25,6 +29,11 @@ export class NodeOfflineError extends NodeCallError {
 
 export interface WorkspaceLocation {
   workspaceId: string;
+  /**
+   * What the files are fenced, journaled and held under: the workspace's
+   * id, or the project's or session's own when it has a server of its own.
+   */
+  scope: string;
   nodeId: string;
   generation: number;
 }
@@ -34,6 +43,9 @@ export class StorageResolver {
   private readonly placements = new Map<string, Promise<WorkspacePlacement | null>>();
   /** The same placements once known, for the few synchronous callers. */
   private readonly known = new Map<string, WorkspacePlacement | null>();
+  private readonly projects = new Map<string, Promise<ProjectPlacement | null>>();
+  private readonly knownProjects = new Map<string, ProjectPlacement>();
+  private readonly sessions = new Map<string, SessionPlacement>();
 
   constructor(
     private readonly options: { store: NodeStore; registry: NodeRegistry; workspaceRoot: string },
@@ -48,6 +60,61 @@ export class StorageResolver {
       this.placements.clear();
       this.known.clear();
     }
+  }
+
+  /** A project's server changed, or its row did. */
+  forgetProject(projectId: string): void {
+    this.projects.delete(projectId);
+    this.knownProjects.delete(projectId);
+  }
+
+  /** Where a project says it is; `nodeId` null when it follows its workspace. */
+  projectPlacementOf(projectId: string): Promise<ProjectPlacement | null> {
+    const cached = this.projects.get(projectId);
+    if (cached) return cached;
+    const p: Promise<ProjectPlacement | null> = this.options.store.projectPlacement(projectId).then(
+      (placement) => {
+        // A miss is not cached: the row may simply not be written yet. Nor
+        // is an answer from before a `forgetProject`.
+        if (this.projects.get(projectId) === p) {
+          if (placement) this.knownProjects.set(projectId, placement);
+          else this.projects.delete(projectId);
+        }
+        return placement;
+      },
+      (e) => {
+        if (this.projects.get(projectId) === p) this.projects.delete(projectId);
+        throw e;
+      },
+    );
+    this.projects.set(projectId, p);
+    return p;
+  }
+
+  private async sessionOf(projectId: string, hash: string): Promise<SessionPlacement | null> {
+    const key = `${projectId}/${hash}`;
+    const cached = this.sessions.get(key);
+    if (cached) return cached;
+    const session = await this.options.store.sessionPlacement(projectId, hash);
+    if (session) this.sessions.set(key, session);
+    return session;
+  }
+
+  /** Whether a session's folder is a clone on a server of its own, rather than a worktree of the project's repository. */
+  async sessionElsewhere(projectId: string, hash: string): Promise<boolean> {
+    return Boolean((await this.sessionOf(projectId, hash))?.nodeId);
+  }
+
+  /** The server a project's checkout is on. */
+  async nodeOfProject(projectId: string): Promise<string> {
+    const project = await this.projectPlacementOf(projectId);
+    if (!project) return LOCAL_NODE_ID;
+    return project.nodeId ?? (await this.placementOf(project.workspaceId))?.primaryNodeId ?? LOCAL_NODE_ID;
+  }
+
+  /** The server a thread's work runs on. */
+  async nodeOfThread(thread: { projectId: string; nodeId?: string | null }): Promise<string> {
+    return thread.nodeId ?? this.nodeOfProject(thread.projectId);
   }
 
   async workspaceOf(kind: OwnerKind, id: string): Promise<string | null> {
@@ -81,11 +148,32 @@ export class StorageResolver {
   async locate(path: string): Promise<WorkspaceLocation | null> {
     const owner = ownerOfPath(this.options.workspaceRoot, path);
     if (!owner) return null;
-    const workspaceId = await this.workspaceOf(owner.kind, owner.id);
+    let workspaceId: string | null;
+    if (owner.kind === "project") {
+      const project = await this.projectPlacementOf(owner.id);
+      if (!project) return null;
+      workspaceId = project.workspaceId;
+      const session = owner.session ? await this.sessionOf(owner.id, owner.session) : null;
+      if (session?.nodeId) return { workspaceId, scope: session.threadId, nodeId: session.nodeId, generation: SESSION_GENERATION };
+      if (project.nodeId) return { workspaceId, scope: project.projectId, nodeId: project.nodeId, generation: project.generation };
+    } else {
+      workspaceId = await this.workspaceOf(owner.kind, owner.id);
+    }
     if (!workspaceId) return null;
     const placement = await this.placementOf(workspaceId);
     if (!placement) return null;
-    return { workspaceId, nodeId: placement.primaryNodeId, generation: placement.generation };
+    return { workspaceId, scope: workspaceId, nodeId: placement.primaryNodeId, generation: placement.generation };
+  }
+
+  /** What can hold a run in this folder (`RunGate`): a move of its workspace, or of its project. */
+  async holdsOf(path: string): Promise<string[]> {
+    const where = await this.locate(path);
+    if (!where) return [];
+    const owner = ownerOfPath(this.options.workspaceRoot, path);
+    // A session on another server stays put whatever moves.
+    const project = owner?.kind === "project" ? owner.id : null;
+    const session = project && owner?.session ? await this.sessionOf(project, owner.session) : null;
+    return session?.nodeId ? [where.scope] : [...new Set([where.scope, ...(project ? [project] : [])])];
   }
 
   /**
@@ -96,10 +184,22 @@ export class StorageResolver {
   isRemoteCached(path: string): boolean {
     const owner = ownerOfPath(this.options.workspaceRoot, path);
     if (!owner) return false;
-    const workspaceId = this.owners.get(`${owner.kind}:${owner.id}`);
+    const session = owner.session ? this.sessions.get(`${owner.id}/${owner.session}`) : undefined;
+    if (session?.nodeId) return session.nodeId !== LOCAL_NODE_ID;
+    const project = owner.kind === "project" ? this.knownProjects.get(owner.id) : undefined;
+    if (project?.nodeId) return project.nodeId !== LOCAL_NODE_ID;
+    const workspaceId = project?.workspaceId ?? this.owners.get(`${owner.kind}:${owner.id}`);
     if (!workspaceId) return false;
     const placement = this.known.get(workspaceId);
     return Boolean(placement && placement.primaryNodeId !== LOCAL_NODE_ID);
+  }
+
+  /** Reads ahead where these are, so `isRemoteCached` answers for them from the start. */
+  async warm(placed: readonly { projectId: string; hash?: string }[]): Promise<void> {
+    for (const { projectId, hash } of placed) {
+      await this.nodeOfProject(projectId);
+      if (hash) await this.sessionOf(projectId, hash);
+    }
   }
 
   /** The `StorageRouter` for `@ucch/workspace-fs`. */
@@ -116,7 +216,7 @@ export class StorageResolver {
       const node = await this.options.store.getNode(where.nodeId);
       throw new NodeOfflineError(node?.name ?? where.nodeId);
     }
-    return { channel, rel, generation: where.generation, nodeId: where.nodeId, workspaceId: where.workspaceId };
+    return { channel, rel, generation: where.generation, nodeId: where.nodeId, workspaceId: where.scope };
   }
 
   install(): void {

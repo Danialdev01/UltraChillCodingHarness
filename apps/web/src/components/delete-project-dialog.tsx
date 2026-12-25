@@ -33,7 +33,7 @@ import { useToast } from "@/lib/realtime";
 import type { Project } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
-type ChangedTree = { session: string | null; changes: number; canCommit: boolean };
+type ChangedTree = { session: string | null; changes: number; canCommit: boolean; offline?: boolean };
 type Choice = "commit" | "discard";
 type Stage = "idle" | "pushing" | "deleting";
 
@@ -97,6 +97,8 @@ export function DeleteProjectDialog({
   const dirty = trees?.filter((tree) => tree.changes > 0) ?? [];
   const total = dirty.reduce((sum, tree) => sum + tree.changes, 0);
   const hasChanges = dirty.length > 0;
+  /** Its server cannot be asked what is uncommitted there. */
+  const offline = dirty.some((tree) => tree.offline);
   const canCommit = dirty.every((tree) => tree.canCommit);
   const effectiveChoice: Choice = canCommit ? choice : "discard";
 
@@ -331,7 +333,7 @@ export function DeleteProjectDialog({
                   )}
                 </span>
                 <span className="fd-mono shrink-0 text-(--fd-text)">
-                  {tree.changes} {tree.changes === 1 ? "file" : "files"}
+                  {tree.offline ? "server offline" : `${tree.changes} ${tree.changes === 1 ? "file" : "files"}`}
                 </span>
               </li>
             ))}
@@ -348,6 +350,7 @@ export function DeleteProjectDialog({
             }}
             disabled={busy}
             commitDisabled={!canCommit}
+            offline={offline}
             total={total}
             refs={choiceRefs}
           />
@@ -381,7 +384,9 @@ export function DeleteProjectDialog({
               <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               {canCommit
                 ? `These ${total} ${total === 1 ? "change" : "changes"} will be lost for good.`
-                : "Some files are outside a Git repository, so they can't be pushed. They will be lost for good — back them up first if you need them."}
+                : offline
+                  ? "A server this project is on is offline, so its uncommitted changes can't be checked. Whatever is there will be deleted for good once it is back."
+                  : "Some files are outside a Git repository, so they can't be pushed. They will be lost for good — back them up first if you need them."}
             </p>
           )}
 
@@ -436,6 +441,7 @@ function ChoiceCards({
   onChange,
   disabled,
   commitDisabled,
+  offline,
   total,
   refs,
 }: {
@@ -444,12 +450,13 @@ function ChoiceCards({
   disabled: boolean;
   /** Some tree is outside a repository, so only discarding is possible. */
   commitDisabled: boolean;
+  offline: boolean;
   total: number;
   refs: React.RefObject<Record<Choice, HTMLButtonElement | null>>;
 }) {
   const options = [
     { value: "commit" as const, title: "Commit & push", hint: "Save them to the remote first", off: commitDisabled },
-    { value: "discard" as const, title: "Discard", hint: `Throw away all ${total} ${total === 1 ? "change" : "changes"}`, off: false },
+    { value: "discard" as const, title: "Discard", hint: offline ? "Delete without checking" : `Throw away all ${total} ${total === 1 ? "change" : "changes"}`, off: false },
   ];
   const enabled = options.filter((option) => !option.off);
 

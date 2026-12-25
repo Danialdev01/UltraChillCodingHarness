@@ -48,7 +48,8 @@ export interface RemoteHostOptions {
   credentialsDone?: (nodeId: string, ref: CredentialRef) => void;
   /** Counts runs per workspace and holds new ones during a move (plan10 D3); with `workspaceOf`. */
   gate?: RunGate;
-  workspaceOf?: (path: string) => Promise<string | null>;
+  /** What can hold a run in this folder: its placement key, and its project while on the project's own server. */
+  workspaceOf?: (path: string) => Promise<string | readonly string[] | null>;
 }
 
 export interface TranslatedSpawn {
@@ -239,8 +240,8 @@ export class RoutedProcessHost implements ProcessHost {
     const ready = (async () => {
       const { gate, workspaceOf } = this.options;
       if (gated && gate && workspaceOf) {
-        const workspaceId = await workspaceOf(spec.cwd).catch(() => null);
-        if (workspaceId) leave = gate.enter(workspaceId);
+        const held = await workspaceOf(spec.cwd).catch(() => null);
+        if (held) leave = gate.enterAll(typeof held === "string" ? [held] : held);
       }
       const target = await routeOf(spec.cwd);
       if (!target) return this.options.local.spawn(spec);

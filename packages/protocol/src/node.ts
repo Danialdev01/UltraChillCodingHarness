@@ -18,7 +18,7 @@ import { z } from "zod";
 
 export const NODE_PROTOCOL = 1 as const;
 /** The node runtime's release: main shows "Update" when a node reports another (plan10 B8). */
-export const NODE_RELEASE = "0.1.0";
+export const NODE_RELEASE = "0.2.0";
 
 /** The context string an `auth` signature covers, so a signature can never be replayed elsewhere. */
 export const NODE_AUTH_CONTEXT = "ucch-node-v1";
@@ -66,6 +66,8 @@ export const NodeCapacity = z.object({
   /** CPU utilization across all reported cores, added by newer nodes. */
   cpuPercent: z.number().min(0).max(100).optional(),
   runs: z.number().int().nonnegative(),
+  /** Most agent runs the node takes at once (`UCCH_MAX_RUNS`), added by newer nodes. */
+  maxRuns: z.number().int().positive().optional(),
 });
 export type NodeCapacity = z.infer<typeof NodeCapacity>;
 
@@ -463,6 +465,17 @@ export const NODE_METHODS = {
    * call's `in` stream is what the bridge wrote, `out` is main's answer, and
    * the call lasts as long as the connection -- which, there, is the lease.
    */
+  /**
+   * One connection to a dev server on the node, both ways, for a preview.
+   * `host` is the project's own loopback address; the node connects only to
+   * a listener that is the project's. `probe`: only whether there is one.
+   */
+  "tcp.connect": {
+    params: z.object({ projectId: z.string().uuid(), host: z.string().regex(/^127(\.\d{1,3}){3}$/), port: z.number().int().min(1).max(65535), probe: z.boolean().optional() }).strict(),
+    result: z.object({ open: z.boolean() }),
+  },
+  /** node → main: one connection to the shared development database server. The node names an engine, never an address. */
+  "devdb.connect": { params: z.object({ engine: z.enum(["postgresql", "mysql"]) }).strict(), result: z.object({}) },
   "bridge.connect": { params: z.object({}), result: z.object({}) },
   "creds.writeback": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({ accepted: z.boolean(), version: z.number().int() }) },
   "device.account": {
@@ -537,8 +550,11 @@ export type NodeResult<M extends NodeMethod> = z.infer<(typeof NODE_METHODS)[M][
 /** The `sync.*` methods a personal device calls on main (plan14 §3). */
 export const SYNC_METHODS = ["sync.index", "sync.read", "sync.write", "sync.record", "sync.done", "sync.chunks.missing", "sync.chunk.put", "sync.chunk.get", "sync.lease", "sync.turn", "sync.upload", "sync.queue", "sync.projects"] as const satisfies readonly NodeMethod[];
 
+/** Where a worker offers main's development databases to the projects on it (loopback only). */
+export const NODE_DEV_DB_PORTS = { postgresql: 55432, mysql: 53306 } as const;
+
 /** Methods a node calls on main. */
-export const NODE_TO_MAIN: readonly NodeMethod[] = ["device.account", "bridge.connect", "creds.writeback", "creds.lease", "usage.upload", "projects.stub", "projects.unstub", ...SYNC_METHODS];
+export const NODE_TO_MAIN: readonly NodeMethod[] = ["device.account", "bridge.connect", "devdb.connect", "creds.writeback", "creds.lease", "usage.upload", "projects.stub", "projects.unstub", ...SYNC_METHODS];
 
 /** Methods only main may call. A node calling one of them is refused. */
 export const MAIN_TO_NODE = new Set<NodeMethod>(

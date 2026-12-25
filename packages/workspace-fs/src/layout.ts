@@ -140,7 +140,18 @@ export function treeFor(workspaceRoot: string, projectId: string, thread?: TreeT
  * upload staging area, the resource index cache, the trash and anything
  * outside the root.
  */
-export type PathOwner = { kind: "project" | "workspace" | "kbase"; id: string };
+export type PathOwner = {
+  kind: "project" | "workspace" | "kbase";
+  id: string;
+  /**
+   * In a session's worktree or its turn snapshots: the hash naming the
+   * folder. A session may be on another server than its project.
+   */
+  session?: string;
+};
+
+/** How `generateHash` names a session: what tells its folders from anything else beside them. */
+const SESSION_HASH = /^[a-z0-9]{12}$/;
 
 export function ownerOfPath(workspaceRoot: string, path: string): PathOwner | null {
   const idNative = nativeOwner(workspaceRoot, path);
@@ -150,7 +161,10 @@ export function ownerOfPath(workspaceRoot: string, path: string): PathOwner | nu
   const parts = rel.split(sep);
   const [first, second] = parts;
   if (first && PROJECT_ID.test(first)) return { kind: "project", id: first };
-  if ((first === ".worktrees" || first === ".uploads" || first === ".snapshots") && second && PROJECT_ID.test(second)) return { kind: "project", id: second };
+  if ((first === ".worktrees" || first === ".uploads" || first === ".snapshots") && second && PROJECT_ID.test(second)) {
+    const hash = parts[2];
+    return { kind: "project", id: second, ...(first !== ".uploads" && hash && SESSION_HASH.test(hash) ? { session: hash } : {}) };
+  }
   if (first === ".resources" && second && PROJECT_ID.test(second)) return { kind: "workspace", id: second };
   if (first === ".knowledge" && second && PROJECT_ID.test(second)) return { kind: "kbase", id: second };
   return null;

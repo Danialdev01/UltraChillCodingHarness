@@ -25,13 +25,14 @@ export { fetchProjectSessions } from "@/lib/queries/project-data"
 export async function startProjectSession(
   client: UcchClient,
   project: { id: string; workspaceId?: string },
-  options: { baseBranch?: string | null; title?: string } = {},
+  options: { baseBranch?: string | null; title?: string; serverNodeId?: string | null } = {},
 ): Promise<{ threadId: string; hash: string }> {
   const created = await client.dispatch({
     type: "thread.create",
     projectId: project.id,
     ...(options.title ? { title: options.title } : {}),
     ...(options.baseBranch ? { baseBranch: options.baseBranch } : {}),
+    ...(options.serverNodeId ? { serverNodeId: options.serverNodeId } : {}),
   })
   const event = created[0]?.event
   if (event?.type !== "thread.created" || !event.hash) throw new Error("The session could not be started.")

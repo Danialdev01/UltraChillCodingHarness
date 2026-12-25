@@ -42,6 +42,7 @@ const RESOURCES: Record<LiveResource, CacheEffect> = {
   ssh_hosts: { invalidate: [qk.sshHosts.all] },
   database_data: { invalidate: [qk.database.all] },
   workspace_members: { invalidate: [qk.members.all, qk.bootstrap()] },
+  project_placement: { invalidate: [qk.placement.all, qk.bootstrap(), qk.project.all, qk.hostLoad.all] },
   workspace_placement: { invalidate: [qk.placement.all, qk.bootstrap(), qk.hostLoad.all] },
   keys: { invalidate: [qk.keys.all] },
   git: { invalidate: [qk.git.all] },

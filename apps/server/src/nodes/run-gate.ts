@@ -28,6 +28,19 @@ export class RunGate {
   private readonly paused = new Map<string, string>();
   private readonly idle = new Map<string, Set<() => void>>();
 
+  /**
+   * Starts a run under every key it could be held by -- its workspace and
+   * its project -- or none of them when one is paused.
+   */
+  enterAll(keys: readonly string[]): () => void {
+    for (const key of keys) {
+      const reason = this.paused.get(key);
+      if (reason) throw new RunPausedError(reason);
+    }
+    const leave = [...new Set(keys)].map((key) => this.enter(key));
+    return () => leave.forEach((done) => done());
+  }
+
   /** Starts a run; the returned function ends it. Throws while the workspace is paused. */
   enter(workspaceId: string): () => void {
     const reason = this.paused.get(workspaceId);

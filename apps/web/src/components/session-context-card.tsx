@@ -252,7 +252,7 @@ function CardBody({
       )}
 
       {/* The server this workspace runs on: CPU, memory and disk, as the icon rail's gauge reads them. */}
-      <HostMeters />
+      <HostMeters threadId={threadId} />
 
       {/* The session's progress file, ticked steps of total: under the server's resources. */}
       {threadId && (
@@ -818,24 +818,32 @@ function useGitChanges(project: { id: string; hash: string; sessionHash?: string
 }
 
 /**
- * CPU, memory and disk of the server this workspace runs on: the icon
- * rail's reading (one query for both), as label, bar and figure rows.
+ * CPU, memory and disk of the server this session runs on, as label, bar
+ * and figure rows. The icon rail shows the workspace's own server.
  */
-function HostMeters() {
+function HostMeters({ threadId }: { threadId?: string | null }) {
   const workspaceId = useActiveWorkspace()?.id ?? ""
   const { data } = useQuery({
-    queryKey: qk.hostLoad.workspace(workspaceId),
-    queryFn: ({ signal }) => fetchHostLoad(workspaceId, signal),
+    queryKey: qk.hostLoad.workspace(workspaceId, threadId ?? undefined),
+    queryFn: ({ signal }) => fetchHostLoad(workspaceId, signal, threadId ?? undefined),
     enabled: Boolean(workspaceId),
     refetchInterval: HOST_POLL_MS,
     staleTime: HOST_POLL_MS,
     retry: false,
   })
-  if (!data || !data.server.online) return null
+  if (!data) return null
+  if (!data.server.online) {
+    return (
+      <p className="text-destructive border-t px-3 py-2 text-xs" data-testid="session-host">
+        {data.server.name} is offline. This session resumes when it is back.
+      </p>
+    )
+  }
   const share = (a: { usedBytes: number; totalBytes: number } | null) => (a && a.totalBytes > 0 ? (a.usedBytes / a.totalBytes) * 100 : null)
   const amount = (a: { usedBytes: number; totalBytes: number } | null) => (a ? `${formatBytes(a.usedBytes)} / ${formatBytes(a.totalBytes)}` : "—")
   return (
     <div className="flex flex-col border-t px-1.5 py-1.5" data-testid="session-host" title={`Server: ${data.server.name}`}>
+      {!data.server.local && <p className="text-muted-foreground truncate px-1.5 py-1 text-xs">On {data.server.name}</p>}
       <MeterRow label="CPU" percent={data.cpuPercent} limit={data.limits?.cpuPercent} value={data.cpuPercent === null ? "—" : `${Math.round(data.cpuPercent)}%`} />
       <MeterRow label="Memory" percent={share(data.memory)} limit={data.limits?.memoryPercent} value={amount(data.memory)} />
       <MeterRow label="Disk" percent={share(data.disk)} value={amount(data.disk)} />

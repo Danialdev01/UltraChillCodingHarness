@@ -20,6 +20,7 @@ export interface SpawnRequest {
   task: string;
   model?: string | undefined;
   background?: boolean | undefined;
+  server?: string | undefined;
 }
 
 export type SpawnOutcome = { text: string } | { error: string };
@@ -64,6 +65,7 @@ export function spawnSubagent(
           task: request.task,
           ...(request.background ? { background: true } : {}),
           ...(request.model ? { model: request.model } : {}),
+          ...(request.server ? { server: request.server } : {}),
         })}\n`,
       );
     });

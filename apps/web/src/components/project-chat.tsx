@@ -4221,7 +4221,7 @@ function composerDraft(
 function queuedLabel(ahead: number, reason: QueueReason | null, held = false): string {
   if (held) {
     // Started, then held back: the agent waits on a tool call, not to begin.
-    const why = reason === "memory" ? "server memory (RAM) is at its limit" : reason === "cpu" ? "server CPU is at its limit" : "the server is running as many agents as it allows";
+    const why = reason === "memory" ? "server memory (RAM) is at its limit" : reason === "cpu" ? "server CPU is at its limit" : reason === "offline" ? "this session's server is offline" : "the server is running as many agents as it allows";
     return `Queued — ${why}; the agent continues once there is room.`;
   }
   const first = ahead > 0 ? ` ${ahead} ${ahead === 1 ? "turn is" : "turns are"} ahead of it.` : "";
@@ -4234,6 +4234,8 @@ function queuedLabel(ahead: number, reason: QueueReason | null, held = false): s
       return `Waiting — server memory (RAM) is at its limit; this starts once memory frees up.${first}`;
     case "cpu":
       return `Waiting — server CPU is at its limit; this starts once the load drops.${first}`;
+    case "offline":
+      return `Waiting — this session's server is offline; this starts when it reconnects.${first}`;
     default:
       return `Queued — ${ahead} ahead.`;
   }

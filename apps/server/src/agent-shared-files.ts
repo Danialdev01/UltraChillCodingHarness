@@ -76,6 +76,8 @@ async function hasGit(dir: string): Promise<boolean> {
 
 export interface SharedAgentFilesOptions {
   workspaceRoot: string;
+  /** Sessions whose folder is on another server, by hash: not found by listing the project's worktrees. */
+  treesElsewhere?(projectId: string): Promise<string[]>;
   /** The project's copy was replaced from a worktree's. */
   onProjectChanged?(projectId: string, file: SharedAgentFile): Promise<void> | void;
   onError?(error: unknown): void;
@@ -173,7 +175,8 @@ export class SharedAgentFiles {
   /** The project's session worktrees by hash; not the temporary settle checkouts. */
   async #trees(projectId: string): Promise<string[]> {
     const names = await readdir(sessionTreesOf(this.options.workspaceRoot, projectId)).catch(() => [] as string[]);
-    return names.filter((name) => !name.startsWith(".")).sort();
+    const elsewhere = (await this.options.treesElsewhere?.(projectId).catch(() => [])) ?? [];
+    return [...new Set([...names.filter((name) => !name.startsWith(".")), ...elsewhere])].sort();
   }
 
   #remember(projectId: string, file: SharedAgentFile, content: Buffer): void {

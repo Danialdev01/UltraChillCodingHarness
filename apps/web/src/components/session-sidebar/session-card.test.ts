@@ -10,6 +10,10 @@ vi.mock("@/lib/view-transitions", () => ({
     React.createElement("a", { href, ...props }, children),
 }))
 
+// Which server it is on is asked of the API.
+let server: { id: string; name: string; local: boolean; online: boolean } | null = null
+vi.mock("@/lib/project-server", () => ({ useServerOf: () => server }))
+
 const { SessionCard } = await import("./session-card")
 const { HarnessIcon } = await import("@/components/harness-icon")
 
@@ -71,6 +75,15 @@ describe("SessionCard", () => {
     expect(html).toContain('href="/ws/p/bakery000001/abcdefabcdef"')
     // The details are described by the hover card.
     expect(html).toMatch(/aria-describedby="[^"]+"/)
+  })
+
+  it("names its server once the workspace uses several, and says when it is offline", () => {
+    expect(render("claude")).not.toContain("worker-2")
+    server = { id: "w", name: "worker-2", local: false, online: false }
+    const html = render("claude")
+    server = null
+    expect(html).toContain("worker-2")
+    expect(html).toContain("offline")
   })
 
   it("leaves the project out inside its group", () => {

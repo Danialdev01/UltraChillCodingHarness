@@ -17,6 +17,7 @@ import {
 } from "lucide-react"
 
 import { HarnessIcon } from "@/components/harness-icon"
+import { ServerBadge } from "@/components/server-badge"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
 import {
@@ -189,6 +190,7 @@ export function SessionCard({
                 <DeviceIcon className="size-3 shrink-0" aria-hidden />
                 <span className="min-w-0 truncate">{device.label}</span>
               </span>
+              <ServerBadge projectId={session.project.id} threadId={session.id} />
               <span className="min-w-0 flex-1" />
               <span className="text-muted-foreground shrink-0">
                 <HarnessIcon harness={session.provider} size={14} pulse={running} />

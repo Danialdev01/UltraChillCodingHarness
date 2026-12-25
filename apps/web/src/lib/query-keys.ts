@@ -76,7 +76,11 @@ export const qk = {
   connect: { all: ["connect"] as const },
   /** Settings → Admin → Servers (plan10 I6); `one` is a server's own page. */
   servers: { all: ["servers"] as const, one: (id: string) => ["servers", "one", id] as const },
-  placement: { all: ["placement"] as const, one: (workspaceId: string) => ["placement", workspaceId] as const },
+  placement: { all: ["placement"] as const, one: (workspaceId: string) => ["placement", workspaceId] as const,
+    /** Which server each project and session of a workspace is on. */
+    servers: (workspaceId: string) => ["placement", "servers", workspaceId] as const,
+    project: (hash: string) => ["placement", "project", hash] as const,
+    choices: (projectId: string) => ["placement", "choices", projectId] as const },
   /** The account's own settings (`GET /api/settings`). */
   accountSettings: () => ["account-settings"] as const,
   /** A workspace's settings (`/api/workspaces/{id}/settings`): what its new sessions open on, among others. */
@@ -110,7 +114,7 @@ export const qk = {
     ahead: (target: unknown, path: string) => ["files", "ahead", target, path] as const,
   },
   /** How loaded the server holding a workspace is (`/api/workspaces/{id}/host`), for the rail's gauge. */
-  hostLoad: { all: ["host-load"] as const, workspace: (workspaceId: string) => ["host-load", workspaceId] as const },
+  hostLoad: { all: ["host-load"] as const, workspace: (workspaceId: string, threadId?: string) => ["host-load", workspaceId, threadId ?? null] as const },
   quotas: {
     all: ["quotas"] as const,
     /** Every account's reading, for the rail. */

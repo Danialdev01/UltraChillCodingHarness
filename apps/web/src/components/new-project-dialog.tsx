@@ -36,6 +36,7 @@ import type {
 } from "@ucch/protocol";
 
 import { GitProviderMark as ProviderMark } from "@/components/git-provider-mark";
+import { ServerSelect } from "@/components/server-select";
 import { HostChoice } from "@/components/git-host-choice";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -184,6 +185,8 @@ export function NewProjectDialog({
   const [source, setSource] = React.useState<Source>("git");
   const [stage, setStage] = React.useState<"idle" | "repo" | "creating" | "cloning">("idle");
   const [error, setError] = React.useState<string | null>(null);
+  /** The server it goes on; null with only one, or before the choices are in. */
+  const [serverId, setServerId] = React.useState<string | null>(null);
 
   /** The name the project takes, whichever tab its code comes from. */
   const [name, setName] = React.useState("");
@@ -559,7 +562,7 @@ export function NewProjectDialog({
         toSend = { ...command, repoUrl: repo.cloneUrl, ...accountOf(accountId), branch: repo.defaultBranch };
       }
 
-      const created = await createProject({ workspaceId, ...toSend }, setStage);
+      const created = await createProject({ workspaceId, ...toSend, ...(serverId ? { serverNodeId: serverId } : {}) }, setStage);
 
       // The project is fine without its database, so it opens either way and
       // the reason travels with it.
@@ -1017,6 +1020,18 @@ export function NewProjectDialog({
                   Lower-case letters, digits and underscores, starting with a letter.
                 </p>
               </div>
+            )}
+
+            {open && (
+              <ServerSelect of={{ workspaceId }} prefer="best" value={serverId} onChange={setServerId} disabled={busy}>
+                {(cards) => (
+                  <fieldset className="flex flex-col gap-1.5" disabled={busy}>
+                    <legend className={cn(LABEL, "mb-1.5")}>Server</legend>
+                    {cards}
+                    <p className={HELPER}>Its files, terminals and agents run here. You can move it later under Manage → Server.</p>
+                  </fieldset>
+                )}
+              </ServerSelect>
             )}
 
             <div className="grid gap-3 sm:grid-cols-2">

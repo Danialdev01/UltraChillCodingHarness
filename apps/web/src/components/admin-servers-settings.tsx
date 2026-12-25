@@ -31,6 +31,7 @@ import { NativeSelect } from "@/components/ui/native-select"
 import { PasswordInput } from "@/components/ui/password-input"
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs"
 import { XtermPane } from "@/components/xterm-pane"
+import { ApiError } from "@/lib/connect-api"
 import { reauthenticate } from "@/lib/api-keys"
 import { websocketOrigin } from "@/lib/client"
 import { qk } from "@/lib/query-keys"
@@ -500,7 +501,7 @@ function ServerDialog({
           <TabsList>
             <TabsTab value="system">System</TabsTab>
             {!summary.local && <TabsTab value="console">Console</TabsTab>}
-            <TabsTab value="workspaces">Workspaces</TabsTab>
+            <TabsTab value="workspaces">Hosted here</TabsTab>
             <TabsTab value="actions">Actions</TabsTab>
             <TabsIndicator />
           </TabsList>
@@ -573,10 +574,22 @@ function ServerDialog({
           <TabsPanel value="workspaces">
             {!detail.data ? (
               <ListRowsSkeleton rows={3} />
-            ) : detail.data.workspaces.length === 0 ? (
-              <p className="text-muted-foreground text-sm">No workspace lives on this server.</p>
+            ) : detail.data.workspaces.length + (detail.data.hosted?.projects.length ?? 0) + (detail.data.hosted?.sessions.length ?? 0) === 0 ? (
+              <p className="text-muted-foreground text-sm">Nothing lives on this server.</p>
             ) : (
               <ul className="flex flex-col divide-y rounded-lg border">
+                {detail.data.hosted?.projects.map((p) => (
+                  <li key={p.id} className="flex items-center gap-2 px-3 py-2 text-sm">
+                    <span className="min-w-0 truncate font-medium">{p.name}</span>
+                    <Badge tone="outline">project</Badge>
+                  </li>
+                ))}
+                {detail.data.hosted?.sessions.map((s) => (
+                  <li key={s.id} className="flex items-center gap-2 px-3 py-2 text-sm">
+                    <span className="min-w-0 truncate font-medium">{s.title}</span>
+                    <Badge tone="outline">session</Badge>
+                  </li>
+                ))}
                 {detail.data.workspaces.map((w) => (
                   <li key={w.workspaceId} className="flex items-center gap-2 px-3 py-2 text-sm">
                     <span className="font-medium">{w.name}</span>
@@ -607,7 +620,11 @@ function ServerActions({ summary, mainVersion, onGone }: { summary: ServerSummar
 
   const act = (action: ServerAction, message: string) =>
     void run(async () => {
-      const result = await guarded(() => serverAction(summary.id, action))
+      const result = await guarded(() => serverAction(summary.id, action)).catch((e: unknown) => {
+        // Projects or sessions still on it: revoked only when that is accepted too.
+        if (action !== "revoke" || !(e instanceof ApiError) || e.code !== "hosts_work" || !window.confirm(`${e.message}\n\nRevoke it anyway?`)) throw e
+        return guarded(() => serverAction(summary.id, action, { confirmHosted: true }))
+      })
       if (action === "update" && result.started === false) setManual(result.command ?? null)
       refresh()
       if (action === "revoke") onGone()

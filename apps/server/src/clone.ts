@@ -1,10 +1,11 @@
+import { isRemotePath } from "@ucch/workspace-fs";
+import { databaseUrlOn } from "./nodes/dev-db.js";
 import { access, mkdir, readFile, readdir, rm, writeFile } from "@ucch/workspace-fs/fs";
 import { constants } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
 import type { Command, DomainEvent } from "@ucch/protocol";
 import type { DbAdapter, DbTarget } from "./db-manager/index.js";
 import {
-  databaseUrl,
   ensureDevDatabase,
   ensureGitignored,
   ensureProjectInfo,
@@ -246,7 +247,7 @@ export class CloneReactor {
     }
 
     try {
-      await writeDatabaseUrl(dest, databaseUrl(server, database.name));
+      await writeDatabaseUrl(dest, databaseUrlOn(server, database.name, await isRemotePath(dest)));
       await ensureGitignored(dest, ".env");
     } catch (error) {
       return `The database was created, but DATABASE_URL could not be written to .env: ${describe(error)}`;

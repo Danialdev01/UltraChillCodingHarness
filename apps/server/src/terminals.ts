@@ -818,7 +818,8 @@ export class TerminalReactor {
     const tree = sessionHash ? sessionTree(this.options.workspaceRoot, projectId, sessionHash) : null;
     // A workspace on a headless node (plan10 C5): its folders are there, not
     // here; the node checks the path exists when the shell opens.
-    const remote = this.options.isRemote?.(projectRoot(this.options.workspaceRoot, projectId)) ?? false;
+    // A session may be on another server than its project, either way round.
+    const remote = this.options.isRemote?.(tree ?? projectRoot(this.options.workspaceRoot, projectId)) ?? false;
     const cwd = tree && (remote || existsSync(join(tree, ".git"))) ? tree : projectRoot(this.options.workspaceRoot, projectId);
     // The clone reactor usually made this; a project created before it did,
     // or one whose clone failed, still gets a directory to stand in.

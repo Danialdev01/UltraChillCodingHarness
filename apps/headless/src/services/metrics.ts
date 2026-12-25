@@ -32,7 +32,7 @@ export function createCpuSampler(readCpus = cpus): () => number | undefined {
 
 const sampleGpus = createGpuSampler();
 
-export async function readMetrics(dataDir: string, extra: { runs: number; inflight: number; journalLag?: Record<string, number>; cpuPercent?: number }): Promise<NodeMetrics> {
+export async function readMetrics(dataDir: string, extra: { runs: number; maxRuns?: number; inflight: number; journalLag?: Record<string, number>; cpuPercent?: number }): Promise<NodeMetrics> {
   const fs = await statfs(dataDir).catch(() => null);
   const gpus = sampleGpus();
   return {
@@ -45,6 +45,7 @@ export async function readMetrics(dataDir: string, extra: { runs: number; inflig
     load1: loadavg()[0] ?? 0,
     ...(extra.cpuPercent === undefined ? {} : { cpuPercent: extra.cpuPercent }),
     runs: extra.runs,
+    ...(extra.maxRuns === undefined ? {} : { maxRuns: extra.maxRuns }),
     inflight: extra.inflight,
     journalLag: extra.journalLag ?? {},
   };

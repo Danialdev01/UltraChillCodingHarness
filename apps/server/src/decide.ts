@@ -82,6 +82,8 @@ export interface ThreadSnapshot {
   baseBranch?: string | null;
   /** Set when it works in another thread's worktree: the hash naming that folder. */
   treeHash?: string | null;
+  /** The server its folder is on when that is not the project's. */
+  nodeId?: string | null;
   /** A subagent's session: the thread whose agent started it. */
   parentThreadId?: string | null;
   /** The subscription account it is bound to; null: the default. */
@@ -141,6 +143,8 @@ export interface DeliberationSnapshot {
 
 /** Non-deterministic inputs, injected so decisions stay pure. */
 export interface DecisionContext {
+  /** The checked server a command named, when it is not where the work would be anyway. */
+  serverNodeId?: string | null;
   userId: string;
   /**
    * The server acting for `userId` on its own account -- a subagent's
@@ -240,6 +244,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           ...(command.syncTarget ? { syncTarget: true } : {}),
           ...(command.gitAccountId ? { gitAccountId: command.gitAccountId } : {}),
           ...(command.framework ? { framework: command.framework } : {}),
+          ...(ctx.serverNodeId ? { nodeId: ctx.serverNodeId } : {}),
         },
       ]);
     }
@@ -310,6 +315,28 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         const refused = worktreeRefusal(parent.value) ?? (command.profileId ? profileRefusal(state, command.profileId, ctx.userId) : null);
         if (refused) return refused;
         const tree = parent.value.branch && parent.value.worktreeState === "ready";
+        // On another server there is no parent's folder to share: a clone of
+        // its own, from the parent's work (`nodes/repo-transfer.ts`).
+        if (ctx.serverNodeId) {
+          const profile = command.profileId ?? parent.value.profileId;
+          return ok([
+            {
+              type: "thread.created",
+              threadId: ctx.newId(),
+              projectId: project.value.id,
+              title: command.title?.trim() || "Subagent",
+              createdByUserId: ctx.userId,
+              credentialSource: "member",
+              hash,
+              parentThreadId: parent.value.id,
+              baseBranch: parent.value.branch ?? project.value.defaultBranch ?? "main",
+              branch: sessionBranch(hash),
+              nodeId: ctx.serverNodeId,
+              ...(command.readOnly ? { readOnly: true as const } : {}),
+              ...(profile ? { profileId: profile } : {}),
+            },
+          ]);
+        }
         // It bills the account its parent runs on, unless that one is spent.
         const profileId = command.profileId ?? parent.value.profileId;
         return ok([
@@ -330,6 +357,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
                   ...(parent.value.baseBranch ? { baseBranch: parent.value.baseBranch } : {}),
                   branch: parent.value.branch!,
                   treeHash: parent.value.treeHash ?? parent.value.hash!,
+                  ...(parent.value.nodeId ? { nodeId: parent.value.nodeId } : {}),
                 }
               : {}),
           },
@@ -364,6 +392,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
                   ...(source.value.baseBranch ? { baseBranch: source.value.baseBranch } : {}),
                   branch: source.value.branch!,
                   treeHash: source.value.treeHash ?? source.value.hash!,
+                  ...(source.value.nodeId ? { nodeId: source.value.nodeId } : {}),
                 }
               : {}),
           },
@@ -373,6 +402,10 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       if (command.profileId) {
         const refused = profileRefusal(state, command.profileId, ctx.userId);
         if (refused) return refused;
+      }
+      const baseBranch = command.baseBranch ?? (ctx.serverNodeId ? project.value.defaultBranch : undefined);
+      if (ctx.serverNodeId && !baseBranch) {
+        return fail("invalid", "a session on another server needs a base branch to start from");
       }
       return ok([
         {
@@ -388,9 +421,11 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           // sessions forked from the same base never share a checkout --
           // unless the project commits straight to its base, when the
           // session works in the project's checkout like the first one does.
-          ...(command.baseBranch && project.value.sessionBranches !== false
-            ? { baseBranch: command.baseBranch, branch: sessionBranch(hash) }
+          // On another server it always has a branch: the clone is its own.
+          ...(baseBranch && (project.value.sessionBranches !== false || ctx.serverNodeId)
+            ? { baseBranch, branch: sessionBranch(hash) }
             : {}),
+          ...(ctx.serverNodeId ? { nodeId: ctx.serverNodeId } : {}),
         },
       ]);
     }

@@ -52,6 +52,10 @@ describe("ownerOfPath", () => {
   it("routes checkouts, worktrees, uploads, resources and knowledge bases", () => {
     expect(ownerOfPath("/w", `/w/${P}/src/a.ts`)).toEqual({ kind: "project", id: P });
     expect(ownerOfPath("/w", `/w/.worktrees/${P}/abc/x`)).toEqual({ kind: "project", id: P });
+    // A session's folders say whose they are: it may be on another server.
+    expect(ownerOfPath("/w", `/w/.worktrees/${P}/abcdef123456/x`)).toEqual({ kind: "project", id: P, session: "abcdef123456" });
+    expect(ownerOfPath("/w", `/w/.snapshots/${P}/abcdef123456/HEAD`)).toEqual({ kind: "project", id: P, session: "abcdef123456" });
+    expect(ownerOfPath("/w", `/w/.uploads/${P}/abcdef123456`)).toEqual({ kind: "project", id: P });
     expect(ownerOfPath("/w", `/w/.uploads/${P}/u1`)).toEqual({ kind: "project", id: P });
     expect(ownerOfPath("/w", `/w/.snapshots/${P}/thread/HEAD`)).toEqual({ kind: "project", id: P });
     expect(ownerOfPath("/w", `/w/.resources/${W}/f`)).toEqual({ kind: "workspace", id: W });

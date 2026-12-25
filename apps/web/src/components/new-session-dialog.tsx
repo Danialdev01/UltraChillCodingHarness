@@ -6,6 +6,7 @@ import { CpuIcon, FolderIcon, GitBranchIcon, GitForkIcon } from "lucide-react"
 import { FOCUS, FormDialog, FormDialogFooter, FormField, PopoverSelect } from "@/components/form-dialog"
 import { HarnessIcon } from "@/components/harness-icon"
 import { BranchPicker } from "@/components/new-project-dialog"
+import { ServerSelect } from "@/components/server-select"
 import { useProviders } from "@/components/provider-picker"
 import { Segmented } from "@/components/ui/segmented"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -117,6 +118,8 @@ export function NewSessionDialog({
   const [branch, setBranch] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
+  /** The server it runs on; null leaves it on the project's. */
+  const [serverId, setServerId] = React.useState<string | null>(null)
 
   // Read afresh each time it opens: a branch made since is one to fork from.
   React.useEffect(() => {
@@ -188,6 +191,8 @@ export function NewSessionDialog({
       const session = await startProjectSession(client, project, {
         ...(ownBranch ? { baseBranch: branch } : {}),
         ...(work.length > 0 ? { title: tasksSessionTitle(work) } : {}),
+        // Away from the project's checkout it has a branch of its own whatever the setting.
+        ...(serverId ? { serverNodeId: serverId, ...(ownBranch || !project.defaultBranch ? {} : { baseBranch: project.defaultBranch }) } : {}),
       })
       if (queued) {
         // Sent by the server, one task per message, in this order; the
@@ -362,6 +367,16 @@ export function NewSessionDialog({
             {error ?? branchSetting.error?.message}
           </p>
         )
+      )}
+
+      {open && (
+        <ServerSelect of={{ projectId: project.id }} prefer="current" value={serverId} onChange={setServerId} disabled={pending}>
+          {(cards) => (
+            <FormField label="Run on" labelId="new-session-server-label" helper="On another server the session works in its own copy of the repository. Settling brings its commits back.">
+              {cards}
+            </FormField>
+          )}
+        </ServerSelect>
       )}
     </FormDialog>
   )

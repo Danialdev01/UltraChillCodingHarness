@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setStorageRouter } from "@ucch/workspace-fs";
 import { runGit } from "./git-exec.js";
 import { GitService } from "./git.js";
 import { projectDeletionCheck } from "./project-deletion.js";
@@ -56,6 +57,20 @@ describe("project deletion check", () => {
     expect(await projectDeletionCheck(root, PROJECT, git)).toEqual({ trees: [
       { session: null, changes: 1, canCommit: false },
     ] });
+  });
+
+  it("reports a checkout whose server is offline instead of failing or passing it", async () => {
+    setStorageRouter(async () => {
+      throw Object.assign(new Error("Server “worker-2” is offline"), { code: "ENODE_DOWN" });
+    });
+    try {
+      expect(await projectDeletionCheck(root, PROJECT, git, ["session00001"])).toEqual({ trees: [
+        { session: null, changes: 1, canCommit: false, offline: true },
+        { session: "session00001", changes: 1, canCommit: false, offline: true },
+      ] });
+    } finally {
+      setStorageRouter(null);
+    }
   });
 
   it("accepts a missing checkout after an interrupted clone", async () => {

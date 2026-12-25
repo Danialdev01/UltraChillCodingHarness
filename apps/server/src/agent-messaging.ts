@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { agentMessages, agentRuns, projects, threads, turns, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
+import { agentMessages, agentRuns, nodes, projects, threads, turns, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
 import { can, type Command, type DomainEvent } from "@ucch/protocol";
 import type { Principal } from "./auth.js";
 import type { EngineResult } from "./engine.js";
@@ -90,8 +90,10 @@ export class AgentMessaging {
           projectId: projects.id, projectName: projects.name, projectHash: projects.hash,
           parentThreadId: threads.parentThreadId, provider: threads.provider, status: threads.status,
           archivedAt: threads.archivedAt, settleState: threads.settleState, lastActivityAt: threads.lastActivityAt,
-          model: turns.model }).from(threads)
+          model: turns.model, server: nodes.name }).from(threads)
           .innerJoin(projects, eq(projects.id, threads.projectId))
+          .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+          .leftJoin(nodes, eq(nodes.id, sql`coalesce(${threads.nodeId}, ${projects.nodeId}, ${workspaces.primaryNodeId})`))
           // Qualified by hand: Drizzle leaves the columns of a correlated subquery bare.
           .leftJoin(turns, eq(turns.id, sql`(select t2."id" from "turns" t2 where t2."thread_id" = "threads"."id" order by t2."seq" desc limit 1)`))
           .where(and(eq(projects.workspaceId, source.workspaceId),

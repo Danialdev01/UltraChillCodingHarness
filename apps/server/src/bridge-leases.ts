@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { chmod, rm } from "@ucch/workspace-fs/fs";
 import { createServer, type Server, type Socket } from "node:net";
+import type { FleetScheduler } from "./fleet-scheduler.js";
 import type { TurnScheduler, WaitReason } from "./turn-scheduler.js";
 
 /**
@@ -77,6 +78,7 @@ export interface SpawnFrame {
   task: string;
   model?: string;
   background?: boolean;
+  server?: string;
 }
 
 /** Runs one `ucch_agent` subagent for the turn `holder` names: its answer, or why not. */
@@ -95,6 +97,8 @@ export type BrowserCaller = (
 
 export interface BridgeLeaseOptions {
   waitMs?: number;
+  /** The server a turn runs on: its tool calls start processes there. Absent: main. */
+  serverOf?: (threadId: string) => Promise<string>;
 }
 
 /** A started turn's tool calls waiting for room: how many are ahead of the first, and why. */
@@ -107,7 +111,8 @@ export interface HeldWait {
 export type HeldListener = (holder: Holder, wait: HeldWait | null) => void;
 
 export class BridgeLeases {
-  readonly #scheduler: TurnScheduler;
+  readonly #scheduler: Pick<TurnScheduler | FleetScheduler, "lease">;
+  readonly #serverOf: ((threadId: string) => Promise<string>) | null;
   readonly #waitMs: number;
   readonly #tokens = new Map<string, Holder>();
   readonly #sockets = new Set<Socket>();
@@ -153,8 +158,9 @@ export class BridgeLeases {
   /** Where browser frames go: bound late, as the browser and the turns are built after the leases. */
   setBrowser(handler: BrowserCaller): void { this.#browser = handler; }
 
-  constructor(scheduler: TurnScheduler, options: BridgeLeaseOptions = {}) {
+  constructor(scheduler: Pick<TurnScheduler | FleetScheduler, "lease">, options: BridgeLeaseOptions = {}) {
     this.#scheduler = scheduler;
+    this.#serverOf = options.serverOf ?? null;
     this.#waitMs = options.waitMs ?? LEASE_WAIT_MS;
   }
 
@@ -228,7 +234,7 @@ export class BridgeLeases {
       const end = at < 0 ? -1 : buffer.length - chunk.length + at;
       if (end < 0) return;
       asked = true;
-      let request: { type?: unknown; token?: unknown; description?: unknown; task?: unknown; model?: unknown; background?: unknown; name?: unknown; args?: unknown; op?: unknown };
+      let request: { type?: unknown; token?: unknown; description?: unknown; task?: unknown; model?: unknown; background?: unknown; server?: unknown; name?: unknown; args?: unknown; op?: unknown };
       try {
         request = JSON.parse(buffer.slice(0, end)) as typeof request;
       } catch {
@@ -265,6 +271,7 @@ export class BridgeLeases {
           task: request.task,
           ...(request.background === true ? { background: true } : {}),
           ...(typeof request.model === "string" && request.model.trim() ? { model: request.model.trim().slice(0, 200) } : {}),
+          ...(typeof request.server === "string" && request.server.trim() ? { server: request.server.trim().slice(0, 100) } : {}),
         };
         void spawner(holder, frame, gone.signal)
           .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
@@ -277,8 +284,10 @@ export class BridgeLeases {
       // Told only when the call has to wait: the turn is then held, and
       // its session reads as queued until the call has a slot or gives up.
       const call = Symbol("tool call");
-      void this.#scheduler
-        .lease({ ...holder, waitMs: this.#waitMs, signal: gone.signal, onAhead: (ahead, reason) => this.#noteWait(holder, call, { ahead, reason }) })
+      void Promise.resolve(this.#serverOf?.(holder.threadId))
+        // Not known (the thread is going): main's slots, as ever.
+        .catch(() => undefined)
+        .then((nodeId) => this.#scheduler.lease({ ...holder, ...(nodeId ? { nodeId } : {}), waitMs: this.#waitMs, signal: gone.signal, onAhead: (ahead, reason) => this.#noteWait(holder, call, { ahead, reason }) }))
         .finally(() => this.#noteWait(holder, call, null))
         .then((granted) => {
           if (!granted) {

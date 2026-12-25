@@ -101,6 +101,12 @@ export interface EngineOptions {
    */
   checkChat?: (principal: Principal) => Promise<string | null>;
   /**
+   * The server a command names, checked against the fleet as it is now
+   * (`nodes/placement.ts`): refused with why, or the id to record -- null
+   * when it is where the work would be anyway.
+   */
+  resolveServer?: (command: PlacedCommand) => Promise<{ nodeId: string | null } | { refusal: string }>;
+  /**
    * Whether the sender has provider credentials configured. Asked for a person's `thread.send`.
    */
   checkCredentials?: (principal: Principal, threadId: string) => Promise<string | null>;
@@ -124,6 +130,9 @@ const CHAT_COMMANDS: ReadonlySet<string> = new Set<Command["type"]>([
   "thread.handoff",
   "thread.handoff_to",
 ]);
+
+/** The commands that may name a server. */
+export type PlacedCommand = Extract<Command, { type: "project.create" | "thread.create" }> & { serverNodeId: string };
 
 /** The commands a storage limit stops: each one starts something that writes to disk. */
 const QUOTA_COMMANDS = new Set(["project.create", "thread.create", "thread.send", "thread.fork", "file.write"] as const);
@@ -265,7 +274,16 @@ export class OrchestrationEngine {
       return { ok: false, code: "internal", message: describeError(error) };
     }
 
+    let serverNodeId: string | null = null;
+    if ((command.type === "project.create" || command.type === "thread.create") && command.serverNodeId) {
+      if (!this.options.resolveServer) return { ok: false, code: "invalid", message: "this server has no other servers" };
+      const server = await this.options.resolveServer({ ...command, serverNodeId: command.serverNodeId });
+      if ("refusal" in server) return { ok: false, code: "conflict", message: server.refusal };
+      serverNodeId = server.nodeId;
+    }
+
     const ctx: DecisionContext = {
+      serverNodeId,
       userId: principal.userId,
       internal: principal.internal === true,
       now: new Date(),
@@ -343,6 +361,7 @@ export class OrchestrationEngine {
           branch: row.branch,
           baseBranch: row.baseBranch,
           treeHash: row.treeHash,
+          nodeId: row.nodeId,
           parentThreadId: row.parentThreadId,
           profileId: row.profileId,
           createdByUserId: row.createdByUserId,
@@ -577,6 +596,7 @@ export async function applyProjection(
           defaultBranch: event.defaultBranch,
           sessionBranches: event.sessionBranches ?? true,
           gitAccountId: event.gitAccountId ?? null,
+          nodeId: event.nodeId ?? null,
         });
         await tx.insert(projectStats).values({ projectId: event.projectId });
         break;
@@ -1055,6 +1075,7 @@ export async function applyProjection(
           // Made in another thread's worktree: one that is there already.
           worktreeState: event.branch ? (event.worktreeOf ? "ready" : "creating") : null,
           treeHash: event.treeHash ?? null,
+          nodeId: event.nodeId ?? null,
           parentThreadId: event.parentThreadId ?? null,
           readOnly: event.readOnly ?? false,
           profileId: existingProfile(event.profileId),

@@ -155,6 +155,8 @@ import { designInstructions, designPrompt, listDesigns } from "./design.js";
 import type { KnowledgeService } from "./knowledge.js";
 import { briefedPrompt, EMPTY_BRIEF, researchAsk } from "./research.js";
 import { DeltaCoalescer, isDelta } from "./delta-coalescer.js";
+import type { TurnSlots } from "./fleet-scheduler.js";
+import { LOCAL_NODE_ID } from "@ucch/protocol";
 import { TurnScheduler, type TurnKind } from "./turn-scheduler.js";
 import type { ResourceGovernor } from "./resource-governor.js";
 import { CouncilRunner } from "./council.js";
@@ -181,7 +183,7 @@ import { enabledSkills, loadSkill } from "./skills.js";
 import { assembleCliInstructions, planSessionPrefix } from "./cli-instructions.js";
 export { ompInstructions } from "./cli-instructions.js";
 import { limitResumeAt, subagentsToRecreate } from "./handoff-subagents.js";
-import { SubagentRunner, type SubagentHarness, type SubagentCall, type SubagentRequest } from "./subagents.js";
+import { SubagentRunner, type SubagentHarness, type SubagentServers, type SubagentCall, type SubagentRequest } from "./subagents.js";
 import { TurnSupervisor, type Finding, type SupervisorPolicy } from "./turn-supervisor.js";
 import type { OpenedMemory, SessionMemory } from "./session-memory.js";
 
@@ -334,7 +336,11 @@ export interface AgentOptions {
    * Where turns wait for a slot (`turn-scheduler.ts`). Absent: two CLI turns
    * per account, and no limit beyond that.
    */
-  scheduler?: TurnScheduler;
+  scheduler?: TurnSlots;
+  /** The server a thread's folder is on (`StorageResolver.nodeOfThread`). Absent: always main. */
+  /** Other servers a subagent can be put on by name, and its work brought back from. */
+  subagentServers?: SubagentServers;
+  serverOf?: (thread: { projectId: string; nodeId?: string | null }) => Promise<string>;
   /**
    * Pauses running turns at the server's CPU and memory limits (plan6 §3).
    * Absent: nothing is ever paused.
@@ -575,6 +581,7 @@ const UCCH_AGENT_HOST_TOOL = {
       task: { type: "string", description: UCCH_AGENT_ARGS.task },
       model: { type: "string", description: UCCH_AGENT_ARGS.model },
       background: { type: "boolean", description: UCCH_AGENT_ARGS.background },
+      server: { type: "string", description: UCCH_AGENT_ARGS.server },
     },
     required: ["description", "task"],
     additionalProperties: false,
@@ -764,7 +771,7 @@ export class AgentTurnReactor {
    */
   readonly #dbPrompts = new Map<string, Map<string, (decision: ApprovalDecision) => void>>();
 
-  readonly #scheduler: TurnScheduler;
+  readonly #scheduler: TurnSlots;
 
   /** Choice cards a subagent is waiting on (`SubagentRunner`). */
   readonly #choices = new ChoiceWaiters();
@@ -825,6 +832,7 @@ export class AgentTurnReactor {
             manage: (child) => this.messaging?.manage(child),
             release: (child) => this.messaging?.release(child),
             notify: async (parent, child, text) => { await this.messaging?.notify(parent, child, text); },
+            ...(options.subagentServers ? { servers: options.subagentServers } : {}),
             catalogue: () => catalogue(),
             customProvider: this.#customProvider(),
             claimCall: (threadId, request) => this.#claimCall(threadId, request),
@@ -1969,6 +1977,10 @@ export class AgentTurnReactor {
     return ended;
   }
 
+  #serverOf(thread: { projectId: string; nodeId?: string | null }): Promise<string> {
+    return this.options.serverOf?.(thread) ?? Promise.resolve(LOCAL_NODE_ID);
+  }
+
   /**
    * Puts an open turn under the resource governor (plan6 §3). Freezing a CLI
    * or OMP turn stops its process group; a native turn waits at its loop's
@@ -1981,12 +1993,15 @@ export class AgentTurnReactor {
     threadId: string,
     turnId: string,
     kind: TurnKind,
+    server: string,
     controller: AbortController,
     append: (events: readonly DomainEvent[]) => Promise<unknown>,
   ): () => void {
     const unsupervise = this.#supervise(threadId, turnId, controller, append);
     const governor = this.options.governor;
-    if (!governor) return unsupervise;
+    // The governor keeps this machine inside its limits: a process on
+    // another one is no part of them, and stopping it would free nothing.
+    if (!governor || (server !== LOCAL_NODE_ID && kind !== "native")) return unsupervise;
     let gate: { promise: Promise<void>; release: () => void } | null = null;
     const open = () => {
       gate?.release();
@@ -3278,6 +3293,8 @@ export class AgentTurnReactor {
     let limitResetsAt: string | null = null;
     // Who runs it, once resolved below: the subagent count's label.
     let runsOn: ProviderId = "native";
+    // The server its folder is on, where its processes run and wait for room.
+    let server: string = LOCAL_NODE_ID;
     // The turn's latest context reading, kept with the thread when the turn
     // ends (plan2 §1.4): `context.usage` is never stored as an event, and
     // one write per model call would be one per streamed call.
@@ -3477,6 +3494,7 @@ export class AgentTurnReactor {
         antigravityEnabled: owner.defaultProvider === "antigravity" && (this.options.providers?.antigravityEligible(owner.id) ?? false),
       });
       runsOn = provider;
+      server = await this.#serverOf(thread);
 
       // A slot, before the turn opens: over the server's limits the turn
       // waits here, with no `turns` row and nothing billed, and the thread
@@ -3491,6 +3509,7 @@ export class AgentTurnReactor {
           ownerId: thread.parentThreadId ? `${owner.id}:subagents` : owner.id,
           kind: turnKindOf(provider),
           threadId,
+          nodeId: server,
           signal: controller.signal,
           onAhead: (ahead, reason) => void write([{ type: "agent.queued", threadId, ahead, reason }]).catch(this.onError),
         });
@@ -3615,7 +3634,7 @@ export class AgentTurnReactor {
         await append([
           { type: "turn.started", threadId, turnId, provider, credentialUserId: owner.id, ...(cliModel ? { model: cliModel } : {}) },
         ]);
-        ungovern = this.#govern(threadId, turnId, turnKindOf(provider), controller, append);
+        ungovern = this.#govern(threadId, turnId, turnKindOf(provider), server, controller, append);
         // After the turn opens, so an account the project refuses shows as
         // this turn's failure, in the conversation.
         const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
@@ -3901,7 +3920,7 @@ export class AgentTurnReactor {
 
       const resolvedModel = resolveModel(model, owner.defaultModel, this.options.defaultModel);
       await append([{ type: "turn.started", threadId, turnId, model: resolvedModel, provider, credentialUserId: owner.id }]);
-      ungovern = this.#govern(threadId, turnId, "native", controller, append);
+      ungovern = this.#govern(threadId, turnId, "native", server, controller, append);
 
       // Checked after the turn is open, so a missing key surfaces as a failed
       // turn in the conversation rather than as a message that was never
@@ -4301,7 +4320,7 @@ export class AgentTurnReactor {
       }
       if (thread.provider === "claude" || thread.provider === "codex") {
         const provider = thread.provider;
-        release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId, signal: controller.signal });
+        release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId, nodeId: await this.#serverOf(thread), signal: controller.signal });
         const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
         made = await this.#compactSession(thread, owner, provider, account ? toRef(account) : null, controller.signal, idleTurn);
       } else {
@@ -4310,7 +4329,7 @@ export class AgentTurnReactor {
         if (!providers || !this.options.cliEnabled) throw new Error("OMP is disabled on this server");
         // The key first: a missing one says where to add it.
         const openrouterKey = this.#decryptKey(owner.openrouterKeyEncrypted);
-        release = await this.#scheduler.acquire({ ownerId: owner.id, kind: "omp", threadId, signal: controller.signal });
+        release = await this.#scheduler.acquire({ ownerId: owner.id, kind: "omp", threadId, nodeId: await this.#serverOf(thread), signal: controller.signal });
         // The model the session last ran on: the summary is written by it, as
         // one OMP made mid-turn would be.
         const [last] = await this.db
@@ -4636,7 +4655,7 @@ export class AgentTurnReactor {
     const account = await this.#profileFor(thread.projectId, owner, profileId ?? thread.profileId, provider);
     if (profileId && account?.id !== profileId) throw new Error("the account taking over is not one of this subject's");
     const profile = account ? toRef(account) : null;
-    const release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId: thread.id, signal });
+    const release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId: thread.id, nodeId: await this.#serverOf(thread), signal });
     try {
       if (signal.aborted) throw new Error("Stopped.");
       const resolved = await providers.resolve(owner.id, provider, profile ? { profile } : {});
@@ -4812,7 +4831,7 @@ export class AgentTurnReactor {
       if (!providers || !this.options.cliEnabled) throw new Error("reviews run on OMP, which is disabled on this server");
       // The key first: a missing one says where to add it.
       const openrouterKey = this.#decryptKey(owner.openrouterKeyEncrypted);
-      release = await this.#scheduler.acquire({ ownerId: owner.id, kind: "omp", threadId: event.reviewId });
+      release = await this.#scheduler.acquire({ ownerId: owner.id, kind: "omp", threadId: event.reviewId, nodeId: await this.#serverOf({ projectId: event.projectId, nodeId: thread?.nodeId ?? null }) });
       const model = resolveModel(undefined, owner.defaultModel, this.options.defaultModel);
       const resolved = await providers.resolve(owner.id, "omp", { openrouterKey, ompPreset: "standard" });
       const omp = resolved.provider as Partial<Pick<OmpProvider, "call">>;
@@ -5763,6 +5782,7 @@ export class AgentTurnReactor {
         task,
         background: args.background === true,
         ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
+        ...(typeof args.server === "string" && args.server.trim() ? { server: args.server.trim().slice(0, 100) } : {}),
       },
       signal,
       { turnId: input.turnId, toolUseId: call.toolCallId },

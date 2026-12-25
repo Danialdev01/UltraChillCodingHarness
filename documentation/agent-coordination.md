@@ -19,6 +19,10 @@ Set `background: true` to receive the child session ID immediately and continue 
 
 Child cards show the selected model, routing reason, subsequent harness changes, background status, transcript link, and a stop action. Completion sends a persistent message to the parent. Finish your turn when waiting for children so scheduler slots stay available.
 
+## On another server
+
+`server` on `ucch_agent` names the server the person asked for (`main` for the main one). The child then works in a clone made from its parent's folder as it stands, uncommitted changes included, not in the shared worktree. When it finishes, its commits come back as `ucch/{child}` in the parent's repository, and the result names the branch, its base, the changed files and the `git cherry-pick` that applies them. A name that matches no server returns the list of servers; one that cannot take the work returns why. Neither starts the child elsewhere. If the work cannot be brought back, the clone is kept and the result says where. See [nodes.md](nodes.md).
+
 ## Communication tools
 
 | Tool | Purpose |

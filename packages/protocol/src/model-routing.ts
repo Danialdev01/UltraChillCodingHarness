@@ -281,6 +281,7 @@ export const UCCH_AGENT_DESCRIPTION = [
   "OpenRouter (billed to a key) is used only for a model no subscription offers, or when every subscription is at its limit, and the person is asked to allow it first unless they named OpenRouter (or AnonRouter).",
   "A call for work a running subagent is already doing joins that one instead of starting a duplicate: do not clone or retry a subagent that is still running.",
   "The subagent works in this session's folder but cannot see this conversation: make `task` self-contained.",
+  "Pass `server` only when the person names a server or machine for the work. The subagent then starts there from a copy of this folder, uncommitted changes included, and its changes come back as a git branch, not as edits here; the result says how to apply them.",
   "Call it several times in one message to run independent subagents at once. It can take many minutes.",
 ].join(" ");
 
@@ -289,6 +290,7 @@ export const UCCH_AGENT_ARGS = {
   description: "A few words for the person: what this subagent is for.",
   task: "Everything the subagent needs to do the work, self-contained.",
   background: "Return the child session ID immediately so you can keep working and exchange messages. Defaults to false.",
+  server: "The server the person asked to run this on, by its name (\"main\" for the main one). Omit to run where this session runs.",
   model: 'The model or harness the person asked for, in their words ("opus 5.5", "gpt6 sol", "kimi k2"). Omit for this session\'s own.',
 } as const;
 
@@ -309,6 +311,7 @@ export const UCCH_AGENT_GUIDE = [
   "Never clone or retry a running subagent; the server carries it past limits.",
   "For coordinated work use background=true, continue independent work, and use ucch_message and ucch_agent_status to coordinate. End your turn when waiting; completion messages resume you without holding a scheduler slot.",
   "If a model name is ambiguous, pick the closest candidate listed, or ask the person.",
+  "When the person names a server for a subagent, pass it as `server`; never choose one yourself, and never run the work elsewhere when that server is unavailable: quote the error and ask. Its changes come back as a branch: review it, commit your own work, then run the command the result gives.",
 ].join("\n");
 
 /**
