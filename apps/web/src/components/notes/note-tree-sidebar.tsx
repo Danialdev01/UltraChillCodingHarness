@@ -74,7 +74,7 @@ export function NoteTreeSidebar({
   )
 
   return (
-    <aside className="bg-sidebar/40 flex w-60 shrink-0 flex-col border-l">
+    <aside className="bg-sidebar/40 flex w-full shrink-0 flex-col md:w-60 md:border-l">
       <div className="flex h-10 items-center justify-between border-b px-3">
         <span className="text-muted-foreground truncate text-[11px] font-medium tracking-wide uppercase">
           Pages
@@ -196,7 +196,7 @@ function TreeRow({ node, depth, ...actions }: TreeActions & { node: NoteTree; de
         }}
         data-drop={zone ?? undefined}
         className={cn(
-          "group/row ucch-tree-row relative flex h-7 cursor-pointer items-center gap-1 pr-1 text-sm",
+          "group/row ucch-tree-row relative flex h-7 max-md:h-10 cursor-pointer items-center gap-1 pr-1 text-sm",
           active
             ? "bg-ucch-active-bg text-ucch-active"
             : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -224,7 +224,7 @@ function TreeRow({ node, depth, ...actions }: TreeActions & { node: NoteTree; de
           {node.icon ?? <FileTextIcon className="text-muted-foreground inline size-3.5" />}
         </span>
         <span className="min-w-0 flex-1 truncate">{titleOrUntitled(node.title)}</span>
-        <span className="flex shrink-0 items-center opacity-0 group-hover/row:opacity-100 focus-within:opacity-100">
+        <span className="flex shrink-0 items-center opacity-0 group-hover/row:opacity-100 pointer-coarse:opacity-100 focus-within:opacity-100">
           <DropdownMenu>
             <DropdownMenuTrigger
               render={<Button variant="ghost" size="icon-xs" title="Page actions" />}

@@ -711,6 +711,7 @@ const TitleField = React.forwardRef<
         <textarea
           ref={ref}
           aria-label="Title"
+          data-own-text-size
           rows={1}
           value={value}
           maxLength={TASK_TITLE_MAX}

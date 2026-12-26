@@ -71,10 +71,10 @@ export function ComposerDivider() {
 }
 
 /**
- * How the text is set. 16px on a phone: iOS zooms the page into any field set
- * smaller, and does not zoom back out.
+ * How the text is set. On a phone it is the chosen Mobile font size, like every
+ * field (`globals.css`); the writing layer behind it must match.
  */
-export const COMPOSER_TEXT = "px-0 py-1.5 text-base sm:text-sm";
+export const COMPOSER_TEXT = "px-0 py-1.5 text-base md:text-sm";
 
 /**
  * The composer's text box: borderless inside the shell's ring, one line to

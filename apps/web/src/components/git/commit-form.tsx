@@ -96,8 +96,7 @@ export function CommitForm({
           maxLength={200}
           disabled={busy || generating}
           aria-label="Commit summary"
-          // 16px on a phone: iOS zooms the page into any smaller field.
-          className="h-8 min-w-0 flex-1 text-xs max-md:h-10 max-md:text-[16px]"
+          className="h-8 min-w-0 flex-1 text-xs max-md:h-10"
         />
         {onGenerate && (
           <Button
@@ -124,7 +123,7 @@ export function CommitForm({
         maxLength={5000}
         disabled={busy || generating}
         aria-label="Commit description"
-        className="min-h-16 resize-none text-xs max-md:h-16 max-md:text-[16px]"
+        className="min-h-16 resize-none text-xs max-md:h-16"
       />
       <Button type="submit" size="sm" disabled={!canCommit} className="justify-start gap-2 max-md:h-10">
         {busy ? <Loader2Icon className="animate-spin" /> : <GitCommitHorizontalIcon />}

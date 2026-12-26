@@ -59,7 +59,7 @@ export function PublicTimeline({ slug }: { slug: string }) {
   const days = groupByDay(commits)
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl px-8 py-10">
+      <div className="mx-auto w-full max-w-3xl px-4 py-10 md:px-8">
         <ol className="relative border-l pl-6">
           {days.map(([day, items]) => (
             <li key={day} className="mb-8 last:mb-0">

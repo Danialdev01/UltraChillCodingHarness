@@ -106,8 +106,9 @@ export function BrowserView({
   const full = open >= data.maxTabs
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <aside className="flex w-64 shrink-0 flex-col border-r">
+    <div className="flex min-h-0 min-w-0 flex-1 max-md:flex-col">
+      {/* On a phone the tabs are a short list above the page, not a column beside it. */}
+      <aside className="flex shrink-0 flex-col max-md:max-h-[35%] max-md:border-b md:w-64 md:border-r">
         <div className="flex h-10 shrink-0 items-center gap-2 border-b pr-1.5 pl-3 text-sm">
           <span className="font-medium">Tabs</span>
           <span className="text-muted-foreground text-xs tabular-nums" title="Open in this session, and the most it may have">
@@ -214,7 +215,7 @@ function SessionGroup({
             <button
               type="button"
               aria-label={`Close ${tab.name || tab.title || tab.id}`}
-              className="invisible mt-0.5 rounded p-0.5 text-muted-foreground group-hover:visible hover:text-foreground focus-visible:visible"
+              className="invisible mt-0.5 rounded p-0.5 pointer-coarse:visible text-muted-foreground group-hover:visible hover:text-foreground focus-visible:visible"
               onClick={() => onClose(tab.id)}
             >
               <XIcon className="size-3.5" />
@@ -434,9 +435,9 @@ function LiveTab({
             className="h-7 text-xs"
           />
         </form>
-        <Button size="sm" variant={controlling ? "default" : "outline"} disabled={!connected || someoneElse} onClick={toggleControl}>
+        <Button size="sm" variant={controlling ? "default" : "outline"} disabled={!connected || someoneElse} onClick={toggleControl} aria-label={controlling ? "Hand back" : "Take control"}>
           <HandIcon />
-          {controlling ? "Hand back" : "Take control"}
+          <span className="max-md:hidden">{controlling ? "Hand back" : "Take control"}</span>
         </Button>
       </div>
       <div className="flex h-7 shrink-0 items-center gap-2 border-b px-3 text-xs text-muted-foreground">

@@ -424,6 +424,7 @@ function NameInput({ kind, depth }: { kind: "file" | "folder"; depth: number }) 
         />
         <input
           autoFocus
+          data-own-text-size
           placeholder={kind === "folder" ? "folder name" : "file name"}
           className="placeholder:text-muted-foreground min-w-0 flex-1 bg-transparent text-(length:--tree-font-size) outline-hidden"
           onKeyDown={(e) => {

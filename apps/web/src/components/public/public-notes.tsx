@@ -60,21 +60,23 @@ export function PublicNotes({ slug, noteId }: { slug: string; noteId: string | n
 
   return (
     <NotesProvider value={context}>
-      <aside className="bg-sidebar/40 hidden w-64 shrink-0 flex-col overflow-y-auto border-r py-2 sm:flex">
-        {notes && rootId ? (
-          <PageTree notes={notes} parentId={rootId} rootId={rootId} slug={slug} activeId={activeId} depth={0} />
-        ) : (
-          <ListRowsSkeleton rows={5} className="flex flex-col gap-2 px-3 py-2" />
-        )}
-      </aside>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-        {error ? (
-          <p className="text-muted-foreground p-8 text-sm">{error}</p>
-        ) : note && note.id === activeId ? (
-          <NoteReader key={note.id} note={note} />
-        ) : (
-          <NotePageSkeleton />
-        )}
+      <div className="flex min-h-0 min-w-0 flex-1 max-md:flex-col">
+        <aside className="bg-sidebar/40 flex shrink-0 flex-col overflow-y-auto py-2 max-md:max-h-[30%] max-md:border-b md:w-64 md:border-r">
+          {notes && rootId ? (
+            <PageTree notes={notes} parentId={rootId} rootId={rootId} slug={slug} activeId={activeId} depth={0} />
+          ) : (
+            <ListRowsSkeleton rows={5} className="flex flex-col gap-2 px-3 py-2" />
+          )}
+        </aside>
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          {error ? (
+            <p className="text-muted-foreground p-8 text-sm">{error}</p>
+          ) : note && note.id === activeId ? (
+            <NoteReader key={note.id} note={note} />
+          ) : (
+            <NotePageSkeleton />
+          )}
+        </div>
       </div>
     </NotesProvider>
   )

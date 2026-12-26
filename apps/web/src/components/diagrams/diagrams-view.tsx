@@ -39,7 +39,7 @@ export function DiagramsView({ project }: { project: Project }) {
         <div
           role="tablist"
           aria-label="Diagram"
-          className="bg-muted/40 flex items-center gap-0.5 overflow-x-auto rounded-lg border p-0.5"
+          className="bg-muted/40 no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-lg border p-0.5"
         >
           {DIAGRAM_KINDS.map(({ id, label }) => {
             const Icon = ICONS[id]

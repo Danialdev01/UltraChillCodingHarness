@@ -29,11 +29,11 @@ export function DocViewTabs({
   const [settingsOpen, setSettingsOpen] = React.useState(false)
 
   return (
-    <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-4">
+    <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-2 md:px-4">
       <div
         role="tablist"
         aria-label="Documentation view"
-        className="bg-muted/40 flex items-center gap-0.5 overflow-x-auto rounded-lg border p-0.5"
+        className="bg-muted/40 no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-lg border p-0.5"
       >
         {DOC_VIEWS.map(({ id, label }) => (
           <button

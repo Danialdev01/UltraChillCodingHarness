@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { usePathname, useSearchParams } from "next/navigation"
-import { ChevronRightIcon, FileIcon } from "lucide-react"
+import { ArrowLeftIcon, ChevronRightIcon, FileIcon } from "lucide-react"
 
 import { FileTypeIcon } from "@/components/file-type-icon"
 import { CodeLinesSkeleton, ListRowsSkeleton } from "@/components/page-skeletons"
@@ -77,7 +77,8 @@ export function PublicDocuments({ slug }: { slug: string }) {
 
   return (
     <>
-      <aside className="bg-sidebar/40 flex w-64 shrink-0 flex-col overflow-y-auto border-r py-2">
+      {/* A phone shows the list or the file, never both. */}
+      <aside className={cn("bg-sidebar/40 flex w-full shrink-0 flex-col overflow-y-auto py-2 md:w-64 md:border-r", path && "max-md:hidden")}>
         {error ? (
           <p className="text-muted-foreground px-3 text-xs">{error}</p>
         ) : tree ? (
@@ -89,10 +90,18 @@ export function PublicDocuments({ slug }: { slug: string }) {
           <ListRowsSkeleton rows={8} className="flex flex-col gap-2 px-3 py-2" />
         )}
       </aside>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", !path && "max-md:hidden")}>
         {path ? (
           <>
             <div className="flex h-9 shrink-0 items-center gap-2 border-b px-3 text-xs">
+              <button
+                type="button"
+                aria-label="Back to files"
+                onClick={() => router.push(pathname)}
+                className="text-muted-foreground hover:text-foreground -ml-1 flex size-8 shrink-0 items-center justify-center rounded-md md:hidden"
+              >
+                <ArrowLeftIcon className="size-4" />
+              </button>
               <FileTypeIcon name={path} kind="file" className="size-3.5" />
               <span className="truncate font-medium">{path}</span>
             </div>

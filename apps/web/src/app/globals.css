@@ -331,6 +331,19 @@
 }
 
 /*
+ * On a phone, text typed into a field is the chosen Mobile font size -- the
+ * root size -- whatever the field's own class says. Outside every layer so it
+ * beats the utilities, and without weight of its own so an inline size still
+ * wins. Headings that are edited in place, and the file tree's name field,
+ * which has its own setting, opt out with `data-own-text-size`.
+ */
+@media (max-width: 767px) {
+  :where(input, textarea, select):where(:not([data-own-text-size])) {
+    font-size: 1rem;
+  }
+}
+
+/*
  * Colour transitions only while the theme is switching -- the provider sets
  * this class for a moment. Left on permanently, every hover would feel slow.
  */

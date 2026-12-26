@@ -33,11 +33,11 @@ export function PublicShell({ project, children }: { project: PublicProject; chi
       <SkipLink />
       {/* Once the first tab is idle, the other two and the page reader load behind it. */}
       <Prefetch hrefs={TABS.map((tab) => publicHref(project.slug, tab.id))} chunks={READER} />
-      <header className="flex h-12 shrink-0 items-center gap-4 border-b px-4">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3 md:gap-4 md:px-4">
         <TransitionLink href={publicHref(project.slug, "notes")} className="min-w-0 truncate text-sm font-semibold">
           {project.name}
         </TransitionLink>
-        <nav className="flex items-center gap-1" aria-label="Sections">
+        <nav className="flex shrink-0 items-center gap-1" aria-label="Sections">
           {TABS.map((tab) => {
             const href = publicHref(project.slug, tab.id)
             const active = pathname === href || pathname.startsWith(href + "/")
@@ -57,8 +57,8 @@ export function PublicShell({ project, children }: { project: PublicProject; chi
             )
           })}
         </nav>
-        <span className="text-muted-foreground ml-auto inline-flex items-center gap-1.5 text-xs">
-          <LockIcon className="size-3" /> Read-only
+        <span className="text-muted-foreground ml-auto inline-flex shrink-0 items-center gap-1.5 text-xs">
+          <LockIcon className="size-3" /> <span className="max-md:sr-only">Read-only</span>
         </span>
       </header>
       <main id={MAIN_CONTENT_ID} tabIndex={-1} className="flex min-h-0 flex-1 focus-visible:outline-none">

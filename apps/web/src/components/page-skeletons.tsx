@@ -237,7 +237,7 @@ export function ConversationSkeleton() {
 export function NotesSkeleton() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-11 shrink-0 items-center justify-between border-b px-4">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-2 md:px-4">
         <Skeleton className="h-8 w-72 rounded-lg" />
         <Skeleton className="size-7 rounded-md" />
       </div>
@@ -253,7 +253,7 @@ export function NotesSkeleton() {
             <Skeleton className="size-6 rounded-md" />
           </div>
           <div className="min-h-0 flex-1 overflow-hidden">
-            <div className="mx-auto w-full max-w-3xl px-8 py-12">
+            <div className="mx-auto w-full max-w-3xl px-4 py-12 md:px-8">
               <Skeleton className="mb-6 h-9 w-2/5" />
               <Skeleton className="mb-3 h-4 w-full" />
               <Skeleton className="mb-3 h-4 w-11/12" />
@@ -261,7 +261,7 @@ export function NotesSkeleton() {
             </div>
           </div>
         </div>
-        <aside className="bg-sidebar/40 flex w-60 shrink-0 flex-col border-l">
+        <aside className="bg-sidebar/40 hidden w-60 shrink-0 flex-col border-l md:flex">
           <div className="flex h-10 items-center justify-between border-b px-3">
             <Skeleton className="h-3 w-12" />
             <Skeleton className="size-6 rounded-md" />
@@ -468,7 +468,7 @@ export function CodeLinesSkeleton({ rows = 14 }: { rows?: number }) {
 /** A page of notes before it opens: the title, then a few lines. */
 export function NotePageSkeleton() {
   return (
-    <div className="mx-auto w-full max-w-3xl px-8 py-12">
+    <div className="mx-auto w-full max-w-3xl px-4 py-12 md:px-8">
       <Skeleton className="mb-6 h-9 w-2/5" />
       <Skeleton className="mb-3 h-4 w-full" />
       <Skeleton className="h-4 w-3/5" />
@@ -555,14 +555,14 @@ export function TaskColumnsSkeleton() {
 /** A public site's notes: the page tree on the left, the open page beside it. */
 export function PublicNotesSkeleton() {
   return (
-    <>
-      <aside className="bg-sidebar/40 hidden w-64 shrink-0 flex-col overflow-y-auto border-r py-2 sm:flex">
+    <div className="flex min-h-0 min-w-0 flex-1 max-md:flex-col">
+      <aside className="bg-sidebar/40 flex shrink-0 flex-col overflow-y-auto py-2 max-md:max-h-[30%] max-md:border-b md:w-64 md:border-r">
         <ListRowsSkeleton rows={5} className="flex flex-col gap-2 px-3 py-2" />
       </aside>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <NotePageSkeleton />
       </div>
-    </>
+    </div>
   )
 }
 
@@ -570,10 +570,10 @@ export function PublicNotesSkeleton() {
 export function PublicDocumentsSkeleton() {
   return (
     <>
-      <aside className="bg-sidebar/40 flex w-64 shrink-0 flex-col overflow-y-auto border-r py-2">
+      <aside className="bg-sidebar/40 flex w-full shrink-0 flex-col overflow-y-auto py-2 md:w-64 md:border-r">
         <ListRowsSkeleton rows={8} className="flex flex-col gap-2 px-3 py-2" />
       </aside>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col" />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:hidden" />
     </>
   )
 }
@@ -581,7 +581,7 @@ export function PublicDocumentsSkeleton() {
 /** A public site's history: a column of commits, a dot beside each. */
 export function PublicTimelineSkeleton() {
   return (
-    <div className="mx-auto w-full max-w-3xl px-8 py-10">
+    <div className="mx-auto w-full max-w-3xl px-4 py-10 md:px-8">
       {Array.from({ length: 6 }, (_, i) => (
         <div key={i} className="mb-5 flex gap-4">
           <Skeleton className="size-3 shrink-0 rounded-full" />
@@ -687,7 +687,7 @@ export function WorkspaceNotesSkeleton() {
           </div>
           <NotePageSkeleton />
         </div>
-        <aside className="bg-sidebar/40 flex w-60 shrink-0 flex-col border-l">
+        <aside className="bg-sidebar/40 hidden w-60 shrink-0 flex-col border-l md:flex">
           <div className="flex h-10 items-center justify-between border-b px-3">
             <Skeleton className="h-3 w-12" />
             <Skeleton className="size-6 rounded-md" />
@@ -808,8 +808,8 @@ export function TerminalWorkspaceSkeleton() {
 /** The Browser view: the sessions column, the address bar and the page. */
 export function BrowserViewSkeleton() {
   return (
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <div className="flex w-64 shrink-0 flex-col gap-2 border-r p-3 pt-0">
+    <div className="flex min-h-0 min-w-0 flex-1 max-md:flex-col">
+      <div className="flex shrink-0 flex-col gap-2 overflow-hidden p-3 pt-0 max-md:max-h-[35%] max-md:border-b md:w-64 md:border-r">
         <div className="-mx-3 flex h-10 items-center justify-between border-b px-3">
           <Skeleton className="h-3 w-16" />
           <Skeleton className="size-6 rounded-md" />
@@ -854,8 +854,8 @@ export function DesignCanvasSkeleton() {
 /** The whole Design view: its list of designs down the left, the board beside it. */
 export function DesignViewSkeleton() {
   return (
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <div className="flex w-56 shrink-0 flex-col gap-2 border-r p-2">
+    <div className="flex min-h-0 min-w-0 flex-1 max-md:flex-col">
+      <div className="flex shrink-0 flex-col gap-2 overflow-hidden p-2 max-md:max-h-[35%] max-md:border-b md:w-56 md:border-r">
         <div className="flex h-9 items-center justify-between px-1">
           <Skeleton className="h-3.5 w-16" />
           <Skeleton className="size-6 rounded-md" />

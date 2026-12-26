@@ -48,9 +48,9 @@ export function NoteReaderImpl({ note }: NoteReaderProps) {
           <img src={note.cover} alt="" className="size-full object-cover" />
         </div>
       )}
-      <div className="mx-auto w-full max-w-3xl px-8 pt-10 pb-32 md:px-12">
+      <div className="mx-auto w-full max-w-3xl px-4 pt-10 pb-32 md:px-12">
         {note.icon && <div className="mb-2 text-5xl leading-none">{note.icon}</div>}
-        <h1 className="mb-6 text-3xl font-semibold tracking-tight">{titleOrUntitled(note.title)}</h1>
+        <h1 className="mb-6 text-2xl font-semibold tracking-tight wrap-break-word md:text-3xl">{titleOrUntitled(note.title)}</h1>
         <EditorContent editor={editor} />
       </div>
     </div>

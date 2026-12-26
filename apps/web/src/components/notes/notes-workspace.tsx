@@ -8,6 +8,7 @@ import { LibraryBigIcon } from "lucide-react"
 import { DocViewTabs } from "@/components/notes/doc-view-toggle"
 import { NoteEditor } from "@/components/notes/note-editor"
 import { NotesProvider, type NotesContextValue } from "@/components/notes/notes-context"
+import { NoteTreePanel, useNoteTreePanel } from "@/components/notes/note-tree-panel"
 import { NoteTreeSidebar } from "@/components/notes/note-tree-sidebar"
 import { NoteBreadcrumb } from "@/components/notes/note-breadcrumb"
 import { NoteSearchDialog } from "@/components/notes/note-search-dialog"
@@ -98,7 +99,8 @@ export function NotesWorkspace({
   const [note, setNote] = React.useState<Note | null>(null)
   const [noteError, setNoteError] = React.useState<string | null>(null)
   const [searchOpen, setSearchOpen] = React.useState(false)
-  const [treeOpen, setTreeOpen] = React.useState(true)
+  const treePanel = useNoteTreePanel()
+  const { closeOnPhone } = treePanel
   const docWidth = useDocWidth()
 
   // ⌘P / Ctrl+P finds a page, wherever focus is; the browser's print
@@ -205,7 +207,13 @@ export function NotesWorkspace({
   const viewers = usePresence(project.id)
   const others = activeId ? othersAt(viewers, `note:${activeId}`) : []
 
-  const open = React.useCallback((id: string) => go({ noteId: id }), [go])
+  const open = React.useCallback(
+    (id: string) => {
+      closeOnPhone()
+      go({ noteId: id })
+    },
+    [closeOnPhone, go],
+  )
   const href = React.useCallback(
     (id: string) => (location ? null : noteHref(ws, project.hash, id, rootId ?? undefined)),
     [location, ws, project.hash, rootId],
@@ -283,15 +291,15 @@ export function NotesWorkspace({
       {/* The page's width, from Preferences, as a variable the editor, its
           placeholder and the skeleton below all read. */}
       <div
-        className="flex min-h-0 flex-1"
+        className="relative flex min-h-0 flex-1"
         style={{ "--ucch-doc-width": docMaxWidth(docWidth) } as React.CSSProperties}
       >
         <NoteSearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <NoteBreadcrumb
             noteId={activeId}
-            treeOpen={treeOpen}
-            onToggleTree={() => setTreeOpen((open) => !open)}
+            treeOpen={treePanel.open}
+            onToggleTree={treePanel.toggle}
             onSearch={() => setSearchOpen(true)}
           />
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -312,12 +320,9 @@ export function NotesWorkspace({
           </div>
         </div>
         {/* Kept mounted and slid shut, the way the app's own sidebar folds:
-            the width animates, and what is inside keeps its scroll and state. */}
-        <div
-          data-state={treeOpen ? "open" : "closed"}
-          aria-hidden={!treeOpen}
-          className="flex w-60 shrink-0 overflow-hidden transition-[width] duration-200 ease-linear data-[state=closed]:w-0"
-        >
+            the width animates, and what is inside keeps its scroll and state.
+            On a phone it covers the page instead. */}
+        <NoteTreePanel panel={treePanel}>
           <NoteTreeSidebar
             projectName={project.name}
             onCreate={createPage}
@@ -325,7 +330,7 @@ export function NotesWorkspace({
             onMove={movePage}
             error={treeError}
           />
-        </div>
+        </NoteTreePanel>
       </div>
     </NotesProvider>
   )
@@ -393,7 +398,7 @@ function ReferencesPlaceholder() {
 
 function NotePageSkeleton() {
   return (
-    <div className="mx-auto w-full max-w-[var(--ucch-doc-width,48rem)] px-8 py-12">
+    <div className="mx-auto w-full max-w-[var(--ucch-doc-width,48rem)] px-4 py-12 md:px-8">
       <Skeleton className="mb-6 h-9 w-2/5" />
       <Skeleton className="mb-3 h-4 w-full" />
       <Skeleton className="mb-3 h-4 w-11/12" />

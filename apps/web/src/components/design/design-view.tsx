@@ -255,8 +255,8 @@ export function DesignView({ project }: { project: Project }) {
   )
 
   return (
-    <div className="flex min-h-0 flex-1" data-testid="design-view">
-      <nav className="border-border flex w-56 shrink-0 flex-col gap-1 overflow-y-auto border-r p-2">
+    <div className="flex min-h-0 min-w-0 flex-1 max-md:flex-col" data-testid="design-view">
+      <nav className="border-border flex shrink-0 flex-col gap-1 overflow-y-auto p-2 max-md:max-h-[35%] max-md:border-b md:w-56 md:border-r">
         <div className="flex items-center justify-between px-1 py-1">
           <h2 className="text-sm font-medium">Designs</h2>
           <Button variant="ghost" size="icon" className="size-7" title="New design" aria-label="New design" onClick={() => setCreating(true)}>

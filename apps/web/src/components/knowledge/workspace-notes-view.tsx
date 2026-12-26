@@ -9,6 +9,7 @@ import { NoteBreadcrumb } from "@/components/notes/note-breadcrumb"
 import { NoteEditor } from "@/components/notes/note-editor"
 import { NotesProvider, type NotesContextValue } from "@/components/notes/notes-context"
 import { NoteSearchDialog } from "@/components/notes/note-search-dialog"
+import { NoteTreePanel, useNoteTreePanel } from "@/components/notes/note-tree-panel"
 import { NoteTreeSidebar } from "@/components/notes/note-tree-sidebar"
 import { NotePageSkeleton } from "@/components/page-skeletons"
 import { Input } from "@/components/ui/input"
@@ -82,7 +83,8 @@ export function WorkspaceNotesView({
   const [note, setNote] = React.useState<Note | null>(null)
   const [noteError, setNoteError] = React.useState<string | null>(null)
   const [searchOpen, setSearchOpen] = React.useState(false)
-  const [treeOpen, setTreeOpen] = React.useState(true)
+  const treePanel = useNoteTreePanel()
+  const { closeOnPhone } = treePanel
 
   // ⌘P or ⌘O finds a page by title or by what it says, as in Obsidian.
   React.useEffect(() => {
@@ -112,7 +114,13 @@ export function WorkspaceNotesView({
   }, [scope, activeId])
 
   const href = React.useCallback((id: string) => workspaceNoteHref(ws, id, rootId ?? undefined), [ws, rootId])
-  const open = React.useCallback((id: string) => router.push(href(id)), [router, href])
+  const open = React.useCallback(
+    (id: string) => {
+      closeOnPhone()
+      router.push(href(id))
+    },
+    [closeOnPhone, router, href],
+  )
 
   const createPage = React.useCallback(
     async (parentId: string, title?: string) => {
@@ -169,13 +177,13 @@ export function WorkspaceNotesView({
     <div className="flex min-h-0 flex-1 flex-col">
       <KnowledgeNav />
       <NotesProvider value={context}>
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
           <NoteSearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <NoteBreadcrumb
               noteId={activeId}
-              treeOpen={treeOpen}
-              onToggleTree={() => setTreeOpen((value) => !value)}
+              treeOpen={treePanel.open}
+              onToggleTree={treePanel.toggle}
               onSearch={() => setSearchOpen(true)}
             />
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -189,7 +197,7 @@ export function WorkspaceNotesView({
                     note={note}
                     onSummaryChange={(patch) => patchSummary(note.id, patch)}
                   />
-                  <div className="mx-auto w-full max-w-[var(--ucch-doc-width,48rem)] px-8 pb-16">
+                  <div className="mx-auto w-full max-w-[var(--ucch-doc-width,48rem)] px-4 pb-16 md:px-8">
                     <DescriptionField
                       key={note.id}
                       note={notes.find((n) => n.id === note.id) ?? note}
@@ -212,11 +220,7 @@ export function WorkspaceNotesView({
               )}
             </div>
           </div>
-          <div
-            data-state={treeOpen ? "open" : "closed"}
-            aria-hidden={!treeOpen}
-            className="flex w-60 shrink-0 overflow-hidden transition-[width] duration-200 ease-linear data-[state=closed]:w-0"
-          >
+          <NoteTreePanel panel={treePanel}>
             <NoteTreeSidebar
               projectName={workspaceName}
               onCreate={createPage}
@@ -224,7 +228,7 @@ export function WorkspaceNotesView({
               onMove={movePage}
               error={treeError}
             />
-          </div>
+          </NoteTreePanel>
         </div>
       </NotesProvider>
     </div>

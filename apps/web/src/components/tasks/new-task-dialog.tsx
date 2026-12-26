@@ -363,6 +363,7 @@ function NewTaskBody({
       autoFocus
       rows={1}
       aria-label="Task title"
+      data-own-text-size
       aria-required
       value={draft.title}
       maxLength={TASK_TITLE_MAX}
