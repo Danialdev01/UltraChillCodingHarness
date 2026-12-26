@@ -1,20 +1,22 @@
 import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
-import type { Database } from "@ucch/db";
-import { registerSkillRoutes } from "./skills-routes.js";
-
-vi.mock("./skills.js", () => ({ listSkills: async () => [], skillCount: async () => 0 }));
+import { registerSkillRoutes, type SkillRouteDeps } from "./skills-routes.js";
+import { memorySkillStore } from "./skills.test-support.js";
 
 it("offers four starters without installing them and accepts each through SKILL.md import", async () => {
   const app = Fastify();
-  const values = vi.fn((fields: { name: string }) => ({ returning: async () => [{ name: fields.name }] }));
-  const db = { insert: () => ({ values }) } as unknown as Database;
-  registerSkillRoutes(app, { db, principal: async () => ({ userId: "owner" }) });
+  const create = vi.fn(async (_userId: string, fields: { name: string }) => ({ id: "id", name: fields.name }));
+  registerSkillRoutes(app, {
+    store: memorySkillStore().store,
+    library: { create } as unknown as SkillRouteDeps["library"],
+    auditor: { queue: () => {} },
+    principal: async () => ({ userId: "owner" }),
+  });
   const url = "/api/account/skills";
   try {
     const result = await app.inject({ method: "GET", url });
     const { starters } = result.json<{ starters: { name: string; description: string; skillMd: string }[] }>();
-    expect(values).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
     expect(starters.map((s) => s.name)).toEqual([
       "verify-before-done",
       "systematic-debugging",
@@ -24,12 +26,11 @@ it("offers four starters without installing them and accepts each through SKILL.
     for (const { name, description, skillMd } of starters) {
       const response = await app.inject({ method: "POST", url, payload: { skillMd, fileName: "SKILL.md" } });
       expect(response.statusCode).toBe(201);
-      expect(values).toHaveBeenLastCalledWith({
-        name,
-        description,
-        userId: "owner",
-        body: expect.stringContaining("obra/superpowers"),
-      });
+      expect(create).toHaveBeenLastCalledWith(
+        "owner",
+        { name, description, body: expect.stringContaining("obra/superpowers") },
+        expect.toSatisfy((source) => source === null || typeof source === "string"),
+      );
     }
   } finally {
     await app.close();

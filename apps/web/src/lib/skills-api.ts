@@ -4,6 +4,7 @@
  * The server takes the person from the session, never from here; a skill
  * id that is someone else's is simply not found.
  */
+import type { SkillAuditStatus, SkillFinding, SkillUsageMode } from "@ucch/protocol/plain"
 
 /** How often sessions have loaded a skill's instructions. */
 export interface SkillUsage {
@@ -26,6 +27,20 @@ export interface SkillSummary {
   createdAt: string
   updatedAt: string
   usage: SkillUsage
+  trigger: string | null
+  /** Null follows the account's default. */
+  usageMode: SkillUsageMode | null
+  auditStatus: SkillAuditStatus
+  findings: SkillFinding[]
+  contentHash: string
+  fileCount: number
+}
+
+/** One file in a skill's folder. */
+export interface SkillFile {
+  path: string
+  size: number
+  binary: boolean
 }
 
 export interface Skill {
@@ -35,12 +50,20 @@ export interface Skill {
   body: string
   enabled: boolean
   updatedAt: string
+  trigger: string | null
+  usageMode: SkillUsageMode | null
+  auditStatus: SkillAuditStatus
+  findings: SkillFinding[]
+  contentHash: string
+  files: SkillFile[]
 }
 
 export interface SkillFields {
   name: string
   description: string
   body: string
+  trigger: string | null
+  usageMode: SkillUsageMode | null
 }
 
 async function fail(response: Response, fallback: string): Promise<never> {
@@ -54,7 +77,17 @@ export type SkillsData = {
   skills: SkillSummary[]
   limit: number
   starters: { name: string; description: string; skillMd: string }[]
+  /** The account's default: use skills unasked, or ask first. */
+  usageMode: SkillUsageMode
 }
+
+/** Whether any skill is still being audited, so the list is worth asking again. */
+export function auditPending(skills: readonly Pick<SkillSummary, "auditStatus">[] | undefined): boolean {
+  return Boolean(skills?.some((skill) => skill.auditStatus === "pending"))
+}
+
+/** How often to ask while one is. */
+export const AUDIT_POLL_MS = 3000
 
 export async function fetchSkills(): Promise<SkillsData> {
   const response = await fetch("/api/account/skills", { credentials: "include" })
@@ -73,7 +106,7 @@ export async function createSkill(fields: SkillFields): Promise<{ id: string; na
     method: "POST",
     credentials: "include",
     headers: JSON_HEADERS,
-    body: JSON.stringify(fields),
+    body: JSON.stringify({ ...fields, trigger: fields.trigger ?? undefined, usageMode: fields.usageMode ?? undefined }),
   })
   if (!response.ok) await fail(response, "Could not add the skill.")
   return (await response.json()) as { id: string; name: string }
@@ -119,62 +152,50 @@ export async function deleteSkill(id: string): Promise<void> {
   if (!response.ok) await fail(response, "Could not delete the skill.")
 }
 
-/** One turn of the scout's conversation (`/api/account/skills/research`). */
-export interface ScoutMessage {
-  role: "user" | "assistant"
-  text: string
-}
-
-export interface ScoutAnswer {
-  text: string
-  /** Which harness answered: the person's summary agent. */
-  harness: "claude" | "codex" | "native"
-  /** Whether it could search the web. */
-  web: boolean
-}
-
-export async function askScout(messages: ScoutMessage[], signal?: AbortSignal): Promise<ScoutAnswer> {
-  const response = await fetch("/api/account/skills/research", {
+async function post(path: string, body: unknown, fallback: string): Promise<Response> {
+  const response = await fetch(path, {
     method: "POST",
     credentials: "include",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ messages }),
-    ...(signal ? { signal } : {}),
+    body: JSON.stringify(body),
   })
-  if (!response.ok) await fail(response, "The scout could not answer.")
-  return (await response.json()) as ScoutAnswer
+  if (!response.ok) await fail(response, fallback)
+  return response
 }
 
-/** A proposal the scout wrote: a `skill` fenced block holding a SKILL.md. */
-export interface SkillProposal {
-  name: string
-  description: string
-  body: string
-  /** The block as written, for importing. */
-  skillMd: string
+/** Approve a flagged skill as it was read: the server refuses (409) if it changed since. */
+export async function approveSkill(id: string, contentHash: string): Promise<void> {
+  await post(`/api/account/skills/${encodeURIComponent(id)}/approve`, { contentHash }, "Could not approve the skill.")
 }
 
-export type ScoutPart = { kind: "text"; text: string } | { kind: "skill"; proposal: SkillProposal }
+export async function auditSkill(id: string): Promise<void> {
+  await post(`/api/account/skills/${encodeURIComponent(id)}/audit`, {}, "Could not start the audit.")
+}
 
-/**
- * An answer cut into prose and proposals, in order. A block that does not
- * read as a SKILL.md (no name, no description) stays as code in the prose.
- * A block still unterminated -- an answer cut short -- is left as prose too.
- */
-export function splitScoutAnswer(text: string, parse: (md: string) => { name: string | null; description: string | null; body: string }): ScoutPart[] {
-  const parts: ScoutPart[] = []
-  const fence = /```skill[^\n]*\n([\s\S]*?)\n```/g
-  let last = 0
-  for (const match of text.matchAll(fence)) {
-    const md = match[1] ?? ""
-    const parsed = parse(md)
-    if (!parsed.name || !parsed.description) continue
-    const before = text.slice(last, match.index).trim()
-    if (before) parts.push({ kind: "text", text: before })
-    parts.push({ kind: "skill", proposal: { name: parsed.name, description: parsed.description, body: parsed.body, skillMd: md } })
-    last = match.index + match[0].length
-  }
-  const rest = text.slice(last).trim()
-  if (rest) parts.push({ kind: "text", text: rest })
-  return parts
+export async function auditAllSkills(): Promise<{ queued: number }> {
+  const response = await post("/api/account/skills/audit-all", {}, "Could not start the audit.")
+  return (await response.json()) as { queued: number }
+}
+
+export async function setSkillUsageMode(mode: SkillUsageMode): Promise<{ usageMode: SkillUsageMode }> {
+  const response = await fetch("/api/account/skill-usage", {
+    method: "PUT",
+    credentials: "include",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ mode }),
+  })
+  if (!response.ok) await fail(response, "Could not save how skills are used.")
+  return (await response.json()) as { usageMode: SkillUsageMode }
+}
+
+/** The one chat where skills are built, made on the first ask. */
+export interface SkillsChat {
+  workspaceHash: string
+  projectHash: string
+  sessionHash: string
+}
+
+export async function openSkillsChat(): Promise<SkillsChat> {
+  const response = await post("/api/account/skills/chat", {}, "Could not open the skills chat.")
+  return (await response.json()) as SkillsChat
 }

@@ -29,6 +29,7 @@ import {
 import { ompBridgeGuide } from "@ucch/providers";
 import { COLLABORATION_GUIDE } from "./agent-messaging.js";
 import { catalogDiff, KNOWLEDGE_TOOLS_GUIDE } from "./knowledge-catalog.js";
+import { SKILL_CHAT_RULES } from "./skill-chat.js";
 
 /**
  * What a Claude Code, Codex or OMP turn is handed on top of its own system
@@ -160,6 +161,8 @@ export interface CliInstructionsInput {
   captureWrapper?: boolean;
   /** The owner's skills catalog (`skillCatalog`, `<skills>`), or null when none is enabled. */
   skills?: string | null;
+  /** A session of the Skills project, where skills are written (`skill-chat.ts`). */
+  skillChat?: boolean;
   /** The workspace's projects (`<workspace_projects>`, `buildWorkspaceMap`), or null for a workspace of one. */
   codeIndexMap?: string | null;
   /** The thread: names its progress file (plan6 §5). */
@@ -222,6 +225,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.imageTools ? IMAGE_TOOL_GUIDE : null,
       outputGuide,
       input.skillTools ? (input.skills ?? null) : null,
+      input.skillChat ? SKILL_CHAT_RULES : null,
       DESIGN_QUALITY_RULES,
       visualCheck,
       tokenRules,
@@ -272,6 +276,10 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   }
   parts.push(rules);
   injected.push({ source: "system_prompt", content: rules });
+  if (input.skillChat) {
+    parts.push(SKILL_CHAT_RULES);
+    injected.push({ source: "system_prompt", content: SKILL_CHAT_RULES });
+  }
   if (guide) {
     parts.push(guide);
     injected.push({ source: "omp_bridge", content: guide });

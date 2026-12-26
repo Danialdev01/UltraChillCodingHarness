@@ -479,6 +479,7 @@ export class OrchestrationEngine {
       const [row] = await this.db
         .select({
           id: workspaces.id,
+          kind: workspaces.kind,
           role: workspaceMembers.role,
           canCreateProject: workspaceMembers.canCreateProject,
           canCreateSession: workspaceMembers.canCreateSession,
@@ -491,8 +492,11 @@ export class OrchestrationEngine {
         .where(eq(workspaces.id, workspaceId))
         .limit(1);
       if (row) {
+        // Skill folders are worked on where they are synced from, never in a copy.
+        if (row.kind === "skills" && state.project) state.project.sessionBranches = false;
         state.workspace = {
           id: row.id,
+          ...(row.kind === "skills" ? { skills: true as const } : {}),
           membership: row.role
             ? toMembership({
                 role: row.role,

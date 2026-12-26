@@ -60,6 +60,8 @@ export interface ProfileSnapshot {
 }
 
 export interface WorkspaceSnapshot {
+  /** The hidden workspace holding the account's skill folders. */
+  skills?: boolean;
   id: string;
   /** The caller's membership, resolved by the engine; null when they have none. */
   membership: Membership | null;
@@ -200,6 +202,8 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       // A project must land in a workspace the caller is a member of, or the
       // workspace boundary would be advisory rather than enforced.
       if (!state.workspace?.membership) return fail("not_found", "workspace not found");
+      // The hidden skills workspace holds the one project the server makes.
+      if (state.workspace.skills && !ctx.internal) return fail("forbidden", "projects cannot be created in the skills workspace");
       if (!can(state.workspace.membership, "project.create")) {
         return fail("forbidden", "your role in this workspace cannot create projects");
       }

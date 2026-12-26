@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { SearchIcon } from "lucide-react";
 
 import { NewDatabaseDialog, NewProjectDialog, NewWorkspaceDialog, QuickMenuPalette } from "@/components/on-demand";
+import { listedWorkspaces } from "@/lib/listed-workspaces";
 import type { Project } from "@/lib/session";
 import type { Workspace } from "@/components/workspace-switcher";
 import { useIsMac } from "@/lib/use-is-mac";
@@ -47,12 +48,13 @@ export function QuickMenu({
   const [connectingDatabase, setConnectingDatabase] = useState(false);
   const session = useNewSession(activeWorkspaceId);
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
-  const permissions = activeWorkspace?.permissions ?? [];
+  // Nothing is created by hand in the skills workspace.
+  const permissions = activeWorkspace && activeWorkspace.kind !== "skills" ? activeWorkspace.permissions : [];
   const canCreateProject = permissions.includes("project.create");
   // Starting a session is part of chat access: an account that may not send messages starts none.
   const canStartSession = canCreateProject && permissions.includes("session.create") && access.chat;
   // Archived workspaces are restored from the switcher, not jumped to.
-  const switchable = workspaces.filter((w) => !w.archived);
+  const switchable = listedWorkspaces(workspaces).filter((w) => !w.archived);
 
   // The palette shortcut, Alt+K (⌥K; Alt+T, a new task, is the quick actions'). Registered on the window so it works
   // wherever focus happens to be, except inside a text field.

@@ -3,12 +3,17 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  ChevronRightIcon,
+  FileIcon,
   FileUpIcon,
+  FolderIcon,
+  FolderOpenIcon,
   Loader2Icon,
+  MessageSquareIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
-  SparklesIcon,
+  ShieldCheckIcon,
   TrashIcon,
 } from "lucide-react"
 
@@ -16,16 +21,32 @@ import { ConfirmDialog } from "@/components/confirm-dialog"
 import { InlineError } from "@/components/layout/inline-error"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
 import { SkillDialog } from "@/components/skill-dialog"
-import { SkillScout } from "@/components/skills/skill-scout"
+import { AuditBadge } from "@/components/skills/skill-badges"
 import { UsageBars } from "@/components/skills/usage-bars"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Segmented } from "@/components/ui/segmented"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { leaveStarter } from "@/lib/composer-starter"
 import { qk } from "@/lib/query-keys"
-import { deleteSkill, fetchSkills, importSkill, setSkillEnabled, type SkillSummary, type SkillsData } from "@/lib/skills-api"
-import { relativeTime } from "@/lib/stats-format"
+import { projectHref } from "@/lib/sections"
+import {
+  AUDIT_POLL_MS,
+  auditAllSkills,
+  auditPending,
+  deleteSkill,
+  fetchSkill,
+  fetchSkills,
+  importSkill,
+  openSkillsChat,
+  setSkillEnabled,
+  type SkillSummary,
+  type SkillsData,
+} from "@/lib/skills-api"
+import { formatBytes, relativeTime } from "@/lib/stats-format"
+import { useTransitionRouter } from "@/lib/view-transitions"
 import { cn } from "@/lib/utils"
 
 /** A SKILL.md is text; anything much bigger than the server's limit is not one. */
@@ -34,26 +55,32 @@ const IMPORT_MAX_BYTES = 128 * 1024
 type Filter = "all" | "on" | "off"
 type Sort = "used" | "recent" | "name"
 
+/** What "New skill" opens the chat's box with. */
+const NEW_SKILL_STARTER = "Create a skill that "
+
 /**
- * Settings → Skills: the instruction packs the AI uses on its own judgement.
+ * Settings → Skills: each skill is a folder, built and changed in one shared
+ * chat and checked before sessions may use it.
  *
- * Three things on one page, in the order a person needs them: how the
- * skills are doing (a strip of figures), the library itself (each skill with
- * its switch and how often sessions load it), and beside it the scout -- a
- * chat that researches skills worth adding and drafts them, ready to add.
- * Every session lists the enabled skills by name and description and loads
- * one's instructions only when a task calls for it; a load is a use.
+ * The figures, then the folders: each with its switch, its `/word`, how it
+ * is used and where its audit stands. A folder opens in place to show its
+ * files, or beside the chat to work on them.
  */
 export function SkillsPage() {
   const queryClient = useQueryClient()
   const { busy, error, done, run } = useOutcome()
-  const query = useQuery({ queryKey: qk.skills.all, queryFn: fetchSkills })
+  const router = useTransitionRouter()
+  const query = useQuery({
+    queryKey: qk.skills.all,
+    queryFn: fetchSkills,
+    refetchInterval: (state) => (auditPending(state.state.data?.skills) ? AUDIT_POLL_MS : false),
+  })
   const skills = query.data?.skills ?? null
   const limit = query.data?.limit ?? null
   const starters = query.data?.starters?.filter((starter) => !skills?.some((skill) => skill.name === starter.name))
   const loadError = query.error ? (query.error instanceof Error ? query.error.message : String(query.error)) : null
 
-  /** The skill being edited, `"new"` for a new one, null when the dialog is shut. */
+  /** The skill being edited, `"new"` for one written by hand, null when the dialog is shut. */
   const [editing, setEditing] = React.useState<string | null>(null)
   const [deleting, setDeleting] = React.useState<SkillSummary | null>(null)
   /** Ids whose switch is saving, for their own spinner. */
@@ -103,6 +130,19 @@ export function SkillsPage() {
     })
   }
 
+  /** To the skills chat: with words to start a new skill, or with a skill's folder open. */
+  async function goToChat(to: { starter?: string; folder?: string } = {}) {
+    await run(async () => {
+      const chat = await openSkillsChat()
+      // The first ask makes the workspace: the shell has not heard of it.
+      void queryClient.invalidateQueries({ queryKey: qk.bootstrap() })
+      if (to.starter) leaveStarter(chat.sessionHash, to.starter)
+      const href = projectHref(chat.workspaceHash, "skills", chat.projectHash, chat.sessionHash)
+      router.push(to.folder ? `${href}?view=files&folder=${encodeURIComponent(to.folder)}` : href)
+      return "Opening the skills chat."
+    })
+  }
+
   const full = limit !== null && skills !== null && skills.length >= limit
 
   const shown = React.useMemo(() => {
@@ -129,11 +169,11 @@ export function SkillsPage() {
         <div className="min-w-0 max-w-xl">
           <h1 className="text-lg font-semibold tracking-tight">Skills</h1>
           <p className="text-muted-foreground mt-1 text-sm text-pretty">
-            Instructions the AI picks up on its own when a task calls for them. Sessions see each enabled skill&apos;s
-            name and description, and load the rest only when they use it.
+            Folders of instructions the AI picks up when a task calls for them. Build and change them in the skills
+            chat; each is checked before sessions can use it.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             ref={fileInput}
             type="file"
@@ -147,7 +187,11 @@ export function SkillsPage() {
             <FileUpIcon />
             Import SKILL.md
           </Button>
-          <Button size="sm" disabled={busy || full} onClick={() => setEditing("new")}>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void goToChat()}>
+            <MessageSquareIcon />
+            Open skills chat
+          </Button>
+          <Button size="sm" disabled={busy || full} onClick={() => void goToChat({ starter: NEW_SKILL_STARTER })}>
             <PlusIcon />
             New skill
           </Button>
@@ -156,13 +200,28 @@ export function SkillsPage() {
 
       <SkillStats skills={skills} limit={limit} />
 
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
         <section aria-labelledby="skills-library" className="bg-card min-w-0 rounded-xl border">
           <div className="flex flex-col gap-3 border-b px-4 py-3">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 id="skills-library" className="text-sm font-semibold">
                 Library
               </h2>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-auto"
+                disabled={busy || !skills?.length}
+                onClick={() =>
+                  void run(async () => {
+                    const { queued } = await auditAllSkills()
+                    await refresh()
+                    return `Checking ${queued} ${queued === 1 ? "skill" : "skills"} again.`
+                  })
+                }
+              >
+                <ShieldCheckIcon />
+                Audit all
+              </Button>
               <Segmented<Filter>
                 size="sm"
                 aria-label="Show"
@@ -202,36 +261,49 @@ export function SkillsPage() {
               <InlineError>{loadError}</InlineError>
             </div>
           ) : !shown ? (
-            <ul className="divide-y">
-              {[0, 1, 2].map((i) => (
-                <li key={i} className="flex items-center gap-3 px-4 py-3.5">
-                  <Skeleton className="size-9 rounded-lg" />
-                  <div className="flex-1">
-                    <Skeleton className="h-3.5 w-40" />
-                    <Skeleton className="mt-2 h-3 w-64" />
+            <ul className="grid gap-3 p-3 sm:grid-cols-2">
+              {[0, 1, 2, 3].map((i) => (
+                <li key={i} className="rounded-lg border p-3">
+                  <div className="flex items-center gap-3">
+                    <Skeleton className="size-9 rounded-lg" />
+                    <Skeleton className="h-3.5 w-32" />
                   </div>
-                  <Skeleton className="h-5 w-24" />
+                  <Skeleton className="mt-3 h-3 w-full" />
+                  <Skeleton className="mt-2 h-5 w-40" />
                 </li>
               ))}
             </ul>
           ) : skills!.length === 0 ? (
             <div className="flex flex-col items-start gap-3 px-5 py-8">
               <p className="text-sm font-medium">No skills yet</p>
-              <p className="text-muted-foreground max-w-sm text-sm">
-                Write one, import a SKILL.md from Claude Code or Codex, or ask the scout what would help with your work.
+              <p className="text-muted-foreground max-w-md text-sm text-pretty">
+                Tell the skills chat what you want, for example &quot;based on this video URL, make a skill&quot; or
+                &quot;add this GitHub skill&quot;. You can also import a SKILL.md from Claude Code or Codex.
               </p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" disabled={busy} onClick={() => void goToChat({ starter: NEW_SKILL_STARTER })}>
+                  <PlusIcon />
+                  New skill
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing("new")}>
+                  <PencilIcon />
+                  Write one by hand
+                </Button>
+              </div>
             </div>
           ) : shown.length === 0 ? (
             <p className="text-muted-foreground px-4 py-6 text-sm">No skills match.</p>
           ) : (
-            <ul className="divide-y">
+            <ul className="grid items-start gap-3 p-3 sm:grid-cols-2">
               {shown.map((skill) => (
-                <SkillRow
+                <SkillFolder
                   key={skill.id}
                   skill={skill}
+                  defaultMode={query.data?.usageMode ?? "auto"}
                   busy={busy}
                   saving={toggling.has(skill.id)}
                   onToggle={(next) => void toggle(skill, next)}
+                  onOpen={() => void goToChat({ folder: skill.name })}
                   onEdit={() => setEditing(skill.id)}
                   onDelete={() => setDeleting(skill)}
                 />
@@ -275,16 +347,6 @@ export function SkillsPage() {
             </div>
           )}
         </section>
-
-        <SkillScout
-          existing={skills?.map((s) => s.name) ?? []}
-          full={full}
-          onAdded={(name) => {
-            void refresh()
-            void run(async () => `Added ${name}.`)
-          }}
-        />
-      </div>
 
       <SkillDialog
         open={editing !== null}
@@ -378,71 +440,111 @@ function Figure({ label, children }: { label: string; children: React.ReactNode 
   )
 }
 
-/** One skill: what it is, how much it is used, and its switch. */
-function SkillRow({
+/** One skill as a folder: what it is, how it is used, and what is in it. */
+function SkillFolder({
   skill,
+  defaultMode,
   busy,
   saving,
   onToggle,
+  onOpen,
   onEdit,
   onDelete,
 }: {
   skill: SkillSummary
+  defaultMode: SkillsData["usageMode"]
   busy: boolean
   saving: boolean
   onToggle: (enabled: boolean) => void
+  onOpen: () => void
   onEdit: () => void
   onDelete: () => void
 }) {
+  const [expanded, setExpanded] = React.useState(false)
   const { usage } = skill
   const used = usage.total > 0
+  const mode = skill.usageMode ?? defaultMode
+  const contentsId = React.useId()
+  const Folder = expanded ? FolderOpenIcon : FolderIcon
   return (
-    <li className="group/skill hover:bg-muted/30 flex items-center gap-3 px-4 py-3.5 transition-colors">
-      <div
-        className={cn(
-          "flex size-9 shrink-0 items-center justify-center rounded-lg border",
-          skill.enabled ? "bg-ucch-active-bg text-ucch-active border-transparent" : "text-muted-foreground",
-        )}
-        aria-hidden
-      >
-        <SparklesIcon className="size-4" />
-      </div>
-
-      <div className="min-w-0 flex-1">
+    <li className="bg-background flex min-w-0 flex-col rounded-lg border">
+      <div className="flex items-start gap-3 p-3 pb-2">
         <button
           type="button"
-          onClick={onEdit}
-          disabled={busy}
-          className={cn(
-            "block max-w-full truncate text-left font-mono text-sm font-medium hover:underline",
-            !skill.enabled && "text-muted-foreground",
-          )}
+          aria-expanded={expanded}
+          aria-controls={contentsId}
+          onClick={() => setExpanded((open) => !open)}
+          className="focus-visible:ring-focus-ring flex min-w-0 flex-1 items-start gap-3 rounded-md text-left outline-none focus-visible:ring-2"
         >
-          {skill.name}
+          <span
+            className={cn(
+              "flex size-9 shrink-0 items-center justify-center rounded-lg",
+              skill.enabled ? "bg-ucch-active-bg text-ucch-active" : "bg-muted text-muted-foreground",
+            )}
+            aria-hidden
+          >
+            <Folder className="size-5" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 items-center gap-1">
+              <span className={cn("truncate font-mono text-sm font-medium", !skill.enabled && "text-muted-foreground")}>
+                {skill.name}
+              </span>
+              <ChevronRightIcon
+                className={cn("text-muted-foreground size-3.5 shrink-0", expanded && "rotate-90")}
+                aria-hidden
+              />
+            </span>
+            <span className="text-muted-foreground mt-0.5 line-clamp-2 text-xs leading-relaxed">{skill.description}</span>
+          </span>
         </button>
-        <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs leading-relaxed" title={skill.description}>
-          {skill.description}
-        </p>
-        {/* On a narrow screen the usage column folds into a line here. */}
-        <p className="text-text-subtle mt-1 text-2xs tabular-nums md:hidden">
-          {used ? `${usage.recent} uses in 30 days · last ${relativeTime(usage.lastUsedAt ?? undefined)}` : "Not used yet"}
-        </p>
+        <div className="flex w-10 shrink-0 items-center justify-end pt-1">
+          {saving ? (
+            <Loader2Icon className="text-muted-foreground size-4 animate-spin" aria-label="Saving" />
+          ) : (
+            <Switch
+              checked={skill.enabled}
+              aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${skill.name}`}
+              onCheckedChange={onToggle}
+            />
+          )}
+        </div>
       </div>
 
-      <div className="hidden w-32 shrink-0 flex-col items-end gap-1 md:flex" title={`${usage.total} uses in all`}>
-        <UsageBars daily={usage.daily} muted={!skill.enabled} />
+      <div className="flex flex-wrap items-center gap-1.5 px-3">
+        <AuditBadge status={skill.auditStatus} />
+        {skill.trigger && (
+          <Badge tone="active" className="font-mono">
+            /{skill.trigger}
+          </Badge>
+        )}
+        <Badge tone="outline">{mode === "auto" ? "Auto" : "Permission"}</Badge>
         <span className="text-muted-foreground text-2xs tabular-nums">
-          {used ? (
-            <>
-              <span className="text-foreground font-medium">{usage.recent}</span> in 30d · {relativeTime(usage.lastUsedAt ?? undefined)}
-            </>
-          ) : (
-            "Not used yet"
-          )}
+          {skill.fileCount} {skill.fileCount === 1 ? "file" : "files"}
         </span>
       </div>
 
-      <div className="flex shrink-0 items-center opacity-100 transition-opacity md:opacity-0 md:group-hover/skill:opacity-100 md:group-focus-within/skill:opacity-100">
+      {skill.auditStatus === "flagged" && (
+        <button type="button" onClick={onEdit} className="text-warning self-start px-3 pt-2 text-left text-xs underline">
+          {skill.findings.length} {skill.findings.length === 1 ? "finding" : "findings"}: review before sessions can use it
+        </button>
+      )}
+
+      <div id={contentsId} hidden={!expanded} className="mt-2 border-t px-3 py-2">
+        {expanded && <FolderContents skill={skill} />}
+      </div>
+
+      <div className="mt-2 flex items-center gap-2 border-t py-1.5 pr-1.5 pl-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2" title={`${usage.total} uses in all`}>
+          <UsageBars daily={usage.daily} muted={!skill.enabled} height={14} className="max-[420px]:hidden" />
+          <span className="text-muted-foreground truncate text-2xs tabular-nums">
+            {used ? `${usage.recent} in 30d · ${relativeTime(usage.lastUsedAt ?? undefined)}` : "Not used yet"}
+          </span>
+        </div>
+        <Button variant="ghost" size="sm" disabled={busy} aria-label={`Open folder ${skill.name}`} onClick={onOpen}>
+          <FolderOpenIcon />
+          Open folder
+        </Button>
         <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={`Edit ${skill.name}`} onClick={onEdit}>
           <PencilIcon />
         </Button>
@@ -450,18 +552,24 @@ function SkillRow({
           <TrashIcon />
         </Button>
       </div>
-
-      <div className="flex w-10 shrink-0 items-center justify-end">
-        {saving ? (
-          <Loader2Icon className="text-muted-foreground size-4 animate-spin" aria-label="Saving" />
-        ) : (
-          <Switch
-            checked={skill.enabled}
-            aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${skill.name}`}
-            onCheckedChange={onToggle}
-          />
-        )}
-      </div>
     </li>
+  )
+}
+
+/** The folder's files, read when it is first opened. */
+function FolderContents({ skill }: { skill: SkillSummary }) {
+  const { data, error } = useQuery({ queryKey: qk.skills.one(skill.id), queryFn: () => fetchSkill(skill.id) })
+  if (error) return <InlineError>{error instanceof Error ? error.message : String(error)}</InlineError>
+  if (!data) return <Skeleton className="h-3.5 w-40" />
+  return (
+    <ul className="flex flex-col gap-1">
+      {data.files.map((file) => (
+        <li key={file.path} className="flex min-w-0 items-center gap-2 text-xs">
+          <FileIcon className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
+          <span className="text-muted-foreground shrink-0 text-2xs tabular-nums">{formatBytes(file.size)}</span>
+        </li>
+      ))}
+    </ul>
   )
 }

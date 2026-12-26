@@ -9,6 +9,7 @@ import { WORKSPACE_COOKIE_NAME, WORKSPACE_HASH_COOKIE_NAME } from "@/lib/workspa
 import { useBootstrap } from "@/lib/queries/bootstrap"
 import { useShellPathname } from "@/lib/view-transitions"
 import type { DatabaseConnectionSummary } from "@ucch/protocol"
+import { listedWorkspaces } from "@/lib/listed-workspaces"
 import type { Bootstrap, Project, ProjectSession, Workspace, WorkspaceKind } from "@/lib/session"
 import { qk } from "@/lib/query-keys"
 import { isTaskThreadTitle } from "@/lib/tasks-api"
@@ -59,6 +60,24 @@ function shellOf(boot: Bootstrap): Shell {
 }
 
 /**
+ * The shell as remembered for the pages outside any workspace. The skills
+ * workspace is never that: a page loaded on it starts from the first listed
+ * one, whose lists are read when they are wanted.
+ */
+function startingShell(boot: Bootstrap): Shell {
+  const shell = shellOf(boot)
+  if (shell.workspace?.kind !== "skills") return shell
+  const workspace = listedWorkspaces(boot.workspaces)[0]
+  return { ...shell, workspace, projects: [], connections: [], loading: true }
+}
+
+/** Whether `workspaceId` is the skills workspace, open on screen or not. */
+export function useIsSkillsWorkspace(workspaceId: string | undefined): boolean {
+  const shell = React.useContext(ShellContext)
+  return Boolean(shell?.workspaces.some((w) => w.id === workspaceId && w.kind === "skills"))
+}
+
+/**
  * The shell for workspace `wanted`. Its own bootstrap when that is cached;
  * until then what is already known of it -- its row in the workspace list --
  * with empty lists marked `loading`. `addressed` is whether the URL names
@@ -98,7 +117,7 @@ export function ActiveWorkspaceProvider({ boot, children }: { boot: Bootstrap; c
   const router = useRouter()
   const addressed = workspaceHashFromPath(useShellPathname())
   const last = React.useRef<Shell | null>(null)
-  last.current ??= shellOf(boot)
+  last.current ??= startingShell(boot)
   // Pages outside any workspace (`/`, `/setting`) keep the last one open.
   const wanted = addressed ?? last.current.workspace?.hash ?? null
   const { data, isError } = useBootstrap(wanted)
@@ -115,7 +134,7 @@ export function ActiveWorkspaceProvider({ boot, children }: { boot: Bootstrap; c
     [wanted, addressed, data, boot],
   )
   React.useEffect(() => {
-    last.current = shell
+    if (shell.workspace?.kind !== "skills") last.current = shell
   }, [shell])
 
   // Its lists could not be read from here: ask the server for the layout.
@@ -128,8 +147,8 @@ export function ActiveWorkspaceProvider({ boot, children }: { boot: Bootstrap; c
   const hash = shell.workspace?.hash
   const kind = shell.workspace?.kind
   React.useEffect(() => {
-    if (id && hash) rememberWorkspace({ id, hash })
-  }, [id, hash])
+    if (id && hash && kind !== "skills") rememberWorkspace({ id, hash })
+  }, [id, hash, kind])
 
   const value = React.useMemo(() => (id && hash && kind ? { id, hash, kind } : null), [id, hash, kind])
   return (

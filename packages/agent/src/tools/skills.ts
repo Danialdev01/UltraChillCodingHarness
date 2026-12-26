@@ -22,6 +22,7 @@ export const useSkill = defineTool({
     if (body === null) {
       return { content: `There is no enabled skill called ${JSON.stringify(name)}. Use a name from <skills>.`, isError: true };
     }
+    if (typeof body !== "string") return { content: body.error, isError: true };
     return { content: body, display: { title: name } };
   },
 });

@@ -379,6 +379,8 @@ export interface ChatMessage {
    * knows what a turn was billed to.
    */
   provider?: string;
+  /** The turn's own model, from `turn.started`; absent when the CLI picked its default. */
+  model?: string;
 }
 
 /** The turn in flight, for the progress line above the composer. */
@@ -719,6 +721,7 @@ export function toMessages(
           earlySteers = [];
         }
         if (event.provider) turn(event.turnId).provider = event.provider;
+        if (event.model) turn(event.turnId).model = event.model;
         running = true;
         activeTurn = event.turnId;
         compactionError = null;

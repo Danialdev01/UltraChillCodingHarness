@@ -160,10 +160,10 @@ export async function writeCodexBridge(
       args: server.args,
       env: { UCCH_BRIDGE_ENV_FILE: path },
       // A subagent runs a whole turn, and `db_query` (with the knowledge
-      // tools) and every ssh tool may wait on a person's approval: all get
-      // the long wait.
+      // tools), `use_skill` and every ssh tool may wait on a person's
+      // approval: all get the long wait.
       toolTimeoutSec:
-        subagents || server.env.UCCH_BRIDGE_KNOWLEDGE === "1" || server.env.UCCH_BRIDGE_SSH === "1"
+        subagents || server.env.UCCH_BRIDGE_KNOWLEDGE === "1" || server.env.UCCH_BRIDGE_SKILLS === "1" || server.env.UCCH_BRIDGE_SSH === "1"
           ? Math.max(SUBAGENT_WAIT_SEC, maxSeconds + BRIDGE_CALL_OVERHEAD_SEC)
           : Math.max(server.env.UCCH_BROWSER ? VIDEO_READ_WAIT_SEC : 0, maxSeconds + BRIDGE_CALL_OVERHEAD_SEC),
       // `codex exec` asks no one: unapproved, every tool not marked

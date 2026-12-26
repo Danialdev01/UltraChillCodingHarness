@@ -179,8 +179,10 @@ import { registerAccountKeyRoutes } from "./account-keys-routes.js";
 import { ApiKeyStore, apiKeyRefusal, bearerApiKey } from "./api-keys.js";
 import { registerApiKeyRoutes } from "./api-keys-routes.js";
 import { registerSkillRoutes } from "./skills-routes.js";
-import { RESEARCH_TIMEOUT_MS, inScratchDir, researchPrompt } from "./skill-research.js";
-import { listSkills } from "./skills.js";
+import { SkillAuditor, inScratchDir } from "./skill-audit.js";
+import { SkillLibrary } from "./skill-folders.js";
+import { skillHome } from "./skill-home.js";
+import { dbSkillStore } from "./skills.js";
 import { gitAuthFor, type GitAuthFor, type GitAuthSource } from "./git-auth.js";
 import { DbGitAccounts, GITHUB_URL, checkTokenLive } from "./git-accounts.js";
 import { registerProjectImports } from "./project-import-routes.js";
@@ -2091,6 +2093,16 @@ app.addHook("preHandler", async (request, reply) => {
   }
 });
 
+/** The hidden skills workspace is one person's own: never renamed, archived, deleted or shared. */
+app.addHook("preHandler", async (request, reply) => {
+  if (READ_METHODS.has(request.method)) return;
+  if (!/^\/api\/workspaces\/:id(\/(members|invites)(\/|$)|$)/.test(request.routeOptions.url ?? "")) return;
+  const id = z.string().uuid().safeParse((request.params as { id?: string }).id);
+  if (!id.success) return;
+  const [workspace] = await db.select({ kind: workspaces.kind }).from(workspaces).where(eq(workspaces.id, id.data)).limit(1);
+  if (workspace?.kind === "skills") return reply.code(409).send({ error: "The skills workspace cannot be changed or shared." });
+});
+
 /**
  * What a server admin closed off for an account (Settings -> Admin -> Users):
  * the Terminal section's servers, database connections, the knowledge base
@@ -2590,12 +2602,13 @@ app.get<{ Querystring: { ws?: string; hint?: string } }>("/api/bootstrap", async
     ? await workspaceService.ensureDefault(principal.userId, undefined, listed)
     : null;
   const workspaces = !landing || listed.some((w) => w.id === landing.id) ? listed : await workspaceService.list(principal.userId);
-  const live = workspaces.filter((w) => !w.archived);
+  // Never landed in: the hidden skills workspace is opened from Settings.
+  const live = workspaces.filter((w) => !w.archived && w.kind !== "skills");
   const active =
     (request.query.ws ? workspaces.find((w) => w.hash === request.query.ws) : undefined) ??
     live.find((w) => w.id === request.query.hint) ??
     live[0] ??
-    workspaces[0];
+    workspaces.find((w) => w.kind !== "skills");
   const [projects, connections] = active
     ? await Promise.all([
         // Listed for this user, so a member: no need to ask again.
@@ -4401,7 +4414,8 @@ async function purgeExpiredSessionsNow(workspaceId: string): Promise<void> {
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId))
     .limit(1);
-  if (!workspace) return;
+  // The skills workspace's sessions are never purged.
+  if (!workspace || workspace.kind === "skills") return;
 
   if (workspace.kind === "session") {
     const cutoff = new Date(Date.now() - SESSION_RETENTION.sessionSettledMs).toISOString();
@@ -5336,36 +5350,70 @@ registerGitAccountRoutes(app, {
 /** One store for every route that asks for a fresh password (keys, remote access, pairing). */
 const stepUpStore = new DbStepUpStore(db);
 
-registerSkillRoutes(app, {
-  db,
-  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
-  // The scout runs on the person's summary agent (Settings → Preferences).
-  research: async (userId, messages, signal) => {
+/** How long one AI review of a part of a skill may take. */
+const SKILL_REVIEW_TIMEOUT_MS = 4 * 60_000;
+const skillStore = dbSkillStore(db);
+const skillsChanged = (userId: string) =>
+  bus.publishToUser(userId, { type: "resource.changed", projectId: null, resource: "account_settings" });
+const skillsError = (error: unknown) => app.log.warn({ err: error }, "skills");
+const skillAuditor = new SkillAuditor({
+  store: skillStore,
+  // The person's summary agent (Settings → Preferences), with no tools and no web.
+  ask: async (userId, prompt) => {
     const [row] = await db
       .select({ provider: users.summaryAgentProvider, model: users.summaryAgentModel })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
     const stored = row?.provider;
-    const harness = stored === "claude" || stored === "codex" ? stored : "native";
-    const web = harness !== "native";
-    const existing = (await listSkills(db, userId)).map((s) => ({ name: s.name, description: s.description }));
-    const prompt = researchPrompt(messages, existing, web);
-    const text = await inScratchDir((cwd) =>
+    return inScratchDir((cwd) =>
       agentTurns.askOnce({
         userId,
         projectId: null,
-        provider: harness,
+        provider: stored === "claude" || stored === "codex" ? stored : "native",
         model: row?.model ?? null,
         prompt,
         cwd,
-        web,
-        timeoutMs: RESEARCH_TIMEOUT_MS,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(RESEARCH_TIMEOUT_MS + 10_000)]),
+        timeoutMs: SKILL_REVIEW_TIMEOUT_MS,
+        signal: AbortSignal.timeout(SKILL_REVIEW_TIMEOUT_MS + 10_000),
       }),
     );
-    return { text, harness, web };
   },
+  notify: skillsChanged,
+  onError: skillsError,
+});
+const skillLibrary = new SkillLibrary({
+  store: skillStore,
+  home: skillHome({
+    db,
+    workspaces: workspaceService,
+    dispatch: (principal, command) => engine.dispatch(principal, command),
+    projectsReady: () => clones.drain(),
+  }),
+  rootOf: (projectId) => projectRoot(config.WORKSPACE_ROOT, projectId),
+  changed: (userId, skillId) => skillAuditor.queue(userId, skillId),
+  notify: skillsChanged,
+  onError: skillsError,
+});
+// The skill folders are synced after a change on disk, and after each turn there.
+bus.tap(({ projectId, event }) => {
+  if (!projectId) return;
+  if (
+    (event.type === "file.changed" && !event.worktreeId) ||
+    (event.type === "resource.changed" && event.resource === "files") ||
+    event.type === "agent.turn_completed" ||
+    event.type === "agent.turn_failed"
+  ) {
+    skillLibrary.schedule(projectId);
+  }
+});
+
+registerSkillRoutes(app, {
+  store: skillStore,
+  library: skillLibrary,
+  auditor: skillAuditor,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  chatRefusal: (userId) => accountAccess.chatRefusal(userId),
 });
 
 registerApiKeyRoutes(app, {
@@ -5543,7 +5591,7 @@ registerAdminUserRoutes(app, {
   deleteProject: async (hash, ownerId) => {
     const [target] = await db.select({ id: projects.id }).from(projects).where(eq(projects.hash, hash)).limit(1);
     const elsewhere = target ? await filesElsewhere(target.id) : [];
-    const result = await workspaceService.deleteProject(hash, ownerId);
+    const result = await workspaceService.deleteProject(hash, ownerId, { account: true });
     if ("error" in result) return result.error !== "busy";
     void gateway.revalidate({ projectId: result.projectId }).catch((error) =>
       app.log.error({ err: error }, "could not re-check access"),

@@ -3,6 +3,7 @@
 import * as React from "react"
 import dynamic from "next/dynamic"
 import { usePathname } from "next/navigation"
+import { ArrowLeftIcon } from "lucide-react"
 
 import { FrameworkSuggestion } from "@/components/framework-settings"
 import { ChatDock, ChatPortal } from "@/components/chat-dock"
@@ -11,9 +12,13 @@ import type { DocLocation } from "@/components/notes/notes-workspace"
 import { BrowserViewSkeleton, CodeLinesSkeleton, DesignViewSkeleton, NotesSkeleton } from "@/components/page-skeletons"
 import { ProjectChat, type BrowserReference } from "@/components/project-chat"
 import { SessionContextCard } from "@/components/session-context-card"
+import { flattenEntries } from "@/lib/file-tree"
 import { useProject } from "@/lib/queries/project"
+import { settingsPageHref } from "@/lib/sections"
 import type { Project, ProjectSession } from "@/lib/session"
 import { stageAddress } from "@/lib/session-stage"
+import { TransitionLink } from "@/lib/view-transitions"
+import { useIsSkillsWorkspace } from "@/lib/workspace-context"
 
 // Loaded on first use rather than with the page. The terminal brings xterm
 // and its addons; git brings the diff view and with it most of CodeMirror's
@@ -82,7 +87,10 @@ export function ProjectWorkspace({
   // Shown before its URL is: only once the address is this session's, and the
   // panel too, is the view in it ours to read and write.
   const here = stageAddress(usePathname())?.key === panelKey && open === panelKey
+  // Before `useViewInUrl`, which takes the word out of the address again.
+  useFolderInUrl(project, here)
   useViewInUrl(mode, setMode, here)
+  const skillsProject = useIsSkillsWorkspace(project.workspaceId)
 
   // ProjectChat holds its thread's subscription, so it stays mounted and
   // hidden rather than unmounting: switching to files and back would
@@ -107,6 +115,20 @@ export function ProjectWorkspace({
   const [browserRef, setBrowserRef] = React.useState<BrowserReference | null>(null)
   return (
     <>
+      {skillsProject && (
+        <div className="bg-muted/40 flex min-w-0 shrink-0 items-center gap-3 border-b px-3 py-1.5 text-xs">
+          <TransitionLink
+            href={settingsPageHref("skills")}
+            className="hover:text-foreground focus-visible:ring-focus-ring text-muted-foreground flex shrink-0 items-center gap-1 rounded-sm font-medium outline-none focus-visible:ring-2"
+          >
+            <ArrowLeftIcon className="size-3.5" aria-hidden />
+            Back to Skills
+          </TransitionLink>
+          <span className="text-muted-foreground min-w-0 truncate">
+            Skills are built here, and checked before sessions use them.
+          </span>
+        </div>
+      )}
       <ChatPortal>
         <ProjectChat project={project} session={session} gitRepair={gitRepair} browserRef={browserRef} />
       </ChatPortal>
@@ -114,7 +136,7 @@ export function ProjectWorkspace({
         // Relative, for the details card that floats at its top right.
         <div className={mode === "chat" ? "ucch-view-in @container/session relative flex min-h-0 flex-1 flex-col" : "hidden"}>
           {/* "This looks like Laravel": shown only while it has something to offer (plan3 §3.7). */}
-          {mode === "chat" && <FrameworkSuggestion project={project} />}
+          {mode === "chat" && !skillsProject && <FrameworkSuggestion project={project} />}
           <ChatDock className="flex min-h-0 flex-1 flex-col" />
           {mode === "chat" && <SessionContextCard project={project} session={session} />}
         </div>
@@ -165,6 +187,40 @@ export function ProjectWorkspace({
       }} /></div>}
     </>
   )
+}
+
+/**
+ * `?view=files` (with `&folder=name`): the file tree beside the session,
+ * that folder open in it. How Settings → Skills opens a skill's folder. Read
+ * on every visit, not once: a kept session is linked to again.
+ */
+function useFolderInUrl(project: Project, here: boolean) {
+  const { openFiles, tree, treeLoaded, setExpanded, select } = useFilesPanel()
+  const [wanted, setWanted] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    if (!here) return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get("view") !== "files") return
+    openFiles(project)
+    setWanted(url.searchParams.get("folder"))
+    url.searchParams.delete("view")
+    url.searchParams.delete("folder")
+    window.history.replaceState(window.history.state, "", url)
+    // `openFiles` and the project's object change without the address doing so.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [here])
+
+  React.useEffect(() => {
+    if (!here || !wanted || !treeLoaded) return
+    const folder = flattenEntries(tree).find((entry) => entry.kind === "folder" && entry.name === wanted)
+    if (folder) {
+      const parts = folder.path.split("/")
+      parts.forEach((_, i) => setExpanded(parts.slice(0, i + 1).join("/"), true))
+      select(folder.path)
+    }
+    setWanted(null)
+  }, [here, wanted, treeLoaded, tree, setExpanded, select])
 }
 
 /** A view filling the page, fading in as it is opened. */

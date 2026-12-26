@@ -1,8 +1,6 @@
 import { readFileSync } from "node:fs";
-import type { FastifyInstance, FastifyRequest } from "fastify";
-import { and, eq } from "drizzle-orm";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { userSkills, type Database } from "@ucch/db";
 import {
   MAX_SKILLS,
   SKILL_BODY_MAX,
@@ -10,67 +8,87 @@ import {
   SKILL_NAME_PATTERN,
   parseSkillMd,
   skillSlug,
+  triggerProblem,
 } from "@ucch/protocol/plain";
-import { ResearchRequest, type ResearchMessage } from "./skill-research.js";
-import { listSkills, skillCount } from "./skills.js";
+import type { SkillAuditor } from "./skill-audit.js";
+import { SkillConflict, sourceOf, type SkillLibrary } from "./skill-folders.js";
+import { extraFiles, hashOf, listSkills, type SkillStore } from "./skills.js";
 
 /**
  * Settings → Skills.
  *
  *   GET    /api/account/skills              the list, without bodies
- *   GET    /api/account/skills/:id          one, with its body, for the editor
+ *   GET    /api/account/skills/:id          one, with its body and files
  *   POST   /api/account/skills              a new one: fields, or a SKILL.md
- *   PUT    /api/account/skills/:id          name, description, body
+ *   PUT    /api/account/skills/:id          name, description, body, trigger, usage mode
  *   PATCH  /api/account/skills/:id/enabled  on or off
- *   DELETE /api/account/skills/:id
- *   POST   /api/account/skills/research     the scout: one answer to a conversation
+ *   DELETE /api/account/skills/:id          the skill and its folder
+ *   POST   /api/account/skills/:id/approve  use a flagged one anyway, as it is now
+ *   POST   /api/account/skills/:id/audit    audit it again
+ *   POST   /api/account/skills/audit-all
+ *   PUT    /api/account/skill-usage         auto or permission, unless a skill says
+ *   POST   /api/account/skills/chat         the session skills are built in
  *
  * The person is always the session's; a skill id that is someone else's
- * reads as not found. A turn reads the enabled ones itself (`skills.ts`), so
- * nothing here has to tell a running session: the next turn sees the change.
+ * reads as not found. A turn reads the skills itself, so nothing here has to
+ * tell a running session: the next turn sees the change.
  */
 
 export interface SkillRouteDeps {
-  db: Database;
+  store: SkillStore;
+  library: Pick<SkillLibrary, "create" | "update" | "remove" | "chat">;
+  auditor: Pick<SkillAuditor, "queue">;
   principal(request: FastifyRequest): Promise<{ userId: string } | null>;
-  /**
-   * The scout's answer to a conversation (`skill-research.ts`), on the
-   * person's summary agent; which harness answered, and whether it could
-   * search the web. Absent: the scout is not offered.
-   */
-  research?(
-    userId: string,
-    messages: ResearchMessage[],
-    signal: AbortSignal,
-  ): Promise<{ text: string; harness: "claude" | "codex" | "native"; web: boolean }>;
+  /** Why this person may not chat (a server admin's limit), or null. */
+  chatRefusal?(userId: string): Promise<string | null>;
 }
 
 const Name = z
   .string()
   .trim()
   .regex(SKILL_NAME_PATTERN, "Use lower-case letters, digits and hyphens, starting with a letter or digit (at most 48).");
+// One line, as SKILL.md's frontmatter keeps it.
 const Description = z
   .string()
-  .trim()
-  .min(1, "Say when the AI should use this skill.")
-  .max(SKILL_DESCRIPTION_MAX, `Keep the description to ${SKILL_DESCRIPTION_MAX} characters.`);
+  .transform((v) => v.replace(/\s+/g, " ").trim())
+  .pipe(
+    z
+      .string()
+      .min(1, "Say when the AI should use this skill.")
+      .max(SKILL_DESCRIPTION_MAX, `Keep the description to ${SKILL_DESCRIPTION_MAX} characters.`),
+  );
 const Body = z
   .string()
+  .transform((v) => v.replace(/\r\n/g, "\n").replaceAll("\0", "").trim())
+  .pipe(z.string().min(1, "Write the skill's instructions.").max(SKILL_BODY_MAX, `Keep the instructions under ${SKILL_BODY_MAX / 1024} KB.`));
+const Trigger = z
+  .string()
   .trim()
-  .min(1, "Write the skill's instructions.")
-  .max(SKILL_BODY_MAX, `Keep the instructions under ${SKILL_BODY_MAX / 1024} KB.`);
+  .toLowerCase()
+  .superRefine((word, ctx) => {
+    const problem = triggerProblem(word);
+    if (problem) ctx.addIssue({ code: "custom", message: problem });
+  })
+  .nullable();
+const Mode = z.enum(["auto", "permission"]);
 
 const Fields = z.object({ name: Name, description: Description, body: Body });
+const Created = Fields.extend({ trigger: Trigger.optional(), usageMode: Mode.nullable().optional() });
+const Saved = Fields.extend({ trigger: Trigger, usageMode: Mode.nullable() });
 const Import = z.object({
   skillMd: z.string().max(SKILL_BODY_MAX + 4096, "That SKILL.md is too large."),
   /** The file's name, for a SKILL.md whose frontmatter names nothing. */
   fileName: z.string().max(255).optional(),
 });
 const Enabled = z.object({ enabled: z.boolean() });
+const Approve = z.object({ contentHash: z.string().min(1).max(128) });
+const Usage = z.object({ mode: Mode });
 const Id = z.object({ id: z.string().uuid() });
 
-const isUniqueViolation = (error: unknown) =>
-  typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "23505";
+const isUniqueViolation = (error: unknown) => {
+  const e = error as { code?: string; cause?: { code?: string } } | null;
+  return e?.code === "23505" || e?.cause?.code === "23505";
+};
 
 const firstIssue = (error: z.ZodError) => error.issues[0]?.message ?? "Invalid skill.";
 
@@ -93,25 +111,40 @@ const starters = ["verify-before-done", "systematic-debugging", "write-plan", "e
 });
 
 export function registerSkillRoutes(app: FastifyInstance, deps: SkillRouteDeps): void {
-  const { db } = deps;
+  const { store, library, auditor } = deps;
+
+  const person = async (request: FastifyRequest, reply: FastifyReply) => {
+    const principal = await deps.principal(request);
+    if (!principal) void reply.code(401).send({ error: "unauthorized" });
+    return principal;
+  };
+  const notFound = (reply: FastifyReply) => reply.code(404).send({ error: "That skill does not exist." });
+  /** The caller's own skill by the route's id, or null once the reply says why not. */
+  const own = async (request: FastifyRequest, reply: FastifyReply) => {
+    const principal = await person(request, reply);
+    if (!principal) return null;
+    const params = Id.safeParse(request.params);
+    const skill = params.success ? await store.byId(principal.userId, params.data.id) : null;
+    if (!skill) void notFound(reply);
+    return skill;
+  };
+  const conflict = (reply: FastifyReply, error: unknown) => {
+    if (error instanceof SkillConflict) return reply.code(409).send({ error: error.message });
+    if (isUniqueViolation(error)) return reply.code(409).send({ error: "That name or trigger word is already taken." });
+    throw error;
+  };
 
   app.get("/api/account/skills", async (request, reply) => {
-    const principal = await deps.principal(request);
-    if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    return { skills: await listSkills(db, principal.userId), limit: MAX_SKILLS, starters };
+    const principal = await person(request, reply);
+    if (!principal) return reply;
+    const [skills, usageMode] = await Promise.all([listSkills(store, principal.userId), store.userMode(principal.userId)]);
+    return { skills, limit: MAX_SKILLS, starters, usageMode };
   });
 
   app.get("/api/account/skills/:id", async (request, reply) => {
-    const principal = await deps.principal(request);
-    if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    const params = Id.safeParse(request.params);
-    if (!params.success) return reply.code(404).send({ error: "That skill does not exist." });
-    const [row] = await db
-      .select()
-      .from(userSkills)
-      .where(and(eq(userSkills.id, params.data.id), eq(userSkills.userId, principal.userId)))
-      .limit(1);
-    if (!row) return reply.code(404).send({ error: "That skill does not exist." });
+    const row = await own(request, reply);
+    if (!row) return reply;
+    const files = await store.files(row.id);
     return {
       id: row.id,
       name: row.name,
@@ -119,110 +152,120 @@ export function registerSkillRoutes(app: FastifyInstance, deps: SkillRouteDeps):
       body: row.body,
       enabled: row.enabled,
       updatedAt: row.updatedAt.toISOString(),
+      trigger: row.trigger,
+      usageMode: row.usageMode,
+      auditStatus: row.auditStatus,
+      findings: row.findings,
+      contentHash: hashOf(row, files),
+      files: extraFiles(files).map((f) => ({ path: f.path, size: Buffer.byteLength(f.content, f.binary ? "base64" : "utf8"), binary: f.binary })),
     };
   });
 
   app.post("/api/account/skills", async (request, reply) => {
-    const principal = await deps.principal(request);
-    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const principal = await person(request, reply);
+    if (!principal) return reply;
     const body = request.body as Record<string, unknown> | undefined;
-    let fields: z.infer<typeof Fields>;
+    let fields: z.infer<typeof Created>;
+    let source: string | null = null;
     if (body && typeof body.skillMd === "string") {
       const parsed = Import.safeParse(body);
       if (!parsed.success) return reply.code(400).send({ error: firstIssue(parsed.error) });
+      // A trigger the file declares is never taken: that is the person's to set.
       const read = fromSkillMd(parsed.data);
       if ("error" in read) return reply.code(400).send({ error: read.error });
       fields = read;
+      source = sourceOf(parsed.data.skillMd);
     } else {
-      const parsed = Fields.safeParse(body);
+      const parsed = Created.safeParse(body);
       if (!parsed.success) return reply.code(400).send({ error: firstIssue(parsed.error) });
       fields = parsed.data;
     }
-    if ((await skillCount(db, principal.userId)) >= MAX_SKILLS) {
-      return reply.code(409).send({ error: `You can keep at most ${MAX_SKILLS} skills. Delete one first.` });
-    }
     try {
-      const [row] = await db
-        .insert(userSkills)
-        .values({ userId: principal.userId, ...fields })
-        .returning({ id: userSkills.id, name: userSkills.name });
-      return reply.code(201).send(row);
+      const made = await library.create(principal.userId, fields, source);
+      return reply.code(201).send({ id: made.id, name: made.name });
     } catch (error) {
-      if (isUniqueViolation(error)) return reply.code(409).send({ error: `You already have a skill called ${fields.name}.` });
-      throw error;
+      return conflict(reply, error);
     }
   });
 
   app.put("/api/account/skills/:id", async (request, reply) => {
-    const principal = await deps.principal(request);
-    if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    const params = Id.safeParse(request.params);
-    if (!params.success) return reply.code(404).send({ error: "That skill does not exist." });
-    const parsed = Fields.safeParse(request.body);
+    const skill = await own(request, reply);
+    if (!skill) return reply;
+    const parsed = Saved.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: firstIssue(parsed.error) });
     try {
-      const rows = await db
-        .update(userSkills)
-        .set({ ...parsed.data, updatedAt: new Date() })
-        .where(and(eq(userSkills.id, params.data.id), eq(userSkills.userId, principal.userId)))
-        .returning({ id: userSkills.id });
-      if (rows.length === 0) return reply.code(404).send({ error: "That skill does not exist." });
-      return { ok: true };
+      return (await library.update(skill.userId, skill.id, parsed.data)) ? { ok: true } : notFound(reply);
     } catch (error) {
-      if (isUniqueViolation(error)) return reply.code(409).send({ error: `You already have a skill called ${parsed.data.name}.` });
-      throw error;
+      return conflict(reply, error);
     }
   });
 
   app.patch("/api/account/skills/:id/enabled", async (request, reply) => {
-    const principal = await deps.principal(request);
-    if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    const params = Id.safeParse(request.params);
-    if (!params.success) return reply.code(404).send({ error: "That skill does not exist." });
+    const skill = await own(request, reply);
+    if (!skill) return reply;
     const parsed = Enabled.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "enabled must be true or false." });
-    const rows = await db
-      .update(userSkills)
-      .set({ enabled: parsed.data.enabled, updatedAt: new Date() })
-      .where(and(eq(userSkills.id, params.data.id), eq(userSkills.userId, principal.userId)))
-      .returning({ id: userSkills.id });
-    if (rows.length === 0) return reply.code(404).send({ error: "That skill does not exist." });
+    await store.update(skill.id, { enabled: parsed.data.enabled, updatedAt: new Date() });
     return { ok: true, enabled: parsed.data.enabled };
   });
 
-  app.post(
-    "/api/account/skills/research",
-    { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
-    async (request, reply) => {
-      const principal = await deps.principal(request);
-      if (!principal) return reply.code(401).send({ error: "unauthorized" });
-      if (!deps.research) return reply.code(503).send({ error: "The skill scout is not available on this server." });
-      const parsed = ResearchRequest.safeParse(request.body);
-      if (!parsed.success) return reply.code(400).send({ error: firstIssue(parsed.error) });
-      // A closed tab stops the CLI rather than leaving it to finish for nobody.
-      const controller = new AbortController();
-      // (The response's close, not the request's: that fires once the body is read.)
-      reply.raw.on("close", () => {
-        if (!reply.raw.writableEnded) controller.abort();
-      });
-      try {
-        return await deps.research(principal.userId, parsed.data.messages, controller.signal);
-      } catch (error) {
-        return reply.code(502).send({ error: error instanceof Error ? error.message : "The scout could not answer." });
-      }
-    },
-  );
-
   app.delete("/api/account/skills/:id", async (request, reply) => {
-    const principal = await deps.principal(request);
-    if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    const params = Id.safeParse(request.params);
-    if (!params.success) return reply.code(404).send({ error: "That skill does not exist." });
-    const rows = await db
-      .delete(userSkills)
-      .where(and(eq(userSkills.id, params.data.id), eq(userSkills.userId, principal.userId)))
-      .returning({ id: userSkills.id });
-    if (rows.length === 0) return reply.code(404).send({ error: "That skill does not exist." });
+    const skill = await own(request, reply);
+    if (!skill) return reply;
+    return (await library.remove(skill.userId, skill.id)) ? { ok: true } : notFound(reply);
+  });
+
+  app.post("/api/account/skills/:id/approve", async (request, reply) => {
+    const skill = await own(request, reply);
+    if (!skill) return reply;
+    const parsed = Approve.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "contentHash is required." });
+    const changed = () => reply.code(409).send({ error: "The skill changed since you looked at it. Review it again." });
+    if (parsed.data.contentHash !== hashOf(skill, await store.files(skill.id))) return changed();
+    const written = await store.update(
+      skill.id,
+      { auditStatus: "approved", contentHash: parsed.data.contentHash },
+      { expect: { contentHash: skill.contentHash } },
+    );
+    return written ? { ok: true } : changed();
+  });
+
+  const limited = { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } };
+
+  app.post("/api/account/skills/:id/audit", limited, async (request, reply) => {
+    const skill = await own(request, reply);
+    if (!skill) return reply;
+    auditor.queue(skill.userId, skill.id);
     return { ok: true };
+  });
+
+  app.post("/api/account/skills/audit-all", limited, async (request, reply) => {
+    const principal = await person(request, reply);
+    if (!principal) return reply;
+    const skills = await store.list(principal.userId);
+    for (const skill of skills) auditor.queue(principal.userId, skill.id);
+    return { ok: true, queued: skills.length };
+  });
+
+  app.put("/api/account/skill-usage", async (request, reply) => {
+    const principal = await person(request, reply);
+    if (!principal) return reply;
+    const parsed = Usage.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "mode is auto or permission." });
+    await store.setUserMode(principal.userId, parsed.data.mode);
+    return { usageMode: parsed.data.mode };
+  });
+
+  app.post("/api/account/skills/chat", limited, async (request, reply) => {
+    const principal = await person(request, reply);
+    if (!principal) return reply;
+    const refusal = await deps.chatRefusal?.(principal.userId);
+    if (refusal) return reply.code(403).send({ error: refusal });
+    try {
+      return await library.chat(principal.userId);
+    } catch (error) {
+      request.log.error({ err: error }, "could not open the skills chat");
+      return reply.code(500).send({ error: "Could not open the Skills chat. Try again." });
+    }
   });
 }

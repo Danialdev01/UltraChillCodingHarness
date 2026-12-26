@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql, ne } from "drizzle-orm";
 import { ACCOUNT_AREA_LEVELS, AssignableRole, normalizeAccountAccess, type AccountAccess } from "@ucch/protocol";
 import { z } from "zod";
 import { projects, sessions, threads, userRegistrationLinks, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
@@ -161,7 +161,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
       deps.db
         .select({ userId: workspaces.ownerUserId, n: sql<number>`count(*)::int` })
         .from(workspaces)
-        .where(inArray(workspaces.ownerUserId, ids))
+        .where(and(inArray(workspaces.ownerUserId, ids), ne(workspaces.kind, "skills")))
         .groupBy(workspaces.ownerUserId),
       // The same rule every other admin check uses: a flag, an address, or the first-account fallback.
       Promise.all(ids.map(async (id) => ((await deps.isServerAdmin(id)) ? id : null))),
@@ -272,7 +272,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
     }).from(workspaces).leftJoin(
       workspaceMembers,
       and(eq(workspaceMembers.workspaceId, workspaces.id), eq(workspaceMembers.userId, id)),
-    ).orderBy(asc(workspaces.name), asc(workspaces.id));
+    ).where(ne(workspaces.kind, "skills")).orderBy(asc(workspaces.name), asc(workspaces.id));
     return { workspaces: rows.map(({ id: workspaceId, name, ownerId, role, canCreateProject, canCreateSession }) => ({
       id: workspaceId,
       name,
@@ -292,7 +292,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, deps: AdminUserRou
     const { membership } = parsed.data;
     const result = await deps.db.transaction(async (tx) => {
       const [workspace] = await tx.select({ ownerId: workspaces.ownerUserId })
-        .from(workspaces).where(eq(workspaces.id, workspaceId)).for("share");
+        .from(workspaces).where(and(eq(workspaces.id, workspaceId), ne(workspaces.kind, "skills"))).for("share");
       const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, id)).for("key share");
       if (!workspace || !user) return 404;
       if (workspace.ownerId === id) return 403;

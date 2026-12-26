@@ -234,7 +234,7 @@ export function subagentHref(
   where: { ws: string | null; projectHash: string | null; parentHash: string | null; kind: string },
 ): string | null {
   const { ws, projectHash, parentHash, kind } = where
-  if (!ws || !projectHash || kind !== "project") return null
+  if (!ws || !projectHash || kind === "session") return null
   if (entry.run.childHash) return `/${ws}/p/${projectHash}/${entry.run.childHash}`
   if (!parentHash) return null
   return `/${ws}/p/${projectHash}/${parentHash}?agent=${encodeURIComponent(lineageKey(entry))}`

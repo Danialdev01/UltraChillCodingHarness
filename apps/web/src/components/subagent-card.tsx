@@ -180,7 +180,7 @@ export function useSessionHref(childHash: string | undefined): string | null {
   const ws = useWorkspaceHash();
   const kind = useActiveWorkspace()?.kind ?? "project";
   const projectHash = projectHashFromPath(pathname);
-  if (!childHash || !projectHash || !ws || kind !== "project") return null;
+  if (!childHash || !projectHash || !ws || kind === "session") return null;
   return `/${ws}/p/${projectHash}/${childHash}`;
 }
 

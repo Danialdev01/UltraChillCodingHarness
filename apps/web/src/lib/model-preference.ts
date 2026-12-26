@@ -34,6 +34,14 @@ export function rememberLastModel(projectId: string, model: string): void {
   }
 }
 
+export function forgetLastModel(projectId: string): void {
+  try {
+    globalThis.localStorage?.removeItem(PREFIX + projectId);
+  } catch {
+    /* nothing was kept either */
+  }
+}
+
 /**
  * The provider each project was last talked to with, kept the same way and
  * for the same reason. A thread is bound to its provider on the server; this

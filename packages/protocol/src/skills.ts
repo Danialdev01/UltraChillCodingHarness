@@ -33,11 +33,71 @@ export const MAX_SKILLS = 50;
 export interface SkillEntry {
   name: string;
   description: string;
+  trigger?: string | null;
+}
+
+export type SkillUsageMode = "auto" | "permission";
+/** Only `passed` and `approved` skills reach a session. */
+export type SkillAuditStatus = "pending" | "passed" | "flagged" | "approved";
+
+export interface SkillFinding {
+  /** Which check: a rule's id, or `ai-review` / `ai-unavailable`. */
+  rule: string;
+  severity: "high" | "medium" | "low";
+  /** Path inside the skill's folder. */
+  file: string;
+  line: number | null;
+  message: string;
+}
+
+/** A skill folder's limits. */
+export const SKILL_FILES_MAX = 100;
+export const SKILL_FILE_MAX = 512 * 1024;
+export const SKILL_TOTAL_MAX = 2 * 1024 * 1024;
+
+/** The composer's built-in `/` commands, which a trigger word may not take. */
+export const BUILTIN_SLASH_NAMES = [
+  "model", "effort", "harness", "run", "plan", "research", "documentation", "design", "attach", "compact",
+  "handoff", "fresh", "list", "queue", "settle", "btw", "export-chat", "continue", "reviewer", "council",
+] as const;
+
+export const SKILL_TRIGGER_PATTERN = /^[a-z0-9][a-z0-9-]{2,31}$/;
+const COMMON_WORDS = new Set(
+  "the and for are but not you all any can had her was one our out day get has him his how man new now old see two way who did its let put say she too use this that with from have will your what when make like just know take into them some could other than then look only come over also back after work first well even want because these give most add fix run code file test skill please help read write done".split(" "),
+);
+
+/** Why `word` cannot be a trigger word, or null when it can. */
+export function triggerProblem(word: string): string | null {
+  if (!SKILL_TRIGGER_PATTERN.test(word)) return "Use 3 to 32 lower-case letters, digits or hyphens, starting with a letter or digit.";
+  if ((BUILTIN_SLASH_NAMES as readonly string[]).includes(word)) return `/${word} is already a command.`;
+  if (COMMON_WORDS.has(word)) return `"${word}" is too common: messages would trigger it by accident.`;
+  return null;
+}
+
+/**
+ * The skills a person's message asks for: a leading `/word` (a trigger or a
+ * name), and every trigger word written whole anywhere in it.
+ */
+export function matchSkillTriggers(
+  text: string,
+  skills: readonly { name: string; trigger?: string | null }[],
+): { command: { name: string; rest: string } | null; mentioned: string[] } {
+  let command: { name: string; rest: string } | null = null;
+  const slash = /^\/([a-z0-9][a-z0-9-]*)(?=\s|$)/i.exec(text);
+  if (slash && !(BUILTIN_SLASH_NAMES as readonly string[]).includes(slash[1]!.toLowerCase())) {
+    const word = slash[1]!.toLowerCase();
+    const skill = skills.find((s) => s.trigger === word) ?? skills.find((s) => s.name === word);
+    if (skill) command = { name: skill.name, rest: text.slice(slash[0].length).trim() };
+  }
+  const words = new Set(text.toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []);
+  const mentioned = skills.filter((s) => s.trigger && words.has(s.trigger) && s.name !== command?.name).map((s) => s.name);
+  return { command, mentioned };
 }
 
 /** One catalog line. Newlines folded, so one skill can never forge another's line. */
 function catalogLine(skill: SkillEntry): string {
-  return `- ${skill.name}: ${skill.description.replace(/\s+/g, " ").trim()}`;
+  const trigger = skill.trigger ? ` (trigger: ${skill.trigger})` : "";
+  return `- ${skill.name}${trigger}: ${skill.description.replace(/\s+/g, " ").trim()}`;
 }
 
 /**

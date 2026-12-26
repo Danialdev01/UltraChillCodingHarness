@@ -1,8 +1,9 @@
 "use client";
 
 import { ProjectDevices } from "./project-devices";
-import { useShell } from "@/lib/workspace-context";
+import { useShell, useIsSkillsWorkspace } from "@/lib/workspace-context";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   CircleCheckBigIcon,
   ArrowDownIcon,
@@ -41,6 +42,7 @@ import {
   UsersIcon,
   XIcon,
   RepeatIcon,
+  FolderIcon,
 } from "lucide-react";
 
 import { DRAG_TYPE as TREE_DRAG_TYPE, useFilesPanel } from "@/components/files-panel";
@@ -120,7 +122,10 @@ import { messageShift } from "@/lib/message-window";
 import { useSettledMessages } from "@/hooks/use-settled-messages";
 import { useEffectOnChange } from "@/hooks/use-effect-on-change";
 import type { ThreadStore, LiveTurn } from "@/lib/thread-store";
+import { getHarness } from "@/lib/harnesses";
+import { lastRunModel, pickCliModel, sessionModelKey } from "@/lib/session-model";
 import {
+  forgetLastModel,
   readLastModel,
   readLastProvider,
   rememberLastModel,
@@ -170,7 +175,9 @@ import {
   type AgentArgs,
 } from "@/lib/composer-mention";
 import { parseDirectives } from "@ucch/protocol/plain";
-import { runGoal, asideQuestion, isBareCommand, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
+import { runGoal, asideQuestion, isBareCommand, isExportChat, matchCommands, matchOptions, matchSkillCommands, skillCommands, SLASH_COMMANDS, slashAt, type Slash } from "@/lib/slash-commands";
+import { fetchSkills } from "@/lib/skills-api";
+import { takeStarter } from "@/lib/composer-starter";
 import { downloadChatExport } from "@/lib/chat-export";
 import { PlanReadyCard } from "@/components/plan-ready";
 import { RunApprovalCard, RunCard, RunNeedsPersonCard, type RunControl, type RunExtension } from "@/components/run-card";
@@ -479,6 +486,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * OpenRouter catalogue and a CLI's short list have nothing in common.
    */
   const [cliModel, setCliModel] = useState("");
+  /** A model picked for this session (`sessionModelKey`) that no turn has run on yet. */
+  const [picked, setPicked] = useState<{ key: string; model: string } | null>(null);
+  const sessionKey = threadId ? sessionModelKey(threadId, provider) : null;
   const cliKey = `${project.id}:${provider}`;
 
   /**
@@ -491,7 +501,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     // is that key's models alone -- no row of keys to choose between again.
     if (!cli) return modelKeyId ? models.filter((m) => m.source?.id === modelKeyId) : models;
     const card = providers.cards?.[provider];
-    return (card?.models ?? []).map((m) => ({
+    const offered = card?.models ?? [];
+    // A model kept while the list could not be read is still shown as chosen.
+    const kept = cliModel && !offered.some((m) => m.id === cliModel) ? [{ id: cliModel, name: getHarness(provider).modelLabel(cliModel) }] : [];
+    return [...offered, ...kept].map((m) => ({
       id: m.id,
       name: m.name,
       provider: card?.label ?? provider,
@@ -501,7 +514,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // reason to say otherwise, and no catalogue to read it from.
       images: true,
     }));
-  }, [cli, models, modelKeyId, providers.cards, provider]);
+  }, [cli, models, modelKeyId, providers.cards, provider, cliModel]);
 
   /**
    * The first `@reviewer` / `@council` mistake in the draft, as the server
@@ -523,24 +536,6 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     [providers.cards],
   );
   const deliberationHost = useMemo(() => ({ threadId, models: reviewModels }), [threadId, reviewModels]);
-
-  // A CLI harness always has a model selected -- the remembered one for this
-  // project and harness, else the first it offers -- so every prompt names
-  // the model the picker shows rather than leaving it to the CLI's default.
-  useEffect(() => {
-    if (!cli || catalogue.length === 0) return;
-    if (catalogue.some((m) => m.id === cliModel)) return;
-    const remembered = readLastModel(cliKey);
-    // A choice saved as a CLI alias (`opus`, from before the list named
-    // versions) carries over to that family's model on the list.
-    const family = remembered?.replace(/\[[^\]]*\]$/, "");
-    const kept =
-      catalogue.find((m) => m.id === remembered) ??
-      (family ? catalogue.find((m) => m.id.startsWith(`claude-${family}-`)) : undefined);
-    const preferred =
-      workspaceDefaults.provider === provider ? defaultModelAmong(workspaceDefaults.model, catalogue) : null;
-    setCliModel(kept?.id ?? preferred ?? catalogue[0]!.id);
-  }, [cli, catalogue, cliModel, cliKey, provider, workspaceDefaults.provider, workspaceDefaults.model]);
 
   const activeModel = cli ? cliModel : model;
 
@@ -586,6 +581,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
 
   const chooseModel = useCallback(
     (id: string) => {
+      if (sessionKey) {
+        setPicked({ key: sessionKey, model: id });
+        rememberLastModel(sessionKey, id);
+      }
       if (cli) {
         setCliModel(id);
         rememberLastModel(cliKey, id);
@@ -594,7 +593,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         rememberLastModel(project.id, id);
       }
     },
-    [cli, cliKey, project.id],
+    [cli, cliKey, project.id, sessionKey],
   );
 
   // The named keys Custom can bill, by the names given them in Settings ->
@@ -615,8 +614,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       const next = ids.has(same) ? same : fallback && ids.has(fallback) ? fallback : under[0]!.id;
       setModel(next);
       rememberLastModel(project.id, next);
+      if (sessionKey) {
+        setPicked({ key: sessionKey, model: next });
+        rememberLastModel(sessionKey, next);
+      }
     },
-    [models, model, defaultModel, project.id],
+    [models, model, defaultModel, project.id, sessionKey],
   );
 
   const reasons = models.find((m) => m.id === model)?.reasoning ?? false;
@@ -1101,6 +1104,35 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     scheduledResume,
     frozen,
   } = useMemo(() => overlayLive(settled, liveTurns), [settled, liveTurns]);
+  // The session's own model: one picked and not used yet, else the one it
+  // last ran on -- never another session's, which is what the project keeps.
+  const ranOn = useMemo(() => lastRunModel(messages, provider), [messages, provider]);
+  const sessionChoice = useMemo(
+    () => (sessionKey ? ((picked?.key === sessionKey ? picked.model : readLastModel(sessionKey)) ?? ranOn) : null),
+    [sessionKey, picked, ranOn],
+  );
+  // Once a turn runs on the pick, the transcript carries it to every device.
+  useEffect(() => {
+    if (!sessionKey || !ranOn || sessionChoice !== ranOn) return;
+    forgetLastModel(sessionKey);
+    setPicked((current) => (current?.key === sessionKey ? null : current));
+  }, [sessionKey, ranOn, sessionChoice]);
+  // A CLI harness always has a model selected, so every prompt names the
+  // model the picker shows rather than leaving it to the CLI's default. Also
+  // while the list has not loaded, or failed to (`pickCliModel`).
+  const card = cli ? providers.cards?.[provider] : undefined;
+  useEffect(() => {
+    if (!cli) return;
+    const offered = card?.models ?? [];
+    const preferred =
+      workspaceDefaults.provider === provider ? defaultModelAmong(workspaceDefaults.model, offered) : null;
+    setCliModel(
+      pickCliModel([sessionChoice, readLastModel(cliKey), preferred], offered.map((m) => m.id), card?.modelsAuthoritative ?? false),
+    );
+  }, [cli, card, cliKey, provider, sessionChoice, workspaceDefaults.provider, workspaceDefaults.model]);
+  useEffect(() => {
+    if (!cli && sessionChoice) setModel(sessionChoice);
+  }, [cli, sessionChoice]);
   // A subagent's session links back to the one that started it.
   // Every session of the project: a subagent's links back to its parent, and
   // a parent reads its children's own status -- a child sent on again by a
@@ -1389,6 +1421,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const leftEmpty = useRef(true);
   leftEmpty.current = messages.length === 0 && draft.trim() === "" && attachments.length === 0;
   const sessionHash = session?.hash ?? null;
+  const skillsProject = useIsSkillsWorkspace(project.workspaceId);
+  // "New skill" leaves the first words of the message for this box.
+  useEffect(() => {
+    if (!historyLoaded || !sessionHash) return;
+    const starter = takeStarter(sessionHash);
+    if (starter) setDraft((current) => (current.trim() ? current : starter));
+  }, [historyLoaded, sessionHash]);
   const standaloneSession = project.workspaceKind === "session";
   // Any chat can be answered from its workspace's knowledge bases; the pick
   // is the chat's own -- per project session, or per session workspace's session.
@@ -1517,6 +1556,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     () => (menu?.kind === "pull" && pullsQuery.data ? rankPulls(pullsQuery.data.pulls, menu.mention.query) : []),
     [menu, pullsQuery.data],
   );
+  // `/`: the person's skills, listed after the app's own commands.
+  const [skillsWanted, setSkillsWanted] = useState(false);
+  useEffect(() => {
+    if (menu?.kind === "slash") setSkillsWanted(true);
+  }, [menu]);
+  const skillsQuery = useQuery({ queryKey: qk.skills.all, queryFn: fetchSkills, enabled: skillsWanted });
+  const skillsList = useMemo(() => skillCommands(skillsQuery.data?.skills ?? []), [skillsQuery.data]);
   // The menu Escape closed. React's `onSelect` fires on keyup too, so without
   // this the caret, still in the `@word`, would open it straight back.
   const dismissedMenu = useRef<string | null>(null);
@@ -2482,7 +2528,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         ...(at ? { at } : {}),
       });
       // The composer opens on it once the session is on that harness.
-      if (model && (harness === "claude" || harness === "codex")) rememberLastModel(`${project.id}:${harness}`, model);
+      if (model && (harness === "claude" || harness === "codex")) {
+        const key = sessionModelKey(threadId, harness);
+        setPicked({ key, model });
+        rememberLastModel(key, model);
+        rememberLastModel(`${project.id}:${harness}`, model);
+      }
     },
     [threadId, project.id],
   );
@@ -2521,7 +2572,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       requestId: string,
       behavior: "allow" | "deny",
       message?: string,
-      scope?: "once" | "session",
+      scope?: "once" | "session" | "always",
     ) => {
       const client = clientRef.current;
       if (!client || !threadId) throw new Error("not connected");
@@ -2656,7 +2707,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     const done = () => replaceDraft("", 0);
     const icon = (Icon: typeof BotIcon) => <Icon className="text-muted-foreground size-4 shrink-0" />;
     if (slash.arg === null) {
-      return matchCommands(SLASH_COMMANDS, slash.name)
+      const skillRows = matchSkillCommands(skillsList, slash.name).map((skill) => ({
+        row: { key: `skill:${skill.word}`, icon: icon(FolderIcon), label: `/${skill.word}`, detail: skill.description },
+        // Completed, never run: it goes as written, and the server reads it.
+        pick: () => replaceDraft(`/${skill.word} `, skill.word.length + 2),
+      }));
+      const commandRows = matchCommands(SLASH_COMMANDS, slash.name)
         .filter((command) => command.takesArg !== "effort" || effortLevels)
         .map((command) => {
           const step = () => replaceDraft(`/${command.name} `, command.name.length + 2);
@@ -2750,17 +2806,19 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 : { row: { ...row, icon: icon(EraserIcon) }, pick: () => (done(), void freshContext()) };
             }
             case "queue":
-              return !project.workspaceHash || !threadId
+              return !project.workspaceHash || !threadId || skillsProject
                 ? { row: { ...row, icon: icon(ListOrderedIcon), disabled: true, detail: "Only in a workspace's project session" }, pick: () => {} }
                 : { row: { ...row, icon: icon(ListOrderedIcon) }, pick: () => (done(), openQueue()) };
             case "list":
-              return !project.workspaceHash
+              return !project.workspaceHash || skillsProject
                 ? { row: { ...row, icon: icon(ListTodoIcon), disabled: true, detail: "Only in a workspace's project" }, pick: () => {} }
                 : { row: { ...row, icon: icon(ListTodoIcon) }, pick: () => (done(), void listPlanned()) };
             case "settle": {
               const why = !threadId
                 ? "Only in a session"
-                : running
+                : skillsProject
+                  ? "The skills chat stays"
+                  : running
                   ? "Wait for the agent to finish"
                   : project.workspaceKind !== "session" && !session?.hash
                     ? "Only in a session"
@@ -2793,6 +2851,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               return { row: { ...row, icon: icon(BrainIcon) }, pick: step };
           }
         });
+      return [...commandRows, ...skillRows];
     }
 
     switch (SLASH_COMMANDS.find((c) => c.name === slash.name)?.takesArg) {

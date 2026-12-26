@@ -39,8 +39,10 @@ interface Row { hash?: string | null; title?: string | null; status?: string; ar
 export async function listProjects(get: Get, which: { workspace: string | null } | "all"): Promise<{ projects: PeerProject[]; places: PeerPlaces; workspaceId: string | null }> {
   const wanted = which === "all" ? null : which.workspace;
   const boot = (await get(`/api/bootstrap${wanted ? `?ws=${encodeURIComponent(wanted)}` : ""}`)) as { workspaces: Workspace[]; activeWorkspaceId: string | null };
-  const live = boot.workspaces.filter((w) => !w.archived);
-  const open = which === "all" ? live : boot.workspaces.filter((w) => w.id === boot.activeWorkspaceId);
+  // The hidden skills workspace is reached from Settings → Skills, never listed here.
+  const shown = boot.workspaces.filter((w) => w.kind !== "skills");
+  const live = shown.filter((w) => !w.archived);
+  const open = which === "all" ? live : shown.filter((w) => w.id === boot.activeWorkspaceId);
   const places: PeerPlaces = new Map();
   const projects: PeerProject[] = [];
   for (const workspace of open) {
@@ -61,7 +63,7 @@ export async function listProjects(get: Get, which: { workspace: string | null }
 /** Resolve the destination here so a remote page can never supply a local URL. */
 export async function creationPath(get: Get, workspace: string | null): Promise<string> {
   const boot = await get(`/api/bootstrap${workspace ? `?ws=${encodeURIComponent(workspace)}` : ""}`) as { workspaces: Workspace[]; activeWorkspaceId: string | null };
-  const live = boot.workspaces.filter(w => !w.archived && w.kind !== "session" && HASH.test(w.hash));
+  const live = boot.workspaces.filter(w => !w.archived && w.kind !== "session" && w.kind !== "skills" && HASH.test(w.hash));
   const target = live.find(w => w.id === boot.activeWorkspaceId) ?? live[0];
   if (!target) throw new Error("Create a project workspace first");
   return `/${target.hash}?newProject=1`;

@@ -27,6 +27,8 @@ export interface ProviderCard {
   enabled: boolean;
   /** `efforts`: the levels the model takes. Absent, it offers no effort control. */
   models: { id: string; name: string; efforts?: ReasoningEffort[] }[];
+  /** The account's own list was read; otherwise `models` is a fallback that may miss some. */
+  modelsAuthoritative?: boolean;
   /** Antigravity only. */
   availability?: AntigravityAvailability;
 }

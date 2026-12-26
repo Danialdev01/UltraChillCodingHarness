@@ -1,8 +1,10 @@
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 
 import { DashboardStats, QuotaCard } from "@/components/dashboard-stats";
 import { DashboardStatsSkeleton, StatCardSkeleton } from "@/components/page-skeletons";
 import { ProjectsTable } from "@/components/projects-table";
+import { settingsPageHref } from "@/lib/sections";
 import {
   getOpenRouterQuota,
   getWorkspaceStats,
@@ -21,6 +23,7 @@ export default async function DashboardPage({ params }: { params: Promise<{ work
   const { workspaceHash } = await params;
   // Also where an old `/{projectHash}` bookmark lands, and is sent on from.
   const active = await requireWorkspace(workspaceHash);
+  if (active.kind === "skills") redirect(settingsPageHref("skills"));
   // Start both reads after access is checked. React.cache shares these promises
   // with the streaming components below, where any rejection still surfaces.
   // Observe early failures even if the table fails or the quota card is omitted.

@@ -515,7 +515,8 @@ export function RemoteChatPanel({
           <PermissionPromptCard
             prompt={prompt}
             onReply={(requestId, behavior, _message, scope) =>
-              chatId ? replyRemoteChat(chatId, { requestId, behavior, scope: scope ?? "once" }) : Promise.resolve()
+              chatId ? // `always` is the skill card's, which a server chat never shows.
+                replyRemoteChat(chatId, { requestId, behavior, scope: scope === "session" ? "session" : "once" }) : Promise.resolve()
             }
           />
         </div>

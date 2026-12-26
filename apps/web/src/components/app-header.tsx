@@ -10,7 +10,7 @@ import { ConnectionSettingsDialog, PreviewDialog } from "@/components/on-demand"
 import { BrowserButton, FilesButton, ProjectSettingsButton, SearchButton } from "@/components/file-explorer-toggle"
 import { HarnessIcon } from "@/components/harness-icon"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
-import { RunCluster } from "@/components/topbar/run-cluster"
+import { RunCluster, useCommandBar, type CommandBar } from "@/components/topbar/run-cluster"
 import { SessionMenu } from "@/components/topbar/session-menu"
 import { CodeIndexIndicator } from "@/components/code-index-settings"
 import { Divider, Hint, ICON_BUTTON, IconButton, shortcut, useIsMac } from "@/components/topbar/primitives"
@@ -316,31 +316,47 @@ function ProjectContext({
           gives way when there is not room for everything. */}
       <div className="flex max-w-[38%] min-w-0 shrink items-center lg:max-w-[28%] xl:max-w-[26rem]">{left}</div>
 
-      {/* Never narrower than its tabs: the title gives way instead. */}
-      <div className="flex flex-1 items-center justify-center @xl:px-2">
-        {projectView && <ViewModeToggle session={sessionWorkspace && project !== undefined} gitChanges={git.changes} />}
-      </div>
-
-      {projectView && project && (
-        <div className="flex shrink-0 items-center gap-2">
-          <RunCluster key={project.id} project={project} />
-          {/* Suspense because this reads the search params, which
-              Next wants fenced off from any static parent. */}
-          <Suspense>
-            <PreviewSetup project={project} />
-          </Suspense>
-          <Divider className="hidden md:@3xl:block" />
-          <BrowserButton />
-          <FilesButton />
-          <SearchButton />
-          {/* In a session its menu carries the project's settings on a narrow bar. */}
-          {!sessionWorkspace && (
-            <ProjectSettingsButton project={project} className={inSession ? "hidden @3xl:inline-flex" : undefined} />
+      {projectView && project ? (
+        <WithCommands key={project.id} project={project}>
+          {(commands) => (
+            <>
+              <ViewSwitcher>
+                <ViewModeToggle session={sessionWorkspace} gitChanges={git.changes} commands={commands} />
+              </ViewSwitcher>
+              <div className="flex shrink-0 items-center gap-2">
+                <RunCluster project={project} bar={commands} />
+                {/* Suspense because this reads the search params, which
+                    Next wants fenced off from any static parent. */}
+                <Suspense>
+                  <PreviewSetup project={project} />
+                </Suspense>
+                <Divider className="hidden md:@3xl:block" />
+                <BrowserButton />
+                <FilesButton />
+                <SearchButton />
+                {/* In a session its menu carries the project's settings on a narrow bar. */}
+                {!sessionWorkspace && (
+                  <ProjectSettingsButton project={project} className={inSession ? "hidden @3xl:inline-flex" : undefined} />
+                )}
+              </div>
+            </>
           )}
-        </div>
+        </WithCommands>
+      ) : (
+        <ViewSwitcher>{projectView && <ViewModeToggle gitChanges={git.changes} />}</ViewSwitcher>
       )}
     </>
   )
+}
+
+/** The middle of the bar. Never narrower than its tabs: the title gives way instead. Narrow, the picker sits at the right edge. */
+function ViewSwitcher({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-1 items-center justify-end @xl:justify-center @xl:px-2">{children}</div>
+}
+
+/** One reading of the project's commands for both the picker and the cluster. */
+function WithCommands({ project, children }: { project: Project; children: (commands: CommandBar) => React.ReactNode }) {
+  return children(useCommandBar(project))
 }
 
 /** Two lines, the small one on top -- hidden on a narrow bar, which is one line. */

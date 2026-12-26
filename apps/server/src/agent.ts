@@ -179,7 +179,9 @@ import type { AgentKnowledge } from "./agent-knowledge.js";
 import type { AgentOutputs } from "./agent-outputs.js";
 import type { AgentDatabase, DbWriteRequest } from "./agent-database.js";
 import { KNOWLEDGE_TOOLS_GUIDE, type KnowledgeCatalog } from "./knowledge-catalog.js";
-import { enabledSkills, loadSkill } from "./skills.js";
+import { SKILL_CHAT_RULES } from "./skill-chat.js";
+import { SkillUse, type MatchedSkills, type SkillReply } from "./skill-use.js";
+import { dbSkillStore, enabledSkills, type SkillStore } from "./skills.js";
 import { assembleCliInstructions, planSessionPrefix } from "./cli-instructions.js";
 export { ompInstructions } from "./cli-instructions.js";
 import { limitResumeAt, subagentsToRecreate } from "./handoff-subagents.js";
@@ -227,6 +229,8 @@ export interface AgentOptions {
   workspaceRoot: string;
   maxIterations: number;
   registry: RegistryOptions;
+  /** The account's skills; the database's when absent. */
+  skillStore?: SkillStore;
   /**
    * The workspace's knowledge -- notes, Resources, knowledge bases -- for the
    * agents' `knowledge_*`, `note_write` and `resource_write` tools, on every
@@ -476,6 +480,27 @@ interface TurnOptions {
   turnId?: string | undefined;
   /** What a council left for the turn to answer from. */
   moderator?: string | undefined;
+  /** A person wrote the message: its `/word` and trigger words bring skills with them. */
+  person?: boolean | undefined;
+}
+
+/** A steering message waiting to be read. */
+interface PendingSteer {
+  messageId: string;
+  text: string;
+  principal: Principal | undefined;
+  supervisor?: true;
+  /** It with its skills, worked out once. */
+  prepared?: Promise<{ prompt: string; attachment: string }>;
+  ready?: { prompt: string; attachment: string };
+}
+
+const withAttachment = (ready: { prompt: string; attachment: string }) =>
+  ready.attachment ? `${ready.attachment}\n\n${ready.prompt}` : ready.prompt;
+
+/** Whether a message is a person's own words, rather than the harness's or another agent's. */
+function personAuthored(principal: Principal | undefined): boolean {
+  return Boolean(principal) && !principal!.internal && principal!.sessionId !== "task-pipeline";
 }
 
 /** How a turn came out, for what follows it. */
@@ -725,7 +750,16 @@ export class AgentTurnReactor {
    * when the turn ends goes on as the next message, or back to the composer
    * when the turn was stopped (`#afterSteers`).
    */
-  readonly #steers = new Map<string, { messageId: string; text: string; principal: Principal | undefined; supervisor?: true }[]>();
+  readonly #steers = new Map<string, PendingSteer[]>();
+  /** The turn a thread's steering can bring skills into (`#steerPrompt`). */
+  readonly #skillTurns = new Map<string, { turnId: string; userId: string; dedupe: boolean }>();
+  /** `use_skill` waiting for a person in Permission mode, per thread. */
+  readonly #skillPrompts = new Map<string, Map<string, (reply: SkillReply) => void>>();
+  /** Every skill card ever raised: a late answer to one must not allow anything else. */
+  readonly #skillRequests = new Set<string>();
+  #skillUseMade: SkillUse | undefined;
+  /** Whether a project is the hidden Skills project. */
+  readonly #skillProjects = new Map<string, boolean>();
   /** Watches open turns for one stuck in a loop or gone quiet; null when turned off. */
   readonly #supervisor: TurnSupervisor | null;
   /** Each supervised turn: what the supervisor's actions reach it through. */
@@ -1216,14 +1250,15 @@ export class AgentTurnReactor {
       return { text: paths.length ? await checks.diagnose(paths) : "" };
     }
     // A Claude Code or Codex turn's skill, from its bridge: the skills of
-    // the person the turn's token was issued for, enabled ones only.
+    // the person the turn's token was issued for.
     if (name === USE_SKILL_TOOL) {
       const skill = typeof args.name === "string" ? args.name.trim() : "";
       if (!skill) return { error: "name is empty: use a name from <skills>" };
       const ownerId = holder.ownerId ?? (await this.#threadOwnerId(holder.threadId));
       if (!ownerId) return { error: "the session is gone" };
-      const body = await loadSkill(this.db, ownerId, skill, { threadId: holder.threadId, onError: this.onError });
-      return body === null ? { error: `there is no enabled skill called ${JSON.stringify(skill)}; use a name from <skills>` } : { text: body };
+      const body = await this.#useSkill(ownerId, holder.threadId, holder.turnId ?? this.#spawnCalls.get(holder.threadId)?.turnId ?? null, skill);
+      if (body === null) return { error: `there is no enabled skill called ${JSON.stringify(skill)}; use a name from <skills>` };
+      return typeof body === "string" ? { text: body } : body;
     }
     // A Claude Code turn's picture, from its bridge: the same generator a
     // native turn's `image_generate` calls.
@@ -1302,13 +1337,101 @@ export class AgentTurnReactor {
    * carries, and the loader `use_skill` answers from. Null when nothing is
    * enabled, so the turn carries neither -- and never fails a turn.
    */
-  async #skillsFor(userId: string, threadId?: string): Promise<{ catalog: string; load: (name: string) => Promise<string | null> } | null> {
+  async #skillsFor(userId: string, threadId: string, turnId: string): Promise<{ catalog: string; load: NonNullable<RegistryOptions["skills"]> } | null> {
     try {
-      const catalog = skillCatalog(await enabledSkills(this.db, userId));
-      return catalog ? { catalog, load: (name) => loadSkill(this.db, userId, name, { threadId: threadId ?? null, onError: this.onError }) } : null;
+      const catalog = skillCatalog(await enabledSkills(this.#skillStore, userId));
+      return catalog ? { catalog, load: (name) => this.#useSkill(userId, threadId, turnId, name) } : null;
     } catch (error) {
       this.onError(error);
       return null;
+    }
+  }
+
+  get #skillStore(): SkillStore {
+    return this.options.skillStore ?? dbSkillStore(this.db);
+  }
+
+  /** Every harness's `use_skill`, and the skills a message asks for (`skill-use.ts`). */
+  get #skillUse(): SkillUse {
+    return (this.#skillUseMade ??= new SkillUse({
+      store: this.#skillStore,
+      thread: async (threadId) => {
+        const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+        if (!thread) return null;
+        return { parentThreadId: thread.parentThreadId ?? null, tree: treeFor(this.options.workspaceRoot, thread.projectId, thread) };
+      },
+      history: async (threadId) => (await this.store.threadHistory(threadId)).map((row) => row.event),
+      ask: (request) => this.#askSkill(request),
+      onError: this.onError,
+    }));
+  }
+
+  #useSkill(userId: string, threadId: string, turnId: string | null, name: string): Promise<string | null | { error: string }> {
+    return this.#skillUse.load({ userId, threadId, turnId, name }).catch((error: unknown) => {
+      this.onError(error);
+      return { error: "The skill could not be loaded." };
+    });
+  }
+
+  /** Whether this is the hidden project the skill folders are built in (`skill-chat.ts`). */
+  async #isSkillsProject(projectId: string): Promise<boolean> {
+    // A project never changes its workspace's kind: a turn's own read fills this.
+    const known = this.#skillProjects.get(projectId);
+    if (known !== undefined) return known;
+    try {
+      const [row] = await this.db
+        .select({ kind: workspaces.kind })
+        .from(projects)
+        .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+        .where(eq(projects.id, projectId))
+        .limit(1);
+      return row?.kind === "skills";
+    } catch (error) {
+      this.onError(error);
+      return false;
+    }
+  }
+
+  /**
+   * A skill in Permission mode, put to a person: the card a tool permission
+   * is (`agent.permission_requested`, tool `use_skill`). Like a database
+   * write's, no permission mode answers it. The turn stopping denies it.
+   */
+  async #askSkill(input: { threadId: string; turnId: string; skill: string; description: string; trigger: string | null }): Promise<SkillReply> {
+    const { threadId, turnId } = input;
+    const signal = this.#running.get(threadId)?.signal;
+    if (signal?.aborted) return { behavior: "deny" };
+    const requestId = randomUUID();
+    this.#skillRequests.add(requestId);
+    let open = this.#skillPrompts.get(threadId);
+    if (!open) this.#skillPrompts.set(threadId, (open = new Map()));
+    const decision = new Promise<SkillReply>((resolve) => {
+      const onAbort = () => resolve({ behavior: "deny" });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      open.set(requestId, (reply) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(reply);
+      });
+    });
+    try {
+      await this.#appendTo(threadId, [
+        {
+          type: "agent.permission_requested",
+          threadId,
+          turnId,
+          requestId,
+          toolUseId: null,
+          toolName: USE_SKILL_TOOL,
+          input: { skill: input.skill, description: input.description, trigger: input.trigger },
+          description: `Use the skill ${input.skill}`,
+        },
+      ]);
+      const reply = await decision;
+      await this.#appendTo(threadId, [{ type: "agent.permission_resolved", threadId, turnId, requestId, behavior: reply.behavior }]);
+      return reply;
+    } finally {
+      open.delete(requestId);
+      if (open.size === 0) this.#skillPrompts.delete(threadId);
     }
   }
 
@@ -1565,6 +1688,14 @@ export class AgentTurnReactor {
     }
 
     if (command.type === "thread.permission_reply") {
+      // A skill's card is its own: "allow for the session" there is that one
+      // skill, never every tool.
+      const skill = this.#skillPrompts.get(command.threadId)?.get(command.requestId);
+      if (skill) {
+        skill({ behavior: command.behavior, scope: command.scope });
+        return;
+      }
+      if (this.#skillRequests.has(command.requestId)) return;
       // A reply to a prompt that is gone -- answered from another tab, or
       // the turn ended -- is dropped: the log already says what happened.
       const reply: ApprovalDecision = {
@@ -1647,6 +1778,7 @@ export class AgentTurnReactor {
           unattended: principal?.sessionId === RESUME_SESSION,
           followup: followupOf(principal),
           directives: event.directives,
+          person: personAuthored(principal) && !event.agentMessageIds && !event.peerReviewId,
           ...(session?.type === "run.session_started" ? { turnId: session.turnId } : {}),
         },
         principal,
@@ -2256,25 +2388,65 @@ export class AgentTurnReactor {
   async #steerLive(threadId: string): Promise<void> {
     // Being stopped by the supervisor: its follow-up goes on as the next message.
     if (this.#supervisorStops.has(threadId)) return;
+    if (!this.#cliByThread.get(threadId)?.steer) return;
+    // Skills first, for what asks for them. Without any, nothing is awaited.
+    const unprepared = (this.#steers.get(threadId) ?? []).filter((steer) => !steer.ready && this.#bringsSkills(threadId, steer));
+    if (unprepared.length) await Promise.all(unprepared.map((steer) => this.#prepareSteer(threadId, steer)));
     const run = this.#cliByThread.get(threadId);
     const pending = this.#steers.get(threadId);
     if (!run?.steer || !pending?.length) return;
-    const taken = pending.filter((steer) => run.steer!(steer.text));
+    const taken = pending.filter(
+      (steer) => (steer.ready !== undefined || !this.#bringsSkills(threadId, steer)) && run.steer!(steer.ready ? withAttachment(steer.ready) : steer.text),
+    );
     if (taken.length === 0) return;
     const left = pending.filter((steer) => !taken.includes(steer));
     if (left.length) this.#steers.set(threadId, left);
     else this.#steers.delete(threadId);
-    await this.#appendTo(threadId, [{ type: "steer.delivered", threadId, messageIds: taken.map((steer) => steer.messageId), mode: "live" }]);
+    await this.#appendTo(threadId, [
+      ...taken.flatMap((steer) => (steer.ready?.attachment ? [{ type: "context.injected" as const, threadId, source: "system_prompt" as const, content: steer.ready.attachment }] : [])),
+      { type: "steer.delivered", threadId, messageIds: taken.map((steer) => steer.messageId), mode: "live" },
+    ]);
   }
 
   /** The native loop taking the thread's pending steering messages, between its steps. */
-  #drainSteers(threadId: string): string[] {
+  async #drainSteers(threadId: string): Promise<string[]> {
     if (this.#supervisorStops.has(threadId)) return [];
     const pending = this.#steers.get(threadId);
     if (!pending?.length) return [];
     this.#steers.delete(threadId);
+    const prompts = await Promise.all(
+      pending.map(async (steer) => {
+        if (!this.#bringsSkills(threadId, steer)) return steer.text;
+        return withAttachment(await this.#prepareSteer(threadId, steer));
+      }),
+    );
     void this.#appendTo(threadId, [{ type: "steer.delivered", threadId, messageIds: pending.map((steer) => steer.messageId), mode: "live" }]).catch(this.onError);
-    return pending.map((steer) => steer.text);
+    return prompts;
+  }
+
+  /** Whether a steering message may ask for skills: a person's, in a turn that takes them. */
+  #bringsSkills(threadId: string, steer: PendingSteer): boolean {
+    return this.#skillTurns.has(threadId) && !steer.supervisor && personAuthored(steer.principal);
+  }
+
+  #prepareSteer(threadId: string, steer: PendingSteer): Promise<{ prompt: string; attachment: string }> {
+    return (steer.prepared ??= (async () => {
+      const turn = this.#skillTurns.get(threadId);
+      const plain = { prompt: steer.text, attachment: "" };
+      const matched = turn ? await this.#skillUse.match(turn.userId, steer.text).catch(() => null) : null;
+      const made = matched
+        ? { prompt: matched.text, attachment: await this.#attachSkills(threadId, turn!.turnId, turn!.userId, matched, turn!.dedupe) }
+        : plain;
+      return (steer.ready = made);
+    })());
+  }
+
+  /** A message's skills as text for its prompt; "" when the session has them, or on any failure. */
+  #attachSkills(threadId: string, turnId: string, userId: string, matched: MatchedSkills, dedupe: boolean): Promise<string> {
+    return this.#skillUse.attach({ userId, threadId, turnId, matched, dedupe }).catch((error: unknown) => {
+      this.onError(error);
+      return "";
+    });
   }
 
   /**
@@ -3184,7 +3356,7 @@ export class AgentTurnReactor {
   async #turn(
     threadId: string,
     text: string,
-    { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, followup, turnId: namedTurnId, moderator }: TurnOptions,
+    { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, followup, turnId: namedTurnId, moderator, person }: TurnOptions,
     controller: AbortController,
     report: TurnReport = {},
     userId?: string,
@@ -3207,7 +3379,7 @@ export class AgentTurnReactor {
     };
 
     let project:
-      | { stack: string | null; agent?: unknown; ompTrusted?: boolean; doneGate?: boolean; workspaceId?: string; hash?: string; previewPort?: number | null; previewStaticDir?: string | null; location?: string }
+      | { stack: string | null; agent?: unknown; ompTrusted?: boolean; doneGate?: boolean; workspaceId?: string; hash?: string; previewPort?: number | null; previewStaticDir?: string | null; location?: string; workspaceKind?: string }
       | undefined;
     let owner: TurnOwner | null;
     try {
@@ -3224,11 +3396,13 @@ export class AgentTurnReactor {
           previewPort: projects.previewPort,
           previewStaticDir: projects.previewStaticDir,
           location: projects.location,
+          workspaceKind: workspaces.kind,
         })
         .from(projects)
         .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
         .where(eq(projects.id, thread.projectId))
         .limit(1);
+      if (project) this.#skillProjects.set(thread.projectId, project.workspaceKind === "skills");
       owner = project ? await this.#owner(thread.projectId, thread, userId) : null;
     } catch (error) {
       await dequeue("error");
@@ -3624,6 +3798,23 @@ export class AgentTurnReactor {
       if (turnContext.length > 0) await append(turnContext);
       observePhase(provider, "pre_turn", preTurnBegan);
 
+      // The skills this message asks for by `/word` or trigger word. Not in
+      // the Skills project, where they are being written, nor for a sealed
+      // session, which answers its brief and nothing else.
+      let matched: MatchedSkills | null = null;
+      const skillChat = await this.#isSkillsProject(thread.projectId);
+      if (!thread.readOnly && !skillChat) {
+        this.#skillTurns.set(threadId, { turnId, userId: owner.id, dedupe: provider !== "native" });
+        if (person) {
+          matched = await this.#skillUse.match(owner.id, text).catch((error: unknown) => {
+            this.onError(error);
+            return null;
+          });
+        }
+      }
+      // The message as a CLI is given it; the chat keeps what was typed.
+      const said = matched?.text ?? text;
+
       if (provider !== "native") {
         // A CLI provider names its own models; the OpenRouter defaults are
         // not for it. What the composer sent, or nothing -- the CLI's own.
@@ -3652,7 +3843,7 @@ export class AgentTurnReactor {
         // given the pipeline's own tools as host tools, under the mode's
         // preset (solution §3.7), and does the research or the document
         // itself.
-        let prompt = text;
+        let prompt = said;
         let researched: { usage: TokenUsage; costUsd: number } | undefined;
         if (mode === "research" && provider !== "omp") {
           const phase = await this.#researchPhase({
@@ -3660,7 +3851,7 @@ export class AgentTurnReactor {
             turnId,
             projectId: thread.projectId,
             workspace,
-            text,
+            text: said,
             stack: project.stack,
             owner,
             signal: controller.signal,
@@ -3689,13 +3880,13 @@ export class AgentTurnReactor {
         // has a shell, so it is handed the same scripts the native loop's
         // typed tools run, by path, with the rules that go with them.
         if (mode === "documentation" && provider !== "omp") {
-          prompt = documentationPrompt(text, this.options.documents);
+          prompt = documentationPrompt(said, this.options.documents);
           await append([
             {
               type: "context.injected",
               threadId,
               source: "documentation",
-              content: prompt.slice(text.trim().length).trim(),
+              content: prompt.slice(said.trim().length).trim(),
             },
           ]);
         }
@@ -3703,9 +3894,9 @@ export class AgentTurnReactor {
         // Designer mode on any CLI: the rules and the designs already in the
         // worktree ride with the message, as a documentation turn's do.
         if (mode === "design") {
-          prompt = designPrompt(text, await listDesigns(workspace));
+          prompt = designPrompt(said, await listDesigns(workspace));
           await append([
-            { type: "context.injected", threadId, source: "design", content: prompt.slice(text.trim().length).trim() },
+            { type: "context.injected", threadId, source: "design", content: prompt.slice(said.trim().length).trim() },
           ]);
         }
 
@@ -3876,6 +4067,16 @@ export class AgentTurnReactor {
           }
         }
 
+        // The message's skills, after anything that may have replaced the
+        // session: a new one holds none of them.
+        if (matched) {
+          const attachment = await this.#attachSkills(threadId, turnId, owner.id, matched, Boolean(resumeToken) && !subagentId);
+          if (attachment) {
+            await append([{ type: "context.injected", threadId, source: "system_prompt", content: attachment }]);
+            prompt = `${attachment}\n\n${prompt}`;
+          }
+        }
+
         await this.#runCli(provider, {
           ownerId: owner.id,
           owner,
@@ -3963,7 +4164,11 @@ export class AgentTurnReactor {
       // The owner's enabled skills: the catalog every turn, the bodies only
       // through `use_skill`. Not for a sealed session, which answers its
       // brief and nothing else.
-      const skills = thread.readOnly ? null : await this.#skillsFor(owner.id, threadId);
+      const skills = thread.readOnly || skillChat ? null : await this.#skillsFor(owner.id, threadId, turnId);
+      // The message's skills ride in the system prompt, as plan mode's rules
+      // do: the history is the log, which does not hold them.
+      const attachment = matched ? await this.#attachSkills(threadId, turnId, owner.id, matched, false) : "";
+      if (attachment) await append([{ type: "context.injected", threadId, source: "system_prompt", content: attachment }]);
 
       await runTurn({
         projectId: thread.projectId,
@@ -3983,6 +4188,8 @@ export class AgentTurnReactor {
           ...(this.#knowledge ? [KNOWLEDGE_TOOLS_GUIDE, catalog?.system ?? "", catalog?.note ?? ""] : []),
           ...(code.on ? [CODE_INDEX_RULES, code.map ?? ""] : []),
           ...(skills ? [skills.catalog] : []),
+          ...(skillChat ? [SKILL_CHAT_RULES] : []),
+          ...(attachment ? [attachment] : []),
           // A subagent's own session reports to its parent (plan1 §2.2).
           ...(thread.parentThreadId ? [UCCH_SUBAGENT_RULES] : []),
           // Plan mode rides in the system prompt here: the history is the log.
@@ -4063,6 +4270,8 @@ export class AgentTurnReactor {
         this.onError,
       );
     } finally {
+      this.#skillTurns.delete(threadId);
+      this.#skillUseMade?.endTurn(turnId);
       this.#checks.delete(turnId);
       if (this.#spawnCalls.get(threadId) === spawnCalls) this.#spawnCalls.delete(threadId);
       ungovern?.();
@@ -5194,8 +5403,10 @@ export class AgentTurnReactor {
           ? this.#browserToolset(input.agentSettings, input.threadId)
           : "full" as const;
       // The owner's enabled skills: the catalog, and `use_skill` on the
-      // bridge or among OMP's host tools. Not for a sealed turn.
-      const skillsReady = input.sealed || provider === "antigravity" ? null : this.#skillsFor(input.ownerId, input.threadId);
+      // bridge or among OMP's host tools. Not for a sealed turn, nor in the
+      // Skills project.
+      const skillChat = await this.#isSkillsProject(input.projectId);
+      const skillsReady = input.sealed || skillChat || provider === "antigravity" ? null : this.#skillsFor(input.ownerId, input.threadId, input.turnId);
       const [knowledge, workspaceKnowledge, code, browserOffer, skills] = await Promise.all([
         workspaceReady,
         workspaceKnowledgeReady,
@@ -5251,6 +5462,7 @@ export class AgentTurnReactor {
         // OMP has `use_skill` among its host tools; Claude Code and Codex on the bridge.
         skillTools: provider === "omp" ? skills !== null : skillTools && Boolean(bridge),
         skills: skills?.catalog ?? null,
+        ...(skillChat ? { skillChat: true } : {}),
         outputTools: outputTools && Boolean(bridge),
         captureWrapper,
         threadId: input.threadId,

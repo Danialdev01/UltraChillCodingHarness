@@ -113,7 +113,7 @@ export interface TurnInput {
    * delivered) when read: before each model call, and once more when the
    * model would otherwise end the turn, so a late one still gets an answer.
    */
-  drainSteers?: () => string[];
+  drainSteers?: () => string[] | Promise<string[]>;
   /** Check the completed work before accepting a final answer. */
   beforeDone?: () => Promise<string | null>;
   /** One diagnostics pass per batch of successful edits. */
@@ -312,7 +312,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       stopReason = "cancelled";
       break;
     }
-    for (const steer of input.drainSteers?.() ?? []) messages.push({ role: "user", content: steer });
+    for (const steer of (await input.drainSteers?.()) ?? []) messages.push({ role: "user", content: steer });
     iterations++;
 
     // Before the request, not after it: the tool results from the previous
@@ -453,7 +453,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     // turn with the work undone.
     if (calls.length === 0) {
       // Steered while it wrote its answer: the turn goes on to read it.
-      const late = i + 1 < input.maxIterations && !signal.aborted ? (input.drainSteers?.() ?? []) : [];
+      const late = i + 1 < input.maxIterations && !signal.aborted ? ((await input.drainSteers?.()) ?? []) : [];
       if (late.length > 0) {
         for (const steer of late) messages.push({ role: "user", content: steer });
         continue;
@@ -467,7 +467,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
           stopReason = "cancelled";
           break;
         }
-        const pending = input.drainSteers?.() ?? [];
+        const pending = (await input.drainSteers?.()) ?? [];
         if (pending.length || report) {
           if (pending.length) {
             for (const steer of pending) messages.push({ role: "user", content: steer });

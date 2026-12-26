@@ -1,3 +1,5 @@
+import { memorySkillStore } from "./skills.test-support.js";
+import { hashSkill } from "./skills.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -382,7 +384,7 @@ describe("steering a turn", () => {
    * A CLI turn that runs until `finish` is called, against a database that
    * answers the turn's selects in order and every later one with the thread.
    */
-  async function steerable(options: { takesInput: boolean; governor?: unknown; finishesAnyway?: boolean; tool?: Promise<void> }) {
+  async function steerable(options: { takesInput: boolean; governor?: unknown; finishesAnyway?: boolean; tool?: Promise<void>; skillStore?: AgentOptions["skillStore"]; prompts?: string[] }) {
     const root = await mkdtemp(join(tmpdir(), "ucch-agent-"));
     const steered: string[] = [];
     let finish = () => {};
@@ -392,7 +394,8 @@ describe("steering a turn", () => {
       resolve: async () => ({
         ctx: () => ({}),
         provider: {
-          run: (input: { turnId: string }) => ({
+          run: (input: { turnId: string; prompt?: string }) => ({
+            ...(options.prompts?.push(input.prompt ?? ""), {}),
             events: (async function* () {
               if (options.tool) {
                 yield { type: "agent.tool_use", threadId: THREAD, turnId: input.turnId, toolUseId: "tool-1", name: "Bash", input: {} } as DomainEvent;
@@ -433,7 +436,7 @@ describe("steering a turn", () => {
       threadHistory: async () => [],
     } as unknown as EventStore;
     const errors: unknown[] = [];
-    const agent = new AgentTurnReactor(db, store, { cliEnabled: true, workspaceRoot: root, providers, dispatch, governor: options.governor } as unknown as AgentOptions, (error) => errors.push(error));
+    const agent = new AgentTurnReactor(db, store, { cliEnabled: true, workspaceRoot: root, providers, dispatch, governor: options.governor, skillStore: options.skillStore } as unknown as AgentOptions, (error) => errors.push(error));
     const until = async (seen: (events: DomainEvent[]) => boolean) => {
       const deadline = Date.now() + 2_000;
       while (!seen(appended.flat()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -487,6 +490,51 @@ describe("steering a turn", () => {
       await t.agent.killAll();
       await t.cleanup();
     }
+  });
+
+  it("attaches the skills a person's /word and trigger words ask for, to a CLI's prompt and its steering", async () => {
+    const { store } = memorySkillStore();
+    for (const [name, trigger] of [["deploy", "shipit"], ["review", "lgtm"]] as const) {
+      const fields = { name, description: name, body: `${name} body` };
+      await store.insert(USER, { ...fields, trigger, auditStatus: "passed", contentHash: hashSkill(fields, []) }, []);
+    }
+    const prompts: string[] = [];
+    const t = await steerable({ takesInput: true, skillStore: store, prompts });
+    const who = { userId: USER, sessionId: "web", scopes: ["exec" as const] };
+    try {
+      t.agent.react(claude, [{ type: "user.message", threadId: THREAD, text: "/shipit to staging" }], who);
+      await t.until((events) => events.some((event) => event.type === "turn.started"));
+      for (let i = 0; i < 50 && !prompts.length; i++) await settle();
+      expect(prompts[0]).toContain("deploy body");
+      expect(prompts[0]).toContain('Use the skill "deploy": to staging');
+      expect(prompts[0]).not.toContain("/shipit");
+      const [command, events] = steer("then lgtm");
+      t.agent.react(command, events, who);
+      await t.until((all) => all.some((event) => event.type === "steer.delivered"));
+      expect(t.steered[0]).toContain("review body");
+      expect(t.steered[0]).toContain("then lgtm");
+    } finally {
+      t.finish();
+      await t.agent.killAll();
+      await t.cleanup();
+    }
+  });
+
+  it("answers a skill's card without allowing anything else", async () => {
+    const { store, grants } = memorySkillStore();
+    const fields = { name: "deploy", description: "d", body: "deploy body" };
+    await store.insert(USER, { ...fields, auditStatus: "passed", contentHash: hashSkill(fields, []) }, []);
+    await store.setUserMode(USER, "permission");
+    const built = reactorWith({ skillStore: store }, ...Array.from({ length: 8 }, () => [thread]));
+    const call = built.agent.collaboration({ threadId: THREAD, turnId: "55555555-5555-4555-8555-555555555555", ownerId: USER }, "use_skill", { name: "deploy" });
+    const card = () => built.appended.flat().find((event) => event.type === "agent.permission_requested");
+    for (let i = 0; i < 50 && !card(); i++) await settle();
+    const asked = card();
+    expect(asked).toMatchObject({ toolName: "use_skill", input: { skill: "deploy", description: "d", trigger: null } });
+    const requestId = asked?.type === "agent.permission_requested" ? asked.requestId : "";
+    built.agent.react({ type: "thread.permission_reply", threadId: THREAD, requestId, behavior: "allow", scope: "session" }, []);
+    expect(await call).toEqual({ text: "deploy body" });
+    expect(grants.size).toBe(1);
   });
 
   it("hands it to a CLI run that takes input, and records it read", async () => {

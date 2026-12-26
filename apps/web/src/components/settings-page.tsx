@@ -14,6 +14,7 @@ import { MyUsage } from "@/components/usage/my-usage"
 import { GitProviderSettings } from "@/components/git-provider-settings"
 import { ProviderSettings } from "@/components/provider-settings"
 import { SkillsPage } from "@/components/skills/skills-page"
+import { SkillUsageSettings } from "@/components/skills/skill-usage-settings"
 import { SummaryAgentSettings } from "@/components/summary-agent-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
@@ -51,6 +52,7 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
           </CloudSetting>
           <AgentPermissionSettings />
           <ContextHandoffSettings />
+          <SkillUsageSettings />
           <SummaryAgentSettings />
           <ChatViewSettings />
           <WritingAssistSettings />

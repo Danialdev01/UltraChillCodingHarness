@@ -3,6 +3,7 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
+  ArrowLeftIcon,
   LayersIcon,
   PlusIcon,
 } from "lucide-react"
@@ -30,7 +31,9 @@ import {
 } from "@/lib/sections"
 import { prefetchProject } from "@/lib/preload"
 import { useAgentActivity } from "@/lib/realtime"
+import { listedWorkspaces } from "@/lib/listed-workspaces"
 import type { Project, Workspace } from "@/lib/session"
+import { settingsPageHref } from "@/lib/sections"
 import { countLabel } from "@/lib/workspace-api"
 import type { DatabaseConnectionSummary } from "@ucch/protocol"
 import { TransitionLink } from "@/lib/view-transitions"
@@ -110,6 +113,28 @@ export function SectionPanel({
   // (`SessionSidebar`). The collapsed rail's flyout keeps the plain project
   // list below: it is for going somewhere, not for managing sessions.
   const activeWorkspace = workspaces.find((w) => w.id === workspaceId)
+  // The skills workspace has its one chat: no lists, and the way back.
+  if (LISTS_PROJECTS.has(section.id) && activeWorkspace?.kind === "skills") {
+    return (
+      <SidebarGroup className="px-0">
+        {!compact && <SidebarGroupLabel className="px-4">Skills chat</SidebarGroupLabel>}
+        <SidebarGroupContent>
+          <p className="text-muted-foreground px-4 py-2 text-sm text-pretty">
+            Ask here for a new skill, or a change to one. Each is checked before sessions can use it.
+          </p>
+          <SidebarMenu className="px-2">
+            <SidebarMenuItem>
+              <SidebarMenuButton onClick={onNavigate} render={<TransitionLink href={settingsPageHref("skills")} />}>
+                <ArrowLeftIcon />
+                <span>Back to Skills</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+    )
+  }
+
   if (LISTS_PROJECTS.has(section.id) && !compact && activeWorkspace) {
     return (
       <SessionSidebar
@@ -198,7 +223,7 @@ export function SectionPanel({
   }
 
   if (section.id === HOME.id) {
-    const live = workspaces.filter((w) => !w.archived)
+    const live = listedWorkspaces(workspaces).filter((w) => !w.archived)
     return (
       <SidebarGroup className="px-0">
         {!compact && <SidebarGroupLabel className="px-4">{section.title}</SidebarGroupLabel>}

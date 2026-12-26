@@ -56,7 +56,7 @@ import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useProjectEvents, useRealtime } from "@/lib/realtime"
 import { designFiles } from "@/lib/design-files"
 import { projectQueries } from "@/lib/queries/project-data"
-import { useActiveWorkspace, useWorkspaceHash } from "@/lib/workspace-context"
+import { useActiveWorkspace, useWorkspaceHash, useIsSkillsWorkspace } from "@/lib/workspace-context"
 
 const COLLAPSED_KEY = "ucch:context-card-collapsed"
 const DONE_OPEN_KEY = "ucch:context-card-done-open"
@@ -162,7 +162,8 @@ function CardBody({
   const threadId = session?.id ?? openThread
   const context = useContextReading(threadId)
   const branch = status?.branch ?? session?.branch ?? project.defaultBranch ?? null
-  const manageable = project.workspaceKind !== "session"
+  const skillsProject = useIsSkillsWorkspace(project.workspaceId)
+  const manageable = project.workspaceKind !== "session" && !skillsProject
   const running = lineage.filter((entry) => entry.run.status === "running").length
   const { active, done, lingering } = useLineagePartition(lineage)
   const kind = useActiveWorkspace()?.kind ?? "project"

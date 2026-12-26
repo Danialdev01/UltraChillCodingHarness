@@ -694,6 +694,13 @@
       "when": 1798161301103,
       "tag": "0098_server_placement",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798282893354,
+      "tag": "0099_skill_folders",
+      "breakpoints": true
     }
   ]
 }

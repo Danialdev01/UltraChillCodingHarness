@@ -149,7 +149,13 @@ export interface WorkspaceUsage {
   models: ModelUsage[];
 }
 
-export type WorkspaceKind = "project" | "session";
+/** `skills` is the hidden one per account that holds its skill folders (`skill-folders.ts`). */
+export type WorkspaceKind = "project" | "session" | "skills";
+
+const kindOf = (kind: string | null | undefined): WorkspaceKind => (kind === "session" || kind === "skills" ? kind : "project");
+
+/** What the hidden skills workspace does not allow, whoever asks: it is nobody's to share or remove. */
+const NOT_ON_SKILLS: ReadonlySet<WorkspacePermission> = new Set(["workspace.manage", "workspace.delete", "members.manage", "project.create"]);
 
 export interface WorkspaceSummary {
   id: string;
@@ -267,10 +273,10 @@ export class WorkspaceService {
         const membership = toMembership({ role, canCreateProject, canCreateSession });
         return {
           ...row,
-          kind: kind === "session" ? "session" : "project",
+          kind: kindOf(kind),
           archived: archivedAt !== null,
           role: membership.role,
-          permissions: permissionsOf(membership),
+          permissions: permissionsOf(membership).filter((p) => kind !== "skills" || !NOT_ON_SKILLS.has(p)),
           shared: ownerUserId !== userId,
           redundancy: row.redundancy === "mirror" ? "mirror" : "none",
         };
@@ -319,6 +325,7 @@ export class WorkspaceService {
     patch: { name?: string; archived?: boolean; logo?: string | null; logoBackground?: string | null },
   ): Promise<WorkspaceSummary | null> {
     if (!can(await this.membership(workspaceId, userId), "workspace.manage")) return null;
+    if ((await this.list(userId)).find((w) => w.id === workspaceId)?.kind === "skills") return null;
 
     const set: { name?: string; archivedAt?: Date | null; logo?: string | null; logoBackground?: string | null } = {};
     if (patch.logo !== undefined) set.logo = patch.logo;
@@ -380,7 +387,7 @@ export class WorkspaceService {
 
   async renameProject(hash: string, userId: string, name: string): Promise<ProjectSummary | null> {
     const project = await this.findByHash(hash, userId);
-    if (!project) return null;
+    if (!project || project.workspaceKind === "skills") return null;
     const trimmed = name.trim();
     await this.db.update(projects).set({ name: trimmed }).where(eq(projects.id, project.id));
     return { ...project, name: trimmed };
@@ -434,7 +441,7 @@ export class WorkspaceService {
       ...project,
       // A URL stored with credentials in it never reaches a browser.
       repoUrl: project.repoUrl ? withoutCredentials(project.repoUrl) : null,
-      workspaceKind: workspaceKind === "session" ? "session" : "project",
+      workspaceKind: kindOf(workspaceKind),
       membership: toMembership({ role, canCreateProject, canCreateSession }),
     };
   }
@@ -502,7 +509,7 @@ export class WorkspaceService {
           ...row,
           // A URL stored with credentials in it never reaches a browser.
           repoUrl: row.repoUrl ? withoutCredentials(row.repoUrl) : null,
-          workspaceKind: row.workspaceKind === "session" ? ("session" as const) : ("project" as const),
+          workspaceKind: kindOf(row.workspaceKind),
           tokens: Number(row.tokens ?? 0),
           costUsd: Number(row.costUsd ?? 0),
         })),
@@ -686,7 +693,7 @@ export class WorkspaceService {
    */
   async setPublic(hash: string, userId: string, enabled: boolean): Promise<PublicSiteState | null> {
     const project = await this.findByHash(hash, userId);
-    if (!project) return null;
+    if (!project || project.workspaceKind === "skills") return null;
     const current = await this.publicSite(hash, userId);
     let slug = current?.slug ?? null;
     if (enabled && !slug) {
@@ -892,12 +899,15 @@ export class WorkspaceService {
   async deleteProject(
     hash: string,
     userId: string,
+    /** The account itself is being removed: its skills project goes too. */
+    { account = false }: { account?: boolean } = {},
   ): Promise<{ projectId: string } | { error: "not_found" | "forbidden" | "busy" }> {
     // Through `findByHash`, so a hash in somebody else's workspace is refused
     // by the same predicate that refuses one that does not exist.
     const project = await this.findByHash(hash, userId);
     if (!project) return { error: "not_found" };
     if (!can(project.membership, "workspace.manage")) return { error: "forbidden" };
+    if (project.workspaceKind === "skills" && !account) return { error: "forbidden" };
 
     const [busy] = await this.db
       .select({ id: threads.id })
@@ -951,13 +961,13 @@ export class WorkspaceService {
     // they had still needs somewhere to land. Nor does one shared with them,
     // which they can be removed from. `listed` is the caller's own read of
     // `list(userId)`, when it has one: asking again would only repeat it.
-    const existing = (listed ?? (await this.list(userId))).filter((w) => !w.archived && !w.shared);
+    const existing = (listed ?? (await this.list(userId))).filter((w) => !w.archived && !w.shared && w.kind !== "skills");
     if (existing.length > 0) return existing[0]!;
 
     const created = await this.create(userId, name);
     if ("conflict" in created) {
       // Another boot won the race; whichever landed first is fine.
-      const all = (await this.list(userId)).filter((w) => !w.shared);
+      const all = (await this.list(userId)).filter((w) => !w.shared && w.kind !== "skills");
       return all.find((w) => !w.archived) ?? all[0]!;
     }
     return created;

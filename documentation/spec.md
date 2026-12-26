@@ -469,6 +469,7 @@ The Gantt timeline was removed; planning is done on the Tasks board (§17). Its 
 | `account` | name, email, password, avatar (§1) |
 | `preferences` | default model, agent permission mode, chat view, widget follow-ups, modal keybindings, editor and file-tree font sizes |
 | `api` (API keys) | Resend key (§12) |
+| `skills` | the person's skills: trigger word, Auto or Permission use, audit findings and approval, the session skills are built in (below) |
 | `ai-provider` (AI Provider) | Claude Code, Codex and Custom cards: install state, sign-in, token, sign-out (§5) |
 | `git-provider` (Git Provider) | GitHub, GitLab and Gitea accounts (§12) |
 | `usage` | the person's tokens and cost, and storage per project |
@@ -485,6 +486,8 @@ The Gantt timeline was removed; planning is done on the Tasks board (§17). Its 
 | `harness` (Harness) | agent settings (every turn bills its sender's own account): auto-handoff, bridge, memory, isolated fan-out, verify with OMP (§2, §8, §9) |
 
 Browser-only preferences (font sizes, keybindings, theme presets, document width) live in `localStorage` and apply immediately.
+
+**Skills** are folders (`SKILL.md` plus reference files and scripts) built in a session chat of a hidden workspace, one per account, which cannot be shared, renamed or deleted. The chat can distil a video, a repository or a GitHub skill into one; fetched content is treated as untrusted. A change to a skill is audited (fixed rules, then an AI review with no tools) and it is not used until it passes or the person approves that exact content; if the review cannot run it stays pending. A skill is used when the model picks it (asking first in Permission mode: once, for the session, or always) or when a message starts with `/word` or contains its trigger word, which counts as permission. Subagents cannot ask; they use a skill only if it is Auto or already allowed for the session.
 
 **Quick menu** (search field and palette): create projects, sessions, todos, workspaces and databases; jump to projects; switch workspaces. Unavailable actions show disabled with the reason.
 

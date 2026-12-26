@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { runGoal, asideQuestion, isExportChat, matchCommands, matchOptions, SLASH_COMMANDS, slashAt } from "./slash-commands.js";
+import { BUILTIN_SLASH_NAMES } from "@ucch/protocol/plain";
+
+import { runGoal, asideQuestion, isExportChat, matchCommands, matchOptions, matchSkillCommands, skillCommands, SLASH_COMMANDS, slashAt } from "./slash-commands.js";
 
 describe("finding the command at the caret", () => {
   it("reads the name, then the argument after a space", () => {
@@ -79,5 +81,37 @@ describe("/list", () => {
   it("is a command with no argument that runs on Enter", () => {
     expect(matchCommands(SLASH_COMMANDS, "li")).toEqual([expect.objectContaining({ name: "list" })]);
     expect(SLASH_COMMANDS.find((c) => c.name === "list")?.takesArg).toBeUndefined();
+  });
+});
+
+describe("skill commands", () => {
+  const skill = (name: string, extra: Partial<Parameters<typeof skillCommands>[0][number]> = {}) => ({
+    name,
+    description: `${name} skill`,
+    trigger: null,
+    enabled: true,
+    auditStatus: "passed" as const,
+    ...extra,
+  });
+
+  it("lists enabled, audited skills by trigger, else name", () => {
+    const list = skillCommands([
+      skill("video-brief", { trigger: "brief" }),
+      skill("pr-writer", { auditStatus: "approved" }),
+      skill("off", { enabled: false }),
+      skill("new-one", { auditStatus: "pending" }),
+      skill("risky", { auditStatus: "flagged" }),
+    ]);
+    expect(list.map((c) => [c.word, c.name])).toEqual([["brief", "video-brief"], ["pr-writer", "pr-writer"]]);
+    expect(matchSkillCommands(list, "writ").map((c) => c.word)).toEqual(["pr-writer"]);
+  });
+
+  it("gives way to built-ins, and a trigger to nothing but them", () => {
+    const list = skillCommands([skill("plan"), skill("deploy"), skill("ship-it", { trigger: "deploy" })]);
+    expect(list.map((c) => [c.word, c.name])).toEqual([["deploy", "ship-it"]]);
+  });
+
+  it("reserves every built-in command's word", () => {
+    expect([...BUILTIN_SLASH_NAMES].sort()).toEqual(SLASH_COMMANDS.map((c) => c.name).sort());
   });
 });

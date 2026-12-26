@@ -85,7 +85,7 @@ function useWakeAt(at: number | null) {
  * once something answers on the preview port (`port.opened`).
  */
 export function useCommandRuns(project: Project) {
-  const { commands, loaded, run } = useProjectCommands(project)
+  const { commands, error, loaded, run } = useProjectCommands(project)
   const { client } = useRealtime()
   const server = pickServer(commands)
 
@@ -173,8 +173,16 @@ export function useCommandRuns(project: Project) {
     run(command)
   }
 
-  return { runs, loaded, toggle }
+  return { runs, error, loaded, toggle }
 }
+
+/** The project's commands, held once for both places that offer them: the bar's cluster and the narrow bar's view picker. */
+export function useCommandBar(project: Project) {
+  const [managing, setManaging] = React.useState<"add" | "edit" | null>(null)
+  return { ...useCommandRuns(project), managing, setManaging }
+}
+
+export type CommandBar = ReturnType<typeof useCommandBar>
 
 const SEGMENT =
   "focus-visible:ring-focus-ring/60 group/seg flex shrink-0 items-center justify-center gap-1.5 px-2 text-[13px] font-medium transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset"
@@ -194,16 +202,16 @@ const PICKER: Record<RunState, { tone: string; word: string } | null> = {
   error: { tone: "text-danger", word: "failed" },
 }
 
-/** The phone button's dot. */
-const DOT: Record<RunState, string> = {
+/** The narrow bar's dot, on the view picker. */
+export const DOT: Record<RunState, string> = {
   stopped: "",
   starting: "bg-warning",
   running: "bg-success",
   error: "bg-danger",
 }
 
-/** The run the phone button's dot speaks for: a failure first, then one starting, then one running. */
-function mostNotable(runs: readonly CommandRun[]): CommandRun | null {
+/** The run that dot speaks for: a failure first, then one starting, then one running. */
+export function mostNotable(runs: readonly CommandRun[]): CommandRun | null {
   for (const state of ["error", "starting", "running"] as const) {
     const found = runs.find((r) => r.state === state)
     if (found) return found
@@ -232,6 +240,16 @@ function describe(run: CommandRun): string {
   }
 }
 
+/** A state's word, for a label. */
+export function runWord(state: RunState): string | null {
+  return PICKER[state]?.word ?? null
+}
+
+/** A state's text colour. */
+export function runTone(state: RunState): string | null {
+  return PICKER[state]?.tone ?? null
+}
+
 /**
  * The project's commands, joined into one control: what used to be a
  * second row under the bar.
@@ -243,14 +261,14 @@ function describe(run: CommandRun): string {
  * every command. The `+` segment adds one. With no commands, there is
  * only a dashed `+ Command`; ⌘⇧P still opens the picker.
  *
- * On a phone all of it is one terminal button that opens the picker, with
- * a dot for what is going on inside.
+ * On a narrow bar none of it shows: the commands are in the view picker
+ * (`ViewModeToggle`). It stays mounted for ⌘⇧P, the editor and what a
+ * screen reader is told.
  */
-export function RunCluster({ project }: { project: Project }) {
+export function RunCluster({ project, bar }: { project: Project; bar: CommandBar }) {
   const mac = useIsMac()
-  const { runs, loaded, toggle } = useCommandRuns(project)
+  const { runs, loaded, toggle, managing, setManaging } = bar
   const [menuOpen, setMenuOpen] = React.useState(false)
-  const [managing, setManaging] = React.useState<"add" | "edit" | null>(null)
 
   // ⌘⇧P, anywhere: the picker, as an editor's command palette is.
   React.useEffect(() => {
@@ -267,6 +285,8 @@ export function RunCluster({ project }: { project: Project }) {
 
   const empty = runs.length === 0
   const notable = mostNotable(runs)
+  // Out of sight rather than unmounted, so the picker still has an anchor.
+  const narrow = "@max-xl:invisible @max-xl:-ml-2 @max-xl:w-0 @max-xl:min-w-0 @max-xl:overflow-hidden @max-xl:border-0"
   const picker = (
     <CommandsMenu
       project={project}
@@ -296,19 +316,11 @@ export function RunCluster({ project }: { project: Project }) {
           className={cn(
             SEGMENT,
             LOOK.stopped,
-            "aria-expanded:bg-muted aria-expanded:text-foreground relative max-md:w-9 max-md:px-0",
-            empty && "md:invisible md:size-0 md:overflow-hidden md:p-0",
+            "aria-expanded:bg-muted aria-expanded:text-foreground",
+            empty && "invisible size-0 overflow-hidden p-0",
           )}
         >
-          <ChevronRightIcon className="size-3.5 max-md:hidden" />
-          <SquareTerminalIcon className="size-4 md:hidden" />
-          {notable && (
-            <span
-              aria-hidden
-              data-state={notable.state}
-              className={cn("absolute top-1 right-1 size-1.5 rounded-full md:hidden", DOT[notable.state])}
-            />
-          )}
+          <ChevronRightIcon className="size-3.5" />
         </button>
       }
     />
@@ -320,7 +332,7 @@ export function RunCluster({ project }: { project: Project }) {
         type="button"
         aria-label="Add a command"
         onClick={() => setManaging("add")}
-        className={cn(SEGMENT, LOOK.stopped, empty && "gap-1 px-2.5", "max-md:hidden")}
+        className={cn(SEGMENT, LOOK.stopped, empty && "gap-1 px-2.5")}
       >
         <PlusIcon className="size-3.5" />
         {empty && <span className="hidden @xl:inline">Command</span>}
@@ -333,7 +345,7 @@ export function RunCluster({ project }: { project: Project }) {
   if (empty) {
     if (!loaded) return null
     return (
-      <div className="border-border light:border-border-strong flex h-8 shrink-0 items-stretch overflow-hidden rounded-[9px] border border-dashed max-md:border-solid">
+      <div className={cn("border-border light:border-border-strong flex h-8 shrink-0 items-stretch overflow-hidden rounded-[9px] border border-dashed", narrow)}>
         {add}
         {picker}
       </div>
@@ -344,10 +356,13 @@ export function RunCluster({ project }: { project: Project }) {
     <div
       role="group"
       aria-label="Commands"
-      className="border-border light:border-border-strong divide-border light:divide-border-strong flex h-8 min-w-0 shrink-0 items-stretch divide-x overflow-hidden rounded-[9px] border"
+      className={cn(
+        "border-border light:border-border-strong divide-border light:divide-border-strong flex h-8 min-w-0 shrink-0 items-stretch divide-x overflow-hidden rounded-[9px] border",
+        narrow,
+      )}
     >
       {runs.slice(0, FITS.length).map((run, i) => (
-        <Segment key={run.command.id} run={run} lead={i === 0} className={cn(FITS[i], "max-md:hidden!")} onClick={() => toggle(run.command)} />
+        <Segment key={run.command.id} run={run} lead={i === 0} className={FITS[i]} onClick={() => toggle(run.command)} />
       ))}
       {add}
       {picker}

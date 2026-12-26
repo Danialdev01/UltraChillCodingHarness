@@ -4,6 +4,7 @@ import { useState } from "react"
 
 import { NewWorkspaceDialog } from "@/components/on-demand"
 import { useShellPathname, useTransitionRouter } from "@/lib/view-transitions"
+import { listedWorkspaces } from "@/lib/listed-workspaces"
 import { useShell } from "@/lib/workspace-context"
 
 /**
@@ -17,13 +18,13 @@ import { useShell } from "@/lib/workspace-context"
  * workspace.
  */
 export function FirstWorkspaceGate({ children }: { children: React.ReactNode }) {
-  const { me, workspaces } = useShell()
+  const { me, workspace, workspaces } = useShell()
   const pathname = useShellPathname()
   const router = useTransitionRouter()
   // Made: the page gives way to the new workspace's while its lists load.
   const [created, setCreated] = useState(false)
 
-  if (created || workspaces.length > 0 || pathname.startsWith("/invite/")) return <>{children}</>
+  if (created || workspace?.kind === "skills" || listedWorkspaces(workspaces).length > 0 || pathname.startsWith("/invite/")) return <>{children}</>
   if (me.canCreateWorkspaces === false) return null
 
   return (

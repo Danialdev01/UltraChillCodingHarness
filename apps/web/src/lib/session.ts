@@ -2,6 +2,7 @@ import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { WORKSPACE_COOKIE_NAME } from "./workspace-cookie";
 import { WORKSPACE_HEADER } from "./workspace-header";
+import { listedWorkspaces } from "./listed-workspaces";
 import { apiFetch } from "./api-agent";
 import type { AccountAccess } from "@ucch/protocol";
 import type {
@@ -112,7 +113,8 @@ export const getSession = cache(async function getSession(): Promise<Session | n
   return (await getBootstrap())?.me ?? null;
 });
 
-export type WorkspaceKind = "project" | "session";
+/** `skills` is the account's one hidden workspace, where skills are built. */
+export type WorkspaceKind = "project" | "session" | "skills";
 
 export interface Workspace {
   id: string;
@@ -120,7 +122,7 @@ export interface Workspace {
   /** Its address in the app, `/{hash}`. */
   hash: string;
   name: string;
-  /** Named projects, or quick sessions that each open straight into chat. */
+  /** Named projects, or quick sessions that each open straight into chat (or the skills chat). */
   kind: WorkspaceKind;
   archived: boolean;
   projectCount: number;
@@ -156,8 +158,10 @@ export function pickActiveWorkspace(
 ): Workspace | undefined {
   const addressed = hash ? workspaces.find((w) => w.hash === hash) : undefined;
   if (addressed) return addressed;
-  const live = workspaces.filter((w) => !w.archived);
-  return live.find((w) => w.id === requested) ?? live[0] ?? workspaces[0];
+  // The skills workspace is only reached by its address, never landed in.
+  const listed = listedWorkspaces(workspaces);
+  const live = listed.filter((w) => !w.archived);
+  return live.find((w) => w.id === requested) ?? live[0] ?? listed[0];
 }
 
 

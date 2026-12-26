@@ -444,7 +444,8 @@ export function sectionById(id: SectionId): Section {
 export const PROJECT_HASH = HASH;
 
 /** What a workspace holds: named projects, or quick sessions. */
-export type ProjectKind = "project" | "session";
+/** A `skills` workspace's one project is addressed like any project's. */
+export type ProjectKind = "project" | "session" | "skills";
 
 /**
  * Where a project lives in the app -- the same address the server's

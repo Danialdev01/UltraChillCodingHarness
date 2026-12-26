@@ -60,6 +60,8 @@ Search this file for the area you are changing; the code is the truth where they
 
 - Settings → Skills offers four optional starter skills from `apps/server/src/starter-skills/` through the existing SKILL.md import.
 
+- Skills are folders: a hidden workspace (kind `skills`, one per account) with one project, `<name>/SKILL.md` plus reference files (`skill-folders.ts` syncs folder to database after file changes and turns; the folder wins for content, trigger and usage mode live in the database; nothing is deleted while the project is missing or before `.agent/skills-ready` exists). `skill-audit.ts` (rules, then the summary agent with no tools) must pass or the person approves that content hash before `skills.ts` serves it. `skill-use.ts` is the one path for `use_skill` (Permission mode card, grants bound to the hash) and for `/word` and trigger words; `skill-chat.ts` is the Skills project's instructions.
+
 ## Terminal agent
 
 The agent beside the Terminal section's shells works on one SSH host, not a project.

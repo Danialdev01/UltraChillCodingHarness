@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { listedWorkspaces } from "@/lib/listed-workspaces";
 import type { Workspace } from "@/lib/session";
 import { RAIL_OVERLAP_PX } from "@/lib/sidebar-metrics";
 import { bootstrapQuery } from "@/lib/queries/bootstrap";
@@ -82,9 +83,15 @@ export function WorkspaceSwitcher({
     if (open) invalidate(qk.bootstrap());
   }, [open, invalidate]);
 
-  const live = workspaces.filter((w) => !w.archived);
-  const archived = workspaces.filter((w) => w.archived);
-  const active = live.find((w) => w.id === activeWorkspaceId) ?? live[0] ?? workspaces[0];
+  // The skills workspace names itself while open, and is never a row.
+  const listed = listedWorkspaces(workspaces);
+  const live = listed.filter((w) => !w.archived);
+  const archived = listed.filter((w) => w.archived);
+  const active =
+    workspaces.find((w) => w.id === activeWorkspaceId && w.kind === "skills") ??
+    live.find((w) => w.id === activeWorkspaceId) ??
+    live[0] ??
+    listed[0];
 
   function select(workspace: { hash: string }) {
     transitionRouter.push(`/${workspace.hash}`);
@@ -150,7 +157,7 @@ export function WorkspaceSwitcher({
   function rowMenu(workspace: Workspace) {
     const empty = workspace.projectCount === 0;
     // Somewhere has to remain to land in.
-    const onlyOne = workspaces.length <= 1;
+    const onlyOne = listed.length <= 1;
     const manage = workspace.permissions.includes("workspace.manage");
     const remove = workspace.permissions.includes("workspace.delete");
     // A member who can change nothing has nothing to open the menu for.

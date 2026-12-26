@@ -336,7 +336,8 @@ const ThreadPermissionReply = z.object({
   requestId: z.string().min(1),
   behavior: z.enum(["allow", "deny"]),
   message: z.string().max(2_000).optional(),
-  scope: z.enum(["once", "session"]).optional(),
+  /** `always` is the skill card's: that skill goes to Auto. */
+  scope: z.enum(["once", "session", "always"]).optional(),
 });
 
 /**

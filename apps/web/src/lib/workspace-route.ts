@@ -43,7 +43,8 @@ export async function requireProject(ws: string, projectHash: string, kind: Proj
   if (!HASH.test(ws) || !HASH.test(projectHash)) notFound();
   const project = await getProjectByHash(projectHash);
   if (!project) notFound();
-  const actualKind = project.workspaceKind ?? "project";
+  // The skills workspace uses a project's addresses.
+  const actualKind = project.workspaceKind === "session" ? "session" : "project";
   if (project.workspaceHash && (project.workspaceHash !== ws || actualKind !== kind)) {
     redirect(projectHref(project.workspaceHash, actualKind, project.hash));
   }

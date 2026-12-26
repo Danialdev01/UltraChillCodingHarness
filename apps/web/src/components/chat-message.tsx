@@ -72,6 +72,7 @@ import type { ChatViewMode } from "@/lib/chat-view-mode";
 import { copyText } from "@/lib/clipboard";
 import { generationKind } from "@/lib/generation";
 import { bareModelId } from "@/lib/model-keys";
+import { sessionModelLabel } from "@/lib/harnesses";
 import { billingLabel } from "@/lib/providers-api";
 import { toolAnchor } from "@/lib/subagent-lineage";
 import type { PromptNeighbours } from "@/lib/thread-position";
@@ -433,6 +434,7 @@ export const Message = memo(function Message({
           turnId={message.turnId}
           timing={describeTiming(message, undefined, outstanding)}
           billing={message.provider ? billingLabel(message.provider) : null}
+          summary={turnSummary(message, delegated)}
           rating={rating}
           onRate={onRate}
           answer={answers.map((answer) => answer.text.trim()).filter(Boolean).join("\n\n")}
@@ -441,6 +443,15 @@ export const Message = memo(function Message({
     </div>
   );
 });
+
+/** "Sonnet 5.6 - 2 Sub agents Used"; the harness's name when the turn recorded no model. */
+function turnSummary(message: ChatMessage, delegated: readonly ToolPart[]): string | null {
+  if (!message.provider && !message.model) return null;
+  const model = sessionModelLabel(message.provider, message.model).replace(/^Default · /, "");
+  // Counted as `SubagentGroup` counts them, so the two numbers agree.
+  const count = delegated.reduce((sum, call) => sum + (call.subagents?.length || 1), 0);
+  return `${model} - ${count} Sub ${count === 1 ? "agent" : "agents"} Used`;
+}
 
 /**
  * What the done gate found (plan13 Phase B): a quiet line when the checks
@@ -761,14 +772,17 @@ function MessageFooter({
   turnId,
   timing,
   billing,
+  summary,
   rating,
   onRate,
   answer,
 }: {
   turnId: string;
   timing: string | null;
-  /** What the turn was billed to -- the one thing the chat says about a provider. */
+  /** What the turn was billed to; shown on hover over the summary. */
   billing: string | null;
+  /** The main model and how many subagents it used. */
+  summary: string | null;
   rating: Rating | null;
   onRate?: (turnId: string, rating: Rating | null) => void;
   /** The answer's prose, as the model wrote it. */
@@ -796,9 +810,9 @@ function MessageFooter({
       {onRate && thumb("down", ThumbsDownIcon, "Bad answer")}
       {answer && <CopyButton text={answer} label="Copy answer" />}
       {timing && <span className="ml-1 tabular-nums">{timing}</span>}
-      {billing && (
-        <span className="ml-1" title="Which account this turn was billed to">
-          · {billing}
+      {summary && (
+        <span className="ml-1" title={billing ? `Billed to: ${billing}` : undefined}>
+          · {summary}
         </span>
       )}
     </div>

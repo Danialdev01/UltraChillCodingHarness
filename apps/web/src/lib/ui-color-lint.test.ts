@@ -167,9 +167,6 @@ describe("focus stays visible", () => {
         // New task's title reads as a page heading, like the plan editor under
         // it: no box, the caret is where the focus is (asked for, 2026-12-05).
         if (path === "tasks/new-task-dialog.tsx" && line.includes("resize-none bg-transparent text-2xl")) return
-        // The skill scout's box draws the ring (`focus-within:`) around its
-        // textarea, further up than the window looks.
-        if (path === "skills/skill-scout.tsx" && line.includes("resize-none bg-transparent py-1 text-sm outline-none")) return
         out.push(`${path}:${i + 1}  ${line.trim().slice(0, 120)}`)
       })
     }

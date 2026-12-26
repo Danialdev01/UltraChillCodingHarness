@@ -46,6 +46,8 @@ export function SessionMenu({
   trigger: React.ReactElement
 }) {
   const sessionWorkspace = workspace.kind === "session"
+  // The one skills chat is not renamed, settled or deleted from here.
+  const skillsWorkspace = workspace.kind === "skills"
   const { actionsFor, dialogs } = useSessionActions({ workspace, projects, activeProjectHash: project.hash })
   const ws = useWorkspaceHash()
   const router = useTransitionRouter()
@@ -55,7 +57,7 @@ export function SessionMenu({
   const { project: tree, closeFiles, filesOpen, openFiles, searchOpen, openSearch, closeSearch } = useFilesPanel()
   const [deleting, setDeleting] = React.useState(false)
 
-  const actions = session ? actionsFor(session, statusOf(session)) : []
+  const actions = session && !skillsWorkspace ? actionsFor(session, statusOf(session)) : []
   const settled = session?.settleState === "settled"
 
   async function copyBranch() {
@@ -110,7 +112,7 @@ export function SessionMenu({
             <SearchIcon className="text-muted-foreground" />
             <span>{searchOpen ? "Hide search" : "Search files"}</span>
           </DropdownMenuItem>
-          {!sessionWorkspace && (
+          {!sessionWorkspace && !skillsWorkspace && (
             <DropdownMenuItem onClick={() => router.push(projectPageHref(ws, project.hash, "manage"))}>
               <SettingsIcon className="text-muted-foreground" />
               <span>Project settings</span>

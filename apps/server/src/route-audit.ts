@@ -476,6 +476,12 @@ const TABLE: Record<string, Describe> = {
   "PATCH /api/account/skills/:id/enabled": (_p, b) =>
     account("account.skills", b?.enabled === false ? "Turned a skill off" : "Turned a skill on"),
   "DELETE /api/account/skills/:id": () => account("account.skills", "Deleted a skill"),
+  "POST /api/account/skills/:id/approve": () => account("account.skills", "Approved a flagged skill"),
+  "POST /api/account/skills/:id/audit": () => account("account.skills", "Audited a skill again"),
+  "POST /api/account/skills/audit-all": () => account("account.skills", "Audited every skill again"),
+  "PUT /api/account/skill-usage": (_p, b) =>
+    account("account.skills", b?.mode === "permission" ? "Skills now ask before use" : "Skills are now used automatically"),
+  "POST /api/account/skills/chat": () => account("account.skills", "Opened the Skills chat"),
   "PUT /api/settings/agent-permission-mode": () => account("settings.permissions", "Changed the agent permission mode"),
   "PUT /api/settings/context-handoff": (_p, b) =>
     account(

@@ -63,6 +63,8 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   const active = sectionForPath(pathname)
   const activeProjectHash = projectHashFromPath(pathname) ?? undefined
   const sessionWorkspace = activeWorkspace?.kind === "session"
+  // One chat and its files: the rail keeps its way home and nothing else.
+  const skillsWorkspace = activeWorkspace?.kind === "skills"
   // Resources replaces the panel, not the page: while it is open the rail
   // lights its folder rather than the URL's section.
   const resources = useResourcesPanel()
@@ -136,8 +138,10 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             className="min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none]"
           >
             <SidebarMenu className="gap-1.5">
-              {SECTIONS.filter((section) => sectionVisible(access, section.id)).map((section) => railItem(section))}
-              {access.resources !== "none" && (
+              {SECTIONS.filter((section) => sectionVisible(access, section.id) && (!skillsWorkspace || section.id === "dashboard")).map(
+                (section) => railItem(section),
+              )}
+              {access.resources !== "none" && !skillsWorkspace && (
                 <ResourcesRailItem
                   active={resources.open}
                   onToggle={() => {
@@ -146,7 +150,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                   }}
                 />
               )}
-              {me.isServerAdmin && railItem(WORKSPACE_SETTINGS, "Workspace settings")}
+              {me.isServerAdmin && !skillsWorkspace && railItem(WORKSPACE_SETTINGS, "Workspace settings")}
             </SidebarMenu>
           </nav>
           <div className="mt-auto flex w-full shrink-0 flex-col items-center pt-1.5">
@@ -185,7 +189,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                 running={stats.running}
                 projectCount={loading ? (activeWorkspace?.projectCount ?? 0) : projects.length}
                 sessionCount={stats.sessions}
-                sessionWorkspace={sessionWorkspace}
+                sessionWorkspace={sessionWorkspace || skillsWorkspace}
               />
               {/* Search and the quick actions, as one shape. Frosted, so the
                   stars or the sun behind it do not fight the text. */}
@@ -195,12 +199,14 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                   workspaces={workspaces}
                   activeWorkspaceId={activeWorkspaceId}
                 />
-                <QuickActions
-                  workspaceId={activeWorkspaceId}
-                  projects={projects}
-                  sessionWorkspace={sessionWorkspace}
-                  permissions={activeWorkspace?.permissions ?? []}
-                />
+                {!skillsWorkspace && (
+                  <QuickActions
+                    workspaceId={activeWorkspaceId}
+                    projects={projects}
+                    sessionWorkspace={sessionWorkspace}
+                    permissions={activeWorkspace?.permissions ?? []}
+                  />
+                )}
               </div>
             </div>
           </div>

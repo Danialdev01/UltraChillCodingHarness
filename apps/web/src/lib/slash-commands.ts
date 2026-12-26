@@ -5,7 +5,11 @@
  * from the keyboard -- not the CLI's commands. They run in the browser and are
  * never sent to the agent; a `/word` that matches none of them is just text,
  * and sends as a message like any other.
+ *
+ * The person's skills are listed after them. Picking one only completes the
+ * word: `/word …` is sent as written, and the server reads it.
  */
+import { BUILTIN_SLASH_NAMES, type SkillAuditStatus } from "@ucch/protocol/plain";
 
 export type SlashArg = "model" | "effort" | "harness" | "focus" | "target" | "question" | "goal";
 
@@ -84,6 +88,37 @@ export function matchOptions<T>(items: readonly T[], query: string, text: (item:
 
 export function matchCommands(commands: readonly SlashCommand[], query: string): SlashCommand[] {
   return matchOptions(commands, query, (command) => command.name);
+}
+
+export interface SkillCommand {
+  /** What is typed after the slash: the trigger word, else the skill's name. */
+  word: string;
+  name: string;
+  description: string;
+}
+
+/**
+ * The skills a session may be given, as `/` commands. A built-in command
+ * keeps its word, and a trigger wins over another skill's name, as
+ * `matchSkillTriggers` reads them.
+ */
+export function skillCommands(
+  skills: readonly { name: string; description: string; trigger: string | null; enabled: boolean; auditStatus: SkillAuditStatus }[],
+): SkillCommand[] {
+  const usable = skills.filter((s) => s.enabled && (s.auditStatus === "passed" || s.auditStatus === "approved"));
+  const taken = new Set<string>(BUILTIN_SLASH_NAMES);
+  const out: SkillCommand[] = [];
+  for (const skill of [...usable.filter((s) => s.trigger), ...usable.filter((s) => !s.trigger)]) {
+    const word = skill.trigger ?? skill.name;
+    if (taken.has(word)) continue;
+    taken.add(word);
+    out.push({ word, name: skill.name, description: skill.description });
+  }
+  return out.sort((a, b) => a.word.localeCompare(b.word));
+}
+
+export function matchSkillCommands(commands: readonly SkillCommand[], query: string): SkillCommand[] {
+  return matchOptions(commands, query, (command) => command.word);
 }
 
 /** `/btw <question>`: the question, or null when the draft is not one. */

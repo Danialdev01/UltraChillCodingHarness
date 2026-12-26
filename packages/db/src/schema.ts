@@ -43,6 +43,7 @@ import type {
   RunProposal,
   RunSpent,
 } from "@ucch/protocol";
+import type { SkillFinding } from "@ucch/protocol/plain";
 
 /**
  * `events` is the source of truth. Every other table here is a projection --
@@ -154,6 +155,8 @@ export const users = pgTable("users", {
    * turns (auto handoff). Null is the default (`CONTEXT_FORCE_RATIO`).
    */
   contextHandoffPercent: integer("context_handoff_percent"),
+    /** How skills are used unless one says otherwise: `auto` | `permission`. */
+    skillUsageMode: text("skill_usage_mode").notNull().default("auto"),
   /**
    * The summary agent (Settings → Preferences): the harness -- `native`,
    * `claude` or `codex` -- and model that write a commit's summary and
@@ -241,7 +244,8 @@ export const workspaces = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     /**
-     * project | session. A session workspace holds the same project rows,
+     * project | session | skills. `skills` is the hidden one per account that
+     * holds the skill folders and their chat. A session workspace holds the same project rows,
      * but each is a lightweight chat with its own files and terminal rather
      * than a named codebase -- only the UI treats the two differently.
      */
@@ -1637,13 +1641,57 @@ export const userSkills = pgTable(
     /** The instructions, Markdown. Never in the catalog. */
     body: text("body").notNull(),
     enabled: boolean("enabled").notNull().default(true),
+    /** The person's word for it: typed in a message or as `/word`. Null: only `/name`. */
+    trigger: text("trigger"),
+    /** `auto` | `permission`, or null to follow `users.skillUsageMode`. */
+    usageMode: text("usage_mode"),
+    /** pending | passed | flagged | approved: only passed and approved are served. */
+    auditStatus: text("audit_status").notNull().default("pending"),
+    auditFindings: jsonb("audit_findings").$type<SkillFinding[]>().notNull().default([]),
+    /** Hash of the folder's content the audit status speaks for. */
+    contentHash: text("content_hash").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("user_skills_name_idx").on(t.userId, t.name)],
+  (t) => [uniqueIndex("user_skills_name_idx").on(t.userId, t.name), uniqueIndex("user_skills_trigger_idx").on(t.userId, t.trigger)],
 );
 
 export type UserSkill = typeof userSkills.$inferSelect;
+
+/**
+ * A skill folder's files as last synced from the Skills project: the copy
+ * that was audited, and the only one sessions are given.
+ */
+export const userSkillFiles = pgTable(
+  "user_skill_files",
+  {
+    skillId: uuid("skill_id")
+      .notNull()
+      .references(() => userSkills.id, { onDelete: "cascade" }),
+    /** Relative to the skill's folder, `/` separated. */
+    path: text("path").notNull(),
+    /** UTF-8 text, or base64 when `binary`. */
+    content: text("content").notNull(),
+    binary: boolean("binary").notNull().default(false),
+  },
+  (t) => [primaryKey({ columns: [t.skillId, t.path] })],
+);
+
+/** A skill the person allowed for the rest of a session (Permission mode). */
+export const skillGrants = pgTable(
+  "skill_grants",
+  {
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => threads.id, { onDelete: "cascade" }),
+    skillId: uuid("skill_id")
+      .notNull()
+      .references(() => userSkills.id, { onDelete: "cascade" }),
+    /** A changed skill is asked for again. */
+    contentHash: text("content_hash").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.threadId, t.skillId] })],
+);
 
 /**
  * Each time a session loaded a skill's instructions (`use_skill`, or the

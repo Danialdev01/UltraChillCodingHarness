@@ -17,6 +17,7 @@ import { ViewModeList } from "@/components/on-demand"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useFilesPanel, type ViewMode } from "@/components/files-panel"
 import { IconButton, isCommandKey, shortcut, useIsMac } from "@/components/topbar/primitives"
+import { DOT, mostNotable, runWord, type CommandBar } from "@/components/topbar/run-cluster"
 import { cn } from "@/lib/utils"
 
 /**
@@ -67,11 +68,20 @@ const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, DESIGN, BROWSER]
  *
  * ⌘1-⌘4 (Ctrl elsewhere) pick a tab from anywhere, and the arrow keys move
  * between them once one has focus. Labels fold away when the bar is narrow,
- * leaving the icons, and narrower still the row becomes one picker, since
- * the bar has the run buttons to fit beside it too. Measured on the bar
+ * leaving the icons, and narrower still the row becomes one picker, which
+ * then holds the project's commands too. Measured on the bar
  * (`@container`), not the window: an open sidebar takes its share.
  */
-export function ViewModeToggle({ session = false, gitChanges = 0 }: { session?: boolean; gitChanges?: number }) {
+export function ViewModeToggle({
+  session = false,
+  gitChanges = 0,
+  commands,
+}: {
+  session?: boolean
+  gitChanges?: number
+  /** The project's commands, offered in the narrow bar's picker. */
+  commands?: CommandBar
+}) {
   const { mode, setMode, tabs, closeAllTabs, terminals } = useFilesPanel()
   const modes = session ? SESSION_MODES : MODES
   const mac = useIsMac()
@@ -108,7 +118,7 @@ export function ViewModeToggle({ session = false, gitChanges = 0 }: { session?: 
 
   return (
     <div className="flex items-center gap-1">
-      <ViewModeSelect modes={[...modes, BROWSER]} mode={mode} onChange={setMode} gitChanges={gitChanges} />
+      <ViewModeSelect modes={[...modes, BROWSER]} mode={mode} onChange={setMode} gitChanges={gitChanges} commands={commands} />
       <SegmentedTabs modes={modes} mode={mode} onChange={setMode} gitChanges={gitChanges} mac={mac} />
 
       {/* Beside the switcher rather than in it: the switcher is where you
@@ -233,22 +243,27 @@ function SegmentedTabs({
   )
 }
 
-/** The tabs as one picker, for screens too narrow for the row. */
+/** The tabs and the commands as one picker, for screens too narrow for the row. */
 function ViewModeSelect({
   modes,
   mode,
   onChange,
   gitChanges,
+  commands,
 }: {
   modes: readonly Mode[]
   mode: ViewMode
   onChange: (mode: ViewMode) => void
   gitChanges: number
+  commands?: CommandBar
 }) {
   const [open, setOpen] = React.useState(false)
   // Files has no tab in a project, but the tree still opens the editor.
   const current = ALL_MODES.find((m) => m.id === mode) ?? modes[0]!
   const CurrentIcon = current.icon
+  // One dot: a command's state first, else changes waiting in git.
+  const notable = commands ? mostNotable(commands.runs) : null
+  const changed = gitChanges > 0 && mode !== "git" && modes.some((m) => m.id === "git")
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -258,19 +273,20 @@ function ViewModeSelect({
             type="button"
             role="combobox"
             aria-expanded={open}
-            aria-label={`Project view: ${current.label}`}
-            className="bg-muted/60 light:bg-sidebar text-foreground focus-visible:ring-focus-ring/60 relative flex h-8 items-center gap-1 rounded-[10px] px-2 outline-none focus-visible:ring-2 @xl:hidden"
+            aria-label={`Project view: ${current.label}${notable ? `, ${notable.command.label} ${runWord(notable.state)}` : ""}`}
+            className="bg-muted/60 light:bg-sidebar border-border light:border-border-strong text-foreground aria-expanded:bg-muted focus-visible:ring-focus-ring/60 relative flex h-[44px] shrink-0 items-center gap-2 rounded-[10px] border px-3 text-[13.5px] font-medium outline-none focus-visible:ring-2 @xl:hidden"
           />
         }
       >
-        <CurrentIcon className="size-3.5 shrink-0" />
-        {gitChanges > 0 && mode !== "git" && !modes.every((m) => m.id !== "git") && (
-          <span aria-hidden className="bg-warning absolute top-1 right-5 size-1.5 rounded-full" />
+        <CurrentIcon className="size-4 shrink-0" />
+        {current.label}
+        <ChevronsUpDownIcon className="text-text-subtle size-3.5 shrink-0" />
+        {(notable || changed) && (
+          <span aria-hidden className={cn("absolute -top-0.5 -right-0.5 size-2 rounded-full", notable ? DOT[notable.state] : "bg-warning")} />
         )}
-        <ChevronsUpDownIcon className="text-text-subtle size-3 shrink-0" />
       </PopoverTrigger>
 
-      <PopoverContent className="w-44 p-0">
+      <PopoverContent className="w-60 p-0">
         <ViewModeList
           modes={modes}
           mode={mode}
@@ -278,6 +294,8 @@ function ViewModeSelect({
             onChange(id)
             setOpen(false)
           }}
+          commands={commands}
+          onDone={() => setOpen(false)}
         />
       </PopoverContent>
     </Popover>

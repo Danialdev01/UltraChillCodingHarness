@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { EmptyState } from "@/components/layout/empty-state";
 import { PageContainer } from "@/components/layout/page-container";
 import { WorkspaceSettingsPage } from "@/components/workspace-settings-page";
-import { adminPageHref, isWorkspaceSettingsPageId } from "@/lib/sections";
+import { adminPageHref, isWorkspaceSettingsPageId, settingsPageHref } from "@/lib/sections";
 import { getBootstrap, getSession } from "@/lib/session";
 import { requireWorkspace } from "@/lib/workspace-route";
 
@@ -15,6 +15,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceHash
   if (!isWorkspaceSettingsPageId(page)) notFound();
 
   const [active, session, bootstrap] = await Promise.all([requireWorkspace(workspaceHash), getSession(), getBootstrap()]);
+  if (active.kind === "skills") redirect(settingsPageHref("skills"));
   // Workspace settings are a server admin's: anyone else is not shown them.
   if (!bootstrap?.me.isServerAdmin) notFound();
 
