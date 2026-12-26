@@ -61,6 +61,62 @@ const INSTRUCTIONS =
   "Reply with the transcript only: no quotes, labels, timestamps or commentary. " +
   `If the audio holds no intelligible speech (silence, noise, a tone), reply with exactly ${NO_SPEECH}.`;
 
+/** A video's speech, with times, for `video_read`. */
+export const TIMED_INSTRUCTIONS =
+  "Transcribe the speech in this audio verbatim, in the language it is spoken. " +
+  "Write one line per sentence or two, each starting with its time from the start of the clip as [m:ss], and nothing else. " +
+  `If the audio holds no intelligible speech (silence, noise, music alone), reply with exactly ${NO_SPEECH}.`;
+
+export class TranscribeError extends Error {}
+
+/** One clip through an audio-capable chat model; "" when there is no speech in it. */
+export async function transcribeAudio(input: {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  data: Buffer;
+  format: string;
+  instructions: string;
+  fetch?: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const timeout = AbortSignal.timeout(90_000);
+  let response: Response;
+  try {
+    response = await (input.fetch ?? fetch)(`${input.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${input.apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: input.model,
+        temperature: 0,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: input.instructions },
+              { type: "input_audio", input_audio: { data: input.data.toString("base64"), format: input.format } },
+            ],
+          },
+        ],
+      }),
+      signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
+    });
+  } catch (error) {
+    throw new TranscribeError("Could not reach OpenRouter.", { cause: error });
+  }
+  const body = (await response.json().catch(() => ({}))) as {
+    error?: { message?: unknown };
+    choices?: { message?: { content?: unknown } }[];
+  };
+  if (!response.ok) {
+    const detail = typeof body.error?.message === "string" ? `: ${body.error.message.slice(0, 200)}` : "";
+    throw new TranscribeError(`Transcription failed (${response.status})${detail}`);
+  }
+  const content = body.choices?.[0]?.message?.content;
+  const text = typeof content === "string" ? content.trim() : "";
+  return text.toLowerCase().includes(NO_SPEECH) ? "" : text;
+}
+
 /**
  * The composer's dictation fallback, for browsers with no speech recognition
  * of their own (Firefox).
@@ -105,42 +161,13 @@ export function registerTranscribeRoutes(app: FastifyInstance, deps: TranscribeR
       const format = audioFormatFor(request.query.type ?? "");
       if (!format) return reply.code(400).send({ error: "unsupported audio type" });
 
-      let response: Response;
       try {
-        response = await doFetch(`${deps.baseUrl}/chat/completions`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-          body: JSON.stringify({
-            model: deps.model,
-            temperature: 0,
-            messages: [
-              {
-                role: "user",
-                content: [
-                  { type: "text", text: INSTRUCTIONS },
-                  { type: "input_audio", input_audio: { data: request.body.toString("base64"), format } },
-                ],
-              },
-            ],
-          }),
-          signal: AbortSignal.timeout(90_000),
-        });
+        return { text: await transcribeAudio({ ...deps, apiKey, data: request.body, format, instructions: INSTRUCTIONS, fetch: doFetch }) };
       } catch (error) {
-        request.log.warn({ err: error }, "transcription request failed");
-        return reply.code(502).send({ error: "Could not reach OpenRouter." });
+        if (!(error instanceof TranscribeError)) throw error;
+        request.log.warn({ err: error }, "transcription failed");
+        return reply.code(502).send({ error: error.message });
       }
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { error?: { message?: unknown } };
-        const detail = typeof body.error?.message === "string" ? `: ${body.error.message.slice(0, 200)}` : "";
-        request.log.warn({ status: response.status }, "OpenRouter refused the clip");
-        return reply.code(502).send({ error: `Transcription failed (${response.status})${detail}` });
-      }
-      const body = (await response.json().catch(() => ({}))) as {
-        choices?: { message?: { content?: unknown } }[];
-      };
-      const content = body.choices?.[0]?.message?.content;
-      const text = typeof content === "string" ? content.trim() : "";
-      return { text: text.toLowerCase().includes(NO_SPEECH) ? "" : text };
     },
   );
 }

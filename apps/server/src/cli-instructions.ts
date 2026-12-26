@@ -17,6 +17,7 @@ import {
   UCCH_AGENT_UNAVAILABLE_NOTE,
   UCCH_SUBAGENT_RULES,
   UCCH_WORKING_RULES,
+  OUTSIDE_MEDIA_RULES,
   VISUAL_CHECK_RULES,
   WIDGET_PROMPT,
   type CliProviderId,
@@ -199,7 +200,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
     ...(input.provider === "omp" && input.preview ? { preview: input.preview } : {}),
   });
   // Looking at the result needs the browser; a plan draft builds nothing.
-  const visualCheck = input.browserTools && !input.planDraft ? VISUAL_CHECK_RULES : null;
+  const visualCheck = input.browserTools && !input.planDraft ? `${VISUAL_CHECK_RULES}\n\n${OUTSIDE_MEDIA_RULES}` : null;
   // Only with a file to keep: the rule points at the path in the runtime info.
   const longTask = input.planDraft || !input.threadId ? null : LONG_TASK_RULES;
   const widgetRules = input.widgets && input.fresh ? WIDGET_PROMPT : null;

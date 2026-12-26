@@ -129,6 +129,9 @@ export function bridgeServer(input: BridgeServerInput): BridgeServer {
  */
 export const BRIDGE_CALL_OVERHEAD_SEC = 70;
 
+/** The least a CLI waits when `video_read` is offered: the bridge gives it 330 s (`VIDEO_WAIT_MS`). */
+export const VIDEO_READ_WAIT_SEC = 345;
+
 /** How long a CLI waits on one `ucch_agent` call: the bridge's own hour (`SPAWN_WAIT_MS`). */
 export const SUBAGENT_WAIT_SEC = 60 * 60;
 
@@ -162,7 +165,7 @@ export async function writeCodexBridge(
       toolTimeoutSec:
         subagents || server.env.UCCH_BRIDGE_KNOWLEDGE === "1" || server.env.UCCH_BRIDGE_SSH === "1"
           ? Math.max(SUBAGENT_WAIT_SEC, maxSeconds + BRIDGE_CALL_OVERHEAD_SEC)
-          : maxSeconds + BRIDGE_CALL_OVERHEAD_SEC,
+          : Math.max(server.env.UCCH_BROWSER ? VIDEO_READ_WAIT_SEC : 0, maxSeconds + BRIDGE_CALL_OVERHEAD_SEC),
       // `codex exec` asks no one: unapproved, every tool not marked
       // read-only is refused. Codex already acts unasked in its sandbox
       // (UCCH's permission modes do not reach it), and so do these.

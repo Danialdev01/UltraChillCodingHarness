@@ -362,6 +362,11 @@ RUN python3 -m venv /opt/doc-venv \
   && /opt/doc-venv/bin/pip install --no-cache-dir \
     python-docx==1.1.2 pypdf==5.1.0 pdfplumber==0.11.4 vl-convert-python==1.7.0
 ENV DOC_PYTHON=/opt/doc-venv/bin/python
+# yt-dlp: video links in the chat (packages/browser/src/video.ts). The platforms
+# change often; when links stop working, raise this first.
+ARG YTDLP_VERSION=2026.12.12
+RUN python3 -m venv /opt/yt-dlp \
+  && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default,curl-cffi]==${YTDLP_VERSION}"
 # Chromium from apt rather than Puppeteer's download; doc_diagram.py points
 # mmdc at it. Its packages ship 100 MB of source maps nothing here reads.
 RUN PUPPETEER_SKIP_DOWNLOAD=1 npm install -g "@mermaid-js/mermaid-cli@${MERMAID_CLI_VERSION}" \

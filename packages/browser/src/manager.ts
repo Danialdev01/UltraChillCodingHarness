@@ -5,6 +5,7 @@ import type { BrowserCapture, BrowserOp, BrowserResult, BrowserSessionInfo, Brow
 import { browserSpec } from "./tools.js";
 import { inPage, runOp } from "./ops.js";
 import { annotateInPage } from "./page-scripts.js";
+import type { VideoReader } from "./video.js";
 
 /**
  * One headless Chromium for the whole server, shared by every agent.
@@ -50,6 +51,10 @@ export interface BrowserManagerOptions {
   /** A project's sessions or tabs changed: for the live view. */
   onChange?: (projectId: string) => void;
   log?: { warn(obj: object, msg: string): void };
+  /** Reads video links and files (`video_read`); absent, the tool says it is not set up. */
+  video?: VideoReader;
+  /** Whether a page is someone else's site rather than the project's own. Default: any host but loopback. */
+  isExternal?: (url: URL) => boolean;
 }
 
 export interface LogEntry {
@@ -173,6 +178,11 @@ export class BrowserManager {
   }
 
   // ---- sessions -----------------------------------------------------------
+
+  isExternal(url: URL): boolean {
+    if (this.options.isExternal) return this.options.isExternal(url);
+    return /^https?:$/.test(url.protocol) && !/^(?:localhost|127\.[\d.]+|\[::1\])$|\.localhost$/.test(url.hostname);
+  }
 
   sessionName(scope: BrowserScope, name: string | null): string {
     return name ?? `${PRIVATE_PREFIX}${scope.agentId.slice(0, 8)}`;
@@ -697,10 +707,14 @@ export class BrowserManager {
             "--disable-background-networking",
             "--mute-audio",
             "--hide-scrollbars",
-            // No GPU in a container: Chromium otherwise emulates one in
-            // software, and its GPU process burns a core doing it.
-            "--disable-gpu",
-            "--disable-software-rasterizer",
+            // No GPU in a container. Pages are composited and painted without
+            // an emulated one, which would burn cores on every animated page;
+            // only WebGL gets it (SwiftShader), so a 3D site is not blank.
+            "--disable-gpu-compositing",
+            "--disable-gpu-rasterization",
+            "--use-angle=swiftshader",
+            "--enable-unsafe-swiftshader",
+            "--ignore-gpu-blocklist",
             "--disable-extensions",
             "--disable-component-extensions-with-background-pages",
             // Background services nobody here uses (the on-device model

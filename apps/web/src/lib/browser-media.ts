@@ -16,7 +16,7 @@ const MEDIA_PATH = /\.agent\/(?:session|browser)\/[A-Za-z0-9._\/-]+?\.(?:png|jpe
 
 /** Whether a tool is one of the browser's, by any harness's name for it (`browser_screenshot`, `mcp__omp__browser_screenshot`). */
 export function isBrowserTool(name: string): boolean {
-  return /(?:^|__)browser_[a-z]+$/.test(name)
+  return /(?:^|__)(?:browser_[a-z]+|video_read)$/.test(name)
 }
 
 export interface BrowserMedia {

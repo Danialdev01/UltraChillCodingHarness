@@ -165,7 +165,7 @@ Prompt history is available with ↑/↓, and chat-block navigation with the fad
 
 **Cancel.** "Stop" dispatches `thread.cancel`. The thread goes to `cancelling`, the run is aborted, and the turn closes with `agent.turn_completed` (or `turn.dequeued` if it never started).
 
-**Attachments.** Files dropped or pasted into the composer are uploaded to staging (`POST /api/projects/:hash/uploads`, no size limit unless `UPLOAD_MAX_BYTES` sets one). Staging sits outside the project tree, so they aren't in `git status`. The model sees them as attachments. When asked, it moves one into the project with `attach_upload` (or a person does with "attach"). Unplaced uploads are swept after `UPLOAD_TTL_HOURS` (24). Image, PDF and text previews open in a dialog.
+**Attachments.** Files dropped or pasted into the composer are uploaded to staging (`POST /api/projects/:hash/uploads`, no size limit unless `UPLOAD_MAX_BYTES` sets one). Staging sits outside the project tree, so they aren't in `git status`. The model sees them as attachments. When asked, it moves one into the project with `attach_upload` (or a person does with "attach"). Unplaced uploads are swept after `UPLOAD_TTL_HOURS` (24). Image, PDF and text previews open in a dialog. A pasted YouTube, TikTok, Instagram or Facebook video link attaches the video's details and captions, and the agent can watch it with `video_read`.
 
 **Removing a session.** `DELETE /api/projects/:hash/sessions/:sessionHash` (with `?ifEmpty=1` the session is kept unless it is empty).
 - Removal refuses while the agent is working, and refuses unsaved changes unless they were settled first. Settling pushes the branch when there is a remote.

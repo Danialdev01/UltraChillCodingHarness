@@ -1,4 +1,4 @@
-import { BROWSER_TOOLS, type BrowserToolSpec } from "@ucch/browser/tools";
+import { BROWSER_TOOLS, videoRead, type BrowserToolSpec } from "@ucch/browser/tools";
 import { defineTool, type AnyTool, type ToolResult } from "../tool.js";
 
 /**
@@ -13,7 +13,8 @@ function browserTool(spec: BrowserToolSpec): AnyTool {
     inputSchema: spec.schema,
     permission: spec.permission,
     // A page load or a full-page capture is slow; a hung one is not.
-    timeoutMs: 120_000,
+    // A linked video is downloaded first, and its speech may need hearing.
+    timeoutMs: spec.name === videoRead.name ? 320_000 : 120_000,
     async run(input, ctx): Promise<ToolResult> {
       if (!ctx.browser) return { content: "The browser is not available on this server.", isError: true };
       const result = await ctx.browser.call(spec.name, input, ctx.signal);
@@ -28,3 +29,6 @@ function browserTool(spec: BrowserToolSpec): AnyTool {
 }
 
 export const browserTools: readonly AnyTool[] = BROWSER_TOOLS.map(browserTool);
+
+/** Video links and files, over the same road but no part of the browser's group. */
+export const videoReadTool: AnyTool = browserTool(videoRead);

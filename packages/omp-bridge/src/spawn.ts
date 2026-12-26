@@ -134,6 +134,8 @@ export interface BrowserOutcome {
 /** Screenshots come back inline; a full page can be several megabytes of base64. */
 const MAX_BROWSER_RESPONSE = 48 * 1024 * 1024;
 const BROWSER_WAIT_MS = 150_000;
+/** `video_read` downloads the video first, and may have its speech transcribed. */
+const VIDEO_WAIT_MS = 330_000;
 
 /**
  * One browser call, run by the server in its shared Chromium. The
@@ -161,7 +163,7 @@ export function callBrowser(
     };
     const onAbort = () => finish({ text: "the browser call was cancelled", isError: true });
     options.signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => finish({ text: "the browser call took too long", isError: true }), BROWSER_WAIT_MS);
+    const timer = setTimeout(() => finish({ text: "the browser call took too long", isError: true }), op === "video_read" ? VIDEO_WAIT_MS : BROWSER_WAIT_MS);
     socket.setEncoding("utf8");
     socket.on("connect", () => socket.write(`${JSON.stringify({ type: "browser", token: config.leaseToken, op, args })}\n`));
     socket.on("data", (chunk: string) => {

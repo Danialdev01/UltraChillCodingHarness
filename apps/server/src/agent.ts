@@ -1185,7 +1185,7 @@ export class AgentTurnReactor {
   async browserCall(holder: { threadId: string }, op: string, args: unknown, signal: AbortSignal): Promise<BrowserResult> {
     const browser = this.options.browser;
     if (!browser) return { text: "The browser is not available on this server.", isError: true };
-    this.#browserUsed.add(holder.threadId);
+    if (op.startsWith("browser_")) this.#browserUsed.add(holder.threadId);
     if (!isBrowserOp(op)) return { text: `There is no browser tool called ${JSON.stringify(op)}.`, isError: true };
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, holder.threadId)).limit(1);
     if (!thread) return { text: "The session is gone.", isError: true };
@@ -6598,7 +6598,7 @@ export function claudePromptNeedsPerson(mode: AgentPermissionMode, toolName: str
   // Reads the person's own instructions, nothing of the workspace: never asked either.
   if (toolName === ompBridgeToolName(USE_SKILL_TOOL)) return false;
   // The shared browser asks as a native turn's browser tools do: by what each one is.
-  const browserOp = toolName.startsWith(ompBridgeToolName("browser_")) ? toolName.slice(ompBridgeToolName("").length) : null;
+  const browserOp = toolName.startsWith(ompBridgeToolName("")) ? toolName.slice(ompBridgeToolName("").length) : null;
   if (browserOp && isBrowserOp(browserOp)) return needsApproval(mode, { kind: browserSpec(browserOp).permission });
   // A picture is one new file under .ucch/, as a native turn's image_generate writes it.
   if (toolName === ompBridgeToolName(IMAGE_GENERATE_TOOL)) return needsApproval(mode, { kind: "write" });

@@ -102,6 +102,14 @@ export const VISUAL_CHECK_RULES = [
   "After building or changing a user-facing page, run it and look at it with the browser tools: screenshot it at desktop width and at a phone width, judge it against the design rules as a critical reviewer would (alignment, hierarchy, spacing, contrast, anything that looks generic or broken), fix what you find, and check once more. Do not report UI work as done without having seen it.",
 ].join("\n");
 
+/** Outside sites and video links: added with the browser tools, which read both. */
+export const OUTSIDE_MEDIA_RULES = [
+  "## Videos and outside sites",
+  "",
+  "A YouTube, TikTok, Instagram or Facebook video link, or a video file: watch it with `video_read` before you answer about it.",
+  "Studying an outside site's design: look at it with the browser tools, `browser_design` included, not from its HTML. If it has video or animation, first ask the person whether to record it as a video or whether screenshots are enough, unless they already said; to record, use `browser_record`.",
+].join("\n");
+
 /**
  * Keeping a turn's context small. Every tool call re-reads the whole
  * context, so what sits in it is paid for again on every later call.

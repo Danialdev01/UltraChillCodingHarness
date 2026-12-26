@@ -23,7 +23,7 @@ import {
 } from "./tools/documents.js";
 import { researchBrowse, researchRead, researchSearch } from "./tools/research.js";
 import { attachUpload } from "./tools/uploads.js";
-import { browserTools } from "./tools/browser.js";
+import { browserTools, videoReadTool } from "./tools/browser.js";
 import { BROWSER_ENTRY, BROWSER_TOOL_NAMES, type BrowserToolset } from "@ucch/browser/tools";
 import { webFetch, webSearch } from "./tools/web.js";
 import { showWidget } from "./tools/widget.js";
@@ -78,6 +78,8 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // workspace turns widgets off (`RegistryOptions.widgets`).
   showWidget,
   ...coordinationTools,
+  // Before the browser group, which grows once it is opened.
+  videoReadTool,
   // The shared browser. At the end for the reason above; withheld unless
   // the server has a browser and the workspace allows it
   // (`RegistryOptions.browser`).
@@ -459,6 +461,7 @@ export function selectPreset(
       if (!allowHostShell && HOST_SHELL.includes(tool.name)) return false;
       if (!widgets && WIDGET_TOOLS.includes(tool.name)) return false;
       if (!web && WEB_TOOLS.includes(tool.name)) return false;
+      if (tool.name === videoReadTool.name && (!browserToolset(options) || !web || preset === "minimal")) return false;
       if (BROWSER.includes(tool.name)) {
         if (!browserToolset(options) || preset === "minimal") return false;
         // Research drives pages as well as reading them; nothing else

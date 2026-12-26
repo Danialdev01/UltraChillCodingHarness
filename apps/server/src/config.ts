@@ -195,6 +195,14 @@ const Env = z.object({
     .optional()
     .transform((v) => v !== "false" && v !== "0"),
   BROWSER_EXECUTABLE: z.string().optional(),
+  /**
+   * Video links (YouTube, TikTok, Instagram, Facebook) are read with yt-dlp.
+   * `VIDEO_YTDLP` names the binary when it is not in a usual place. A cookies
+   * file (Netscape format) lets it open videos shown only when logged in; every
+   * user's agents then read as that account, so use one made for this.
+   */
+  VIDEO_YTDLP: z.string().optional(),
+  VIDEO_COOKIES_FILE: z.string().optional(),
   /** Browser contexts open at once, across every project; the least recently used idle one makes room. */
   BROWSER_MAX_CONTEXTS: z.coerce.number().int().positive().default(4),
   BROWSER_MAX_TABS_PER_AGENT: z.coerce.number().int().positive().default(20),

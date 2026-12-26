@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { BROWSER_ENTRY, BROWSER_TOOLS } from "@ucch/browser/tools";
+import { BROWSER_ENTRY, BROWSER_TOOLS, videoRead } from "@ucch/browser/tools";
 import type { BridgeConfig } from "../config.js";
 import { callBrowser } from "../spawn.js";
 
@@ -14,7 +14,8 @@ import { callBrowser } from "../spawn.js";
  * Not behind the bridge's OMP call budget (`callGate`): a browser call
  * starts no `omp` and costs nothing but time.
  *
- * On `entry` only `browser_open` is listed at first. The others are
+ * On `entry` only `browser_open`, and `video_read` which is no part of the
+ * group, are listed at first. The others are
  * registered but disabled, and enabled together once it succeeds; the SDK
  * then sends `tools/list_changed`, so the CLI lists them for the rest of
  * the turn. The next turn's bridge starts on `full` for the thread.
@@ -22,7 +23,7 @@ import { callBrowser } from "../spawn.js";
 export function registerBrowserTools(server: McpServer, config: BridgeConfig): void {
   const later: { enable(): void }[] = [];
   let unlocked = config.browser !== "entry";
-  for (const spec of BROWSER_TOOLS) {
+  for (const spec of [...BROWSER_TOOLS, videoRead]) {
     const registered = server.registerTool(
       spec.name,
       {
@@ -48,7 +49,7 @@ export function registerBrowserTools(server: McpServer, config: BridgeConfig): v
         };
       },
     );
-    if (!unlocked && spec.name !== BROWSER_ENTRY) {
+    if (!unlocked && spec.name !== BROWSER_ENTRY && spec.name !== videoRead.name) {
       registered.disable();
       later.push(registered);
     }

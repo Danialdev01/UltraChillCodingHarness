@@ -933,6 +933,7 @@ describe("the tool surface", () => {
       "ucch_inbox",
       "ucch_agent_status",
       "ucch_agent_cancel",
+      "video_read",
       "browser_open",
       "browser_navigate",
       "browser_snapshot",
@@ -1053,12 +1054,25 @@ describe("the tool surface", () => {
     expect(toolsFor("standard", on)).not.toBe(toolsFor("standard"));
   });
 
+  it("offers video_read with the browser, unless the turn may not use the web", () => {
+    const offers = (preset: Parameters<typeof toolsFor>[0], options: Parameters<typeof toolsFor>[1]) =>
+      toolsFor(preset, options).some((t) => t.name === "video_read");
+    for (const preset of ["standard", "readonly", "research"] as const) {
+      expect(offers(preset, { browser: "entry" })).toBe(true);
+      expect(offers(preset, {})).toBe(false);
+      expect(offers(preset, { browser: true, web: false })).toBe(false);
+    }
+    expect(offers("minimal", { browser: true })).toBe(false);
+  });
+
   // Before a thread has used the browser: browser_open alone, last, so
   // unlocking the rest only appends to the cached tool block.
   it("offers browser_open alone on entry, ahead of the rest in the same place", () => {
     const entry = toolsFor("standard", { browser: "entry" }).map((t) => t.name);
     expect(entry.filter((n) => n.startsWith("browser_"))).toEqual(["browser_open"]);
     expect(entry.at(-1)).toBe("browser_open");
+    // A pasted video link needs no browser opened first.
+    expect(entry.at(-2)).toBe("video_read");
     const full = toolsFor("standard", { browser: "full" }).map((t) => t.name);
     expect(full.slice(0, entry.length)).toEqual(entry);
     expect(toolsFor("readonly", { browser: "entry" }).map((t) => t.name)).toContain("browser_open");
@@ -1098,6 +1112,8 @@ describe("the tool surface", () => {
           !n.startsWith("doc_") &&
           !n.startsWith("ucch_") &&
           !n.startsWith("browser_") &&
+          // Bound by the server with the browser (`RegistryOptions.browser`).
+          n !== "video_read" &&
           !n.startsWith("knowledge_") &&
           !n.startsWith("code_") &&
           !n.startsWith("db_") &&

@@ -32,7 +32,8 @@ Everything runs on the server's own headless Chromium through `playwright-core`.
 | `browser_logs` | Returns console messages, page errors, and failed or erroring requests after a cursor |
 | `browser_close` | Closes a tab, or all of your tabs in a session |
 | `browser_motion` | Studies motion: `inspect` lists CSS animations, transitions and Web Animations (keyframes, timing, easing, scroll/view timelines) and JS-driven motion (inline-style churn, rAF rate, GSAP/Lenis/Framer/Lottie/three.js, canvases, videos); `frames` makes a contact sheet over time; `scroll` steps the scroll position and reports what changed at each step. Optional hover/focus/reload trigger and reduced-motion emulation. |
-| `browser_record` | Records a tab as a VP9 WebM under `.agent/session/videos/`. `clip` records `seconds` (≤30) now, optionally scrolling the page top to bottom; `start` returns at once and keeps recording while the agent drives the tab with the other tools, until `stop` (or its own `seconds` limit, ≤120). Needs ffmpeg (in the image; `BROWSER_FFMPEG` names another). |
+| `browser_record` | Records a tab as a VP9 WebM under `.agent/session/videos/`. `clip` records `seconds` (≤30) now, optionally scrolling the page top to bottom; `start` returns at once and keeps recording while the agent drives the tab with the other tools, until `stop` (or its own `seconds` limit, ≤120). Needs ffmpeg (in the image; `BROWSER_FFMPEG` names another). Its result carries 12 frames spread over the recording, so the model sees the motion. |
+| `video_read` | Watches a YouTube, TikTok, Instagram or Facebook link, or a video file in the worktree. See "Video links". |
 
 `viewport` takes a preset or an exact `{ width, height }` (240–3840 by 240–2400), for checking a layout at a breakpoint's edge.
 
@@ -61,6 +62,22 @@ Screenshots and captures are saved under the agent's worktree in `.agent/session
 ## Recording
 
 `browser_record` subscribes to the same CDP screencast the Browser view watches (`recorder.ts`). The screencast sends a frame only when the page changes, so the latest frame is written to ffmpeg at a fixed 12 fps: a still page stays still for as long as it really was. The first frame's size (at most 1280 wide) is the video's; a later viewport change is letterboxed into it. A recording keeps its tab "watched", so the idle sweep leaves it open, and it stops when its tab closes. At most four record at once per server.
+
+## Outside sites that move
+
+The first time an agent opens an outside site in which something moves by itself (videos, animations, canvases), the result of `browser_open` or `browser_navigate` names what moves and tells the agent to ask the person whether to record it or take screenshots. It is said once per agent and host, and never for the project's own dev server or the harness's own domain. A subagent, with nobody to ask, records a short clip.
+
+A full-page screenshot scrolls through the page first, so content revealed on scroll and lazy images are there. Chromium draws WebGL in software (SwiftShader), so 3D sites render without a GPU, slowly.
+
+## Video links
+
+`video_read` returns the video's details, a transcript with times, and frames as contact sheets. It is offered wherever the browser is on, without opening the browser first, except on a turn that may not use the web.
+
+- **Reader**: yt-dlp (`packages/browser/src/video.ts`), run with a bare environment and only for links `videoLink()` accepts. ffmpeg then takes the frames from the downloaded file. When links of one platform stop working, raise `YTDLP_VERSION` in the `Dockerfile` first.
+- **Transcript**: written captions, else automatic ones in the spoken language, else speech-to-text through `TRANSCRIBE_MODEL` on the session owner's OpenRouter key (at most 30 minutes of speech).
+- **When YouTube refuses the picture**, which it does to some servers, the frames come from its own preview stills; without those, the details and transcript are returned alone.
+- **Private or login-only videos** need `VIDEO_COOKIES_FILE`, or the video attached as a file.
+- **A link pasted in the composer** attaches the details and captions as Markdown, which names `video_read` for the picture.
 
 ## In the chat
 
@@ -112,6 +129,7 @@ Pages may load http(s) from the public internet and from loopback. Loopback is a
 |---|---|
 | Workspace | `agentSettings.browser.enabled`, on by default |
 | Server | `BROWSER_ENABLED` (default on) and `BROWSER_EXECUTABLE`. When neither is set, the server probes the usual Chromium/Chrome paths; the image ships `chromium`. |
+| Server | `VIDEO_YTDLP`, `VIDEO_COOKIES_FILE`: see "Video links" |
 
 Claude Code and Codex sessions keep the tool list they started with: a session from before the browser existed gets it in its next session.
 

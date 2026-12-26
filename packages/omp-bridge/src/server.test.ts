@@ -327,6 +327,7 @@ describe("the shared browser on the bridge", () => {
       });
       const names = async () => (await client.listTools()).tools.map((tool) => tool.name).filter((name) => name.startsWith("browser_"));
       expect(await names()).toEqual(["browser_open"]);
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toContain("video_read");
       const args = { session: null, url: "https://example.com", new_tab: null, viewport: null };
       // A failed open unlocks nothing.
       await client.callTool({ name: "browser_open", arguments: args });

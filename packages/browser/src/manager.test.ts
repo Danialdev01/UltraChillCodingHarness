@@ -372,6 +372,23 @@ describe.skipIf(!executable)("BrowserManager", () => {
     }
   }, 60_000);
 
+  it("says once that an outside page moves, so the person is asked about recording it", async () => {
+    const outside = new BrowserManager({ executablePath: executable!, stateDir, refuse: async () => null, isExternal: () => true });
+    const own = manager();
+    const open = (m: BrowserManager, url: string) => m.call(a(), "browser_open", { session: null, url, new_tab: null, viewport: null });
+    try {
+      expect((await open(outside, `${base}/about`)).text).not.toContain("This page moves");
+      const first = (await open(outside, `${base}/motion`)).text;
+      expect(first).toContain("This page moves");
+      expect(first).toContain("ask them");
+      expect((await open(outside, `${base}/motion`)).text).not.toContain("This page moves");
+      expect((await open(own, `${base}/motion`)).text).not.toContain("This page moves");
+    } finally {
+      await outside.close();
+      await own.close();
+    }
+  }, 60_000);
+
   it("captures seeked frames of a CSS animation and steps a scroll", async () => {
     const m = manager();
     try {

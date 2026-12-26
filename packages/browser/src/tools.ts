@@ -275,8 +275,8 @@ export const browserMotion = {
 export const browserRecord = {
   name: "browser_record",
   description:
-    "Record a tab as a video (WebM) to show the person how a page behaves: a flow you click through, a scroll, an " +
-    "animation, a responsive layout. clip: records `seconds` now, scrolling the page top to bottom if `scroll` is " +
+    "Record a tab as a video (WebM), to study motion a screenshot misses or to show the person how a page behaves: a " +
+    "flow you click through, a scroll, an animation, a playing video. You get frames of it back. clip: records `seconds` now, scrolling the page top to bottom if `scroll` is " +
     "true, and returns the file. start: begins recording and returns at once; then drive the tab with browser_act, " +
     "browser_navigate and the rest, and call stop to get the file (it stops by itself after `seconds`). Saved under " +
     ".agent/session/videos/; the chat plays it under this call, and you can embed it in your reply as " +
@@ -298,6 +298,29 @@ export const browserRecord = {
       .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)
       .nullable()
       .describe("File name without extension. Default: a timestamp."),
+  }),
+} satisfies BrowserToolSpec;
+
+/**
+ * Not a browser tool, though it shares their road (`BrowserProvider`): it needs
+ * no tab, is offered from the start wherever the browser is, and calling it
+ * does not unlock the others.
+ */
+export const videoRead = {
+  name: "video_read",
+  description:
+    "Watch a video: a YouTube, TikTok, Instagram or Facebook video link, or a video file in the workspace (an attached " +
+    "clip, a browser_record recording). Returns its details, a timed transcript (captions, or speech to text) and " +
+    "contact sheets of frames with their times. Use it whenever the person gives such a link or file, and when research " +
+    "turns up a video worth watching; web_fetch and the browser cannot see what a video shows or says. Start with the " +
+    "defaults, then call again with start and end to look closely at a moment.",
+  permission: "read",
+  schema: z.strictObject({
+    source: z.string().min(1).max(4000).describe("The video's link, or a workspace-relative path to a video file."),
+    frames: z.number().int().min(0).max(36).nullable().describe("Frames to show, spread evenly over the span. Default 12; 0 for the transcript alone, which is much faster."),
+    start: z.number().min(0).nullable().describe("Start of the span, in seconds. Default the beginning."),
+    end: z.number().min(0).nullable().describe("End of the span, in seconds. Default the end."),
+    transcript: z.boolean().nullable().describe("Include the transcript. Default true for a link, false for a file."),
   }),
 } satisfies BrowserToolSpec;
 
@@ -333,7 +356,8 @@ export type BrowserOp =
   | "browser_logs"
   | "browser_close"
   | "browser_motion"
-  | "browser_record";
+  | "browser_record"
+  | "video_read";
 
 export const BROWSER_TOOL_NAMES: readonly BrowserOp[] = BROWSER_TOOLS.map((spec) => spec.name);
 
@@ -349,14 +373,14 @@ export const BROWSER_ENTRY: BrowserOp = "browser_open";
 export type BrowserToolset = false | "entry" | "full";
 
 export function isBrowserOp(name: string): name is BrowserOp {
-  return (BROWSER_TOOL_NAMES as readonly string[]).includes(name);
+  return name === videoRead.name || (BROWSER_TOOL_NAMES as readonly string[]).includes(name);
 }
 
-export function browserSpec(name: BrowserOp): (typeof BROWSER_TOOLS)[number] {
-  return BROWSER_TOOLS.find((spec) => spec.name === name)!;
+export function browserSpec(name: BrowserOp): (typeof BROWSER_TOOLS)[number] | typeof videoRead {
+  return name === videoRead.name ? videoRead : BROWSER_TOOLS.find((spec) => spec.name === name)!;
 }
 
-export type BrowserInput<N extends BrowserOp> = z.infer<Extract<(typeof BROWSER_TOOLS)[number], { name: N }>["schema"]>;
+export type BrowserInput<N extends BrowserOp> = z.infer<Extract<(typeof BROWSER_TOOLS)[number] | typeof videoRead, { name: N }>["schema"]>;
 
 /** A picture a browser call produced: on disk in the worktree, and inline for the model. */
 export interface BrowserImage {

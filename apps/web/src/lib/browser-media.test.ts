@@ -17,6 +17,14 @@ describe("browserMediaOf", () => {
     expect(browserMediaOf("browser_motion", frames)).toHaveLength(4)
   })
 
+  it("shows a watched video's frames", () => {
+    for (const name of ["video_read", "mcp__omp__video_read"]) {
+      expect(browserMediaOf(name, "Frames: .agent/session/videos/talk/sheet-1.jpg")).toEqual([
+        { path: ".agent/session/videos/talk/sheet-1.jpg", kind: "image" },
+      ])
+    }
+  })
+
   it("shows nothing for a failed call, another tool, or a path climbing out", () => {
     expect(browserMediaOf("browser_screenshot", "Saved .agent/session/shots/a.png", true)).toEqual([])
     expect(browserMediaOf("bash", "Saved .agent/session/shots/a.png")).toEqual([])

@@ -59,6 +59,9 @@ services:
       GITHUB_ALLOWED_ORGS: ${UCCH_GITHUB_ALLOWED_ORGS:-}
       ANTHROPIC_API_KEY: ${UCCH_ANTHROPIC_API_KEY:-}
       CRAWL4AI_URL: ${UCCH_CRAWL4AI_URL:-}
+      # Video links shown only when logged in: a Netscape cookies file inside the
+      # container, e.g. /data/secrets/video-cookies.txt (documentation/agent-browser.md).
+      VIDEO_COOKIES_FILE: ${UCCH_VIDEO_COOKIES_FILE:-}
       # UCCH Connect (documentation/connect.md). Usually set in Settings →
       # Admin → Remote access instead; set here, they override it.
       CONNECT_MODE: ${UCCH_CONNECT_MODE:-}

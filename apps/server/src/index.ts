@@ -221,7 +221,7 @@ import { createGateQueue, runDoneGate } from "./done-gate.js";
 import { diagnose } from "./edit-diagnostics.js";
 import { registerSessionQueueRoutes } from "./session-queue-routes.js";
 import { registerCommandRoutes } from "./commands-routes.js";
-import { registerTranscribeRoutes } from "./transcribe-routes.js";
+import { registerTranscribeRoutes, TIMED_INSTRUCTIONS, transcribeAudio } from "./transcribe-routes.js";
 import { registerWritingAssistRoutes } from "./writing-assist-routes.js";
 import { registerRuntimeRoutes } from "./runtimes-routes.js";
 import { HarnessUpdater, prependPath } from "./harness-updates.js";
@@ -300,7 +300,7 @@ import { CodeIndexTools } from "./code-index/tools.js";
 import { registerCodeIndexRoutes } from "./code-index/routes.js";
 import { ensureConfig, memoryChanged } from "./code-index/setup.js";
 import { runGit } from "./git-exec.js";
-import { BrowserManager, findChromium } from "@ucch/browser";
+import { BrowserManager, describeVideo, findChromium, VideoError, videoLink, VideoReader } from "@ucch/browser";
 import { BrowserLive, browserNotifier, browserRefusal, registerBrowserRoutes } from "./browser.js";
 import { openRouterWindows, type SessionQuota, type SessionQuotas } from "./quotas.js";
 import { TunnelRuntime, findCloudflared } from "./connect/tunnel-runtime.js";
@@ -1060,8 +1060,27 @@ const browserUnavailable = !config.BROWSER_ENABLED
   : browserExecutable
     ? null
     : "No Chromium was found on this server; set BROWSER_EXECUTABLE.";
+const videoReader = new VideoReader({
+  ytdlp: config.VIDEO_YTDLP ?? null,
+  cookiesFile: config.VIDEO_COOKIES_FILE ?? null,
+  // Billed to whoever the session's turns run for, as a picture it makes is.
+  transcribe: async ({ agentId }, mp3, signal) => {
+    const [row] = await db
+      .select({ userId: users.id, openrouter: accountOpenRouterKey })
+      .from(threads)
+      .innerJoin(users, eq(users.id, sql`coalesce(${threads.credentialUserId}, ${threads.createdByUserId})`))
+      .where(eq(threads.id, agentId))
+      .limit(1);
+    const apiKey = decryptOrNull(row?.openrouter ?? null);
+    if (!row || !apiKey) return null;
+    keyUsage.touch(row.userId, "openrouter");
+    return transcribeAudio({ baseUrl: config.OPENROUTER_BASE_URL, model: config.TRANSCRIBE_MODEL, apiKey, data: mp3, format: "mp3", instructions: TIMED_INSTRUCTIONS, signal });
+  },
+});
 const browser = browserExecutable
   ? new BrowserManager({
+      video: videoReader,
+      isExternal: (url) => !url.hostname.endsWith("localhost") && !/^(?:127\.|\[::1\])/.test(url.hostname) && url.hostname !== config.ROOT_DOMAIN && !url.hostname.endsWith(`.${config.ROOT_DOMAIN}`),
       executablePath: browserExecutable,
       stateDir: join(config.CREDS_ROOT, "browser"),
       maxContexts: config.BROWSER_MAX_CONTEXTS,
@@ -7150,6 +7169,26 @@ app.post<{ Params: { hash: string } }>(
     if (await refuseOverQuota(reply, project.id)) return reply;
     const parsed = UploadLink.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "a url is required" });
+
+    // A video's page says nothing about the video: stage its details and
+    // captions, and name the tool that shows the agent the picture.
+    const video = videoLink(parsed.data.url);
+    if (video) {
+      try {
+        const { info, transcript } = await videoReader.describe(video, AbortSignal.timeout(60_000));
+        const text = [
+          describeVideo(info),
+          `This is a video. To see it, call the \`video_read\` tool with source ${info.url ?? video.url}.${transcript ? "" : " It has no captions; `video_read` can also transcribe its speech."}`,
+          ...(transcript ? [`## Transcript\n\n${transcript}`] : []),
+        ].join("\n\n");
+        const slug = info.title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+        const upload = await uploads.stage(project.id, `${info.platform}-${slug || info.id}.md`, "text/markdown", Buffer.from(text), { sourceUrl: info.url ?? video.url });
+        return reply.code(201).send(await stagedWithText(project.id, upload));
+      } catch (error) {
+        if (!(error instanceof VideoError)) return fileFailure(error, reply);
+        return reply.code(422).send({ error: `Could not read the video: ${error.message}` });
+      }
+    }
 
     let link;
     try {

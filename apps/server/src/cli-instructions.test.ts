@@ -10,6 +10,7 @@ import {
   UCCH_SUBAGENT_RULES,
   TOKEN_RULES,
   UCCH_WORKING_RULES,
+  OUTSIDE_MEDIA_RULES,
   VISUAL_CHECK_RULES,
   WIDGET_PROMPT,
   type CliProviderId,
@@ -80,6 +81,8 @@ describe("assembleCliInstructions", () => {
       expect(plain).toContain(DESIGN_QUALITY_RULES);
       expect(plain).toContain(TOKEN_RULES);
       expect(plain).not.toContain(VISUAL_CHECK_RULES);
+      expect(plain).not.toContain(OUTSIDE_MEDIA_RULES);
+      expect(assemble({ provider, browserTools: true }).instructions).toContain(OUTSIDE_MEDIA_RULES);
       expect(assemble({ provider, browserTools: true }).instructions).toContain(VISUAL_CHECK_RULES);
       // A plan draft builds nothing to look at.
       expect(assemble({ provider, browserTools: true, planDraft: true }).instructions).not.toContain(VISUAL_CHECK_RULES);

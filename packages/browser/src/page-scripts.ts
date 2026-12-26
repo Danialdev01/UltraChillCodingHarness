@@ -992,3 +992,48 @@ export function annotateInPage(_args: null): Omit<BrowserCapture, "image"> {
     elements,
   };
 }
+
+/** Scrolls through the page once, up to `maxHeight`, so lazy images load and scroll-in sections show, then goes back. */
+export async function revealInPage({ maxHeight }: { maxHeight: number }): Promise<void> {
+  const root = document.scrollingElement ?? document.documentElement;
+  const from = root.scrollTop;
+  const step = Math.max(200, Math.round(innerHeight * 0.8));
+  for (let y = 0; y < Math.min(root.scrollHeight, maxHeight); y += step) {
+    root.scrollTo({ top: y, behavior: "instant" });
+    await new Promise((r) => setTimeout(r, 110));
+  }
+  root.scrollTo({ top: from, behavior: "instant" });
+  await new Promise((r) => setTimeout(r, 350));
+}
+
+/** What on the page moves by itself or with scrolling, in a few words each; empty for a still page. */
+export async function movingInPage({ watchMs }: { watchMs: number }): Promise<string[]> {
+  await new Promise((r) => setTimeout(r, watchMs));
+  const large = (el: Element | null, min: number) => {
+    const r = el?.getBoundingClientRect();
+    return Boolean(r && r.width >= min && r.height >= min);
+  };
+  const out: string[] = [];
+  const videos = [...document.querySelectorAll("video")].filter((v) => large(v, 120) && (!v.paused || v.autoplay || !v.controls));
+  // One without controls plays by itself, now or once it is scrolled to.
+  if (videos.length) out.push(`${videos.length} self-playing video${videos.length > 1 ? "s" : ""}`);
+  const canvases = [...document.querySelectorAll("canvas")].filter((c) => large(c, 200));
+  if (canvases.length) out.push(`${canvases.length} canvas or 3D scene${canvases.length > 1 ? "s" : ""}`);
+  const running = document.getAnimations().filter((a) => {
+    const effect = a.effect as KeyframeEffect | null;
+    // Spinners and pulses are not what makes a design move.
+    return a.playState === "running" && large(effect?.target ?? null, 60);
+  });
+  if (running.length) out.push(`${running.length} running CSS animation${running.length > 1 ? "s" : ""}`);
+  const w = window as unknown as Record<string, unknown>;
+  const libraries = [
+    (w.gsap || w.ScrollTrigger) && "GSAP",
+    (w.Lenis || document.querySelector("html.lenis, .lenis")) && "Lenis smooth scrolling",
+    (w.lottie || w.bodymovin || document.querySelector("lottie-player, dotlottie-player")) && "Lottie",
+    document.querySelector("[data-framer-name], [data-framer-appear-id]") && "Framer Motion",
+    document.querySelector("[data-aos]") && "scroll-in effects",
+    document.querySelector("[data-scroll-container], [data-w-id]") && "scroll-driven interactions",
+  ].filter(Boolean);
+  if (libraries.length) out.push(`motion by ${libraries.join(", ")}`);
+  return out;
+}
