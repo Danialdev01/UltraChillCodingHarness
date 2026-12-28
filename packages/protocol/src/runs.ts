@@ -19,11 +19,11 @@ export const ACTIVE_RUN_STATUSES = ["planning", "running", "waiting", "paused"] 
 
 /**
  * Why a run waits. `question`: a card or a feature-list approval is open for
- * the person. `limit`, `cpu`, `restart`: it carries on by itself at
+ * the person. `limit`, `cpu`, `restart`, `provider`: it carries on by itself at
  * `resumeAt` or when the server has room. `budget`, `no_progress`,
  * `needs_person`: it waits for the person to extend, steer or settle it.
  */
-export const RunWaitReason = z.enum(["question", "limit", "cpu", "restart", "budget", "no_progress", "needs_person"]);
+export const RunWaitReason = z.enum(["question", "limit", "cpu", "restart", "provider", "budget", "no_progress", "needs_person"]);
 export type RunWaitReason = z.infer<typeof RunWaitReason>;
 
 /** How a session starts after the last: keep the CLI session, start a new one, or reset past half the compaction line. */

@@ -135,6 +135,8 @@ import { ProviderSelect, useAccounts, useProviders } from "@/components/provider
 import { AntigravityQuotaIndicator } from "@/components/antigravity-settings";
 import { ChoicePromptCard } from "@/components/choice-prompt";
 import { PausedBySidebar, PausedCard, ResumeCard } from "@/components/resume-card";
+import { describeRetry } from "@/lib/session-sidebar";
+import { formatResume } from "@/lib/resume-time";
 import { useProjectSessions } from "@/lib/project-sessions";
 import { describeOutstanding, outstandingWork, publishSessionActivity, sessionStatus } from "@/lib/session-activity";
 import {
@@ -3331,6 +3333,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             <PausedCard
               key={scheduledResume.resumeId}
               reason={scheduledResume.reason}
+              detail={
+                scheduledResume.reason === "provider"
+                  ? describeRetry(scheduledResume, providerLabel(scheduledResume.provider), formatResume(scheduledResume.at))
+                  : undefined
+              }
               frozen={false}
               onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})}
               onCancel={() => updateResume(scheduledResume.resumeId, null)}

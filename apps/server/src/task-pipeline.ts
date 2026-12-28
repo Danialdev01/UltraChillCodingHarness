@@ -257,7 +257,13 @@ export class TaskPipeline {
       }
       else if (event.type === "agent.turn_completed") {
         if (event.stopReason === "cancelled") settle.reject(new Cancelled());
-        else settle.resolve(reply);
+        // Paused for resources: its continue carries the turn on.
+        else if (event.stopReason !== "paused") settle.resolve(reply);
+      } else if (event.type === "agent.turn_failed" && event.willRetry) {
+        // Tried again by itself (`turn-retry.ts`); a try that cannot be sent is cancelled.
+        reply = "";
+      } else if (event.type === "thread.resume_cancelled") {
+        settle.reject(event.error ? new Error(event.error) : new Cancelled());
       } else if (event.type === "agent.turn_failed") settle.reject(new Error(event.error));
       // The message was taken and no turn ever opened for it.
       else if (event.type === "turn.dequeued") {

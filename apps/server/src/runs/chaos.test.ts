@@ -23,7 +23,8 @@ import { openTestDatabase, seedThread, TEST_DATABASE_AVAILABLE, type TestDatabas
  * L3e (plan15): a run of three features, with the server killed and booted
  * again on the same database at random points -- in the middle of a turn,
  * while the harness checks a submitted feature (the run's gate), between two
- * sessions, and while the run waits for a usage limit. Each "server" is the
+ * sessions, while the run waits for a usage limit, and while it waits to try
+ * a failing provider again. Each "server" is the
  * real engine, agent reactor and run driver; the model is a fake CLI that
  * plays the session it is given through the `run_*` tools. Killing one makes
  * its database handle refuse every further query, as a dead process's would,
@@ -41,7 +42,7 @@ import { openTestDatabase, seedThread, TEST_DATABASE_AVAILABLE, type TestDatabas
 
 const SEEDS = process.env.UCCH_CHAOS_SEED ? [Number(process.env.UCCH_CHAOS_SEED)] : Array.from({ length: Number(process.env.UCCH_CHAOS_SEEDS ?? 20) }, (_, i) => i + 1);
 const ZERO = { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
-const KINDS = ["mid_turn", "mid_gate", "between_sessions", "limit_wait"] as const;
+const KINDS = ["mid_turn", "mid_gate", "between_sessions", "limit_wait", "provider_wait"] as const;
 type Kind = (typeof KINDS)[number];
 
 /** Small and seeded: the same seed kills at the same points. */
@@ -111,6 +112,7 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE || SEEDS.length === 0)("a run that surv
     /** What the next kill waits for, set by the scenario; a random kill comes on top. */
     const trigger: { armed: Kind | null; fire?: () => void } = { armed: kind };
     let limited = false;
+    let outages = 0;
     const errors: unknown[] = [];
 
     interface Server {
@@ -151,6 +153,12 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE || SEEDS.length === 0)("a run that surv
                 const resetsAt = new Date(Date.now() + 60_000).toISOString();
                 yield { type: "agent.rate_limit", threadId: input.threadId, turnId, provider: "claude", status: "rejected", resetsAt, windows: [] };
                 yield { type: "agent.turn_failed", threadId: input.threadId, turnId, error: "usage limit", limit: true };
+                return;
+              }
+              // The provider is down for a while: tried again by itself, across the kill too.
+              if (kind === "provider_wait" && outages < 3) {
+                outages++;
+                yield { type: "agent.turn_failed", threadId: input.threadId, turnId, error: "API Error: 529 Overloaded" };
                 return;
               }
               const named = /This session: (f-\d+)/.exec(prompt)?.[1];
@@ -248,6 +256,7 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE || SEEDS.length === 0)("a run that surv
         dispatch: (principal: Principal, command: Command) => engine.dispatch(principal, command),
         runs: driver,
         supervisor: false,
+        providerRetryMs: Array.from({ length: 9 }, () => 150),
         defaultModel: "test/model",
         secretKey: undefined,
       } as unknown as AgentOptions, onError);
@@ -286,6 +295,7 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE || SEEDS.length === 0)("a run that surv
       const [thread] = await db.select({ status: threads.status, resume: threads.scheduledResume }).from(threads).where(eq(threads.id, threadId));
       // The scenario's own point the fake cannot fire: the limit's wait.
       if (trigger.armed === "limit_wait" && thread?.resume?.reason === "limit") killNow = true;
+      if (trigger.armed === "provider_wait" && thread?.resume?.reason === "provider") killNow = true;
       // And now and then anywhere at all.
       if (!killNow && !trigger.armed && kills < 4 && rand() < 0.04) killNow = true;
       if (killNow) {

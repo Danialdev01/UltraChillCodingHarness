@@ -21,6 +21,7 @@ import {
 import { InlineError } from "@/components/layout/inline-error"
 import { SettingsSection } from "@/components/layout/settings-section"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
+import { ReliabilitySection } from "@/components/reliability-section"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -93,6 +94,7 @@ export function AdminServersSettings() {
       >
         <ServersTable nodes={shown} mainVersion={mainVersion} onOpen={setOpen} />
       </SettingsSection>
+      <ReliabilitySection />
       <AddServerDialog open={adding} onOpenChange={setAdding} />
       {selected && (
         <ServerDialog

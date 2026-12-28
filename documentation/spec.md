@@ -103,7 +103,7 @@ A **session** is a conversation (a `thread`) with an agent, at `/{ws}/p/{project
 2. `decide()` claims the thread (`queued`) and appends `user.message`. A second send while one is in flight is refused: typed then, it steers the turn instead (below).
 3. `AgentTurnReactor` asks the `TurnScheduler` for a slot. If none is free, the thread shows `agent.queued` with how many turns are ahead.
 4. When admitted, `turn.started` opens a `turns` row and the provider runs (§5). Its stream becomes `agent.text_delta` / `agent.thinking_delta` (coalesced into ~40 ms frames), `agent.tool_use`, `agent.tool_result`, `agent.permission_requested`, `agent.subagent_*`, `context.usage`, `agent.message`.
-5. The turn ends with `agent.turn_completed` (with usage, cost and stop reason) or `agent.turn_failed` (with `limit: true` for a usage limit). The thread returns to `idle`.
+5. The turn ends with `agent.turn_completed` (with usage, cost and stop reason) or `agent.turn_failed` (with `limit: true` for a usage limit, its `category`, and `willRetry` when the session tries again by itself). The thread returns to `idle`, or to `error` after a failure.
 
 **What the chat shows:**
 - Markdown answers (raw HTML is not rendered).
@@ -248,6 +248,8 @@ Toggle with **+ → Documentation** or `/documentation`. This mode creates, edit
 - **Another account at a usage limit**: a Claude Code or Codex session whose plan runs out moves by itself to another of the person's accounts of that provider, when one is signed in, fits the project and has room. It keeps its model; the failed message goes over with a brief. This comes before everything below, and only ever happens at a limit. A subagent does the same.
 - **Subagents at a switch**: the brief lists the ones the limit stopped, with their tasks and an equally strong model on the new harness (Sonnet and Sol stand in for each other), for the new session to start again. Background `ucch_agent` ones still running are named so they are not started twice.
 - **Automatic handoff on a usage limit** (workspace setting): a Claude Code or Codex turn that fails on its plan's limit continues on the fallback provider with the failed message. This happens once per chain.
+- **Trying a failing provider again**: a turn that fails because the provider is overloaded, unreachable or too slow is tried again by itself, up to 9 times over about 2 hours (a subagent 5 times; an agent program that exited, twice). The chat says when the next try is, with **Try now** and **Cancel**. A turn that had started work carries on in its session; one that had not is asked again. Sign-in, billing, refused-request and unknown errors are not tried again. A session gets at most 24 automatic tries in 24 hours.
+- **When the tries run out**: a chat shows a card to try again or pick another harness. A run moves once to another signed-in subscription (the workspace's fallback first, never a paid key), and asks when none is left. A subagent's parent gets the failure.
 - **Asking on a usage limit** (when nothing is automatic, or the fallback is limited too): a card above the composer asks how to go on.
   - Another harness, with the model to run picked from its list. The failed message goes over with a brief. The card says why the person's other accounts could not take over.
   - Wait: a time to continue on the same account, by default just past the reset the CLI reported. The session keeps its conversation and model. A turn that had begun its work is told to carry on; one refused before it did anything is sent again. The waiting turn survives a restart (`threads.scheduled_resume`), can be moved, run now or cancelled, and gives way to any message or harness switch. An archived or settled session is not resumed.
@@ -505,7 +507,8 @@ Browser-only preferences (font sizes, keybindings, theme presets, document width
 ## 24. Observability (operators)
 
 - `GET /metrics`: Prometheus text (event loop, memory, GC, engine queue, WebSocket, HTTP by route, web requests by kind, DB pool, per-service and per-child memory and CPU, OOM kills, web vitals by page template). Loopback only unless `METRICS_TOKEN` is set.
-- **Watchdog alerts** to the log and `ALERT_WEBHOOK_URL` (§12 of [`solutions.md`](./solutions.md#12-operations-limits-alerts-metrics)).
+- **Reliability** (Settings → Admin → Servers): how many turns needed a person, what recovered by itself, failures by kind and server crashes, for the last 24 hours, the last 14 days and the 14 days before automatic retries.
+- **Watchdog alerts** to the log and `ALERT_WEBHOOK_URL`, also when a session or run needs a person, a restart left sessions stopped, or the server crashed (§12 of [`solutions.md`](./solutions.md#12-operations-limits-alerts-metrics)).
 - `scripts/pg-top.sh`: the slowest statements from `pg_stat_statements`.
 - **Load testing**: `scripts/load/` (load generator, profile, summariser, a fake Claude CLI, a mock OpenRouter); see `scripts/load/README.md`.
 

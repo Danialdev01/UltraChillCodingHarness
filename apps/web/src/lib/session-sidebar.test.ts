@@ -15,6 +15,7 @@ import {
   relativeTime,
   sortSessions,
   describePause,
+  describeRetry,
   freshLive,
   statusOf,
   type SidebarProject,
@@ -65,6 +66,9 @@ describe("describePause", () => {
     expect(describePause("cpu")).toContain("was at its CPU limit")
     expect(describePause("restart")).toContain("restarted")
     expect(describePause(null)).toContain("waiting for room")
+    expect(describePause("provider")).toContain("not responding")
+    expect(describeRetry({ at: "", attempts: 3, maxAttempts: 9 }, "Claude Code", "14:05")).toBe("Claude Code is not responding. Trying again at 14:05 (try 3 of 9).")
+    expect(describeRetry({ at: "", attempts: 0 }, "Codex", "14:05")).toBe("Codex is not responding. Trying again at 14:05.")
   })
 })
 

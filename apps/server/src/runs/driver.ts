@@ -31,10 +31,12 @@ import {
   type RunSessionOutcome,
   type RunWaitReason,
   type StoredEvent,
+  type FailureCategory,
+  isRetryableFailure,
 } from "@ucch/protocol";
 import { progressFileFor } from "@ucch/protocol/plain";
 import type { Principal } from "../auth.js";
-import { applyProjection, type EngineResult, type Reactors } from "../engine.js";
+import { applyProjection, ProjectionConflict, type EngineResult, type Reactors } from "../engine.js";
 import type { EventStore } from "../eventstore.js";
 import { checkpointRuns, pruneCheckpoints, recordCheckpoint, snapshotCommit, treeFingerprint } from "./checkpoint.js";
 import type { RunEvaluator, RunInfo } from "./evaluator.js";
@@ -115,6 +117,8 @@ export interface TurnEnd {
   /** The person's stop button: the run pauses. */
   stoppedByPerson: boolean;
   failed?: boolean;
+  /** A failed turn's kind (`classifyFailure`). */
+  category?: FailureCategory;
 }
 
 type RunRow = typeof runs.$inferSelect;
@@ -374,6 +378,14 @@ export class RunDriver implements Reactors {
       if (!thread) return;
       // Carried on later: the same session, waiting.
       if (thread.resume && thread.resume.reason !== "run") {
+        // Trying a failing provider again uses the run's hours like anything else.
+        const spent = thread.resume.reason === "provider" ? budgetSpent(this.#withOpenSession(current)) : null;
+        if (spent) {
+          await this.#append(current, [{ type: "thread.resume_cancelled", threadId, resumeId: thread.resume.resumeId }]);
+          if (current.sessionOpen) await this.#endSession(current, "failed", true);
+          await this.#wait((await this.#run(current.id)) ?? current, "budget", null, spent);
+          return;
+        }
         await this.#wait(current, waitReasonOf(thread.resume.reason), thread.resume.at);
         return;
       }
@@ -387,7 +399,10 @@ export class RunDriver implements Reactors {
         return;
       }
       if (current.status === "paused") return;
-      if (current.sessionOpen) await this.#endSession(current, end.failed ? "failed" : "completed");
+      if (current.sessionOpen) {
+        // The provider let it down, not the work: no strike towards `no_progress`.
+        await this.#endSession(current, end.failed ? "failed" : "completed", end.category ? isRetryableFailure(end.category) : false);
+      }
       await this.#advance(current.id);
     });
   }
@@ -419,8 +434,15 @@ export class RunDriver implements Reactors {
     ]);
   }
 
+  /** The run with the time its open session has taken so far counted as spent. */
+  #withOpenSession(run: RunRow): RunRow {
+    if (!run.sessionOpen || !run.sessionStartedAt) return run;
+    const seconds = Math.max(0, (this.#now().getTime() - run.sessionStartedAt.getTime()) / 1000);
+    return { ...run, spent: { ...run.spent, seconds: run.spent.seconds + seconds } };
+  }
+
   /** Closes the open session: its checkpoint, the run's spend, and whether it moved anything. */
-  async #endSession(stale: RunRow, outcome: RunSessionOutcome): Promise<void> {
+  async #endSession(stale: RunRow, outcome: RunSessionOutcome, excused = false): Promise<void> {
     await this.#settleEvaluations(stale.id);
     // Read again: an evaluator's spend went onto the run while its verdict was worked out.
     const run = (await this.#run(stale.id)) ?? stale;
@@ -447,7 +469,7 @@ export class RunDriver implements Reactors {
         featuresPassed: passed,
         checkpoint,
         tree,
-        stalled: moved ? 0 : run.stalledSessions + 1,
+        stalled: moved ? 0 : run.stalledSessions + (excused ? 0 : 1),
         spent: { seconds: Math.round(run.spent.seconds + seconds), costUsd: run.spent.costUsd + cost, sessions: run.sessionIndex },
         at: now.toISOString(),
       },
@@ -569,7 +591,11 @@ export class RunDriver implements Reactors {
     });
     const session = { runId: run.id, index };
     if (thread.provider && agent) {
-      const scheduled = await agent.scheduleContinue(run.threadId, "run", {}, { message, run: session });
+      const scheduled = await agent.scheduleContinue(run.threadId, "run", {}, { message, run: session }).catch((error: unknown) => {
+        // Another turn took the thread since it was read as idle: its end comes back here.
+        if (error instanceof ProjectionConflict) return true;
+        throw error;
+      });
       if (!scheduled) await this.#wait(run, "needs_person", null, "The next session could not be scheduled: the session has no account to run on.");
       return;
     }
@@ -1072,6 +1098,7 @@ export function isLive(status: string): boolean {
 export function waitReasonOf(reason: string | undefined): RunWaitReason {
   if (reason === "cpu" || reason === "memory") return "cpu";
   if (reason === "restart") return "restart";
+  if (reason === "provider") return "provider";
   return "limit";
 }
 

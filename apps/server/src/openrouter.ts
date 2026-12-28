@@ -5,7 +5,7 @@ import type {
   CompletionResult,
   ToolCall,
 } from "@ucch/agent";
-import type { TokenUsage } from "@ucch/protocol";
+import { parseRetryAfter, ProviderRequestError, type TokenUsage } from "@ucch/protocol";
 
 /**
  * The OpenRouter half of the agent loop.
@@ -383,6 +383,13 @@ function stripMarks(message: ChatMessage): unknown {
   return { ...message, content: message.content.map((part) => part.text).join("\n\n") };
 }
 
+/** A request that never got an answer, or lost it partway: said as that, unless the caller stopped it. */
+function connectionError(error: unknown, signal: AbortSignal | undefined): unknown {
+  if (signal?.aborted) return error;
+  const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
+  return new ProviderRequestError(`openrouter: connection failed: ${error instanceof Error ? error.message : String(error)}${cause}`, { cause: error });
+}
+
 /**
  * Streams one completion, handing each fragment to `onDelta` as it arrives
  * and returning the assembled message.
@@ -441,12 +448,17 @@ export async function streamCompletion(
       "x-title": "UCCH",
     },
     body,
+  }).catch((error: unknown) => {
+    throw connectionError(error, request.signal);
   });
 
   if (!response.ok || !response.body) {
     // The body carries OpenRouter's own explanation -- a bad key, an unknown
     // model, no credit -- which is far more useful than the status alone.
-    throw new Error(`openrouter: ${response.status} ${(await response.text()).slice(0, 400)}`);
+    throw new ProviderRequestError(`openrouter: ${response.status} ${(await response.text()).slice(0, 400)}`, {
+      status: response.status,
+      retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
+    });
   }
 
   const state = new StreamState(onDelta);
@@ -456,7 +468,9 @@ export async function streamCompletion(
 
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        throw connectionError(error, request.signal);
+      });
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
@@ -537,7 +551,9 @@ class StreamState {
     // An error can arrive mid-stream with a 200 already sent. Left unread it
     // would surface as an empty reply with no explanation anywhere.
     if (chunk.error) {
-      throw new Error(`openrouter: ${chunk.error.message ?? "stream error"}`);
+      throw new ProviderRequestError(`openrouter: ${chunk.error.message ?? "stream error"}`, {
+        status: typeof chunk.error.code === "number" && chunk.error.code >= 400 ? chunk.error.code : null,
+      });
     }
 
     // The usage-bearing final chunk usually has `choices: []`, so usage is

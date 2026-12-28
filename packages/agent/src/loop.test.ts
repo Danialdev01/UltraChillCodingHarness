@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { outputExcerpt, WIDGET_TURN_NUDGE, type DomainEvent } from "@ucch/protocol";
+import { outputExcerpt, ProviderRequestError, WIDGET_TURN_NUDGE, type DomainEvent } from "@ucch/protocol";
 import type { Complete, CompletionRequest, CompletionResult, ToolCall } from "./completion.js";
 import { HostExecutor } from "./executors/host.js";
 import { runTool, runTurn, type TurnInput } from "./loop.js";
@@ -237,6 +237,57 @@ describe("parallel calls", () => {
       "call_1",
     ]);
     expect(replies[0]).toHaveProperty("content", expect.stringContaining("slow"));
+  });
+});
+
+describe("a model request that fails for a moment", () => {
+  const down = () => new ProviderRequestError("openrouter: 503 upstream", { status: 503 });
+
+  it("is sent again, and says so", async () => {
+    let calls = 0;
+    const complete: Complete = async () => {
+      if (++calls < 3) throw down();
+      return reply({ text: "Back.", finishReason: "stop" });
+    };
+    const published: DomainEvent[] = [];
+    const { input } = harness({ complete, requestRetryMs: [1, 1, 1], publish: (event) => void published.push(event) });
+    expect((await runTurn(input)).text).toBe("Back.");
+    expect(calls).toBe(3);
+    expect(published.filter((event) => event.type === "agent.retry")).toMatchObject([{ attempt: 1, maxRetries: 3 }, { attempt: 2 }]);
+  });
+
+  it("is not sent again once the reply has begun, when refused for good, or when the provider asks for longer", async () => {
+    for (const [error, streamed] of [
+      [down(), true],
+      [new ProviderRequestError("openrouter: 401 no", { status: 401 }), false],
+      [new ProviderRequestError("openrouter: 429 slow down", { status: 429, retryAfterMs: 120_000 }), false],
+    ] as const) {
+      let calls = 0;
+      const complete: Complete = async (_request, onDelta) => {
+        calls++;
+        if (streamed) onDelta({ text: "Half" });
+        throw error;
+      };
+      await expect(runTurn(harness({ complete, requestRetryMs: [1, 1, 1] }).input)).rejects.toBe(error);
+      expect(calls).toBe(1);
+    }
+  });
+
+  it("gives up after its tries, and at once on a stop", async () => {
+    let calls = 0;
+    const failing: Complete = async () => {
+      calls++;
+      throw down();
+    };
+    await expect(runTurn(harness({ complete: failing, requestRetryMs: [1, 1] }).input)).rejects.toThrow("503");
+    expect(calls).toBe(3);
+    const controller = new AbortController();
+    calls = 0;
+    const run = runTurn(harness({ complete: failing, requestRetryMs: [20_000], signal: controller.signal }).input);
+    while (calls === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort();
+    expect((await run).stopReason).toBe("cancelled");
+    expect(calls).toBe(1);
   });
 });
 

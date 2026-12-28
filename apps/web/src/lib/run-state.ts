@@ -309,6 +309,7 @@ const WAIT_LABEL: Record<RunWaitReason, string> = {
   limit: "waiting for the usage limit to reset",
   cpu: "waiting for room on the server",
   restart: "waiting for the server to restart",
+  provider: "waiting for the AI provider to respond",
   budget: "the budget is spent",
   no_progress: "the last sessions made no progress",
   needs_person: "the features left need you",

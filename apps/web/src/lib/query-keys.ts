@@ -75,6 +75,7 @@ export const qk = {
   /** UCCH Connect's tunnel and settings (Settings → Admin → Remote access). */
   connect: { all: ["connect"] as const },
   /** Settings → Admin → Servers (plan10 I6); `one` is a server's own page. */
+  reliability: () => ["reliability"] as const,
   servers: { all: ["servers"] as const, one: (id: string) => ["servers", "one", id] as const },
   placement: { all: ["placement"] as const, one: (workspaceId: string) => ["placement", workspaceId] as const,
     /** Which server each project and session of a workspace is on. */

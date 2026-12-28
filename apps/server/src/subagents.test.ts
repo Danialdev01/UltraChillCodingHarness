@@ -487,6 +487,18 @@ describe("a subagent on a named server", () => {
     expect(commands.map((c) => c.type)).not.toContain("thread.send");
   });
 
+  it("waits for the answer of one whose provider failed for a moment", async () => {
+    const { run } = runner([[
+      { type: "agent.text_delta", threadId: CHILD, turnId: TURN, text: "Half an ans" },
+      { type: "agent.turn_failed", threadId: CHILD, turnId: TURN, error: "529", willRetry: true },
+      { type: "agent.text_delta", threadId: CHILD, turnId: TURN, text: "Found it." },
+      { type: "agent.turn_completed", threadId: CHILD, turnId: TURN, stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }, costUsd: 0 },
+    ]], { servers: servers() }, [[{ state: "ready", error: null }]]);
+    const outcome = await run.spawn(PARENT, USER, { description: "Look", task: "Find it", server: "worker-2" }, new AbortController().signal);
+    expect(JSON.stringify(outcome)).toContain("Found it.");
+    expect(JSON.stringify(outcome)).not.toContain("Half an ans");
+  });
+
   it("brings back what a failed one changed too", async () => {
     const { run } = runner([[{ type: "agent.turn_failed", threadId: CHILD, turnId: TURN, error: "it broke" }]], { servers: servers() }, [[{ state: "ready", error: null }]]);
     expect(await run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "worker-2" }, new AbortController().signal)).toEqual({ error: "it broke\n\nIts changes are on the branch ucch/child." });

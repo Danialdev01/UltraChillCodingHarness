@@ -30,6 +30,7 @@ Search this file for the area you are changing; the code is the truth where they
 - Claude Code and Codex usage readings live in `SubscriptionQuotaService` (`apps/server/src/quotas.ts`), keyed by provider and account; `profileKey` alone is the same for both providers' Default accounts. Turns feed it through `agent.rate_limit`, and the web meters settle and re-poll at each reset (`apps/web/src/lib/quotas.ts`).
 
 - At a usage limit a session or subagent moves to the person's other account of that provider by itself, then the workspace fallback, then one card asks (`#handOffOnLimit` in `agent.ts`, `subagents.ts`, `handoff-subagents.ts`; documentation/spec.md §8).
+- A turn that fails on a short provider error is tried again by itself (`turn-retry.ts`, `#retryEvent` in `agent.ts`). Anything that waits for a turn's end must not take `agent.turn_failed` with `willRetry` as the end; `thread.resume_cancelled` is. Tests: `provider-retry.test.ts` runs the real engine with a fake CLI.
 
 - In this container run tests with a clean environment: `env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 pnpm exec vitest run <files>`. The inherited host settings (`OMP_BIN`, `ALLOW_FILE_REPOS`, `CLAUDE_CONFIG_DIR`) cause false failures.
 

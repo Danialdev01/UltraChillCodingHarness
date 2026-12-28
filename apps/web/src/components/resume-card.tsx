@@ -115,12 +115,15 @@ export function ResumeCard({
  */
 export function PausedCard({
   reason,
+  detail,
   frozen,
   onResumeNow,
   onCancel,
 }: {
   /** Null when only the session list says it is paused, and not why. */
-  reason: "cpu" | "memory" | "restart" | null
+  reason: "cpu" | "memory" | "restart" | "provider" | null
+  /** What to say instead of the reason's own line. */
+  detail?: string
   /** The turn is still open, frozen; otherwise it waits to continue. */
   frozen: boolean
   onResumeNow: () => Promise<void>
@@ -141,7 +144,7 @@ export function PausedCard({
       setBusy(false)
     }
   }
-  const text = describePause(reason, frozen)
+  const text = detail ?? describePause(reason, frozen)
   return (
     <div
       role="status"
@@ -154,7 +157,7 @@ export function PausedCard({
         <div className="flex flex-wrap gap-1.5">
           <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={busy} onClick={() => void run(onResumeNow)}>
             {busy && <Loader2Icon className="animate-spin" />}
-            Resume now
+            {reason === "provider" ? "Try now" : "Resume now"}
           </Button>
           {onCancel && (
             <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" disabled={busy} onClick={() => void run(onCancel)}>

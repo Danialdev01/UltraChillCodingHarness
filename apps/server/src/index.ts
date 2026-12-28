@@ -115,7 +115,9 @@ import { admitGithubUser } from "./github-admission.js";
 import { ProviderService } from "./providers.js";
 import { OrchestrationEngine, applyProjection, type PlacedCommand, type Reactors } from "./engine.js";
 import { recoverInterruptedTurns } from "./restart-recovery.js";
-import { recordBoot } from "./boot-record.js";
+import { endedByCrash, keepBoot, recordBoot } from "./boot-record.js";
+import { alertOnNeed, registerReliabilityRoutes, Reliability, sessionLink } from "./reliability.js";
+import { ProcessGuard, runSteps } from "./process-guard.js";
 import { ResourceGovernor } from "./resource-governor.js";
 import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
 import { registerWopiRoutes, WopiTokens } from "./wopi.js";
@@ -558,8 +560,18 @@ const recovered = await recoverInterruptedTurns(db, store, (error) => console.er
 // Why the previous process ended (plan15 L3d): its exit marker beside the
 // credential directories, and the cgroup's OOM kills since the last boot.
 const boot = recordBoot(join(dirname(config.CREDS_ROOT), "server-exit.json"));
+const bootHistory = keepBoot(join(dirname(config.CREDS_ROOT), "server-boots.json"), boot.record);
 console.warn(JSON.stringify({ msg: "server.booted", ...boot.record, interruptedTurns: recovered.reset.length }));
 process.on("exit", (code) => boot.exited({ code }));
+
+// An error nothing caught (process-guard.ts): one failed background task is
+// logged and survived; anything worse shuts down in order and starts again.
+const uncaughtErrors = registry.counter("server_uncaught_errors_total", "Errors nothing caught, by kind", ["kind"]);
+const guard = new ProcessGuard({
+  log: ({ kind, error }) => console.error(JSON.stringify({ msg: "uncaught error", kind, error: error instanceof Error ? (error.stack ?? error.message) : String(error) })),
+  onError: (kind) => uncaughtErrors.inc({ kind }),
+  restart: (reason) => void shutdown("crash", reason),
+}).install();
 
 // The server-wide CPU and memory limits (plan6 §1), and what keeps the
 // server under them by pausing running agents (plan6 §3). The readings are
@@ -2506,6 +2518,23 @@ const watchdog = new Watchdog({
   webhookUrl: config.ALERT_WEBHOOK_URL,
 });
 watchdog.start();
+// And about work that stopped until somebody looks (reliability.ts).
+alertOnNeed({
+  bus,
+  link: (threadId) => sessionLink(db, webOrigin(config), threadId),
+  notify: (notice) => watchdog.notify(notice),
+  onError: (error) => app.log.warn({ err: error }, "could not send an alert"),
+});
+if (endedByCrash(boot.record)) {
+  void watchdog.notify({ key: "server_crashed", alert: "server_crashed", text: "The server restarted after a crash. Agents it cut off continue by themselves." });
+}
+if (recovered.gaveUp.length > 0) {
+  void watchdog.notify({
+    key: "agents_not_continued",
+    alert: "agents_not_continued",
+    text: `${recovered.gaveUp.length} ${recovered.gaveUp.length === 1 ? "session was" : "sessions were"} cut off by restarts too often and will not continue without you.`,
+  });
+}
 
 /**
  * The numbers, for a scraper. Who may read them is `metricsAccess`'s call:
@@ -6002,6 +6031,11 @@ registerMetricsUrlRoutes(app, {
   },
 });
 
+registerReliabilityRoutes(app, {
+  reliability: new Reliability({ db, boots: () => bootHistory }),
+  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+  isAdmin: (userId) => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId),
+});
 registerServerSettingsRoutes(app, {
   db,
   store: serverSettings,
@@ -8728,54 +8762,69 @@ if (config.DEFAULT_USER_EMAIL && config.DEFAULT_USER_PASSWORD) {
 
 
 let shuttingDown = false;
-const shutdown = async (signal: string) => {
+/** The most a shutdown takes: inside the container's 75 s, so it is this process that ends it and says why. */
+const SHUTDOWN_LIMIT_MS = 60_000;
+/** `crash` is the error it shuts down for: the exit code then says so, and the service manager starts it again. */
+const shutdown = async (signal: string, crash?: string) => {
   if (shuttingDown) return;
   shuttingDown = true;
-  app.log.info({ signal }, "shutting down");
-  boot.exited({ signal });
-  // No new turns from here on (plan15 L3d): the queued ones wait for the next process.
-  turnScheduler.setAdmissionGate(() => false, () => "memory");
-  fleet.hold();
-  resources.stop();
-  watchdog.stop();
-  portWatcher.stop();
-  await previewTunnels.close();
-  gateway.close();
-  await engine.worker.stop();
-  // After the engine: a command still in the queue can still queue a clone.
-  await clones.worker.stop();
-  // Running turns get up to 20 s to reach a tool boundary before they are
-  // killed below; the next boot closes them `interrupted` and continues them.
-  const drained = await agentTurns.drain(20_000).catch(() => ({ running: [] as string[], atBoundary: false }));
-  if (drained.running.length > 0) app.log.info({ threads: drained.running, atBoundary: drained.atBoundary }, "turns left to continue after the restart");
-  // Every run in a session waits `restart`; the next boot carries it on (plan15 L3d).
-  await runDriver.drain().catch((error: unknown) => app.log.error({ err: error }, "could not mark runs waiting for the restart"));
-  runDriver.stop();
-  // Shells do not survive the server that spawned them, and nor do CLI
-  // turns: SIGTERM here, so the CLI records nothing and resumes the
-  // unfinished turn next time, rather than the SIGINT the stop button sends.
-  // Waits for their OMP bridge files to be deleted: they hold a key.
-  await terminals.closeAll();
-  remoteChats.stopAll();
-  sshPool.closeAll();
-  await fileWatcher.closeAll();
-  await agentTurns.killAll();
-  // After the turns: none of them can ask the code index anything now.
-  await codeIndex.stop();
-  await cbm.dispose().catch((error: unknown) => app.log.error({ err: error }, "could not stop the code index"));
-  await bridgeLeases.close();
-  // Saves the minute in progress, so a deploy loses none of it.
-  await metricsHistory.stop();
-  browserLive?.close();
-  // Before the server closes: the tunnel's child goes with the process.
-  await connect.stop().catch((error: unknown) => app.log.error({ err: error }, "could not stop the UCCH Connect tunnel"));
-  // Saves every session's cookies for the next start.
-  await browser?.close().catch((error: unknown) => app.log.error({ err: error }, "could not close the browser"));
-  // Their sockets are the server's: open, they would keep it from ever closing.
-  nodeRegistry.close();
-  await app.close();
-  web?.close();
-  process.exit(0);
+  app.log.info({ signal, ...(crash ? { crash } : {}) }, "shutting down");
+  boot.exited(crash ? { crash } : { signal });
+  const code = crash ? 1 : 0;
+  setTimeout(() => {
+    app.log.error({ signal }, "the shutdown took too long; exiting");
+    process.exit(code || 1);
+  }, SHUTDOWN_LIMIT_MS).unref();
+  await runSteps(
+    [
+      // No new turns from here on (plan15 L3d): the queued ones wait for the next process.
+      ["admission", () => turnScheduler.setAdmissionGate(() => false, () => "memory")],
+      ["fleet", () => fleet.hold()],
+      ["resources", () => resources.stop()],
+      ["watchdog", () => watchdog.stop()],
+      ["ports", () => portWatcher.stop()],
+      ["preview tunnels", () => previewTunnels.close()],
+      ["gateway", () => gateway.close()],
+      ["engine", () => engine.worker.stop()],
+      // After the engine: a command still in the queue can still queue a clone.
+      ["clones", () => clones.worker.stop()],
+      // Running turns get up to 20 s to reach a tool boundary before they are
+      // killed below; the next boot closes them `interrupted` and continues them.
+      ["turns", async () => {
+        const drained = await agentTurns.drain(20_000);
+        if (drained.running.length > 0) app.log.info({ threads: drained.running, atBoundary: drained.atBoundary }, "turns left to continue after the restart");
+      }],
+      // Every run in a session waits `restart`; the next boot carries it on (plan15 L3d).
+      ["runs", () => runDriver.drain()],
+      ["run driver", () => runDriver.stop()],
+      // Shells do not survive the server that spawned them, and nor do CLI
+      // turns: SIGTERM here, so the CLI records nothing and resumes the
+      // unfinished turn next time, rather than the SIGINT the stop button sends.
+      // Waits for their OMP bridge files to be deleted: they hold a key.
+      ["terminals", () => terminals.closeAll()],
+      ["remote chats", () => remoteChats.stopAll()],
+      ["ssh", () => sshPool.closeAll()],
+      ["file watcher", () => fileWatcher.closeAll()],
+      ["agents", () => agentTurns.killAll()],
+      // After the turns: none of them can ask the code index anything now.
+      ["code index", () => codeIndex.stop()],
+      ["code index process", () => cbm.dispose()],
+      ["bridges", () => bridgeLeases.close()],
+      // Saves the minute in progress, so a deploy loses none of it.
+      ["metrics", () => metricsHistory.stop()],
+      ["live browser", () => browserLive?.close()],
+      // Before the server closes: the tunnel's child goes with the process.
+      ["connect", () => connect.stop()],
+      // Saves every session's cookies for the next start.
+      ["browser", () => browser?.close()],
+      // Their sockets are the server's: open, they would keep it from ever closing.
+      ["nodes", () => nodeRegistry.close()],
+      ["http", () => app.close()],
+      ["web", () => web?.close()],
+    ],
+    (step, error) => app.log.error({ err: error, step }, "a shutdown step failed"),
+  );
+  process.exit(code);
 };
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("SIGINT", () => void shutdown("SIGINT"));
@@ -8904,3 +8953,4 @@ app.log.info(
   },
   "ucch server ready",
 );
+guard.ready();

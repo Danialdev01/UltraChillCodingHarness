@@ -13,7 +13,7 @@ export interface ExitMarker {
   startedAt: string;
   /** The cgroup's `oom_kill` count when this process started; null without one. */
   oomKills: number | null;
-  exit?: { code?: number; signal?: string; at: string };
+  exit?: { code?: number; signal?: string; /** The error it shut down for (`process-guard.ts`). */ crash?: string; at: string };
 }
 
 export interface BootRecord {
@@ -29,6 +29,8 @@ export interface BootRecord {
         /** How it ended: `signal` or `code` from its own marker; neither when it never wrote one. */
         exitCode: number | null;
         signal: string | null;
+        /** The uncaught error it shut down for; null when it ended for anything else. */
+        crash: string | null;
         exitedAt: string | null;
         /** It ended without writing its exit: killed outright, or crashed hard. */
         unclean: boolean;
@@ -71,6 +73,7 @@ export function bootRecord(previous: ExitMarker | null, oomKills: number | null,
           startedAt: previous.startedAt,
           exitCode: previous.exit?.code ?? null,
           signal: previous.exit?.signal ?? null,
+          crash: previous.exit?.crash ?? null,
           exitedAt: previous.exit?.at ?? null,
           unclean: !previous.exit,
         }
@@ -89,10 +92,49 @@ function readMarker(path: string): ExitMarker | null {
   }
 }
 
+/** One start of the server, and whether the process before it ended without being told to. */
+export interface BootHistoryEntry {
+  at: string;
+  crashed: boolean;
+}
+
+const BOOTS_KEPT = 500;
+
+/** The starts kept in `path`, oldest first. */
+export function readBootHistory(path: string): BootHistoryEntry[] {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return Array.isArray(value) ? value.filter((row): row is BootHistoryEntry => typeof row?.at === "string" && typeof row.crashed === "boolean") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether the process before this one crashed or was killed, rather than being stopped. */
+export function endedByCrash(record: BootRecord): boolean {
+  const { previous } = record;
+  return previous.known && (previous.unclean || previous.crash !== null || (previous.signal === null && (previous.exitCode ?? 0) !== 0));
+}
+
+/** Adds this start to the history the reliability figures count crashes from. */
+export function keepBoot(path: string, record: BootRecord): BootHistoryEntry[] {
+  const kept = [...readBootHistory(path), { at: record.at, crashed: endedByCrash(record) }].slice(-BOOTS_KEPT);
+  try {
+    writeFile(path, kept);
+  } catch {
+    // A read-only data directory: counted for this process only.
+  }
+  return kept;
+}
+
 function writeMarker(path: string, marker: ExitMarker): void {
+  writeFile(path, marker);
+}
+
+function writeFile(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(marker), { mode: 0o600 });
+  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
   renameSync(temporary, path);
 }
 
@@ -104,7 +146,7 @@ function writeMarker(path: string, marker: ExitMarker): void {
  */
 export function recordBoot(path: string, options: { oomKills?: number | null; now?: Date; pid?: number } = {}): {
   record: BootRecord;
-  exited(exit: { code?: number; signal?: string }): void;
+  exited(exit: { code?: number; signal?: string; crash?: string }): void;
 } {
   const now = options.now ?? new Date();
   const pid = options.pid ?? process.pid;

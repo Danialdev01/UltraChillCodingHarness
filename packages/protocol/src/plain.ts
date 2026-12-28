@@ -291,3 +291,4 @@ export * from "./plan-mode.js";
 export * from "./harness-instructions.js";
 export * from "./ssh-paths.js";
 export * from "./effort-routing.js";
+export * from "./failure.js";

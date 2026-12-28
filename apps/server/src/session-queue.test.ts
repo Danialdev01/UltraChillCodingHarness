@@ -10,7 +10,7 @@ const PROJECT = randomUUID();
 const THREAD = randomUUID();
 const USER = randomUUID();
 
-type Outcome = "end_turn" | "cancelled" | "failed" | "busy";
+type Outcome = "end_turn" | "cancelled" | "failed" | "busy" | "retried" | "paused" | "retry_cancelled";
 
 /**
  * A session whose turns end as `outcomes` says, one per send, on the next
@@ -29,6 +29,13 @@ function harness(outcomes: Outcome[]) {
     sent.push(command.text);
     setTimeout(() => {
       if (outcome === "failed") emit({ type: "agent.turn_failed", error: "boom" });
+      else if (outcome === "retried" || outcome === "retry_cancelled") {
+        emit({ type: "agent.turn_failed", error: "529", willRetry: true });
+        setTimeout(() => emit(outcome === "retried" ? { type: "agent.turn_completed", stopReason: "end_turn", usage: {}, costUsd: 0 } : { type: "thread.resume_cancelled", resumeId: randomUUID() }), 5);
+      } else if (outcome === "paused") {
+        emit({ type: "agent.turn_completed", stopReason: "paused", usage: {}, costUsd: 0 });
+        setTimeout(() => emit({ type: "agent.turn_completed", stopReason: "end_turn", usage: {}, costUsd: 0 }), 5);
+      }
       else emit({ type: "agent.turn_completed", stopReason: outcome, usage: {}, costUsd: 0 });
     }, 0);
     return { ok: true, events: [] };
@@ -76,6 +83,17 @@ describe("SessionQueue", () => {
     const sends = dispatch.mock.calls.map(([, command]) => command).filter((c) => c.type === "thread.send");
     expect(sends[0]).toMatchObject({ text: "Plan 1", images: [image] });
     expect(sends[1]).not.toHaveProperty("images");
+  });
+
+  it("waits for a turn that is tried again or paused, and stops when that is cancelled", async () => {
+    const { queue, sent } = harness(["retried", "paused", "end_turn"]);
+    queue.start(THREAD, USER, [task(1), task(2), task(3)], { provider: "claude" });
+    expect((await settled(queue)).items.map((i) => i.state)).toEqual(["done", "done", "done"]);
+    expect(sent).toHaveLength(3);
+    const cancelled = harness(["retry_cancelled"]);
+    cancelled.queue.start(THREAD, USER, [task(1), task(2)], { provider: "claude" });
+    expect((await settled(cancelled.queue)).status).toBe("stopped");
+    expect(cancelled.sent).toEqual(["Plan 1"]);
   });
 
   it("waits while the session is busy, then sends", async () => {

@@ -120,6 +120,10 @@ class NotStarted extends Error {}
 
 /** How a turn ended, when `event` is its end: with an error unless it finished. */
 function turnEnd(event: DomainEvent): { error?: Error } | null {
+  // Paused for resources, or tried again after a provider failure: it goes on by itself.
+  if (event.type === "agent.turn_completed" && event.stopReason === "paused") return null;
+  if (event.type === "agent.turn_failed" && event.willRetry) return null;
+  if (event.type === "thread.resume_cancelled") return { error: event.error ? new Error(event.error) : new Stopped("cancelled") };
   if (event.type === "agent.turn_completed") return event.stopReason === "cancelled" ? { error: new Stopped("cancelled") } : {};
   if (event.type === "agent.turn_failed") return { error: new Error(event.error) };
   if (event.type === "turn.dequeued") {
@@ -285,7 +289,12 @@ export class SessionQueue {
         return;
       }
       const end = turnEnd(event);
-      if (!end) return;
+      if (!end) {
+        // The turn this follows did not finish: whatever carries it on is checked at its own end.
+        const carriedOn = (event.type === "agent.turn_completed" && event.stopReason === "paused") || (event.type === "agent.turn_failed" && event.willRetry);
+        if (state === "armed" && carriedOn) settle();
+        return;
+      }
       if (state === "sending") return settle(end.error);
       const finished = event.type === "agent.turn_completed" && event.turnId === turnId && event.stopReason !== "paused";
       if (state !== "armed" || end.error || !finished) return settle();

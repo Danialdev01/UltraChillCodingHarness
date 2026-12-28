@@ -95,7 +95,7 @@ export function RunCard({
   const sessions = Math.max(run.spent.sessions, run.sessionIndex)
   const waiting = run.status === "waiting"
   const paused = run.status === "paused"
-  const warn = waiting && run.waitReason !== "limit" && run.waitReason !== "cpu" && run.waitReason !== "restart"
+  const warn = waiting && run.waitReason !== "limit" && run.waitReason !== "cpu" && run.waitReason !== "restart" && run.waitReason !== "provider"
 
   React.useEffect(() => {
     if (run.waitReason === "budget") setExtending(true)

@@ -291,7 +291,9 @@ export class SubagentRunner {
         case "agent.turn_failed":
           // A usage limit hands its session on, or arms its resume
           // (`#handOffOnLimit`); `fail` ends it when nothing can.
-          if (!event.limit) finish("failed", event.error);
+          // One tried again carries on under this same run.
+          if (event.willRetry) reply = "";
+          else if (!event.limit) finish("failed", event.error);
           break;
         case "turn.dequeued":
           if (event.reason === "cancelled") finish("aborted", "Stopped.");
@@ -973,6 +975,12 @@ export class SubagentRunner {
           );
           break;
         case "agent.turn_failed":
+          // Tried again by itself (`turn-retry.ts`): not its end yet.
+          if (event.willRetry) {
+            reply = "";
+            on.onText("The provider is not answering; trying again shortly");
+            break;
+          }
           settle(event.limit ? { kind: "limit", error: event.error } : { kind: "failed", error: event.error });
           break;
         case "turn.dequeued":

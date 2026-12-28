@@ -514,7 +514,7 @@ export function toMessages(
   let frozen: "cpu" | "memory" | null = null;
   /** A new turn or switch overtakes the thread's own limit card. */
   const overtake = () => {
-    for (const [id, choice] of choices) if (choice.kind === "harness_limit") choices.delete(id);
+    for (const [id, choice] of choices) if (choice.kind === "harness_limit" || choice.kind === "provider_down") choices.delete(id);
   };
 
   /**

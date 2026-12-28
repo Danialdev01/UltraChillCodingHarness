@@ -24,6 +24,14 @@
 import type { CliProviderId } from "./events.js";
 import type { ReasoningEffort } from "./commands.js";
 
+/**
+ * How every reply in the chat is written. Its own constant because the
+ * native loop's prompt (`HARNESS_RULES`) and a `/btw` answer, which do not
+ * get `UCCH_WORKING_RULES`, use the same words.
+ */
+export const PLAIN_LANGUAGE_RULE =
+  "Write chat replies in plain language (ISO 24495-1:2023): main point first, short sentences, familiar words, easy-to-find structure, technical choices explained concretely, and no detail the person doesn't need.";
+
 /** The rules every harness is handed: how work in UCCH differs from work at a terminal. */
 export const UCCH_WORKING_RULES = [
   "## Working in UCCH",
@@ -33,6 +41,7 @@ export const UCCH_WORKING_RULES = [
   "- Ask any question in your reply: the chat is where the person reads and answers it.",
   "- Cite files as Markdown links with the path relative to the project root and a line, e.g. [agent.ts:42](apps/server/src/agent.ts:42). UCCH opens them at that line.",
   "- Your final reply is what the person reads: lead with the outcome, say what you verified and what you did not, and do not narrate plans you did not carry out.",
+  `- ${PLAIN_LANGUAGE_RULE}`,
   "- When something fails (a test, a build, a tool), quote the error and say so. Never report a success you have not seen.",
 ].join("\n");
 
@@ -242,14 +251,16 @@ export function describeCall(call: InterruptedCall, max = 200): string {
  * turn again. `progressFile`, when given, is named outright: a subagent's
  * continue points it at its own (plan15 L3a).
  */
-export function continueMessage(reason: "memory" | "cpu" | "restart", interrupted?: InterruptedCall, progressFile?: string): string {
+export function continueMessage(reason: "memory" | "cpu" | "restart" | "provider", interrupted?: InterruptedCall, progressFile?: string): string {
   const resource = reason === "memory" ? "memory" : "CPU";
   const why =
-    reason === "restart"
+    reason === "provider"
+      ? "Your last turn failed before it finished: the model provider stopped answering, or the agent program exited. Before running any command that has an effect outside this folder (a deployment, a message, a payment), check whether it already went through."
+      : reason === "restart"
       ? "The server restarted while you were working, and cut your last turn off."
       : `The server paused your last turn before it finished: it was at its ${resource} limit.`;
   const call =
-    interrupted && reason !== "restart"
+    interrupted && reason !== "restart" && reason !== "provider"
       ? ` Your ${describeCall(interrupted)} call was still running when the turn was stopped, so its result says it was rejected; the person did not reject it. It may be what used the ${resource}: find out why (a process that keeps spawning itself, a build or install using too much) before running it again, and do not run it again unchanged.`
       : "";
   const progress = progressFile

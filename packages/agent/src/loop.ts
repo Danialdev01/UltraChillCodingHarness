@@ -1,4 +1,4 @@
-import { asksForWidget, cacheHitRatio, isModelImageType, occupancy, WIDGET_TURN_NUDGE, type DomainEvent, type TokenUsage } from "@ucch/protocol";
+import { asksForWidget, cacheHitRatio, classifyFailure, isModelImageType, occupancy, ProviderRequestError, WIDGET_TURN_NUDGE, type DomainEvent, type TokenUsage } from "@ucch/protocol";
 import type { BrowserProvider } from "@ucch/browser/tools";
 import type { ChatMessage, Complete, TextPart, ToolCall, UserContentPart } from "./completion.js";
 import type { Executor } from "./executor.js";
@@ -103,6 +103,8 @@ export interface TurnInput {
    */
   searchModel?: string;
   maxIterations: number;
+  /** The waits before a model request that failed for a moment is sent again; `REQUEST_RETRY_MS` when absent. */
+  requestRetryMs?: readonly number[];
   executor: Executor;
   complete: Complete;
   signal: AbortSignal;
@@ -334,7 +336,8 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
 
     let completion;
     try {
-      completion = await input.complete(
+      completion = await completeWithRetry(
+        input,
         {
           apiKey: input.apiKey,
           model: input.model,
@@ -642,6 +645,59 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   }
 
   return { stopReason, usage, costUsd, iterations, text };
+}
+
+/** The waits before a model request is sent again. A longer outage is the turn's to wait out (`turn-retry.ts`). */
+export const REQUEST_RETRY_MS: readonly number[] = [1_000, 4_000, 15_000];
+/** A provider asking for longer than this is not waited for here. */
+const MAX_REQUEST_WAIT_MS = 30_000;
+
+/**
+ * One model request, sent again when it failed for a moment. Only while
+ * nothing of the reply has arrived: what was streamed is already on
+ * screen, and a second reply would be read as following it.
+ */
+async function completeWithRetry(
+  input: TurnInput,
+  request: Parameters<Complete>[0],
+  onDelta: Parameters<Complete>[1],
+): ReturnType<Complete> {
+  const waits = input.requestRetryMs ?? REQUEST_RETRY_MS;
+  for (let attempt = 1; ; attempt++) {
+    let began = false;
+    try {
+      return await input.complete(request, (delta) => {
+        began = true;
+        onDelta(delta);
+      });
+    } catch (error) {
+      const wait = waits[attempt - 1];
+      if (began || wait === undefined || input.signal.aborted) throw error;
+      const known = error instanceof ProviderRequestError ? error : null;
+      if (classifyFailure(error instanceof Error ? error.message : String(error), { status: known?.status }) !== "transient") throw error;
+      const delayMs = Math.max(wait, known?.retryAfterMs ?? 0);
+      if (delayMs > MAX_REQUEST_WAIT_MS) throw error;
+      input.publish({
+        type: "agent.retry",
+        threadId: input.threadId,
+        turnId: input.turnId,
+        attempt,
+        maxRetries: waits.length,
+        delayMs,
+        category: "provider",
+      });
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          input.signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, delayMs);
+        input.signal.addEventListener("abort", done, { once: true });
+      });
+      if (input.signal.aborted) throw error;
+    }
+  }
 }
 
 /**

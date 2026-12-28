@@ -340,9 +340,18 @@ flowchart LR
   - **When a turn has them:** the admin setting is on for that provider, the binary probed OK, the workspace's `codeIndex.enabled` is on, the session isn't sealed, and the project's index serves. A resumed CLI session keeps the tool list it started with (`SessionPrefix.tools.codeIndex`, the `c` flag in `sessionTools`).
   - **Prompt:** `CODE_INDEX_RULES`, plus a `<workspace_projects>` map in a linked project workspace.
 
+### Recovering from failures
+
+- **Provider failures.** `classifyFailure` (`packages/protocol/src/failure.ts`) names what ended a turn. The native loop sends a model request again after 1, 4 and 15 s while nothing of the reply has arrived (`completeWithRetry` in `loop.ts`). A turn that still fails goes through `decideRetry` (`turn-retry.ts`), which counts the tries from the thread's own log, before its end is stored: `agent.turn_failed` carries `category` and `willRetry`, and in the same transaction a `thread.resume_scheduled` with the reason `provider`, so a crash cannot lose the try. Whatever waits on a turn (subagents, the task pipeline, the session queue, message delivery, the run driver) must treat `willRetry` as not over. `#retriesExhausted` moves a run or shows the `provider_down` card.
+- **Database outages.** `EventStore.append` tries again for 60 s on a lost connection, in order per stream, and looks for its own rows first so a lost answer is not a second write. How a turn, compaction or switch ended is stored for as long as it takes (`#untilSaved` in `agent.ts`).
+- **Uncaught errors.** `process-guard.ts`: an unhandled rejection is logged and survived (more than 20 in a minute restarts the server); an uncaught exception shuts down in order and exits 1. The shutdown runs every step whichever fails, and ends by force after 60 s. `boot-record.ts` keeps why the last process ended and the history of starts.
+- **Measuring it.** `reliability.ts` reads the figures for `GET /api/admin/reliability` from the event log, and sends `needsPerson` events to the watchdog's `notify`.
+
 ### Agent instructions
 
 Every harness keeps its own system prompt. UCCH only appends to it: one shared rule set in `packages/protocol/src/harness-instructions.ts` (`UCCH_WORKING_RULES`, `DEFAULT_MODE_RULES`, `buildRuntimeInfo`) and the guides in `model-routing.ts` (`UCCH_AGENT_GUIDE`, `UCCH_SUBAGENT_RULES`). `apps/server/src/cli-instructions.ts` (`assembleCliInstructions`) assembles what a CLI turn gets. The thread's log records each part as a `context.injected` row.
+
+`PLAIN_LANGUAGE_RULE` (same file) says how chat replies are written: plain language, main point first. It is a line of `UCCH_WORKING_RULES`, and is also in `HARNESS_RULES` and the `/btw` prompt.
 
 | Harness     | Channel                                                                                                                                                    | What it gets, in order                                                                                                                                                                                                                                                                                                                                   |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

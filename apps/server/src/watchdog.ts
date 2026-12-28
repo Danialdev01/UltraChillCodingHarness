@@ -9,7 +9,8 @@ import type { CgroupSample } from "./resource-sampler.js";
  * conditions. One that has held long enough logs at error and, with
  * `ALERT_WEBHOOK_URL` set, POSTs JSON there (ntfy or a Slack-compatible
  * hook: the message is `text`). Each condition alerts at most once per
- * 15 min, however long it lasts.
+ * 15 min, however long it lasts. What happens once -- an agent that needs a
+ * person, a crash -- comes in through `notify`.
  */
 
 /** What the watchdog reads on each check. A null figure is one it could not get. */
@@ -32,6 +33,15 @@ export interface Alert {
   text: string;
   value: number;
   threshold: number;
+  at: string;
+}
+
+/** Something that happened once, rather than a figure over its limit: an agent waiting for a person, a crash. */
+export interface Notice {
+  alert: "agent_needs_person" | "server_crashed" | "agents_not_continued";
+  text: string;
+  /** Where to look, when there is a page for it. */
+  url?: string;
   at: string;
 }
 
@@ -97,6 +107,8 @@ export class Watchdog {
   /** When each condition started holding, while it does. */
   readonly #since = new Map<AlertName, number>();
   readonly #lastAlert = new Map<AlertName, number>();
+  /** When each notice's key was last sent: a session's id, or the notice's own name. */
+  readonly #lastNotice = new Map<string, number>();
   #previous: Readings | null = null;
   #timer: NodeJS.Timeout | null = null;
 
@@ -142,7 +154,16 @@ export class Watchdog {
     return fired;
   }
 
-  async #send(alert: Alert): Promise<void> {
+  /** Sends a notice, at most one per `key` every 15 minutes. False when it was held back. */
+  async notify({ key, ...notice }: Omit<Notice, "at"> & { key: string }, now = Date.now()): Promise<boolean> {
+    for (const [seen, at] of this.#lastNotice) if (now - at >= ALERT_EVERY_MS) this.#lastNotice.delete(seen);
+    if (this.#lastNotice.has(key)) return false;
+    this.#lastNotice.set(key, now);
+    await this.#send({ ...notice, ...(notice.url ? { text: `${notice.text} ${notice.url}` } : {}), at: new Date(now).toISOString() });
+    return true;
+  }
+
+  async #send(alert: Alert | Notice): Promise<void> {
     this.#options.log.error(alert, "alert");
     const url = this.#options.webhookUrl;
     if (!url) return;

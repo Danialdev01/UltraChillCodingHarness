@@ -70,8 +70,8 @@ export async function listWorkspaceSessions(
       hash: threads.hash,
       title: threads.title,
       status: threads.status,
-      /** Why it waits to continue by itself (plan6): the server's memory or CPU, or a restart. Null for none. */
-      pausedFor: sql<"memory" | "cpu" | "restart" | null>`case when ${threads.scheduledResume} ->> 'reason' in ('memory', 'cpu', 'restart') then ${threads.scheduledResume} ->> 'reason' end`,
+      /** Why it waits to continue by itself (plan6): the server's memory or CPU, a restart, or a provider that failed. Null for none. */
+      pausedFor: sql<"memory" | "cpu" | "restart" | "provider" | null>`case when ${threads.scheduledResume} ->> 'reason' in ('memory', 'cpu', 'restart', 'provider') then ${threads.scheduledResume} ->> 'reason' end`,
       provider: threads.provider,
       profileId: threads.profileId,
       model: latestModel,

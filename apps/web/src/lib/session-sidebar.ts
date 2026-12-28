@@ -17,7 +17,7 @@ export interface SidebarSession {
    * Waiting to continue by itself (plan6): stopped for the server's memory
    * or CPU limit, or cut off by a restart. Null or absent for none.
    */
-  pausedFor?: "memory" | "cpu" | "restart" | null
+  pausedFor?: "memory" | "cpu" | "restart" | "provider" | null
   provider: string | null
   model: string | null
   lastTurn: "done" | "failed" | "stopped" | null
@@ -128,9 +128,16 @@ export function freshLive(heard: { state: LiveTurnState; at: number } | undefine
   return heard.at > listReadAt - grace ? heard.state : undefined
 }
 
+/** A session waiting to try its provider again: when, and which try it is. */
+export function describeRetry(resume: { at: string; attempts?: number; maxAttempts?: number }, harness: string, at: string): string {
+  const which = resume.attempts && resume.maxAttempts ? ` (try ${resume.attempts} of ${resume.maxAttempts})` : ""
+  return `${harness} is not responding. Trying again at ${at}${which}.`
+}
+
 /** Why a session is paused and what happens next, in one line. */
 export function describePause(reason: SidebarSession["pausedFor"], frozen = false): string {
   if (reason === "restart") return "The server restarted during this turn. Nothing was lost; it continues by itself in a moment."
+  if (reason === "provider") return "The AI provider is not responding. The session tries again by itself."
   if (!reason) return "Paused: waiting for room on the server. It continues by itself."
   const limit = reason === "memory" ? "memory" : "CPU"
   return frozen

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseOomKills, readOomKills, recordBoot } from "./boot-record.js";
+import { endedByCrash, keepBoot, parseOomKills, readBootHistory, readOomKills, recordBoot } from "./boot-record.js";
 
 describe("boot record (plan15 L3d)", () => {
   let dir: string;
@@ -33,6 +33,35 @@ describe("boot record (plan15 L3d)", () => {
     const second = recordBoot(path, { oomKills: 0, now: new Date("2026-12-20T02:00:00Z"), pid: 11 });
     expect(second.record.previous).toMatchObject({ known: true, pid: 10, signal: "SIGTERM", exitCode: 0, unclean: false });
     expect(second.record.oomKillsSinceLastBoot).toBe(0);
+  });
+
+  it("keeps the error the last process shut down for", async () => {
+    const path = join(dir, "server-exit.json");
+    const first = recordBoot(path, { oomKills: 0, pid: 10 });
+    first.exited({ crash: "uncaught exception: TypeError: x" });
+    first.exited({ code: 1 });
+    expect(recordBoot(path, { oomKills: 0, pid: 11 }).record.previous).toMatchObject({ crash: "uncaught exception: TypeError: x", exitCode: 1, signal: null, unclean: false });
+  });
+
+  it("counts a crash and a kill as crashes, and an ordinary stop as none", () => {
+    const path = join(dir, "server-exit.json");
+    const boots = join(dir, "server-boots.json");
+    const start = () => {
+      const boot = recordBoot(path, { oomKills: 0 });
+      keepBoot(boots, boot.record);
+      return boot;
+    };
+    const first = start();
+    expect(endedByCrash(first.record)).toBe(false);
+    first.exited({ signal: "SIGTERM" });
+    first.exited({ code: 0 });
+    const second = start();
+    second.exited({ crash: "uncaught exception: x" });
+    second.exited({ code: 1 });
+    start();
+    // Killed: nothing written.
+    start();
+    expect(readBootHistory(boots).map((boot) => boot.crashed)).toEqual([false, false, true, true]);
   });
 
   it("marks a process that never wrote its exit as unclean, and counts the OOM kills since the last boot", async () => {

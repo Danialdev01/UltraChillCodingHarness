@@ -1,3 +1,4 @@
+import { FAILURE_CATEGORIES } from "./failure.js";
 import { z } from "zod";
 import { ProjectDatabase } from "./database.js";
 import { FileDiff } from "./file-diff.js";
@@ -692,7 +693,7 @@ const ThreadHarnessSwitchRequested = z.object({
   focus: z.string().max(2_000).optional(),
   /** Sent once the switch is made: the message a limit stopped. */
   message: z.string().optional(),
-  reason: z.enum(["limit", "manual", "context"]).optional(),
+  reason: z.enum(["limit", "manual", "context", "provider"]).optional(),
   /** The account it ran on (null: the Default or none) and the one it moves to. */
   fromProfileId: z.string().uuid().nullable().optional(),
   toProfileId: z.string().uuid().nullable().optional(),
@@ -711,7 +712,7 @@ const ThreadHarnessSwitched = z.object({
   toProvider: ProviderId,
   model: z.string().optional(),
   brief: z.string(),
-  reason: z.enum(["limit", "manual", "context"]).optional(),
+  reason: z.enum(["limit", "manual", "context", "provider"]).optional(),
   fromProfileId: z.string().uuid().nullable().optional(),
   toProfileId: z.string().uuid().nullable().optional(),
   /** The commit the work so far was saved in before the switch; absent without a worktree or a change. */
@@ -983,13 +984,20 @@ export const ScheduledResume = z.object({
   scheduledBy: z.string().uuid(),
   /**
    * Why it waits (plan6 §3, §4): a usage limit (absent, the original case),
-   * the server's memory or CPU limit, a restart that cut the turn off, or a
-   * run's next session (plan15 L1). Anything but a limit also waits for the
+   * the server's memory or CPU limit, a restart that cut the turn off, a
+   * provider that failed for a short while (`turn-retry.ts`), or a run's
+   * next session (plan15 L1). Anything but a limit also waits for the
    * resource governor's go-ahead.
    */
-  reason: z.enum(["limit", "memory", "cpu", "restart", "run"]).optional(),
-  /** Restart continues of this thread in a row: three in half an hour stop the automatic continue. */
+  reason: z.enum(["limit", "memory", "cpu", "restart", "provider", "run"]).optional(),
+  /**
+   * Restart continues of this thread in a row (three in half an hour stop
+   * the automatic continue), or tries again after a provider failure: 0
+   * when a person asked for it.
+   */
   attempts: z.number().int().nonnegative().optional(),
+  /** `provider`: how many tries there are in all. */
+  maxAttempts: z.number().int().positive().optional(),
   /** When the first of those `attempts` was (ISO). */
   firstAttemptAt: z.string().datetime().optional(),
 });
@@ -1019,9 +1027,10 @@ const AgentChoiceRequested = z.object({
   requestId: z.string().min(1).max(100),
   /**
    * `resume_compact`: a big session idle past its cache's life is offered a compaction before it resumes.
+   * `provider_down`: the provider kept failing until the automatic tries ran out.
    * `subagent_openrouter`: a subagent would run on OpenRouter (billed to a key); the person allows it first.
    */
-  kind: z.enum(["harness_limit", "subagent_limit", "resume_compact", "subagent_openrouter"]),
+  kind: z.enum(["harness_limit", "subagent_limit", "resume_compact", "provider_down", "subagent_openrouter"]),
   title: z.string(),
   detail: z.string().optional(),
   options: z.array(ChoiceOption).max(12),
@@ -1186,6 +1195,10 @@ const AgentTurnFailed = z.object({
    * failure.
    */
   limit: z.literal(true).optional(),
+  /** What kind of failure it was (`classifyFailure`); absent on turns from before it was recorded. */
+  category: z.enum(FAILURE_CATEGORIES).optional(),
+  /** The session tries again by itself: a `thread.resume_scheduled` follows, or says why not. */
+  willRetry: z.literal(true).optional(),
   /**
    * What the turn spent before it failed, when the provider could tell (the
    * Claude Code normaliser). A turn cut off by a usage limit has usually

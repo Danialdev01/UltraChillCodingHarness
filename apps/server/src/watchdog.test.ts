@@ -132,6 +132,28 @@ describe("Watchdog", () => {
   });
 });
 
+describe("notices", () => {
+  it("sends one per session every 15 minutes, with its link in the text", async () => {
+    const posted: { text: string }[] = [];
+    const watchdog = new Watchdog({
+      read: () => { throw new Error("unused"); },
+      log: { error: () => {}, warn: () => {} },
+      webhookUrl: "https://hook.test",
+      fetch: (async (_url: unknown, init: { body: string }) => {
+        posted.push(JSON.parse(init.body));
+        return new Response("ok");
+      }) as unknown as typeof fetch,
+    });
+    const notice = { alert: "agent_needs_person" as const, text: "An agent needs you.", url: "https://ucch.test/s" };
+    expect(await watchdog.notify({ ...notice, key: "a" }, 0)).toBe(true);
+    expect(await watchdog.notify({ ...notice, key: "a" }, 14 * 60_000)).toBe(false);
+    expect(await watchdog.notify({ ...notice, key: "b" }, 14 * 60_000)).toBe(true);
+    expect(await watchdog.notify({ ...notice, key: "a" }, 15 * 60_000)).toBe(true);
+    expect(posted).toHaveLength(3);
+    expect(posted[0]).toEqual({ alert: "agent_needs_person", text: "An agent needs you. https://ucch.test/s", url: "https://ucch.test/s", at: "1970-01-01T00:00:00.000Z" });
+  });
+});
+
 describe("windowQuantileMs", () => {
   const buckets = [0.001, 0.01, 0.1, 1];
 

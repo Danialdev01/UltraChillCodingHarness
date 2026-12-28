@@ -151,6 +151,12 @@ Each turn's own split is also stored on its `agent.turn_completed` event as `tim
 `modelSeconds`, `toolSeconds`, `gateSeconds`, `admitLoad`, and `checks`, which lists
 each check run's seconds, queue wait and load.
 
+## Reliability counters
+
+- `agent_turn_failures_total{category}`: turns that failed: `transient`, `limit`, `auth`, `request`, `crash` or `unknown`. A growing `unknown` means a provider's wording is not recognised (`packages/protocol/src/failure.ts`).
+- `agent_turn_retries_total{provider}`: automatic tries scheduled after a provider failure.
+- `server_uncaught_errors_total{kind}`: errors nothing caught, `rejection` or `exception`.
+
 ## How history is kept
 
 Once a minute the server snapshots its registry and stores what each counter and

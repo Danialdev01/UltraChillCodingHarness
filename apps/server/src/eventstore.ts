@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm";
+import { isDeepStrictEqual } from "node:util";
+import { and, asc, desc, eq, gt, gte, lt, sql } from "drizzle-orm";
 import { events, type Database, type Transaction } from "@ucch/db";
 import { isTransient, type DomainEvent, type StoredEvent } from "@ucch/protocol";
 import type { EventBus, Publication } from "./bus.js";
@@ -82,6 +83,28 @@ export interface EventStoreOptions {
    * bounds those too. Unlimited when absent.
    */
   historyCacheBytes?: number;
+  /** How long a write keeps trying to reach a database that has gone away; `RECONNECT_MS` when absent. */
+  reconnectMs?: number;
+}
+
+/** How long an append waits out a database that dropped its connection. */
+export const RECONNECT_MS = 60_000;
+const RECONNECT_WAITS_MS = [250, 500, 1_000, 2_000, 4_000, 5_000];
+
+/** The connection failed, or the server is starting or stopping: the same statement may work in a moment. Not when this process closed its own pool. */
+const CONNECTION_CODES = new Set([
+  "CONNECTION_CLOSED", "CONNECTION_DESTROYED", "CONNECT_TIMEOUT",
+  "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "EPIPE", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH",
+  // admin_shutdown, crash_shutdown, cannot_connect_now, too_many_connections
+  "57P01", "57P02", "57P03", "53300",
+]);
+
+export function isConnectionError(error: unknown): boolean {
+  for (let at: unknown = error, depth = 0; at && typeof at === "object" && depth < 5; at = (at as { cause?: unknown }).cause, depth++) {
+    const code = (at as { code?: unknown }).code;
+    if (typeof code === "string" && (CONNECTION_CODES.has(code) || /^08[0-9A-Z]{3}$/.test(code))) return true;
+  }
+  return false;
 }
 
 export class EventStore {
@@ -90,6 +113,49 @@ export class EventStore {
     private readonly bus: EventBus,
     private readonly options: EventStoreOptions = {},
   ) {}
+
+  /** Streams with a write waiting for the database: later writes to them go after it, so their order holds. */
+  readonly #waiting = new Map<string, Promise<unknown>>();
+
+  /** Runs `work` again while the database cannot be reached, for up to `reconnectMs`. Anything else it throws is thrown at once. */
+  async #reconnecting<T>(work: () => Promise<T>): Promise<T> {
+    const deadline = Date.now() + (this.options.reconnectMs ?? RECONNECT_MS);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await work();
+      } catch (error) {
+        const wait = RECONNECT_WAITS_MS[Math.min(attempt, RECONNECT_WAITS_MS.length - 1)]!;
+        if (!isConnectionError(error) || Date.now() + wait > deadline) throw error;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+  }
+
+  /**
+   * A durable write, tried again while the database is away. Writes to the
+   * same stream line up behind one that is waiting.
+   */
+  async #durably(target: AppendTarget, write: () => Promise<void>): Promise<void> {
+    const key = target.threadId ?? target.projectId;
+    // Until none is left: another may have started waiting meanwhile.
+    for (let ahead = this.#waiting.get(key); ahead; ahead = this.#waiting.get(key)) await ahead.catch(() => {});
+    try {
+      return await write();
+    } catch (error) {
+      if (!isConnectionError(error)) throw error;
+      const ahead = this.#waiting.get(key);
+      const again = (async () => {
+        await ahead?.catch(() => {});
+        await this.#reconnecting(write);
+      })();
+      this.#waiting.set(key, again);
+      try {
+        await again;
+      } finally {
+        if (this.#waiting.get(key) === again) this.#waiting.delete(key);
+      }
+    }
+  }
 
   /**
    * @param project the events all belong to one project
@@ -108,15 +174,27 @@ export class EventStore {
     const durable = batch.filter((e) => !isTransient(e.type));
     const stored: StoredEvent[] = [];
 
+    // Where the last try put them: a commit whose answer was lost is found
+    // there, rather than written twice.
+    let triedAt: number | null = null;
     if (durable.length > 0) {
-      await this.db.transaction(async (tx) => {
+      await this.#durably(target, () => this.db.transaction(async (tx) => {
+        stored.length = 0;
         // One writer per stream at a time, until this transaction ends.
         // Project-scoped events are appended from many places outside the
         // engine (reactors, routes, the file watcher), and without the lock
         // two of them could read the same max(seq). The unique indexes on
         // (thread_id, seq) and (project_id, seq) stay as the backstop.
         await lockStream(tx, target);
+        if (triedAt !== null) {
+          const saved = await savedAt(tx, target, triedAt, durable);
+          if (saved) {
+            stored.push(...saved);
+            return;
+          }
+        }
         const next = await nextSeq(tx, target);
+        triedAt = next;
 
         // The projection runs first because `events.project_id` and
         // `events.thread_id` are foreign keys: a `project.created` event
@@ -146,7 +224,7 @@ export class EventStore {
             event: row.payload,
           });
         }
-      });
+      }));
     } else if (projection) {
       await this.db.transaction(async (tx) => projection(tx));
     }
@@ -345,4 +423,23 @@ async function nextSeq(tx: Transaction, target: AppendTarget): Promise<number> {
     .where(scope);
 
   return (row?.max ?? -1) + 1;
+}
+
+/**
+ * The rows an earlier try wrote at `seq`, when all of them are there: its
+ * connection dropped after the commit and before the answer. Null when that
+ * try was rolled back.
+ */
+async function savedAt(tx: Transaction, target: AppendTarget, seq: number, wanted: readonly DomainEvent[]): Promise<StoredEvent[] | null> {
+  const scope = target.threadId
+    ? eq(events.threadId, target.threadId)
+    : and(eq(events.projectId, target.projectId), sql`${events.threadId} is null`);
+  const rows = await tx
+    .select()
+    .from(events)
+    .where(and(scope, gte(events.seq, seq), lt(events.seq, seq + wanted.length)))
+    .orderBy(asc(events.seq));
+  // As JSON keeps them: without the properties that are undefined.
+  const same = rows.length === wanted.length && rows.every((row, i) => isDeepStrictEqual(row.payload, JSON.parse(JSON.stringify(wanted[i]))));
+  return same ? rows.map(toStored) : null;
 }

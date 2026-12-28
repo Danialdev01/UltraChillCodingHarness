@@ -6,6 +6,7 @@ import type { EngineResult } from "./engine.js";
 import { applyProjection } from "./engine.js";
 import type { EventStore } from "./eventstore.js";
 import { openSubagentRuns } from "./handoff-subagents.js";
+import { retryPending } from "./turn-retry.js";
 import { nextRestartAttempt, RESTART_WINDOW_MS } from "./restart-recovery.js";
 import { exchangesOf, recentExchanges } from "./thread-transcript.js";
 
@@ -194,7 +195,9 @@ export class AgentMessaging {
       // A usage limit still open (no turn since): a turn now would fail on
       // it at once. The messages wait for the switch, the resume or the
       // person's next message (plan15 L3b); `requested` stays set.
-      if (limitStillOpen((await this.store.threadHistory(threadId)).map(({ event }) => event))) return;
+      // So does a turn about to be tried again: a message would take its place.
+      const history = (await this.store.threadHistory(threadId)).map(({ event }) => event);
+      if (limitStillOpen(history) || retryPending(history)) return;
       const rows = await this.db.select({ message: agentMessages }).from(agentMessages)
         .innerJoin(users, and(eq(users.id, agentMessages.credentialUserId), isNull(users.suspendedAt)))
         .innerJoin(workspaceMembers, and(

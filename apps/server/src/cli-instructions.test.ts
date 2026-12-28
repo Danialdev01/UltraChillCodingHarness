@@ -5,6 +5,7 @@ import {
   DEFAULT_MODE_RULES,
   DESIGN_QUALITY_RULES,
   LONG_TASK_RULES,
+  PLAIN_LANGUAGE_RULE,
   UCCH_AGENT_GUIDE,
   UCCH_AGENT_UNAVAILABLE_NOTE,
   UCCH_SUBAGENT_RULES,
@@ -15,7 +16,9 @@ import {
   WIDGET_PROMPT,
   type CliProviderId,
 } from "@ucch/protocol";
+import { HARNESS_RULES } from "@ucch/agent";
 import { ompBridgeGuide } from "@ucch/providers";
+import { asidePrompt } from "./agent.js";
 import { COLLABORATION_GUIDE } from "./agent-messaging.js";
 import { assembleCliInstructions, planSessionPrefix, sessionTools, type CliInstructionsInput } from "./cli-instructions.js";
 
@@ -87,6 +90,15 @@ describe("assembleCliInstructions", () => {
       // A plan draft builds nothing to look at.
       expect(assemble({ provider, browserTools: true, planDraft: true }).instructions).not.toContain(VISUAL_CHECK_RULES);
     }
+  });
+
+  it("asks for plain-language replies on every harness, the native loop and a side question", () => {
+    for (const provider of ["claude", "codex", "omp", "antigravity"] as const) {
+      expect(assemble({ provider }).instructions).toContain(PLAIN_LANGUAGE_RULE);
+      expect(assemble({ provider, planDraft: true }).instructions).toContain(PLAIN_LANGUAGE_RULE);
+    }
+    expect(HARNESS_RULES).toContain(PLAIN_LANGUAGE_RULE);
+    expect(asidePrompt("", "Why?")).toContain(PLAIN_LANGUAGE_RULE);
   });
 
   it("leaves the default-mode rules off a plan draft", () => {

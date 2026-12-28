@@ -195,6 +195,22 @@ describe("delivery at an open usage limit (plan15 L3b)", () => {
     expect(dispatch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: "thread.send", threadId: THREAD, agentMessageIds: [ID] }));
   });
 
+  it("keeps messages queued while a failed turn is about to be tried again", async () => {
+    const history: DomainEvent[] = [
+      { type: "turn.started", threadId: THREAD, turnId: TURN },
+      { type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "529", willRetry: true },
+    ];
+    const messages = [{ message: { id: ID, fromThreadId: OTHER, text: "Result", depth: 0, credentialUserId: USER } }];
+    const { service, dispatch } = setup([[source()], [source()], messages, []], history);
+    service.requestDelivery(THREAD);
+    await tick();
+    expect(dispatch).not.toHaveBeenCalled();
+    history.push({ type: "turn.started", threadId: THREAD, turnId: ID });
+    service.requestDelivery(THREAD);
+    await tick();
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
   it("holds a paused thread's inbox until it is resumed", async () => {
     const { service, selects } = setup([[source()], []]);
     service.pause(THREAD);

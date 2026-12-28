@@ -446,7 +446,7 @@ const ThreadSwitchHarness = z.object({
   effort: ReasoningEffort.optional(),
   focus: z.string().trim().max(2_000).optional(),
   message: z.string().min(1).optional(),
-  reason: z.enum(["limit", "manual"]).optional(),
+  reason: z.enum(["limit", "manual", "provider"]).optional(),
   /**
    * The subscription account to carry on as. With the thread's own
    * provider as `targetProvider`, this is a move to another account of the

@@ -17,7 +17,8 @@ import { formatResume, suggestedResume } from "@/lib/resume-time"
  * which harness carries on after a usage limit stopped this session's turn
  * (`harness_limit`) or one of its subagents (`subagent_limit`), or whether
  * to compact a big session whose prompt cache ran out before its message
- * goes (`resume_compact`, plan2 §3.7).
+ * goes (`resume_compact`, plan2 §3.7), or how to go on when the provider kept
+ * failing until the automatic tries ran out (`provider_down`).
  *
  * Each option is a button. One that carries on elsewhere asks for the model
  * first, from that harness's list or OpenRouter's catalogue; one that waits

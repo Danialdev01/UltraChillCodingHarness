@@ -1,7 +1,7 @@
 import type { TextPart } from "./completion.js";
 import { DOCUMENTATION_RULES } from "./documents.js";
 import type { Executor } from "./executor.js";
-import { LONG_TASK_RULES, progressFileFor, WIDGET_PROMPT } from "@ucch/protocol/plain";
+import { LONG_TASK_RULES, progressFileFor, PLAIN_LANGUAGE_RULE, WIDGET_PROMPT } from "@ucch/protocol/plain";
 
 /** The `context.injected` sources this assembles, in prompt order. */
 export type ContextSource = "system_prompt" | "project_context" | "agents_md" | "file_tree";
@@ -67,7 +67,9 @@ When the developer asks for a document -- a report, a spec, a proposal, a README
 
 Your reply is rendered as Markdown.
 
-Be concise and concrete. Say what you did, not what you are about to do. When something is ambiguous, make the reasonable call and say which call you made rather than stopping to ask. When you cannot do something, say so plainly rather than claiming to have done it. When a test, a build or a tool fails, quote the error and say so; never report a success you have not seen. Cite files as Markdown links with the path relative to the project root and a line, e.g. [agent.ts:42](apps/server/src/agent.ts:42): UCCH opens them at that line.`;
+${PLAIN_LANGUAGE_RULE}
+
+Say what you did, not what you are about to do. When something is ambiguous, make the reasonable call and say which call you made rather than stopping to ask. When you cannot do something, say so plainly rather than claiming to have done it. When a test, a build or a tool fails, quote the error and say so; never report a success you have not seen. Cite files as Markdown links with the path relative to the project root and a line, e.g. [agent.ts:42](apps/server/src/agent.ts:42): UCCH opens them at that line.`;
 
 /**
  * What a research turn is told on top of the rules above.

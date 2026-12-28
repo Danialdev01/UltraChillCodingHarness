@@ -79,7 +79,11 @@ import {
   isCodeIndexTool,
   needsApproval,
   readAgentSettings,
+  classifyFailure,
+  type FailureCategory,
+  type ResumeTurn,
   continueMessage,
+  ProviderRequestError,
   progressFileFor,
   previewNote,
   type PreviewContext,
@@ -99,6 +103,7 @@ import {
   type TokenUsage,
   type WorkspaceAgentSettings,
   stoppedShort,
+  PLAIN_LANGUAGE_RULE,
   isEvaluatorTool,
   isRunTool,
 } from "@ucch/protocol";
@@ -146,7 +151,7 @@ import { buildHandoffBrief, handoffMessage, handoffPrompt, handoffTitle, renderT
 import { messageText, RETAIN_PROMPT, retainStdin } from "./omp-memory.js";
 import { runReview } from "./omp-review.js";
 import { runGit } from "./git-exec.js";
-import type { EventStore } from "./eventstore.js";
+import { isConnectionError, type EventStore } from "./eventstore.js";
 import { contextLengthFor, openRouterBase, streamCompletion, supportsImages } from "./openrouter.js";
 import { describeGenerated, generateImage, ImageGenerationError } from "./image-generation.js";
 import { stagedImageDescriber } from "./describe-image.js";
@@ -175,6 +180,7 @@ import type { BrowserManager } from "@ucch/browser";
 import { browserSpec, isBrowserOp, type BrowserProvider, type BrowserResult } from "@ucch/browser/tools";
 import { ChoiceWaiters, accountBlocker, harnessAvailability, harnessLabel, limitOptions, limitReset, waitOption, type LimitAccount } from "./choices.js";
 import { AgentMessaging, COLLABORATION_GUIDE, limitStillOpen } from "./agent-messaging.js";
+import { decideRetry, lastTurnWorked, recentlyFailed, type RetryDecision } from "./turn-retry.js";
 import type { AgentKnowledge } from "./agent-knowledge.js";
 import type { AgentOutputs } from "./agent-outputs.js";
 import type { AgentDatabase, DbWriteRequest } from "./agent-database.js";
@@ -358,6 +364,10 @@ export interface AgentOptions {
   supervisor?: Partial<SupervisorPolicy> | false;
   /** How often a running turn saves what it has streamed so far (`threads.inflight`). 5 s when absent. */
   inflightEveryMs?: number;
+  /** The waits before a turn its provider failed is tried again (`PROVIDER_RETRY_MS`). */
+  providerRetryMs?: readonly number[];
+  /** How often a turn's end is stored again while the database is away (`SAVE_RETRY_MS`). */
+  saveRetryMs?: number;
   /** How long a restart's continues are spaced apart, so a recovered server is not stampeded. 5 s when absent. */
   continueSpacingMs?: number;
   /** How long streamed tokens are held to be sent together; see `DeltaCoalescer`. 40 ms when absent. */
@@ -430,7 +440,7 @@ export interface RemoteSshTools {
 
 /** What the agent reactor asks of the run driver (`runs/driver.ts`). */
 export interface RunHooks {
-  afterTurn(threadId: string, end: { turnId?: string | undefined; stoppedByPerson: boolean; failed?: boolean }): Promise<void>;
+  afterTurn(threadId: string, end: { turnId?: string | undefined; stoppedByPerson: boolean; failed?: boolean; category?: FailureCategory }): Promise<void>;
   isRunThread(threadId: string): Promise<boolean>;
   call(threadId: string, name: string, args: Record<string, unknown>): Promise<{ text: string } | { error: string }>;
   /**
@@ -511,6 +521,8 @@ interface TurnReport {
   syncTurn?: boolean;
   turnId?: string;
   end?: "completed" | "cancelled" | "failed";
+  /** A failed turn's harness, what kind of failure it was, and whether it is tried again. */
+  failure?: { provider: ProviderId; category: FailureCategory; retry: RetryDecision; resume?: Extract<DomainEvent, { type: "thread.resume_scheduled" }> };
 }
 
 /** What a turn asks of sync mode's runner lease (`SyncService`). */
@@ -554,6 +566,9 @@ const RESUME_RETRY_MS = 60_000;
 
 /** How soon a continue that waits for the server's resources looks again. */
 const CONTINUE_RETRY_MS = 15_000;
+
+/** How often what ended while the database was away is stored again. */
+const SAVE_RETRY_MS = 15_000;
 
 /** The most of a turn's streamed text kept in `threads.inflight`. */
 const MAX_INFLIGHT_CHARS = 200_000;
@@ -674,6 +689,8 @@ export function resolveProvider(
  * workers and Claude Code's `Agent` subagents, by provider and how they
  * ended. Named for OMP, whose worker fan-out is what it watches.
  */
+const failuresTotal = metrics.counter("agent_turn_failures_total", "Agent turns that failed, by the kind of failure", ["category"]);
+const retriesTotal = metrics.counter("agent_turn_retries_total", "Automatic tries scheduled after a provider failure, by provider", ["provider"]);
 const subagentsTotal = metrics.counter("omp_subagents_total", "Subagents agent turns ran, by provider and how they ended", [
   "provider",
   "status",
@@ -709,6 +726,7 @@ export function asidePrompt(transcript: string, question: string): string {
   return [
     "You are answering a quick side question about the coding session below, while its agent may still be working.",
     "Answer briefly, from the conversation alone. You have no tools: do not offer to run, read or change anything.",
+    PLAIN_LANGUAGE_RULE,
     "",
     "<transcript>",
     transcript || "(nothing has been said yet)",
@@ -735,6 +753,8 @@ export class AgentTurnReactor {
    */
   /** Reports turn start and end to the UCCH Native shell idle gate (plan14 §6); a plain Map elsewhere. */
   readonly #running = new ReportingRunMap<AbortController>();
+  /** This process is going down: nothing waits for the database any more. */
+  #stopping = false;
 
   /** CLI runs in flight, to kill on shutdown. */
   readonly #cliRuns = new Set<AgentRun>();
@@ -2009,6 +2029,7 @@ export class AgentTurnReactor {
 
   /** Hard-stops every CLI run: the teardown path, not the stop button. */
   async killAll(): Promise<void> {
+    this.#stopping = true;
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
     for (const timer of this.#resumeTimers.values()) clearTimeout(timer);
@@ -2027,7 +2048,7 @@ export class AgentTurnReactor {
    * while the thread is still `queued` finds the turn and stops it before it
    * opens.
    */
-  async #run(threadId: string, text: string, options: TurnOptions, principal?: Principal): Promise<{ turnId?: string | undefined; stoppedByPerson: boolean; failed?: boolean } | undefined> {
+  async #run(threadId: string, text: string, options: TurnOptions, principal?: Principal): Promise<{ turnId?: string | undefined; stoppedByPerson: boolean; failed?: boolean; category?: FailureCategory } | undefined> {
     const controller = new AbortController();
     this.#running.set(threadId, controller);
     let limited: LimitHit | undefined;
@@ -2079,7 +2100,7 @@ export class AgentTurnReactor {
     // sent on, or handed back on a stop or a limit.
     const stoppedByPerson = controller.signal.aborted && !supervised?.followUp;
     // For the run driver: a stop the governor made is not the person's.
-    const ended = { turnId: report.turnId, stoppedByPerson: stoppedByPerson && !this.#pausing.has(threadId), failed: report.end === "failed" };
+    const ended = { turnId: report.turnId, stoppedByPerson: stoppedByPerson && !this.#pausing.has(threadId), failed: report.end === "failed", ...(report.failure ? { category: report.failure.category } : {}) };
     if (!this.#pausing.has(threadId) && (await this.#afterSteers(threadId, options, stoppedByPerson || limited !== undefined).catch((error: unknown) => {
       this.onError(error);
       return false;
@@ -2092,6 +2113,17 @@ export class AgentTurnReactor {
     if (pausedFor) {
       this.#pausing.delete(threadId);
       await this.scheduleContinue(threadId, pausedFor, { model: options.model, effort: options.effort, mode: options.mode }).catch(this.onError);
+      return ended;
+    }
+    // The provider failed for a moment: tried again later, or, once that has
+    // gone on long enough, moved or left to the person.
+    if (report.failure && !controller.signal.aborted && report.failure.retry.kind !== "no") {
+      const { resume, provider } = report.failure;
+      // Stored with the failure itself: only its timer is left to set. One overtaken since is gone when it fires.
+      if (resume) {
+        this.#armResume(threadId, resume.resumeId, Date.parse(resume.at));
+        retriesTotal.inc({ provider });
+      } else await this.#retriesExhausted(threadId, provider, text, options, principal).catch(this.onError);
       return ended;
     }
     const reviewer = options.directives?.reviewer;
@@ -2107,6 +2139,33 @@ export class AgentTurnReactor {
       if (!compacting) await this.#scheduleIdleCompaction(threadId).catch(this.onError);
     }
     return ended;
+  }
+
+  /** What a failed turn's error was, and whether the turn is tried again: decided before its end is stored, which says so. */
+  async #judgeFailure(
+    threadId: string,
+    event: Extract<DomainEvent, { type: "agent.turn_failed" }>,
+    signal: AbortSignal,
+    refusal: ProviderRequestError | null,
+    subagent: boolean,
+    text: string,
+    asked: TurnOptions,
+  ): Promise<{ category: FailureCategory; retry: RetryDecision; resume?: Extract<DomainEvent, { type: "thread.resume_scheduled" }> }> {
+    const category = classifyFailure(event.error, { limit: event.limit, status: refusal?.status });
+    if (signal.aborted) return { category, retry: { kind: "no" } };
+    try {
+      const history = (await this.store.threadHistory(threadId)).map((row) => row.event);
+      const retry = decideRetry(history, { category, retryAfterMs: refusal?.retryAfterMs, subagent, waits: this.options.providerRetryMs });
+      if (retry.kind !== "retry") return { category, retry };
+      const resume = await this.#retryEvent(threadId, retry, text, asked, history);
+      return resume ? { category, retry, resume } : { category, retry: { kind: "no" } };
+    } catch (error) {
+      // Asked again with the end itself, once the database is back.
+      if (isConnectionError(error)) throw error;
+      // The end of the turn is stored whatever else happens here.
+      this.onError(error);
+      return { category, retry: { kind: "no" } };
+    }
   }
 
   #serverOf(thread: { projectId: string; nodeId?: string | null }): Promise<string> {
@@ -2200,37 +2259,66 @@ export class AgentTurnReactor {
    */
   async scheduleContinue(
     threadId: string,
-    reason: "cpu" | "memory" | "restart" | "run",
+    reason: "cpu" | "memory" | "restart" | "provider" | "run",
     turn: { model?: string | undefined; effort?: string | undefined; mode?: MessageMode | undefined } = {},
     options: {
       delayMs?: number;
       attempts?: number;
+      maxAttempts?: number;
       firstAttemptAt?: string;
       progressFile?: string;
+      /** What the turn is asked with besides its message, model and effort: a plan stays a plan, a picture is shown again. */
+      with?: Pick<ResumeTurn, "plan" | "images" | "subagentId" | "knowledge">;
       /** A run's session (plan15 L1): its own first message, and the session it opens or carries on. */
       message?: string;
       run?: { runId: string; index: number };
     } = {},
   ): Promise<boolean> {
+    const made = await this.#resumeEvent(threadId, reason, turn, options);
+    if (!made) return false;
+    await this.store.append({ projectId: made.projectId, threadId }, [made.event], (tx) => applyProjection(tx, [made.event], null));
+    this.#armResume(threadId, made.event.resumeId, Date.parse(made.event.at));
+    return true;
+  }
+
+  /** The event `scheduleContinue` stores; null when the thread has no harness or nobody to run as. */
+  async #resumeEvent(
+    threadId: string,
+    reason: "cpu" | "memory" | "restart" | "provider" | "run",
+    turn: { model?: string | undefined; effort?: string | undefined; mode?: MessageMode | undefined } = {},
+    options: {
+      delayMs?: number;
+      attempts?: number;
+      maxAttempts?: number;
+      firstAttemptAt?: string;
+      progressFile?: string;
+      /** What the turn is asked with besides its message, model and effort: a plan stays a plan, a picture is shown again. */
+      with?: Pick<ResumeTurn, "plan" | "images" | "subagentId" | "knowledge">;
+      /** A run's session (plan15 L1): its own first message, and the session it opens or carries on. */
+      message?: string;
+      run?: { runId: string; index: number };
+    } = {},
+  ): Promise<{ projectId: string; event: Extract<DomainEvent, { type: "thread.resume_scheduled" }> } | null> {
     const [row] = await this.db
       .select({ provider: threads.provider, projectId: threads.projectId, createdByUserId: threads.createdByUserId, credentialUserId: threads.credentialUserId })
       .from(threads)
       .where(eq(threads.id, threadId))
       .limit(1);
-    if (!row?.provider) return false;
+    if (!row?.provider) return null;
     const by = row.credentialUserId ? await this.#internalPrincipal(row) : null;
-    if (!by) return false;
+    if (!by) return null;
     // The model the cut-off turn ran on, unless told: a CLI given none picks its own default.
     const model =
       turn.model ??
       (await this.db.select({ model: turns.model }).from(turns).where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1))[0]?.model ??
       undefined;
-    const interrupted = reason === "restart" || reason === "run" ? undefined : this.#stoppedDuring.get(threadId);
+    const interrupted = reason === "restart" || reason === "provider" || reason === "run" ? undefined : this.#stoppedDuring.get(threadId);
     if (reason !== "run") this.#stoppedDuring.delete(threadId);
     const resumeId = randomUUID();
     const at = new Date(Date.now() + (options.delayMs ?? 0)).toISOString();
-    const events: DomainEvent[] = [
-      {
+    return {
+      projectId: row.projectId,
+      event: {
         type: "thread.resume_scheduled",
         threadId,
         resumeId,
@@ -2242,16 +2330,130 @@ export class AgentTurnReactor {
           ...(model ? { model } : {}),
           ...(turn.effort ? { effort: turn.effort } : {}),
           ...(turn.mode ? { mode: turn.mode } : {}),
+          ...options.with,
         },
         scheduledBy: by.userId,
         reason,
         ...(options.attempts !== undefined ? { attempts: options.attempts } : {}),
+        ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
         ...(options.firstAttemptAt ? { firstAttemptAt: options.firstAttemptAt } : {}),
       },
-    ];
-    await this.store.append({ projectId: row.projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
-    this.#armResume(threadId, resumeId, Date.parse(at));
-    return true;
+    };
+  }
+
+  /**
+   * The next try of a turn its provider failed. One that had done something
+   * carries on in its own session; one refused before that is asked again,
+   * with what it was asked with. Null: the session has no account to run on.
+   */
+  async #retryEvent(threadId: string, retry: Extract<RetryDecision, { kind: "retry" }>, text: string, asked: TurnOptions, history: readonly DomainEvent[]) {
+    const [thread] = await this.db.select({ provider: threads.provider, session: threads.providerSessionId }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    const carriesOn = lastTurnWorked(history) && (thread?.provider === "native" || Boolean(thread?.session));
+    const { plan, images, subagentId, knowledge } = asked;
+    const made = await this.#resumeEvent(
+      threadId,
+      "provider",
+      { model: asked.model, effort: asked.effort, mode: asked.mode },
+      {
+        delayMs: retry.delayMs,
+        attempts: retry.attempt,
+        maxAttempts: retry.maxAttempts,
+        ...(carriesOn ? {} : { message: text }),
+        with: {
+          ...(plan ? { plan } : {}),
+          ...(knowledge ? { knowledge } : {}),
+          ...(subagentId ? { subagentId } : {}),
+          ...(!carriesOn && images?.length ? { images: [...images] } : {}),
+        },
+      },
+    );
+    return made?.event ?? null;
+  }
+
+  /**
+   * The automatic tries ran out and the provider is still failing. A run's
+   * own session moves to another subscription the person is signed in to --
+   * the workspace's fallback first, never a paid key, and none that failed
+   * here lately. Anyone else is asked, on a card. A subagent's parent has
+   * its failure already.
+   */
+  async #retriesExhausted(threadId: string, provider: ProviderId, text: string, asked: TurnOptions, principal: Principal | undefined): Promise<void> {
+    const dispatch = this.options.dispatch;
+    if (!dispatch || !principal) return;
+    const [row] = await this.db
+      .select({
+        agent: workspaces.agentSettings,
+        projectId: threads.projectId,
+        parentThreadId: threads.parentThreadId,
+        createdByUserId: threads.createdByUserId,
+        credentialUserId: threads.credentialUserId,
+      })
+      .from(threads)
+      .innerJoin(projects, eq(projects.id, threads.projectId))
+      .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+      .where(eq(threads.id, threadId))
+      .limit(1);
+    if (!row || row.parentThreadId) return;
+    const payer = await this.#owner(row.projectId, row, principal.userId);
+    if (!payer) return;
+    const history = async () => (await this.store.threadHistory(threadId)).map(({ event }) => event);
+    if (await this.options.runs?.isRunThread(threadId).catch(() => false)) {
+      const failed = recentlyFailed(await history());
+      const fallback = limitFallback(readAgentSettings(row.agent), provider);
+      const targets = (await this.#routingHarnesses(payer.id, undefined, threadId).catch((error: unknown) => {
+        this.onError(error);
+        return [];
+      }))
+        .filter((h) => !h.custom && isSubscription(h.provider) && h.usable && h.provider !== provider && !failed.has(h.provider) && (h.usedPercent ?? 0) < 99)
+        .sort((a, b) => Number(b.provider === fallback) - Number(a.provider === fallback));
+      for (const target of targets) {
+        if (!failureStillLast(await history())) return;
+        const result = await dispatch(principal, {
+          type: "thread.switch_harness",
+          threadId,
+          targetProvider: target.provider,
+          ...(target.profileId ? { targetProfileId: target.profileId } : {}),
+          message: text,
+          reason: "provider",
+          auto: true,
+        });
+        if (result.ok) return;
+        this.onError(new Error(`automatic switch of ${threadId} away from a failing provider refused: ${result.message}`));
+      }
+    }
+    const options = limitOptions(
+      await this.#harnesses(payer.id).catch((error: unknown) => {
+        this.onError(error);
+        return [];
+      }),
+      provider,
+    );
+    const { model, effort, mode, plan, images, subagentId, knowledge } = asked;
+    const name = harnessLabel(provider);
+    if (!failureStillLast(await history())) return;
+    await this.#appendTo(threadId, [
+      {
+        type: "agent.choice_requested",
+        threadId,
+        requestId: randomUUID(),
+        kind: "provider_down",
+        title: `${name} is still not working`,
+        detail: `The automatic tries ran out. Try again, or carry on with another harness: the work so far goes over as a brief, and your last message is sent again.`,
+        options: [{ id: "again", label: `Try ${name} again`, provider, detail: "Same account and conversation" }, ...options].slice(0, 12),
+        provider,
+        message: text,
+        turn: {
+          message: text,
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
+          ...(mode ? { mode } : {}),
+          ...(plan ? { plan } : {}),
+          ...(images?.length ? { images: [...images] } : {}),
+          ...(subagentId ? { subagentId } : {}),
+          ...(knowledge ? { knowledge } : {}),
+        },
+      },
+    ]);
   }
 
   /**
@@ -2636,10 +2838,27 @@ export class AgentTurnReactor {
   }
 
   async #dequeue(threadId: string, reason: "error" | "cancelled"): Promise<void> {
-    const [thread] = await this.db.select({ projectId: threads.projectId }).from(threads).where(eq(threads.id, threadId)).limit(1);
-    if (!thread) return;
-    const events: DomainEvent[] = [{ type: "turn.dequeued", threadId, reason }];
-    await this.store.append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null)).catch(this.onError);
+    await this.#untilSaved(() => this.#appendTo(threadId, [{ type: "turn.dequeued", threadId, reason }]));
+  }
+
+  /**
+   * Stores how something ended, however long the database is away: the thread
+   * would otherwise say it is still running until the next restart. Only
+   * while this process lives -- the next one closes what it left open -- and
+   * only for a lost connection: anything else is reported, as before.
+   */
+  async #untilSaved(save: () => Promise<unknown>): Promise<void> {
+    for (;;) {
+      try {
+        await save();
+        return;
+      } catch (error) {
+        this.onError(error);
+        if (!isConnectionError(error)) return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, this.options.saveRetryMs ?? SAVE_RETRY_MS));
+      if (this.#stopping) return;
+    }
   }
 
   /**
@@ -3307,9 +3526,10 @@ export class AgentTurnReactor {
         return;
       }
     }
-    if (!request || !projectId || request.kind !== "harness_limit") return;
+    if (!request || !projectId || (request.kind !== "harness_limit" && request.kind !== "provider_down")) return;
+    const down = request.kind === "provider_down";
     const option = answer.optionId ? request.options.find((candidate) => candidate.id === answer.optionId) : undefined;
-    const at = option?.schedule ? (answer.at ?? request.resetsAt) : undefined;
+    const at = down && option?.id === "again" ? new Date().toISOString() : option?.schedule ? (answer.at ?? request.resetsAt) : undefined;
     // The card stays open: without a time there is nothing to wait for.
     if (option?.schedule && !at) return;
     const resolved: DomainEvent[] = [
@@ -3328,8 +3548,9 @@ export class AgentTurnReactor {
         resumeId: randomUUID(),
         at,
         provider: option.provider,
-        turn: worked ? { ...again, message: RESUME_MESSAGE } : turn,
+        turn: worked ? { ...again, message: down ? continueMessage("provider") : RESUME_MESSAGE } : turn,
         scheduledBy: principal.userId,
+        ...(down ? { reason: "provider" as const, attempts: 0 } : {}),
       };
       resolved.push(scheduled);
       await this.store.append({ projectId, threadId }, resolved, (tx) => applyProjection(tx, resolved, null));
@@ -3344,7 +3565,7 @@ export class AgentTurnReactor {
       targetProvider: option.provider,
       ...((answer.model ?? option.model) ? { model: answer.model ?? option.model } : {}),
       ...(request.message ? { message: request.message } : {}),
-      reason: "limit",
+      reason: down ? "provider" : "limit",
       ...(option.profileId ? { targetProfileId: option.profileId } : {}),
     });
     if (!result.ok) {
@@ -3356,11 +3577,12 @@ export class AgentTurnReactor {
   async #turn(
     threadId: string,
     text: string,
-    { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, followup, turnId: namedTurnId, moderator, person }: TurnOptions,
+    asked: TurnOptions,
     controller: AbortController,
     report: TurnReport = {},
     userId?: string,
   ): Promise<LimitHit | undefined> {
+    const { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, followup, turnId: namedTurnId, moderator, person } = asked;
     const turnBegan = performance.now();
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
     // Nothing to release: the thread, and its status, went with it.
@@ -3373,9 +3595,7 @@ export class AgentTurnReactor {
     // message: each way out before it says so, or the thread stays stuck.
     const dequeue = (reason: "error" | "cancelled") => {
       const event: DomainEvent = { type: "turn.dequeued", threadId, reason };
-      return this.store
-        .append({ projectId: thread.projectId, threadId }, [event], (tx) => applyProjection(tx, [event], null))
-        .then(() => {}, this.onError);
+      return this.#untilSaved(() => this.store.append({ projectId: thread.projectId, threadId }, [event], (tx) => applyProjection(tx, [event], null)));
     };
 
     let project:
@@ -3465,6 +3685,8 @@ export class AgentTurnReactor {
     // when the CLI last said its limit resets.
     let profile: ProfileRef | null = null;
     let limitResetsAt: string | null = null;
+    // A native request the provider refused: its status, and how long it asked to wait.
+    let refusal: ProviderRequestError | null = null;
     // Who runs it, once resolved below: the subagent count's label.
     let runsOn: ProviderId = "native";
     // The server its folder is on, where its processes run and wait for room.
@@ -3532,6 +3754,23 @@ export class AgentTurnReactor {
       const diff = batch.some((event) => event.type === "agent.turn_completed" || event.type === "agent.turn_failed")
         ? turnDiff()
         : null;
+      const failed = batch.find((event) => event.type === "agent.turn_failed");
+      // Killed because this server is going down: not a failure. Left open,
+      // the next boot closes it as interrupted and carries it on.
+      if (failed && this.#stopping) return Promise.resolve([]);
+      if (failed) {
+        return Promise.all([diff ?? [], this.#judgeFailure(threadId, failed, controller.signal, refusal, Boolean(thread.parentThreadId), text, asked)]).then(([found, failure]) => {
+          // Once a turn, however often its end has to be stored.
+          if (!report.failure) failuresTotal.inc({ category: failure.category });
+          report.failure = { provider: runsOn, ...failure };
+          // The next try in the same transaction: a server that dies here loses neither or both.
+          return store([
+            ...found,
+            ...batch.map((event) => (event === failed ? { ...event, category: failure.category, ...(failure.resume ? { willRetry: true as const } : {}) } : event)),
+            ...(failure.resume ? [failure.resume] : []),
+          ]);
+        });
+      }
       const timing = batch.some((event) => event.type === "agent.turn_completed") ? clock.summary() : undefined;
       const timed = timing ? batch.map((event) => (event.type === "agent.turn_completed" ? { ...event, timing } : event)) : batch;
       return diff ? diff.then((found) => store([...found, ...timed])) : store(timed);
@@ -4266,9 +4505,8 @@ export class AgentTurnReactor {
       const message = error instanceof Error ? error.message : String(error);
       // The native loop's OpenRouter key out of credits is a limit too.
       const limit = runsOn === "native" && isOpenRouterLimit(message);
-      await append([{ type: "agent.turn_failed", threadId, turnId, error: message, ...(limit ? { limit: true as const } : {}) }]).catch(
-        this.onError,
-      );
+      if (error instanceof ProviderRequestError) refusal = error;
+      await this.#untilSaved(() => append([{ type: "agent.turn_failed", threadId, turnId, error: message, ...(limit ? { limit: true as const } : {}) }]));
     } finally {
       this.#skillTurns.delete(threadId);
       this.#skillUseMade?.endTurn(turnId);
@@ -4600,9 +4838,8 @@ export class AgentTurnReactor {
         { type: "thread.compaction_finished", threadId, method, ...(error ? { error: error.slice(0, 2_000) } : {}) },
         ...closing,
       ];
-      await this.store
-        .append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null))
-        .catch(this.onError);
+      await this.#untilSaved(() =>
+        this.store.append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null)));
     }
     // Neither method asks the model anything more: a handover replaces the
     // context with its brief and then waits, so the person's next message
@@ -4706,9 +4943,8 @@ export class AgentTurnReactor {
       const events: DomainEvent[] = [
         handed && !error ? handed : { type: "thread.handoff_failed", threadId, error: (error ?? "the handoff failed").slice(0, 2_000) },
       ];
-      await this.store
-        .append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null))
-        .catch(this.onError);
+      await this.#untilSaved(() =>
+        this.store.append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null)));
     }
   }
 
@@ -4927,7 +5163,7 @@ export class AgentTurnReactor {
         ...(event.toProfileId ? { profileId: event.toProfileId } : {}),
       }, principal?.userId);
       if (controller.signal.aborted) throw new Error("Stopped.");
-      const subagents = event.reason === "limit" ? await this.#subagentsToRecreate(threadId, toProvider, principal?.userId) : null;
+      const subagents = event.reason === "limit" || event.reason === "provider" ? await this.#subagentsToRecreate(threadId, toProvider, principal?.userId) : null;
       switched = {
         type: "thread.harness_switched",
         threadId,
@@ -4949,9 +5185,8 @@ export class AgentTurnReactor {
       const events: DomainEvent[] = [
         switched && !error ? switched : { type: "thread.harness_switch_failed", threadId, error: (error ?? "the switch failed").slice(0, 2_000) },
       ];
-      await this.store
-        .append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null))
-        .catch(this.onError);
+      await this.#untilSaved(() =>
+        this.store.append({ projectId: thread.projectId, threadId }, events, (tx) => applyProjection(tx, events, null)));
     }
     // A handover on the same harness carries no message: the person's next
     // one is the first turn on the brief.
@@ -5001,7 +5236,7 @@ export class AgentTurnReactor {
     if (!thread.branch || thread.worktreeState !== "ready") return null;
     const tree = treeFor(this.options.workspaceRoot, thread.projectId, thread);
     const who = ["-c", "user.name=UltraChillCodingHarness", "-c", "user.email=harness@localhost"];
-    const reason = event.reason === "limit" ? "usage limit" : event.reason === "context" ? "context handover" : "switch";
+    const reason = event.reason === "limit" ? "usage limit" : event.reason === "provider" ? "provider down" : event.reason === "context" ? "context handover" : "switch";
     const message = `ucch: checkpoint before handoff (${reason}, ${harnessLabel(event.fromProvider)} -> ${harnessLabel(event.targetProvider)})`;
     await runGit(["add", "-A"], tree, 60_000);
     await runGit([...who, "commit", "--allow-empty", "--no-verify", "-m", message], tree, 60_000);
@@ -5088,9 +5323,8 @@ export class AgentTurnReactor {
       release?.();
       await overlay?.dispose().catch(this.onError);
       const events: DomainEvent[] = [done && !error ? done : { type: "review.failed", ...ids, error: (error ?? "the review failed").slice(0, 2_000) }];
-      await this.store
-        .append({ projectId: event.projectId, threadId: event.threadId }, events, (tx) => applyProjection(tx, events, null))
-        .catch(this.onError);
+      await this.#untilSaved(() =>
+        this.store.append({ projectId: event.projectId, threadId: event.threadId }, events, (tx) => applyProjection(tx, events, null)));
     }
   }
 
@@ -6713,9 +6947,8 @@ export class AgentTurnReactor {
     const complete: Complete = (request, onDelta) =>
       request.model === inner || !fallbackKey
         ? streamCompletion({ ...request, apiKey: stored.key }, onDelta, { baseUrl }).catch((error: unknown) => {
-            throw error instanceof Error
-              ? new Error(error.message.replace(/^openrouter:/, `${stored.kind}:`))
-              : error;
+            if (error instanceof Error) error.message = error.message.replace(/^openrouter:/, `${stored.kind}:`);
+            throw error;
           })
         : streamCompletion({ ...request, apiKey: fallbackKey }, onDelta);
     const entry = async () => (await anonCatalogue().catch(() => [])).find((m) => m.id === inner);
@@ -6930,6 +7163,14 @@ export function latestProposedPlan(events: readonly DomainEvent[]): string | nul
     if (plan) return plan;
   }
   return null;
+}
+
+/** The log still ends on the failed turn: no message, switch or card came after it. */
+function failureStillLast(events: readonly DomainEvent[]): boolean {
+  const last = events.findLast((event) =>
+    event.type === "agent.turn_failed" || event.type === "turn.started" || event.type === "user.message" ||
+    event.type === "thread.harness_switch_requested" || event.type === "agent.choice_requested");
+  return last?.type === "agent.turn_failed";
 }
 
 /** What the supervisor tells an agent it follows up, by what it saw. */
