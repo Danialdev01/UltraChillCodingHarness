@@ -3,10 +3,14 @@
 import * as React from "react"
 import { CpuIcon, FolderIcon, GitBranchIcon, GitForkIcon } from "lucide-react"
 
-import { FOCUS, FormDialog, FormDialogFooter, FormField, PopoverSelect } from "@/components/form-dialog"
+import { FOCUS, FormDialog, FormDialogFooter, FormField, PopoverSelect, TEXTAREA } from "@/components/form-dialog"
 import { HarnessIcon } from "@/components/harness-icon"
 import { BranchPicker } from "@/components/new-project-dialog"
+import { AUTO_SERVER } from "@ucch/protocol/plain"
+
 import { ServerSelect } from "@/components/server-select"
+import { ComputerSelect } from "@/components/computer-select"
+import { startComputerSession } from "@/lib/delegation-api"
 import { useProviders } from "@/components/provider-picker"
 import { Segmented } from "@/components/ui/segmented"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -120,6 +124,12 @@ export function NewSessionDialog({
   const [pending, setPending] = React.useState(false)
   /** The server it runs on; null leaves it on the project's. */
   const [serverId, setServerId] = React.useState<string | null>(null)
+  /** One of the person's own computers, which runs the session instead of a server; and its first message. */
+  const [computerId, setComputerId] = React.useState<string | null>(null)
+  const [message, setMessage] = React.useState("")
+  React.useEffect(() => {
+    if (open) setComputerId(null)
+  }, [open, project.id])
 
   // Read afresh each time it opens: a branch made since is one to fork from.
   React.useEffect(() => {
@@ -174,7 +184,7 @@ export function NewSessionDialog({
     // `models` is read off `provider` and `cards`, which are the deps.
   }, [provider, cards, project.id, workspaceDefaults.provider, workspaceDefaults.model])
 
-  const ready = Boolean(client) && (ownBranch ? Boolean(branch) : branchSetting.data === false) && !queueProblem
+  const ready = computerId ? message.trim().length > 0 : Boolean(client) && (ownBranch ? Boolean(branch) : branchSetting.data === false) && !queueProblem
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -182,6 +192,13 @@ export function NewSessionDialog({
     setPending(true)
     setError(null)
     try {
+      if (computerId) {
+        const session = await startComputerSession(project.hash, { nodeId: computerId, text: message.trim() })
+        setMessage("")
+        onOpenChange(false)
+        router.push(projectHref(project.workspaceHash ?? ws, "project", project.hash, session.hash))
+        return
+      }
       await client.whenReady()
       // The chat opens on these until its first message binds the thread.
       if (provider) {
@@ -192,7 +209,8 @@ export function NewSessionDialog({
         ...(ownBranch ? { baseBranch: branch } : {}),
         ...(work.length > 0 ? { title: tasksSessionTitle(work) } : {}),
         // Away from the project's checkout it has a branch of its own whatever the setting.
-        ...(serverId ? { serverNodeId: serverId, ...(ownBranch || !project.defaultBranch ? {} : { baseBranch: project.defaultBranch }) } : {}),
+        // On "Automatic" the server decides both, once it knows which one it is.
+        ...(serverId ? { serverNodeId: serverId, ...(ownBranch || serverId === AUTO_SERVER || !project.defaultBranch ? {} : { baseBranch: project.defaultBranch }) } : {}),
       })
       if (queued) {
         // Sent by the server, one task per message, in this order; the
@@ -312,7 +330,7 @@ export function NewSessionDialog({
         </FormField>
       )}
 
-      <FormField
+      {!computerId && <FormField
         label="Harness"
         labelId="new-session-harness-label"
         aside={
@@ -327,9 +345,9 @@ export function NewSessionDialog({
         }
       >
         <HarnessCards cards={cards} value={provider} onChange={setProvider} disabled={pending} />
-      </FormField>
+      </FormField>}
 
-      {models.length > 0 && (
+      {!computerId && models.length > 0 && (
         <FormField label="Model" labelId="new-session-model-label">
           <PopoverSelect
             value={model}
@@ -344,7 +362,7 @@ export function NewSessionDialog({
         </FormField>
       )}
 
-      {ownBranch ? (
+      {ownBranch && !computerId ? (
         <FormField
           label="Base branch"
           labelId="new-session-branch-label"
@@ -369,7 +387,14 @@ export function NewSessionDialog({
         )
       )}
 
-      {open && (
+      {open && work.length === 0 && <ComputerSelect value={computerId} onChange={setComputerId} disabled={pending} />}
+      {computerId && (
+        <FormField label="First message" labelId="new-session-message-label" helper={`Starts from the last commit on ${project.defaultBranch ?? "the base branch"}. The agent there uses that computer's sign-ins.`}>
+          <textarea aria-labelledby="new-session-message-label" className={TEXTAREA} value={message} maxLength={60_000} disabled={pending} onChange={(e) => setMessage(e.target.value)} placeholder="What should it do?" />
+        </FormField>
+      )}
+
+      {open && !computerId && (
         <ServerSelect of={{ projectId: project.id }} prefer="current" value={serverId} onChange={setServerId} disabled={pending}>
           {(cards) => (
             <FormField label="Run on" labelId="new-session-server-label" helper="On another server the session works in its own copy of the repository. Settling brings its commits back.">

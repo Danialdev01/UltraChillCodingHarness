@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, eq, gt, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { devicePairings, knowledgeBases, nodeJoinTokens, nodes, placementCleanups, projects, threads, workspaceReplicas, workspaces, type Database } from "@ucch/db";
-import { LOCAL_NODE_ID, type NodeAvailability, type NodeCapacity, type NodeKind, type NodeStatus, type PlacementState, type Redundancy, type ReplicaState } from "@ucch/protocol";
+import { DEVICE_NODE_SCOPE, LOCAL_NODE_ID, SERVER_NODE_SCOPE, type NodeAvailability, type NodeCapacity, type NodeKind, type NodePlacementWeight, type NodeStatus, type PlacementState, type Redundancy, type ReplicaState } from "@ucch/protocol";
 import { DEVICE_SCOPES, hashPairingCode, newDeviceCode, newUserCode, normalizeUserCode } from "../connect/pairing.js";
 
 /**
@@ -35,6 +35,9 @@ export interface NodeRow {
   appVersion: string | null;
   shellVersion: string | null;
   remoteControlDefault: boolean;
+  placementWeight: NodePlacementWeight;
+  /** What a personal computer has that a task may need. */
+  abilities: string[];
 }
 
 /** What a desktop said about itself when it asked to sign in (plan14 §1), and where it asked from. */
@@ -47,7 +50,11 @@ export interface DeviceSignInInfo {
   appVersion: string | null;
   shellVersion: string | null;
   ip: string | null;
+  /** `server`: a headless server asking to join, which only an admin may approve. Absent on older rows. */
+  kind?: NodeRow["kind"];
 }
+
+const signInKind = (device: DeviceSignInInfo): NodeRow["kind"] => device.kind ?? "personal";
 
 /** A desktop sign-in still waiting for approval. */
 export interface PendingDeviceSignInRow {
@@ -78,6 +85,8 @@ export type NodePatch = Partial<
     | "appVersion"
     | "shellVersion"
     | "remoteControlDefault"
+    | "placementWeight"
+    | "abilities"
   >
 >;
 
@@ -126,6 +135,16 @@ export interface ProjectPlacement {
 export interface SessionPlacement {
   threadId: string;
   nodeId: string | null;
+  /** The fence of its own folder on a server of its own; goes up with each move. */
+  generation: number;
+}
+
+/** What a cleanup or a move needs of a session, by its thread's id. */
+export interface PlacedSession extends SessionPlacement {
+  projectId: string;
+  hash: string;
+  /** Its folder is there: made, and not removed by settling. */
+  live: boolean;
 }
 
 /** What is on a server by itself, beside its workspaces: the Servers page, and the check before a revoke. */
@@ -162,6 +181,8 @@ export interface NodeStore {
    * session's thread id when it is on another server than its project.
    */
   placementsOn(nodeId: string): Promise<{ workspaceId: string; role: "primary" | "secondary"; generation: number }[]>;
+  /** The workspaces first on this node that have a second copy: they fail over when it is lost. */
+  fencedOn(nodeId: string): Promise<string[]>;
   workspaceCountOn(nodeId: string): Promise<number>;
   /** The workspaces with a copy on a node, by name: the Servers page's Workspaces tab. */
   workspacesOn(nodeId: string): Promise<{ workspaceId: string; name: string; role: "primary" | "secondary"; placementState: PlacementState }[]>;
@@ -183,6 +204,7 @@ export interface NodeStore {
   bumpProjectGeneration(projectId: string): Promise<number>;
   /** The session whose worktree folder `hash` names in a project; null when there is none. */
   sessionPlacement(projectId: string, hash: string): Promise<SessionPlacement | null>;
+  placedSession(threadId: string): Promise<PlacedSession | null>;
   /**
    * The folders of a project on its own server: not those of its sessions
    * elsewhere. `named`: every worktree by name even when none is elsewhere.
@@ -211,10 +233,11 @@ export interface NodeStore {
   findDeviceSignIn(userCode: string): Promise<PendingDeviceSignInRow | null>;
   /**
    * Approves a waiting sign-in for `userId`, spending the user code and
-   * registering a personal node they own, atomically. Null when the code is
-   * unknown, decided or expired.
+   * registering its node, atomically: a personal one they own, or a server
+   * nobody owns. Null when the code is unknown, decided or expired, or asks
+   * for the other `kind`: the caller says which one it has checked.
    */
-  approveDeviceSignIn(userCode: string, userId: string): Promise<NodeRow | null>;
+  approveDeviceSignIn(userCode: string, userId: string, kind?: NodeRow["kind"]): Promise<NodeRow | null>;
   /** Refuses a waiting sign-in. False when there was none. */
   denyDeviceSignIn(userCode: string, userId: string): Promise<boolean>;
   /** The desktop's poll. A decision is handed out once: the device code is spent with it. */
@@ -230,8 +253,19 @@ export function workspaceRoots(workspaceId: string, projects: readonly { id: str
   ];
 }
 
-/** Sessions never move between servers, so their fence stays at one. */
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** A session's fence before its first move, and that of a kept repository, which never moves. */
 export const SESSION_GENERATION = 1;
+
+/**
+ * What a server is told of the old copies on it: their scope is somewhere
+ * else now, at this generation. Without it a server that reconnects would
+ * have forgotten them, and take a late call made before the move.
+ */
+function marked(cleanups: readonly { scope: string }[], generationOf: ReadonlyMap<string, number>): { workspaceId: string; role: "secondary"; generation: number }[] {
+  return [...new Set(cleanups.map((c) => c.scope))].flatMap((scope) => (generationOf.has(scope) ? [{ workspaceId: scope, role: "secondary" as const, generation: generationOf.get(scope)! }] : []));
+}
 
 /** The worktree folders a project's threads have on the project's own server, and whether any are elsewhere. */
 export function sessionFolders(rows: readonly { hash: string; treeHash: string | null; nodeId: string | null; branch: string | null }[]): { hashes: string[]; elsewhere: boolean } {
@@ -287,11 +321,18 @@ function toNode(r: typeof nodes.$inferSelect): NodeRow {
     appVersion: r.appVersion,
     shellVersion: r.shellVersion,
     remoteControlDefault: r.remoteControlDefault,
+    placementWeight: r.placementWeight as NodePlacementWeight,
+    abilities: r.abilities,
   };
 }
 
-/** The columns of a personal node registered by an approved sign-in: always `intermittent`, owned, no labels. */
-function personalNodeValues(id: string, publicKey: string, device: DeviceSignInInfo, ownerUserId: string) {
+/**
+ * The columns of a node registered by an approved sign-in. A person's
+ * computer is always `intermittent` and owned; a server is `always_on` and
+ * nobody's, as one that joined with a token.
+ */
+function signedInNodeValues(id: string, publicKey: string, device: DeviceSignInInfo, approvedBy: string) {
+  const server = signInKind(device) === "server";
   return {
     id,
     name: device.name,
@@ -300,16 +341,16 @@ function personalNodeValues(id: string, publicKey: string, device: DeviceSignInI
     arch: device.arch,
     publicKey,
     status: "active" as const,
-    availability: "intermittent" as const,
+    availability: server ? ("always_on" as const) : ("intermittent" as const),
     labels: [] as string[],
     version: device.appVersion,
     capabilities: [] as string[],
-    kind: "personal" as const,
-    ownerUserId,
-    deviceLabel: device.label,
-    appVersion: device.appVersion,
-    shellVersion: device.shellVersion,
-    createdBy: ownerUserId,
+    kind: signInKind(device),
+    ownerUserId: server ? null : approvedBy,
+    deviceLabel: server ? null : device.label,
+    appVersion: server ? null : device.appVersion,
+    shellVersion: server ? null : device.shellVersion,
+    createdBy: approvedBy,
   };
 }
 
@@ -416,12 +457,26 @@ export class DrizzleNodeStore implements NodeStore {
       .from(workspaces)
       .where(or(eq(workspaces.primaryNodeId, nodeId), eq(workspaces.secondaryNodeId, nodeId)));
     const own = await this.db.select({ id: projects.id, generation: projects.placementGeneration }).from(projects).where(eq(projects.nodeId, nodeId));
-    const sessions = await this.db.select({ id: threads.id }).from(threads).where(eq(threads.nodeId, nodeId));
+    const sessions = await this.db.select({ id: threads.id, generation: threads.placementGeneration }).from(threads).where(eq(threads.nodeId, nodeId));
+    const old = await this.db.select({ scope: placementCleanups.scope }).from(placementCleanups).where(eq(placementCleanups.nodeId, nodeId));
+    const ids = old.map((c) => c.scope).filter((scope) => UUID.test(scope));
+    const away = ids.length
+      ? [
+          ...(await this.db.select({ id: threads.id, generation: threads.placementGeneration }).from(threads).where(and(inArray(threads.id, ids), or(isNull(threads.nodeId), ne(threads.nodeId, nodeId))))),
+          ...(await this.db.select({ id: projects.id, generation: projects.placementGeneration }).from(projects).where(and(inArray(projects.id, ids), or(isNull(projects.nodeId), ne(projects.nodeId, nodeId))))),
+        ]
+      : [];
     return [
       ...rows.map((r) => ({ workspaceId: r.id, role: (r.primary === nodeId ? "primary" : "secondary") as "primary" | "secondary", generation: r.generation })),
       ...own.map((p) => ({ workspaceId: p.id, role: "primary" as const, generation: p.generation })),
-      ...sessions.map((s) => ({ workspaceId: s.id, role: "primary" as const, generation: SESSION_GENERATION })),
+      ...sessions.map((s) => ({ workspaceId: s.id, role: "primary" as const, generation: s.generation })),
+      ...marked(old, new Map(away.map((a) => [a.id, a.generation]))),
     ];
+  }
+
+  async fencedOn(nodeId: string) {
+    const rows = await this.db.select({ id: workspaces.id }).from(workspaces).where(and(eq(workspaces.primaryNodeId, nodeId), isNotNull(workspaces.secondaryNodeId)));
+    return rows.map((r) => r.id);
   }
 
   async projectPlacement(projectId: string): Promise<ProjectPlacement | null> {
@@ -449,10 +504,18 @@ export class DrizzleNodeStore implements NodeStore {
   async sessionPlacement(projectId: string, hash: string): Promise<SessionPlacement | null> {
     // By `tree_hash` too: a handoff's thread carries on in a folder whose own thread may be gone.
     const rows = await this.db
-      .select({ threadId: threads.id, nodeId: threads.nodeId, hash: threads.hash })
+      .select({ threadId: threads.id, nodeId: threads.nodeId, generation: threads.placementGeneration, hash: threads.hash })
       .from(threads)
       .where(and(eq(threads.projectId, projectId), or(eq(threads.hash, hash), eq(threads.treeHash, hash))));
     return rows.find((r) => r.hash === hash) ?? rows[0] ?? null;
+  }
+
+  async placedSession(threadId: string): Promise<PlacedSession | null> {
+    const [r] = await this.db
+      .select({ projectId: threads.projectId, hash: threads.hash, nodeId: threads.nodeId, generation: threads.placementGeneration, state: threads.worktreeState })
+      .from(threads)
+      .where(eq(threads.id, threadId));
+    return r ? { threadId, projectId: r.projectId, hash: r.hash, nodeId: r.nodeId, generation: r.generation, live: r.state !== "settled" } : null;
   }
 
   async projectRootsOf(projectId: string, options: { named?: boolean } = {}) {
@@ -613,7 +676,7 @@ export class DrizzleNodeStore implements NodeStore {
           userId: null,
           tokenHash: hashPairingCode(userCode),
           deviceCodeHash: hashPairingCode(deviceCode),
-          scopes: [...DEVICE_SCOPES],
+          scopes: signInKind(input.device) === "server" ? [SERVER_NODE_SCOPE] : [...DEVICE_SCOPES],
           label: input.device.name,
           publicKey: input.publicKey,
           device: { ...input.device },
@@ -642,7 +705,7 @@ export class DrizzleNodeStore implements NodeStore {
     return { id: r.id, userCode: code, device: r.device as unknown as DeviceSignInInfo, expiresAt: r.expiresAt };
   }
 
-  async approveDeviceSignIn(userCode: string, userId: string) {
+  async approveDeviceSignIn(userCode: string, userId: string, kind: NodeRow["kind"] = "personal") {
     const code = normalizeUserCode(userCode);
     if (!code) return null;
     const now = new Date(this.now());
@@ -651,13 +714,13 @@ export class DrizzleNodeStore implements NodeStore {
       const [spent] = await tx
         .update(devicePairings)
         .set({ usedAt: now, approvedAt: now, userId })
-        .where(this.waiting(code, now))
+        .where(and(this.waiting(code, now), sql`${devicePairings.scopes} ? ${kind === "server" ? SERVER_NODE_SCOPE : DEVICE_NODE_SCOPE}`))
         .returning();
       if (!spent?.publicKey) return null;
       const id = randomUUID();
       const [row] = await tx
         .insert(nodes)
-        .values(personalNodeValues(id, spent.publicKey, spent.device as unknown as DeviceSignInInfo, userId))
+        .values(signedInNodeValues(id, spent.publicKey, spent.device as unknown as DeviceSignInInfo, userId))
         .returning();
       await tx.update(devicePairings).set({ nodeId: id }).where(eq(devicePairings.id, spent.id));
       return toNode(row!);
@@ -704,6 +767,8 @@ const SERVER_DEFAULTS = {
   appVersion: null,
   shellVersion: null,
   remoteControlDefault: false,
+  placementWeight: "normal",
+      abilities: [],
 } as const satisfies Partial<NodeRow>;
 
 interface MemorySignIn {
@@ -729,7 +794,7 @@ export class MemoryNodeStore implements NodeStore {
   names = new Map<string, string>();
   projectNodes = new Map<string, { nodeId: string | null; generation: number; placementState: "ok" | "moving" }>();
   /** Sessions by `project/hash`. */
-  sessions = new Map<string, SessionPlacement>();
+  sessions = new Map<string, Omit<SessionPlacement, "generation"> & { generation?: number }>();
   cleanups = new Map<string, PlacementCleanup>();
 
   constructor(private readonly now: () => number = Date.now) {
@@ -834,8 +899,18 @@ export class MemoryNodeStore implements NodeStore {
       .map((w) => ({ workspaceId: w.workspaceId, role: (w.primaryNodeId === nodeId ? "primary" : "secondary") as "primary" | "secondary", generation: w.generation }))
       .concat(
         [...this.projectNodes].filter(([, p]) => p.nodeId === nodeId).map(([id, p]) => ({ workspaceId: id, role: "primary" as const, generation: p.generation })),
-        [...this.sessions.values()].filter((s) => s.nodeId === nodeId).map((s) => ({ workspaceId: s.threadId, role: "primary" as const, generation: SESSION_GENERATION })),
+        [...this.sessions.values()].filter((s) => s.nodeId === nodeId).map((s) => ({ workspaceId: s.threadId, role: "primary" as const, generation: s.generation ?? SESSION_GENERATION })),
+        marked(
+          [...this.cleanups.values()].filter((c) => c.nodeId === nodeId),
+          new Map([
+            ...[...this.sessions.values()].filter((s) => s.nodeId !== nodeId).map((s) => [s.threadId, s.generation ?? SESSION_GENERATION] as const),
+            ...[...this.projectNodes].filter(([, p]) => p.nodeId !== nodeId).map(([id, p]) => [id, p.generation] as const),
+          ]),
+        ) as never[],
       );
+  }
+  async fencedOn(nodeId: string) {
+    return [...this.workspaces.values()].filter((w) => w.primaryNodeId === nodeId && w.secondaryNodeId).map((w) => w.workspaceId);
   }
   async workspaceCountOn(nodeId: string) {
     return [...this.workspaces.values()].filter((w) => w.primaryNodeId === nodeId || w.secondaryNodeId === nodeId).length;
@@ -857,7 +932,14 @@ export class MemoryNodeStore implements NodeStore {
     return ++this.ownPlacement(projectId).generation;
   }
   async sessionPlacement(projectId: string, hash: string) {
-    return this.sessions.get(`${projectId}/${hash}`) ?? null;
+    const s = this.sessions.get(`${projectId}/${hash}`);
+    return s ? { ...s, generation: s.generation ?? SESSION_GENERATION } : null;
+  }
+  async placedSession(threadId: string) {
+    const found = [...this.sessions].find(([, s]) => s.threadId === threadId);
+    if (!found) return null;
+    const [projectId, hash] = found[0].split("/") as [string, string];
+    return { ...found[1], generation: found[1].generation ?? SESSION_GENERATION, projectId, hash, live: true };
   }
   private foldersOf(projectId: string) {
     const rows = [...this.sessions].filter(([k]) => k.startsWith(`${projectId}/`)).map(([k, s]) => ({ hash: k.slice(projectId.length + 1), treeHash: null, nodeId: s.nodeId, branch: "b" }));
@@ -962,15 +1044,16 @@ export class MemoryNodeStore implements NodeStore {
     const s = this.waitingSignIn(userCode);
     return s ? { id: s.id, userCode: normalizeUserCode(userCode)!, device: s.device, expiresAt: s.expiresAt } : null;
   }
-  async approveDeviceSignIn(userCode: string, userId: string) {
+  async approveDeviceSignIn(userCode: string, userId: string, kind: NodeRow["kind"] = "personal") {
     const s = this.waitingSignIn(userCode);
-    if (!s) return null;
+    if (!s || signInKind(s.device) !== kind) return null;
     if ([...this.nodes.values()].some((n) => n.publicKey === s.publicKey)) throw Object.assign(new Error("duplicate key"), { code: "23505" });
     s.usedAt = new Date(this.now());
     s.userId = userId;
     const id = randomUUID();
-    const { createdBy: _c, ...values } = personalNodeValues(id, s.publicKey, s.device, userId);
-    const row: NodeRow = { ...values, protocol: null, remoteControlDefault: false, capacity: null, directUrl: null, lastSeenAt: null, createdAt: new Date(this.now()) };
+    const { createdBy: _c, ...values } = signedInNodeValues(id, s.publicKey, s.device, userId);
+    const row: NodeRow = { ...values, protocol: null, remoteControlDefault: false, placementWeight: "normal",
+      abilities: [], capacity: null, directUrl: null, lastSeenAt: null, createdAt: new Date(this.now()) };
     this.nodes.set(id, row);
     s.nodeId = id;
     return row;

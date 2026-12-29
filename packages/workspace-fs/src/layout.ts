@@ -32,6 +32,21 @@ export function nativeFolder(root: string, id: string) {
   return folders.get(root)?.get(id);
 }
 
+/**
+ * Sessions of a Native project that work for another machine (plan17 D5):
+ * their folders are kept in UCCH's own data folder, never in the owner's.
+ */
+const apart = new Map<string, Set<string>>();
+
+export function setSessionApart(root: string, hash: string, on: boolean): void {
+  if (!on) {
+    apart.get(root)?.delete(hash);
+    return;
+  }
+  if (!apart.has(root)) apart.set(root, new Set());
+  apart.get(root)!.add(hash);
+}
+
 function nativeOwner(root: string, path: string) {
   let match: string | undefined;
   let length = -1;
@@ -73,6 +88,7 @@ export function sessionTreesOf(workspaceRoot: string, projectId: string): string
 }
 
 export function sessionTree(workspaceRoot: string, projectId: string, threadHash: string): string {
+  if (apart.get(workspaceRoot)?.has(threadHash)) return join(workspaceRoot, ".worktrees", projectId, threadHash);
   return join(sessionTreesOf(workspaceRoot, projectId), threadHash);
 }
 
@@ -94,6 +110,8 @@ export function projectOf(target: TreeTarget): string {
  */
 export function worktreeIdOf(workspaceRoot: string, target: TreeTarget): string | undefined {
   if (typeof target === "string") return undefined;
+  const own = relative(join(workspaceRoot, ".worktrees", target.projectId), target.tree);
+  if (apart.get(workspaceRoot)?.has(own)) return own;
   const hash = relative(sessionTreesOf(workspaceRoot, target.projectId), target.tree);
   return hash && !hash.startsWith("..") && !hash.includes(sep) ? hash : undefined;
 }

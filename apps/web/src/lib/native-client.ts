@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { useQuery } from "@tanstack/react-query"
-import type { GitAccount } from "@ucch/protocol"
+import type { GitAccount, NodeDoctorReport } from "@ucch/protocol"
 import type { GitOwner } from "@/lib/git-hosts-api"
 
 export interface DesktopInfo {
@@ -24,6 +24,8 @@ interface DesktopBridge {
   /** Shows the account on the main server, signed in as in a browser. Absent in older shells. */
   openAccount?(path?: string): Promise<void>
   cloudImport?: CloudImportBridge
+  /** Checks each step between this computer and main. Absent in older shells. */
+  doctor?(): Promise<NodeDoctorReport>
 }
 
 /** What importing a local project would do (`native-import.ts`). */

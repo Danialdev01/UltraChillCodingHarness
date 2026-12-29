@@ -56,6 +56,9 @@ export * from "./context-budget.js";
 export * from "./attachments.js";
 export * from "./settled-sessions.js";
 
+/** In place of a server's id or name: the one with the most room (plan17 D7). */
+export const AUTO_SERVER = "auto";
+
 // --- Projects ----------------------------------------------------------------
 
 /** What a project can be for; `ProjectMode` is the schema. */
@@ -293,3 +296,4 @@ export * from "./harness-instructions.js";
 export * from "./ssh-paths.js";
 export * from "./effort-routing.js";
 export * from "./failure.js";
+export * from "./delegation-plain.js";

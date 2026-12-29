@@ -2,11 +2,12 @@
 
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { ArchiveIcon, ArchiveRestoreIcon, CheckIcon, CopyIcon, PencilIcon, PinIcon, PinOffIcon, Trash2Icon } from "lucide-react"
+import { ArchiveIcon, ArchiveRestoreIcon, CheckIcon, CopyIcon, PencilIcon, PinIcon, PinOffIcon, Trash2Icon, TruckIcon } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { RenameSessionDialog } from "@/components/on-demand"
 import type { SessionAction } from "@/components/session-sidebar/session-card"
+import { MoveSessionDialog } from "@/components/session-sidebar/move-session-dialog"
 import { SettleSessionDialog } from "@/components/session-sidebar/settle-session-dialog"
 import { renameProject } from "@/lib/create-project"
 import { rememberLastModel, rememberLastProvider } from "@/lib/model-preference"
@@ -17,6 +18,7 @@ import {
   settleWorkspaceSession,
   startProjectSession,
 } from "@/lib/project-sessions"
+import { useDesktopSide } from "@/lib/native-client"
 import { qk } from "@/lib/query-keys"
 import { useRealtime, useToast } from "@/lib/realtime"
 import { projectHref, projectSessionHashFromPath } from "@/lib/sections"
@@ -58,6 +60,7 @@ export function useSessionActions({
   const { client } = useRealtime()
   const newQuickSession = useNewSession(workspace.id)
 
+  const side = useDesktopSide()
   const permissions = workspace.permissions
   const canWrite = permissions.includes("project.write")
   // Chat access (Settings → Admin → Users) covers starting sessions as well as writing in them.
@@ -66,6 +69,7 @@ export function useSessionActions({
 
   const [renameTarget, setRenameTarget] = React.useState<SidebarSession | null>(null)
   const [settleTarget, setSettleTarget] = React.useState<SidebarSession | null>(null)
+  const [moveTarget, setMoveTarget] = React.useState<SidebarSession | null>(null)
   const [removeTarget, setRemoveTarget] = React.useState<SidebarSession | null>(null)
   /** A session workspace's session being settled: the files it holds besides `.agent/`. */
   const [settleFiles, setSettleFiles] = React.useState<{ count: number; names: string[] }>({ count: 0, names: [] })
@@ -209,6 +213,9 @@ export function useSessionActions({
     if (canStart) {
       out.push({ label: "Duplicate", icon: CopyIcon, onSelect: () => void act("duplicate it", () => duplicate(session)) })
     }
+    if (canWrite && !sessionWorkspace && !session.sealed && session.settleState !== "settled") {
+      out.push({ label: side === "local" ? "Move to the cloud…" : "Move…", icon: TruckIcon, onSelect: () => setMoveTarget(session) })
+    }
     if (canWrite) {
       out.push(
         archived
@@ -252,6 +259,7 @@ export function useSessionActions({
           invalidate(qk.sessions.all, qk.bootstrap())
         }}
       />
+      <MoveSessionDialog session={moveTarget} onOpenChange={(open) => !open && setMoveTarget(null)} />
       <ConfirmDialog
         open={removeTarget !== null}
         onOpenChange={(open) => !open && setRemoveTarget(null)}
@@ -299,5 +307,5 @@ export function useSessionActions({
     </>
   )
 
-  return { actionsFor, dialogs, isActive }
+  return { actionsFor, dialogs, isActive, move: setMoveTarget }
 }

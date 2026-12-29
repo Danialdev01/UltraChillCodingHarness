@@ -7,6 +7,8 @@ import { ContextHandoffSettings } from "@/components/context-handoff-settings"
 import { ChatViewSettings, CreditsVisibilitySettings, WidgetPromptSettings } from "@/components/chat-view-settings"
 import { DefaultSettings } from "@/components/default-settings"
 import { CloudSetting } from "@/components/cloud-setting"
+import { ComputerChecks } from "@/components/computer-checks"
+import { ComputerWorkSettings } from "@/components/computer-work"
 import { SessionBranchSettings } from "@/components/session-branch-settings"
 import { FontSizeSettings, LineHeightSettings, MobileFontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
 import { KeybindingSettings } from "@/components/keybinding-settings"
@@ -37,9 +39,13 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
   switch (page) {
     case "account":
       return (
-        <CloudSetting title="Account" path={settingsPageHref("account")}>
-          <AccountSettings />
-        </CloudSetting>
+        <div className="flex flex-col gap-8">
+          <CloudSetting title="Account" path={settingsPageHref("account")}>
+            <AccountSettings />
+          </CloudSetting>
+          <ComputerWorkSettings />
+          <ComputerChecks />
+        </div>
       )
     case "skills":
       return <SkillsPage />

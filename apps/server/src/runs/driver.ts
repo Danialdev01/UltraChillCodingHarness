@@ -441,6 +441,17 @@ export class RunDriver implements Reactors {
     return { ...run, spent: { ...run.spent, seconds: run.spent.seconds + seconds } };
   }
 
+  /**
+   * The open session's wait was over, but the server died before the turn it
+   * waited for began: it had no chance to move anything, so no strike.
+   */
+  async #continueLost(run: RunRow): Promise<boolean> {
+    const history = (await this.options.store.threadHistory(run.threadId)).map((row) => row.event);
+    const opened = history.findLastIndex((event) => event.type === "run.session_started" && event.runId === run.id && event.index === run.sessionIndex);
+    const resumed = history.findLastIndex((event) => event.type === "run.resumed" && event.runId === run.id);
+    return opened >= 0 && resumed > opened && !history.slice(resumed + 1).some((event) => event.type === "turn.started");
+  }
+
   /** Closes the open session: its checkpoint, the run's spend, and whether it moved anything. */
   async #endSession(stale: RunRow, outcome: RunSessionOutcome, excused = false): Promise<void> {
     await this.#settleEvaluations(stale.id);
@@ -501,7 +512,7 @@ export class RunDriver implements Reactors {
     }
     // A session with no turn left in it: closed before anything else is decided.
     if (run.sessionOpen) {
-      await this.#endSession(run, "interrupted");
+      await this.#endSession(run, "interrupted", await this.#continueLost(run));
       run = (await this.#run(runId))!;
     }
 

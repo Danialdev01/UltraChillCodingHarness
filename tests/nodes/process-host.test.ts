@@ -64,6 +64,13 @@ describe("RoutedProcessHost on a node", () => {
     expect((await child.exited).code).toBe(0);
   });
 
+  it("keeps a character whole when a piece of output ends inside it", async () => {
+    // One line far past the 1 MiB window, of three-byte characters: some piece ends inside one.
+    const result = await host.run({ argv: [node, "-e", "process.stdout.write('x'+'\u20ac'.repeat(900000)+'\\n')"], cwd, env });
+    expect(result.stdout.length).toBe(900_001);
+    expect(result.stdout).not.toContain("\ufffd");
+  });
+
   it("stops a child on SIGTERM, as locally", async () => {
     const child = host.spawn({ argv: [node, "-e", "process.stdout.write('up\\n');setInterval(()=>{},1000)"], cwd, env });
     for await (const line of child.lines) if (line.line === "up") child.signal("SIGTERM");

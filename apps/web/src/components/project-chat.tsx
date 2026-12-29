@@ -1,5 +1,8 @@
 "use client";
 
+import { SessionMachineBanner } from "@/components/session-machine-banner";
+import { SessionLeaveBanner } from "@/components/session-leave-banner";
+import { SessionMoveBanner } from "@/components/session-move-banner";
 import { ProjectDevices } from "./project-devices";
 import { useShell, useIsSkillsWorkspace } from "@/lib/workspace-context";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
@@ -56,6 +59,7 @@ import {
   type ModelChoice,
 } from "@/components/model-picker";
 import { bareModelId, keyedModel, parseKeyedModel } from "@/lib/model-keys";
+import { useServerOf } from "@/lib/project-server";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -227,6 +231,7 @@ import { afterNextPaint, reportVital } from "@/lib/vitals";
 import { useViewerFirstName } from "@/components/viewer";
 import { useAccountAccess } from "@/lib/account-access";
 import { useRunCheck } from "@/lib/use-run-check";
+import { useSessionLeave } from "@/lib/use-session-leave";
 
 /** Which menu the composer has open, and the word it was opened by. */
 type ComposerMenuState =
@@ -1156,6 +1161,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   }, [switchedProfile]);
   // A turn waiting for a slot is the agent's as much as one running: the
   // composer offers Stop, and the server refuses a second message either way.
+  const server = useServerOf(project.id, threadId ?? undefined);
   const running = turnRunning || queuedAhead !== null;
   // Plan mode stays on while a plan is being worked out, across reloads:
   // the newest message's stage says where the thread is.
@@ -1231,7 +1237,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const railTurns = useMemo(() => {
     const next: RailTurn[] = [];
     messages.forEach((m, i) => {
-      if (m.role === "user" && !m.agentMessage && !m.switched && !m.cleared) next.push({ id: turnAnchor(i - origin), preview: turnPreview(m.text, m.attachments) });
+      if (m.role === "user" && !m.agentMessage && !m.switched && !m.cleared && !m.moved) next.push({ id: turnAnchor(i - origin), preview: turnPreview(m.text, m.attachments) });
     });
     const prev = railTurnsRef.current;
     const same = prev.length === next.length && prev.every((t, i) => t.id === next[i]?.id && t.preview === next[i]?.preview);
@@ -1423,6 +1429,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const leftEmpty = useRef(true);
   leftEmpty.current = messages.length === 0 && draft.trim() === "" && attachments.length === 0;
   const sessionHash = session?.hash ?? null;
+  /** This copy only shows its conversation: the session is, or may be, on another machine (plan17 D8). */
+  const left = useSessionLeave(sessionHash, project.id).status?.readOnly ?? false;
   const skillsProject = useIsSkillsWorkspace(project.workspaceId);
   // "New skill" leaves the first words of the message for this box.
   useEffect(() => {
@@ -3295,6 +3303,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           {!active && !running && !sending && !prompts.length && (
             <AgentsProgress onStop={() => void cancel()} stopping={cancelling} />
           )}
+          {turnRunning && server?.reconnecting && (
+            <p role="status" className="text-warning flex items-center gap-2 px-1 text-xs" data-testid="server-reconnecting">
+              <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+              Reconnecting to {server.name}. The agent is still running.
+            </p>
+          )}
           {compacting && (
             <p className="text-muted-foreground flex items-center gap-2 px-1 text-xs" data-testid="compacting">
               <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
@@ -3315,6 +3329,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 : `Switching to ${providerLabel(switching)}: writing a brief of the work so far…`}
             </p>
           )}
+          {sessionHash && <SessionMachineBanner hash={sessionHash} projectId={project.id} />}
+          {sessionHash && <SessionMoveBanner hash={sessionHash} projectId={project.id} />}
+          {sessionHash && <SessionLeaveBanner hash={sessionHash} project={project} />}
           {/* A limit's question: the thread's own, or one of its subagents'. */}
           {choices[0] && !prompts[0] && (
             <ChoicePromptCard
@@ -3453,7 +3470,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             >
               Your account may not send messages or start sessions. Ask the server&apos;s admin for chat access.
             </p>
-          ) : credentialRefusal ? (
+          ) : left ? null : credentialRefusal ? (
             <div
               className="border-border flex flex-col items-center gap-2 rounded-2xl border border-dashed px-4 py-3 text-center text-sm"
               data-testid="chat-no-credentials"

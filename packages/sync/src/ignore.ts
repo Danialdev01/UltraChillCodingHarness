@@ -54,6 +54,32 @@ export function isGitLocalFile(path: string): boolean {
   return inside[0] === "modules" && name === "index" && !inside.includes("refs") && !inside.includes("logs");
 }
 
+/** A name as the least strict file system would match it: any case, trailing dots and spaces dropped, NTFS's short `.git`. */
+function loose(name: string): string {
+  const n = name.toLowerCase().replace(/[. ]+$/, "");
+  return n === "git~1" ? ".git" : n;
+}
+
+/**
+ * What a person's own computer never takes from main (plan17 Phase 1),
+ * whatever main sends: a path that leaves the project, and the files inside
+ * `.git` that make git run commands -- its config and hooks, and the pointers
+ * (`commondir`, a `.git` *file*) that would lead git to another folder's.
+ */
+export function isUnsafeForDevice(path: string): boolean {
+  if (!path || /\0/.test(path) || /^([\\/]|[A-Za-z]:)/.test(path)) return true;
+  const parts = path.split(/[\\/]/);
+  if (parts.some((p) => p === "" || p === "." || p === ".." || /^\.\.?[. ]*$/.test(p))) return true;
+  const names = parts.map((p) => loose(p.split(":")[0]!));
+  const git = names.indexOf(".git");
+  if (git < 0) return false;
+  const inside = names.slice(git + 1);
+  if (inside.length === 0) return true;
+  // Branches and logs may carry any name, `config` included.
+  if (["refs", "logs", "objects"].includes(inside[0]!)) return false;
+  return inside.includes("hooks") || ["config", "config.worktree", "commondir"].includes(inside.at(-1)!);
+}
+
 export interface IgnoreOptions {
   /** Defaults to `DEFAULT_SYNC_IGNORES`. */
   defaults?: readonly string[];

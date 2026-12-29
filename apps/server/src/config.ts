@@ -13,6 +13,8 @@ const Env = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3001),
   UCCH_NATIVE: z.literal("1").optional(),
+  /** UCCH Native: where the shell keeps which cloud project a synced folder is. */
+  UCCH_SYNC_LINKS: z.string().optional(),
   HOST: z.string().default("0.0.0.0"),
 
   DATABASE_URL: z.string().url(),
@@ -184,6 +186,21 @@ const Env = z.object({
    */
   DOC_JOBS_MAX: z.coerce.number().int().positive().default(1),
 
+  /** Agents and terminals on servers go on through a lost link (plan17 D3). `false`: the link's end stops them, as before. */
+  NODE_DETACH: z
+    .string()
+    .optional()
+    .transform((v) => v !== "false" && v !== "0"),
+  /** Work sent between a desktop and the cloud (plan17 Phases 5 and 6). `false`: none is started or taken; what runs is finished. */
+  DELEGATION: z
+    .string()
+    .optional()
+    .transform((v) => v !== "false" && v !== "0"),
+  /** Moving a session to another server or computer (plan17 Phases 7 and 8). `false`: none is started; one under way is finished. */
+  SESSION_MOVE: z
+    .string()
+    .optional()
+    .transform((v) => v !== "false" && v !== "0"),
   /**
    * The agents' shared browser (`@ucch/browser`): one headless Chromium,
    * driven by playwright-core, no download and no paid service. Off when

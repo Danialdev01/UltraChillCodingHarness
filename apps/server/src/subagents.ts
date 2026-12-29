@@ -12,6 +12,7 @@ import {
   wantsOpenRouter,
   type CatalogueModel,
   type Command,
+  type DelegationAccess,
   type DomainEvent,
   type ProviderId,
   type RoutingHarness,
@@ -20,6 +21,7 @@ import {
 import type { Principal } from "./auth.js";
 import type { EventBus } from "./bus.js";
 import { harnessLabel, limitOptions, waitOption, type ChoiceWaiters, type HarnessAvailability } from "./choices.js";
+import type { DelegateRequestInput, DelegationOutcome, Machine, StartedDelegation } from "./delegation/client.js";
 import type { EngineResult } from "./engine.js";
 import { applyProjection } from "./engine.js";
 import type { EventStore } from "./eventstore.js";
@@ -30,16 +32,45 @@ export interface SubagentRequest {
   task: string;
   model?: string | undefined;
   background?: boolean | undefined;
-  /** A server the person named, by its name. Absent: where the parent is. */
+  /** A server the person named, by its name; "auto": the one with the most room. Absent: where the parent is. */
   server?: string | undefined;
+}
+
+export interface FoundServer {
+  nodeId: string;
+  name: string;
+  /** Why this one, when the choice was left to the server ("auto"). */
+  reason?: string;
+  /** Its place there, kept until the subagent's turn has started or cannot. */
+  kept?: { threadId: string | null; release(): void };
 }
 
 /** Running a subagent on a server it was asked onto, and getting its work back. */
 export interface SubagentServers {
   /** The server a name means and whether it can take a session now. Never another one instead. */
-  find(parentThreadId: string, name: string): Promise<{ nodeId: string; name: string } | { error: string }>;
+  find(parentThreadId: string, name: string): Promise<FoundServer | { error: string }>;
+  /** What a folder on that server goes without, told to the subagent; "" for nothing, or for the parent's own folder. */
+  leftOut?(parentThreadId: string, nodeId: string): Promise<string>;
   /** Brings a finished subagent's commits to its parent's repository, and says so for its answer; "" when it worked in the parent's own folder. */
   bringBack(childThreadId: string): Promise<string>;
+}
+
+/** Subagents on another UCCH: the cloud from a desktop, the person's own computer from the cloud (`delegation/`, plan17 D4). */
+export interface SubagentMachines {
+  /** The machine a name means; null when it is not one, but this server or a server of its own. */
+  find(parentThreadId: string, subject: string, name: string): Promise<(Machine & { server?: string }) | { error: string } | null>;
+  /** The parent's folder, and files in it that look like secrets, would be sent, and nobody has agreed to yet. */
+  folder(parentThreadId: string, nodeId: string | null): Promise<{ projectId: string; tree: string; secrets: string[] } | null>;
+  /** The most the parent itself may do: its work elsewhere may do no more. */
+  accessOf(parentThreadId: string, subject: string): Promise<DelegationAccess>;
+  start(input: DelegateRequestInput): Promise<StartedDelegation | { error: string }>;
+  wait(id: string): Promise<DelegationOutcome>;
+  /** Resolves when it is over. */
+  over(id: string): Promise<void>;
+  cancel(id: string): Promise<void>;
+  /** Stops a session's, or the one a session shows. */
+  cancelFor(threadId: string): Promise<void>;
+  running(parentThreadId: string): string[];
 }
 
 /** The parent's turn and the tool call that asked, for the card's place in the chat. */
@@ -66,6 +97,7 @@ export interface SubagentDeps {
   release?(threadId: string): void;
   notify?(parentThreadId: string, childThreadId: string, text: string): Promise<void>;
   servers?: SubagentServers;
+  machines?: SubagentMachines;
   /** The OpenRouter catalogue, for models no CLI of the person's runs. */
   catalogue(): Promise<CatalogueModel[]>;
   /** What runs OpenRouter models on this server. */
@@ -215,11 +247,13 @@ export class SubagentRunner {
 
   cancel(threadId: string): void {
     for (const [childId, run] of this.active) if (childId === threadId || run.parentThreadId === threadId) run.controller.abort();
+    void this.deps.machines?.cancelFor(threadId).catch(this.deps.onError);
   }
 
   /** The background subagents of a session still at work: they outlive its turns. */
   running(parentThreadId: string): Set<string> {
-    return new Set([...this.active].filter(([, run]) => run.parentThreadId === parentThreadId && run.background && !run.controller.signal.aborted).map(([childId]) => childId));
+    const here = [...this.active].filter(([, run]) => run.parentThreadId === parentThreadId && run.background && !run.controller.signal.aborted).map(([childId]) => childId);
+    return new Set([...here, ...(this.deps.machines?.running(parentThreadId) ?? [])]);
   }
 
   shutdown(): void {
@@ -403,6 +437,9 @@ export class SubagentRunner {
     call: SubagentCall | undefined,
     onHandle: (handle: SubagentHandle) => void,
   ): Promise<{ text: string } | { error: string }> {
+    const machine = request.server ? await this.deps.machines?.find(parentThreadId, subject, request.server) : null;
+    if (machine && "error" in machine) return machine;
+    if (machine) return this.#spawnElsewhere(machine, parentThreadId, subject, request, signal, call, onHandle);
     const launched = await this.#launch(
       parentThreadId,
       subject,
@@ -430,6 +467,100 @@ export class SubagentRunner {
       }).catch(this.deps.onError);
     }
     return running;
+  }
+
+  /**
+   * A subagent on another machine (plan17 D4). What it did is copied into a
+   * session here, which its card links to like any other. It is not this
+   * process's to keep alive: after a restart the delegation goes on, and the
+   * parent is told by a message.
+   */
+  async #spawnElsewhere(
+    machine: Machine & { server?: string },
+    parentThreadId: string,
+    subject: string,
+    request: SubagentRequest,
+    signal: AbortSignal,
+    call: SubagentCall | undefined,
+    onHandle: (handle: SubagentHandle) => void,
+  ): Promise<{ text: string } | { error: string }> {
+    const machines = this.deps.machines!;
+    const [parent] = await this.deps.db.select({ parent: threads.parentThreadId, provider: threads.provider }).from(threads).where(eq(threads.id, parentThreadId)).limit(1);
+    if (!parent) return { error: "the session that asked for this subagent is gone" };
+    if (parent.parent) return { error: "a subagent cannot start subagents of its own" };
+    const folder = await machines.folder(parentThreadId, machine.nodeId);
+    if (!folder) return { error: "the session that asked for this subagent has no folder to start from" };
+    if (folder.secrets.length && !(await this.#allowSecrets(folder.projectId, parentThreadId, machine.name, folder.secrets, signal))) {
+      return { error: `nothing was sent to ${machine.name}: the person did not allow sending files that look like secrets (${folder.secrets.slice(0, 5).join(", ")}). They can add them to .gitignore. Ask them how to go on` };
+    }
+    const placed = call ?? (await this.deps.claimCall(parentThreadId, request));
+    if (!placed) return { error: "the turn that asked for this subagent is over" };
+    if (signal.aborted) return { error: "the subagent was stopped" };
+    const provider = knownProvider(parent.provider) ?? this.deps.customProvider;
+    const started = await machines.start({
+      parentThreadId,
+      projectId: folder.projectId,
+      parentTree: folder.tree,
+      userId: subject,
+      turnId: placed.turnId,
+      parentToolUseId: placed.toolUseId,
+      description: request.description,
+      task: request.task,
+      model: request.model?.trim() || undefined,
+      server: machine.server,
+      machine: { nodeId: machine.nodeId, name: machine.name },
+      access: await machines.accessOf(parentThreadId, subject),
+      background: request.background ?? false,
+      provider,
+      secrets: folder.secrets,
+    });
+    if ("error" in started) return started;
+    const background = request.background ?? false;
+    // Before anyone else hears of it: it could be over at once.
+    const outcome = background ? null : machines.wait(started.id);
+    onHandle({ sessionId: started.threadId, hash: started.hash, subagentId: started.subagentId, provider, model: request.model ?? null, routing: `on ${machine.name}` });
+    if (!outcome) {
+      // Its parent is told by a message; this only keeps a second call from starting the same work.
+      await machines.over(started.id);
+      return { text: "" };
+    }
+    let onAbort!: () => void;
+    const stopped = new Promise<DelegationOutcome>((resolve) => {
+      onAbort = () => {
+        // A server going down stops nothing over there.
+        if (!this.#closing) void machines.cancel(started.id).catch(this.deps.onError);
+        resolve({ kind: "cancelled", error: "the subagent was stopped" });
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      const end = await Promise.race([outcome, stopped]);
+      return end.kind === "done" || end.kind === "question" ? { text: end.text } : { error: end.error };
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /** Files that look like secrets and are not ignored go nowhere without a person's word, as with Import to cloud. */
+  async #allowSecrets(projectId: string, threadId: string, machine: string, names: string[], signal: AbortSignal): Promise<boolean> {
+    const requestId = randomUUID();
+    const append = (events: DomainEvent[]) => this.deps.store.append({ projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
+    const shown = names.slice(0, 20);
+    await append([
+      {
+        type: "agent.choice_requested",
+        threadId,
+        requestId,
+        kind: "delegation_secrets",
+        title: `Send files that look like secrets to ${machine}?`,
+        detail: `Git does not ignore these, so they would go with the project: ${shown.join(", ")}${names.length > shown.length ? ` and ${names.length - shown.length} more` : ""}. To keep them here, add them to .gitignore.`,
+        options: [{ id: "allow", label: "Send them", detail: `For this project and ${machine}, from now on` }],
+      },
+    ]);
+    const answer = await this.deps.choices.wait(requestId, signal);
+    await append([{ type: "agent.choice_resolved", threadId, requestId, optionId: answer.optionId }]).catch(this.deps.onError);
+    return answer.optionId === "allow";
   }
 
   /** Harnesses a subject could run on now, less any that hit a usage limit a moment ago. */
@@ -530,7 +661,21 @@ export class SubagentRunner {
   }
 
   /** Routes a subagent, makes its session and puts its card on the parent; its turns follow. */
-  async #launch(
+  async #launch(...args: [parentThreadId: string, subject: string, request: LaunchRequest, signal: AbortSignal, place: () => Promise<SubagentCall | null>]): Promise<Launched | { error: string }> {
+    const chosen: { server: FoundServer | null } = { server: null };
+    let started = false;
+    try {
+      const launched = await this.#launchOn(chosen, ...args);
+      started = !("error" in launched);
+      return launched;
+    } finally {
+      // Its place on the server goes back when it never got there.
+      if (!started) chosen.server?.kept?.release();
+    }
+  }
+
+  async #launchOn(
+    chosen: { server: FoundServer | null },
     parentThreadId: string,
     subject: string,
     request: LaunchRequest,
@@ -555,6 +700,7 @@ export class SubagentRunner {
     // Before anything is made: a server that cannot take it is an error, never another server.
     const server = request.server ? await this.deps.servers?.find(parentThreadId, request.server) ?? { error: "this server has no other servers" } : null;
     if (server && "error" in server) return server;
+    chosen.server = server;
     const parentProvider = request.author?.provider ?? knownProvider(parent.provider) ?? this.deps.customProvider;
 
     const [lastTurn] = request.author
@@ -624,6 +770,7 @@ export class SubagentRunner {
     const made = created.events.find((stored) => stored.event.type === "thread.created")?.event;
     if (made?.type !== "thread.created" || !made.hash) return { error: "could not start the subagent's session" };
     const childId = made.threadId;
+    if (server?.kept) server.kept.threadId = childId;
     const controller = new AbortController();
     if (signal.aborted) controller.abort();
     if (!request.background) {
@@ -638,7 +785,7 @@ export class SubagentRunner {
     const subagentId = randomUUID();
     const started = Date.now();
     /** For its card, whatever harness it is on. */
-    const where = server ? ` on ${server.name}` : "";
+    const where = server ? ` on ${server.name}${server.reason ? ` (chosen: ${server.reason})` : ""}` : "";
     const onParent = (batch: DomainEvent[]) => {
       const events = batch.map((event) => (event.type === "agent.subagent_routed" && where ? { ...event, routing: `${event.routing}${where}` } : event));
       return this.deps.store
@@ -723,10 +870,13 @@ export class SubagentRunner {
     const run = async (text: string): Promise<RunOutcome> => {
       if (server) {
         const failed = await this.#folderReady(childId, childSignal);
+        if (failed) server.kept?.release();
         if (failed) return childSignal.aborted ? { kind: "cancelled", error: failed } : { kind: "failed", error: `could not start on ${server.name}: ${failed}` };
       }
-      const outcome = await work(text);
-      const note = server && this.deps.servers ? await this.deps.servers.bringBack(childId) : "";
+      const without = server && turnsRun === 0 ? await this.deps.servers?.leftOut?.(parentThreadId, server.nodeId).catch(() => "") : "";
+      const outcome = await work(without ? `${text}\n\n${without}` : text);
+      const brought = server && this.deps.servers ? await this.deps.servers.bringBack(childId) : "";
+      const note = [server?.reason ? `It ran on ${server.name}, chosen by UCCH: ${server.reason}.` : "", brought].filter(Boolean).join("\n");
       if (!note) return outcome;
       return outcome.kind === "done" ? { ...outcome, text: `${outcome.text}\n\n${note}` } : { ...outcome, error: `${outcome.error}\n\n${note}` };
     };
@@ -906,6 +1056,7 @@ export class SubagentRunner {
       finish,
       abort: () => controller.abort(),
       close: () => {
+        server?.kept?.release();
         this.active.delete(childId);
         controller.abort();
         this.deps.release?.(childId);
@@ -927,7 +1078,7 @@ export class SubagentRunner {
       if (signal.aborted) onAbort();
       // It may have been ready before anyone listened.
       const [row] = await this.deps.db.select({ state: threads.worktreeState, error: threads.worktreeError }).from(threads).where(eq(threads.id, threadId)).limit(1);
-      if (row?.state === "failed") settle(row.error ?? "its folder could not be made");
+      if (row?.state === "error") settle(row.error ?? "its folder could not be made");
       else if (row?.state !== "creating") settle(null);
       return await done;
     } finally {

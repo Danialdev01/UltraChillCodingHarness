@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { LOCAL_NODE_ID } from "../../packages/protocol/src/index.js";
 import { ProjectMover } from "../../apps/server/src/nodes/project-move.js";
 import { ReplicationRelay, localJournals } from "../../apps/server/src/nodes/replication.js";
+import { keptRepo, keptRepoRoot, keptRepoScope } from "../../apps/server/src/nodes/storage.js";
+import { registry as metrics } from "../../apps/server/src/metrics.js";
 import { RunGate } from "../../apps/server/src/nodes/run-gate.js";
 import { ProjectGit } from "../../apps/server/src/project-git.js";
 import { sessionTree } from "../../apps/server/src/trees.js";
@@ -58,9 +61,12 @@ beforeAll(async () => {
   b = await h.addNode("vps-b");
   gate = new RunGate();
   relay = new ReplicationRelay({ store: h.store, registry: h.registry, journals: localJournals(h.mainRoot) });
-  git = new ProjectGit(h.mainRoot, undefined, (p, hash) => h.resolver.sessionElsewhere(p, hash));
+  git = new ProjectGit(h.mainRoot, undefined, (p, hash) => h.resolver.sessionElsewhere(p, hash), async (p, hash) => {
+    const nodeId = await h.resolver.nodeOfSession(p, hash);
+    return nodeId ? keptRepo(h.mainRoot, p, nodeId) : null;
+  });
   settled = [];
-  h.store.addWorkspace(W, {}, { projects: [1, 2, 3, 4, 5, 6, 7].map(pid) });
+  h.store.addWorkspace(W, {}, { projects: [1, 2, 3, 4, 5, 6, 7, 8].map(pid) });
 }, 60_000);
 afterAll(() => h.close());
 
@@ -164,6 +170,53 @@ describe("a subagent on another server", () => {
     await writeFile(join(rootOn(b), ".worktrees", P, H, "deep.txt"), "d\n");
     const back = await git.importClone(P, H, `ucch/${H}`, parent, "Deep");
     expect(await out(join(rootOn(a), ".worktrees", P, "bbbbbb123456"), "rev-parse", `ucch/${H}`)).toBe(back.head);
+  }, 60_000);
+});
+
+describe("a second clone on a server", () => {
+  const P = pid(8);
+  const H = ["eeeeee000001", "eeeeee000002", "eeeeee000003"];
+  const sent = () => metrics.counter("ucch_node_link_bytes_total", "").values()[[a.id, "out", "payload"].join("\u0001")] ?? 0;
+  const cloned = async (n: number) => {
+    h.store.sessions.set(`${P}/${H[n]!}`, { threadId: `eeeeeeee-eeee-4eee-8eee-${String(n).padStart(12, "0")}`, nodeId: a.id });
+    const before = sent();
+    await git.addWorktree(P, H[n]!, `ucch/${H[n]!}`, "main");
+    return sent() - before;
+  };
+  const treeOf = (n: number) => join(rootOn(a), ".worktrees", P, H[n]!);
+
+  it("is sent the new commits only, and is whole by itself", async () => {
+    const repo = join(h.mainRoot, P);
+    await repoAt(repo);
+    // Random bytes: git cannot make them smaller.
+    await writeFile(join(repo, "big.bin"), randomBytes(2_000_000));
+    await run("git", ["-C", repo, ...ID, "add", "."]);
+    await run("git", ["-C", repo, ...ID, "commit", "-qm", "big"]);
+    expect(await cloned(0)).toBeGreaterThan(2_000_000);
+    await writeFile(join(repo, "small.txt"), "small\n");
+    await run("git", ["-C", repo, ...ID, "add", "."]);
+    await run("git", ["-C", repo, ...ID, "commit", "-qm", "small"]);
+    expect(await cloned(1)).toBeLessThan(20_000);
+    expect(await readFile(join(treeOf(1), "small.txt"), "utf8")).toBe("small\n");
+    expect((await readFile(join(treeOf(1), "big.bin"))).equals(await readFile(join(repo, "big.bin")))).toBe(true);
+    expect(await out(treeOf(1), "rev-parse", "HEAD")).toBe(await out(repo, "rev-parse", "main"));
+  }, 60_000);
+
+  it("gets everything again when what the server kept is damaged", async () => {
+    const kept = join(rootOn(a), keptRepoRoot(P, a.id));
+    await writeFile(join(kept, "HEAD"), "nonsense");
+    expect(await cloned(2)).toBeGreaterThan(2_000_000);
+    expect(await readFile(join(treeOf(2), "small.txt"), "utf8")).toBe("small\n");
+  }, 60_000);
+
+  it("leaves nothing kept once the project is gone", async () => {
+    await h.store.addCleanup({ scope: keptRepoScope(P), nodeId: a.id, roots: [keptRepoRoot(P, a.id)], deleteAfter: new Date(0) });
+    // The damaged one was thrown away; the clone after it went without.
+    await mkdir(join(rootOn(a), keptRepoRoot(P, a.id)), { recursive: true });
+    await mover().sweep();
+    expect(existsSync(join(rootOn(a), keptRepoRoot(P, a.id)))).toBe(false);
+    // A clone never needs it again.
+    expect(await out(treeOf(0), "fsck")).toBe("");
   }, 60_000);
 });
 

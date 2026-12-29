@@ -2,12 +2,13 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LinkChannel, memoryTransportPair } from "../../packages/node-link/src/index.js";
-import { MAIN_TO_NODE, NODE_HEARTBEAT_MS, NODE_PROTOCOL, type NodeFrame } from "../../packages/protocol/src/index.js";
+import { NODE_HEARTBEAT_MS, NODE_PROTOCOL, type NodeFrame } from "../../packages/protocol/src/index.js";
 import { setStorageRouter } from "../../packages/workspace-fs/src/index.js";
 import type { NodeConfig } from "../../apps/headless/src/config.js";
 import { loadOrCreateIdentity, signBoxKey, signChallenge } from "../../apps/headless/src/identity.js";
 import { CAPABILITIES, HeadlessNode, type HeadlessNodeOptions } from "../../apps/headless/src/node.js";
 import { NodeRegistry } from "../../apps/server/src/nodes/registry.js";
+import { RemoteRuns, setRemoteRuns } from "../../apps/server/src/nodes/remote-runs.js";
 import { StorageResolver } from "../../apps/server/src/nodes/storage.js";
 import { JOIN_TOKEN_TTL_MS, MemoryNodeStore } from "../../apps/server/src/nodes/store.js";
 import { CredentialVault, MemoryVaultStore } from "../../apps/server/src/nodes/credential-vault.js";
@@ -34,6 +35,7 @@ export interface Harness {
   store: MemoryNodeStore;
   registry: NodeRegistry;
   resolver: StorageResolver;
+  runs: RemoteRuns;
   /** Main's login vault over `credsRoot` (plan10 E). */
   vault: CredentialVault;
   vaultStore: MemoryVaultStore;
@@ -46,7 +48,11 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-function configFor(dataDir: string, name: string): NodeConfig {
+async function waitUp(registry: NodeRegistry, nodeId: string): Promise<void> {
+  while (!registry.isOnline(nodeId)) await new Promise((r) => setTimeout(r, 5));
+}
+
+export function configFor(dataDir: string, name: string): NodeConfig {
   return {
     mainUrl: "https://main.invalid",
     joinToken: null,
@@ -68,7 +74,7 @@ function configFor(dataDir: string, name: string): NodeConfig {
   };
 }
 
-export async function createHarness(options: { now?: () => number; handlers?: ConstructorParameters<typeof NodeRegistry>[0]["handlers"] } = {}): Promise<Harness> {
+export async function createHarness(options: { now?: () => number; handlers?: ConstructorParameters<typeof NodeRegistry>[0]["handlers"]; detachMs?: number; fenceMs?: number } = {}): Promise<Harness> {
   const base = await mkdtemp(join(tmpdir(), "ucch-harness-"));
   const mainRoot = join(base, "main", "workspaces");
   await mkdir(mainRoot, { recursive: true });
@@ -77,7 +83,9 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
   const store = new MemoryNodeStore(options.now);
   const vaultStore = new MemoryVaultStore();
   const vault: CredentialVault = new CredentialVault({ credsRoot, store: vaultStore, boxKeyOf: (id) => registry.state(id)?.boxKey ?? null });
+  let prepare: NonNullable<ConstructorParameters<typeof NodeRegistry>[0]["prepare"]> = async () => {};
   const registry: NodeRegistry = new NodeRegistry({
+    prepare: (...args) => prepare(...args),
     store,
     mainVersion: "0.1.0",
     boxKey: vault.box.publicKey,
@@ -86,6 +94,10 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
   });
   const resolver = new StorageResolver({ store, registry, workspaceRoot: mainRoot });
   resolver.install();
+  const fences = async (nodeId: string) => (await store.fencedOn(nodeId)).map((workspaceId) => ({ workspaceId, ms: options.fenceMs ?? 25_000 }));
+  const runs = new RemoteRuns({ registry, fenced: async (id) => Boolean((await store.placementOf(id))?.secondaryNodeId), ...(options.detachMs ? { detachMs: options.detachMs } : {}), ...(options.fenceMs ? { fenceMs: options.fenceMs } : {}) });
+  prepare = async (nodeId, channel, features) => runs.reconcile(nodeId, channel, features, await fences(nodeId));
+  setRemoteRuns(runs);
   const nodes: HarnessNode[] = [];
 
   const addNode: Harness["addNode"] = async (name, nodeOptions = {}) => {
@@ -109,7 +121,7 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
         const [mainSide, nodeSide] = memoryTransportPair();
         const channel: LinkChannel = new LinkChannel(nodeSide, {
           handlers,
-          serves: MAIN_TO_NODE,
+          serves: node.serves,
           checkFence: (method, _p, generation, workspaceId) => node.placements.check(method, generation, workspaceId),
           maxConcurrent: 256,
           onFrame: (frame: NodeFrame) => {
@@ -117,13 +129,16 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
             else if (frame.t === "ready") {
               node.placements.replaceAll(frame.placements);
               node.mainBoxKey = frame.mainBoxKey ?? null;
+              node.mainFeatures = frame.features ?? [];
               node.attach(channel);
               current = channel;
               if (!options.now) {
                 beat = setInterval(() => void node.heartbeat(channel), NODE_HEARTBEAT_MS);
                 beat.unref();
               }
-              resolve();
+              void node.creds.flushUnsent();
+              // Up for main's callers only once it has reconciled what runs here.
+              void waitUp(registry, row.id).then(resolve);
             }
           },
           onClose: (code, reason) => {
@@ -160,6 +175,7 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
     store,
     registry,
     resolver,
+    runs,
     vault,
     vaultStore,
     mainRoot,
@@ -168,6 +184,7 @@ export async function createHarness(options: { now?: () => number; handlers?: Co
     addNode,
     async close() {
       setStorageRouter(null);
+      setRemoteRuns(null);
       for (const n of nodes) {
         n.disconnect();
         await n.node.stop().catch(() => {});

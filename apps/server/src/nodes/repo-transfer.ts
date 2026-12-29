@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createReadStream, createWriteStream, lstat, mkdir, readdir, rm } from "@ucch/workspace-fs/fs";
 import { WITHOUT_SHARED_AGENT_FILES } from "../agent-shared-files.js";
@@ -20,7 +20,7 @@ import { runGit, type GitRunOptions } from "../git-exec.js";
 
 /** A big repository over a slow line: minutes, not the minute other git calls get. */
 export const TRANSFER_TIMEOUT_MS = 30 * 60_000;
-const SPOOL = ".git/ucch-transfer";
+const SPOOL = "ucch-transfer";
 
 export interface CommitAuthor {
   name: string;
@@ -29,7 +29,7 @@ export interface CommitAuthor {
 
 const SNAPSHOT_AUTHOR: CommitAuthor = { name: "UCCH", email: "ucch@localhost" };
 
-const git = (dir: string, argv: string[], options: GitRunOptions = {}, timeoutMs = 60_000) =>
+export const git = (dir: string, argv: string[], options: GitRunOptions = {}, timeoutMs = 60_000) =>
   runGit(["-c", "core.hooksPath=/dev/null", ...argv], dir, timeoutMs, options);
 
 /**
@@ -46,7 +46,7 @@ export async function isClone(tree: string): Promise<boolean> {
   }
 }
 
-async function hasCommit(dir: string, sha: string): Promise<boolean> {
+export async function hasCommit(dir: string, sha: string): Promise<boolean> {
   return git(dir, ["cat-file", "-e", `${sha}^{commit}`], { read: true }).then(
     () => true,
     () => false,
@@ -67,21 +67,25 @@ export async function sendCommit(input: { from: string; to: string; sha: string;
   const have: string[] = [];
   for (const known of input.known ?? []) if ((await hasCommit(from, known)) && (await hasCommit(to, known))) have.push(known);
   const id = randomBytes(8).toString("hex");
-  const file = `${SPOOL}/${id}.bundle`;
+  // Inside git's own folder, which a bare repository is and a checkout has.
+  const spoolOf = async (dir: string) => ((await lstat(join(dir, ".git")).catch(() => null)) ? `.git/${SPOOL}` : SPOOL);
+  const [out, into] = await Promise.all([spoolOf(from), spoolOf(to)]);
+  const sending = `${out}/${id}.bundle`;
+  const received = `${into}/${id}.bundle`;
   // A bundle carries refs, not bare commits.
   const carrier = `refs/ucch/transfer/${id}`;
   try {
-    await mkdir(join(from, SPOOL), { recursive: true });
-    await mkdir(join(to, SPOOL), { recursive: true });
+    await mkdir(join(from, out), { recursive: true });
+    await mkdir(join(to, into), { recursive: true });
     await git(from, ["update-ref", carrier, sha]);
-    await git(from, ["bundle", "create", "--quiet", file, carrier, ...have.map((h) => `^${h}`)], {}, TRANSFER_TIMEOUT_MS);
-    await pipeline(createReadStream(join(from, file)), createWriteStream(join(to, file)));
+    await git(from, ["bundle", "create", "--quiet", sending, carrier, ...have.map((h) => `^${h}`)], {}, TRANSFER_TIMEOUT_MS);
+    await pipeline(createReadStream(join(from, sending)), createWriteStream(join(to, received)));
     // `+`: a session's branch is the session's, amended commits and all.
-    await git(to, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `+${carrier}:${ref}`], {}, TRANSFER_TIMEOUT_MS);
+    await git(to, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", received, `+${carrier}:${ref}`], {}, TRANSFER_TIMEOUT_MS);
   } finally {
     await Promise.allSettled([
-      rm(join(from, file), { force: true }),
-      rm(join(to, file), { force: true }),
+      rm(join(from, sending), { force: true }),
+      rm(join(to, received), { force: true }),
       git(from, ["update-ref", "-d", carrier]),
     ]);
   }
@@ -110,17 +114,62 @@ export async function snapshotCommit(dir: string, message: string, author: Commi
   }
 }
 
+const KEPT_REFS = "refs/ucch/kept";
+/** Base branches a kept repository remembers the last commit of; what they share is stored once. */
+const KEPT_MAX = 20;
+
+/**
+ * Brings `sha` to a clone by way of the commits its server kept from earlier
+ * clones, so only what is new crosses the network. False when that did not
+ * work: the kept repository is thrown away, and the clone gets everything.
+ */
+async function fetchThroughKept(input: { from: string; tree: string; sha: string; baseBranch: string; kept: string }): Promise<boolean> {
+  const { from, tree, sha, baseBranch, kept } = input;
+  try {
+    if (!(await lstat(join(kept, "HEAD")).catch(() => null))) {
+      await mkdir(kept, { recursive: true });
+      await git(kept, ["init", "--quiet", "--bare"]);
+    }
+    const listed = await git(kept, ["for-each-ref", "--sort=-committerdate", "--format=%(objectname) %(refname)", KEPT_REFS], { read: true });
+    const refs = listed.split("\n").filter(Boolean).map((line) => line.split(" ") as [string, string]);
+    // One name per base branch, whatever characters are in it.
+    const ref = `${KEPT_REFS}/${createHash("sha256").update(baseBranch).digest("hex").slice(0, 16)}`;
+    await sendCommit({ from, to: kept, sha, ref, known: refs.map(([known]) => known) });
+    for (const [, old] of refs.slice(KEPT_MAX)) if (old !== ref) await git(kept, ["update-ref", "-d", old]);
+    // Named from where the clone is: the same words on main and on any server.
+    await git(tree, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", relative(tree, kept), `+${ref}:${CLONE_BASE_REF}`], {}, TRANSFER_TIMEOUT_MS);
+    return true;
+  } catch {
+    await rm(kept, { recursive: true, force: true }).catch(() => {});
+    return false;
+  }
+}
+
+/**
+ * What a clone of this folder goes without: the names git ignores in it,
+ * folders as one name each. `.env` is why a task that worked here can fail there.
+ */
+export async function ignoredNames(dir: string, max = 20): Promise<{ names: string[]; more: number }> {
+  const text = await git(dir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { read: true });
+  // The project's shared `.agent` files are put in every session's folder.
+  const names = text.split("\0").filter((n) => n && !n.startsWith(".agent/"));
+  // The short, shallow ones first: a setting at the top matters more than a cache deep down.
+  names.sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+  return { names: names.slice(0, max), more: Math.max(0, names.length - max) };
+}
+
 /** Where a clone remembers the commit it started from. */
 export const CLONE_BASE_REF = "refs/ucch/base";
 
 /**
  * Makes a session's folder as a clone of its own: `branch`, checked out at
  * `sha`, with `baseBranch` beside it for "commits since". `origin` is the
- * project's, so pushes and pull requests work from it as from anywhere.
+ * project's, so pushes and pull requests work from it as from anywhere
+ * (`remoteOf` when `from` is only where the commits are).
  * A clone that fails part-way is removed.
  */
-export async function createClone(input: { from: string; tree: string; sha: string; branch: string; baseBranch: string }): Promise<void> {
-  const { from, tree, sha, branch, baseBranch } = input;
+export async function createClone(input: { from: string; tree: string; sha: string; branch: string; baseBranch: string; kept?: string | null; remoteOf?: string }): Promise<void> {
+  const { from, tree, sha, branch, baseBranch, kept } = input;
   // Never over something: the folder is the session's work, if it exists.
   const there = await readdir(tree).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -131,10 +180,10 @@ export async function createClone(input: { from: string; tree: string; sha: stri
   await mkdir(tree, { recursive: true });
   try {
     await git(tree, ["init", "--quiet", "-b", branch]);
-    await sendCommit({ from, to: tree, sha, ref: CLONE_BASE_REF });
+    if (!kept || !(await fetchThroughKept({ from, tree, sha, baseBranch, kept }))) await sendCommit({ from, to: tree, sha, ref: CLONE_BASE_REF });
     await git(tree, ["update-ref", `refs/heads/${baseBranch}`, sha]);
     const config = async (key: string) =>
-      (await git(from, ["config", "--get", key], { okExitCodes: [0, 1], read: true }).catch(() => "")).trim();
+      (await git(input.remoteOf ?? from, ["config", "--get", key], { okExitCodes: [0, 1], read: true }).catch(() => "")).trim();
     const origin = await config("remote.origin.url");
     if (origin) await git(tree, ["remote", "add", "origin", origin]);
     for (const key of ["user.name", "user.email"]) {

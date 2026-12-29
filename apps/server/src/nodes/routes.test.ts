@@ -214,7 +214,14 @@ describe("installer endpoints", () => {
     const spent = await t.app.inject({ method: "GET", url: `/api/nodes/install.sh?token=${token}` });
     expect(spent.statusCode).toBe(410);
     expect(spent.body).toContain("exit 1");
-    expect((await t.app.inject({ method: "GET", url: "/api/nodes/install.sh" })).statusCode).toBe(410);
+    // Without a token it is not a refusal: the server asks, and an admin approves it (plan17 D9).
+    const asks = await t.app.inject({ method: "GET", url: "/api/nodes/install.sh" });
+    expect(asks.statusCode).toBe(200);
+    expect(asks.body).toMatch(/^UCCH_JOIN_TOKEN=$/m);
+    expect(asks.body).toContain("dist/ucch-node");
+    const asksOnWindows = await t.app.inject({ method: "GET", url: "/api/nodes/install.ps1" });
+    // The lines added after the block start on a line of their own.
+    expect(asksOnWindows.body).not.toContain("-NoNewline");
   });
 
   it("pull a named image instead of building", async () => {

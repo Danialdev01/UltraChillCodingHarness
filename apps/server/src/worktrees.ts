@@ -15,6 +15,8 @@ export interface WorktreeOptions {
   projectGit?: ProjectGit;
   /** The folder a thread works in: what a subagent on another server starts from. */
   treeOf?: (threadId: string) => Promise<string | null>;
+  /** The commits that came with another machine's work, and the repository they were put in (`delegation/git.ts`). */
+  received?: (delegationId: string, hash: string) => Promise<{ from: string; sha: string } | null>;
 }
 
 /**
@@ -46,8 +48,9 @@ export class WorktreeReactor {
 
   react(_command: Command, batch: readonly DomainEvent[]): void {
     for (const event of batch) {
-      // A thread made in another's worktree has one already.
-      if (event.type === "thread.created" && event.branch && event.baseBranch && event.hash && !event.worktreeOf) {
+      // A thread made in another's worktree has one already; one that is
+      // being moved here gets its folder from what came with it (`delegation/arrive.ts`).
+      if (event.type === "thread.created" && event.branch && event.baseBranch && event.hash && !event.worktreeOf && !event.arriving) {
         this.worker.push(event);
       }
     }
@@ -61,7 +64,11 @@ export class WorktreeReactor {
     try {
       // The branch is `ucch/{hash}`, made by `decide()`, forked in the
       // project's own repository from the base the session was created on.
-      if (event.parentThreadId) {
+      if (event.delegationId) {
+        const received = await this.options.received?.(event.delegationId, event.hash!);
+        if (!received) throw new Error("the commits this session starts from are gone");
+        await this.#git.cloneReceived(event.projectId, event.hash!, event.branch!, event.baseBranch!, received);
+      } else if (event.parentThreadId) {
         const parent = await this.options.treeOf?.(event.parentThreadId);
         if (!parent) throw new Error("the session that asked for this subagent has no folder to start from");
         await this.#git.cloneFrom(event.projectId, parent, event.hash!, event.branch!, event.baseBranch!);

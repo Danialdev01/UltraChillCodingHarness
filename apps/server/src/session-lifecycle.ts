@@ -65,6 +65,8 @@ export interface SessionLifecycleDeps {
    * the hash it names). None when absent.
    */
   sharers?(session: SessionRecord): Promise<TreeSharers>;
+  /** Why the session must be left alone right now (it is being moved, or its work went elsewhere), or null. */
+  held?(session: SessionRecord, then: "settle" | "discard"): Promise<string | null>;
   /** Checks drafts/activity again immediately before automatic removal. */
   hasActivity?(session: SessionRecord): Promise<boolean>;
   /** Deletes the thread row; its events and turns go with it. */
@@ -146,6 +148,7 @@ export class SessionLifecycle {
 
   /** Removes the session only if it is empty. Never commits or pushes. */
   async removeIfEmpty(session: SessionRecord): Promise<boolean> {
+    if (await this.deps.held?.(session, "discard")) return false;
     if (session.usedAt || await this.deps.hasActivity?.(session)) return false;
     // A worktree still being prepared cannot be inspected safely.
     if (session.branch && session.worktreeState !== "ready") return false;
@@ -168,6 +171,7 @@ export class SessionLifecycle {
    * one (the last of them): both are simply removed, as before.
    */
   async settle(session: SessionRecord): Promise<SettleResult> {
+    await this.#free(session, "settle");
     const inspection = await this.inspect(session);
     SessionLifecycle.#idle(inspection, "settle");
 
@@ -253,9 +257,15 @@ export class SessionLifecycle {
    * when they chose not to commit.
    */
   async discard(session: SessionRecord): Promise<void> {
+    await this.#free(session, "discard");
     const inspection = await this.inspect(session);
     SessionLifecycle.#idle(inspection, "discard it");
     await this.#remove(session, null, inspection.sharers.count > 0);
+  }
+
+  async #free(session: SessionRecord, then: "settle" | "discard"): Promise<void> {
+    const held = await this.deps.held?.(session, then);
+    if (held) throw new SessionBusyError(held);
   }
 
   /** Refuses while an agent works in the session's worktree. */

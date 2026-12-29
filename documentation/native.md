@@ -31,6 +31,8 @@ Open **Settings → AI providers** from a local project. Sign in separately to C
 
 File sync is optional. Select a cloud workspace during creation or in the project’s device settings. Review what the workspace will receive before enabling it. Stopping sync leaves both copies in place.
 
+Your computer decides which folders sync. When the server names a folder this computer has not approved, the app asks you once and shows the path. Until you agree, nothing in it is read or written. Git's settings and hooks (`.git/config`, `.git/hooks`) never come from the server, because they can run commands on your computer.
+
 - **Offline:** after the first sign-in, projects on this computer open without a connection. Cloud projects show as unavailable.
 - **Log out:** this hides the projects on this computer until their owner signs in again. The files stay where they are.
 - **Change server:** choose **Change server…** in the tray menu, or on the page shown when the server cannot be reached. After you confirm, you are signed out and this computer is unlinked from the old server. Local projects stay in place, and belong to the first account that signs in on the new server. File sync with the old server stops.
@@ -45,6 +47,48 @@ To build the Linux app from source instead, run `bash scripts/desktop/build-linu
 - **Sync** is intended for work that can move between your computer and the server. Only enable it for files you can share with the workspace. Verify that changes arrived on the other machine before removing a local copy.
 
 Desktop features depend on the installed build. See the [implementation checklist](plan/plan14.md#implementation-checklist) for features still in development. Keep an independent backup of local work. Signing out a device does not back up its files.
+
+## Send work to the cloud
+
+In a project on this computer, ask the agent to run something on a server: "run the tests on worker-1", or "on whichever server has room". The project must also exist in your cloud account, from the same Git repository. If none or more than one matches, the agent is told which there are.
+
+- Your uncommitted changes go along. Files git ignores do not. Files that look like secrets and are not ignored are named first, and you decide.
+- The work gets no more permission than the session that asked for it.
+- You can close the laptop. The work goes on, and the session here continues with the result when the laptop is back.
+- Changes come back as a branch. Nothing is merged by itself.
+
+## Work from the cloud
+
+Off until you turn it on, and only in the app on this computer: **Settings → Account → Work from the cloud**. Choose a project or all of them, what an agent may do, whether each task asks first, and how many may run at once. A permission ends after 30 days without use. The web shows these permissions and can remove them, not add them.
+
+Then choose **New session → Run on → My computer** in the browser or on your phone. The computer asks **Run this on your computer?** and shows the project, the level and the size. A request nobody answers ends after 10 minutes. You follow and answer the session from the web. **Finish and bring changes back** ends it and puts its changes on a branch.
+
+The tray menu shows what runs for the cloud, with **Stop all**.
+
+The work happens in a separate copy of the project, but it is **not** a sandbox: its commands run as your user and can read your files. The conversation, with any code in it, is also kept on the cloud server.
+
+## Move a session
+
+A session can move between this computer and the cloud, for example before you close the laptop.
+
+- **To the cloud:** choose **Move to the cloud…** in the session's menu, or **Move a session to the cloud…** in the tray menu. The tray opens the session on screen, or the last one you worked in.
+- **To a computer:** choose **Move…** in the session's menu in the browser. The computer must allow work from the cloud, and always asks before it takes a session.
+
+The conversation, commits and uncommitted changes go along. The dialog names the files git ignores and copies only those you tick. It asks before it sends more than 500 MB, or files that look like secrets. Pictures in earlier messages stay behind. The agent's next turn starts from a summary of the conversation. Only the person who started a session can move it this way.
+
+**Only one copy can be worked in.** While the move runs, a line above the message box says how far it is:
+
+| You see | What it means |
+| --- | --- |
+| **Stop the move** | Nothing has switched. The session stays here. |
+| **Continue here** | This copy is closed, but the other side has not been asked to take over. You can go on here. |
+| Neither | The other side may have taken over. UCCH asks until it answers. |
+| **Make a copy here** | The other side does not answer, or knows nothing of the session any more. This starts a *new* session from the copy here. The other one may still exist. |
+| **Open there** | Done. This copy stays, read-only. Settle it when you no longer need it. |
+
+A read-only copy takes no messages. Its files are not locked: you can still change them in your editor, and those changes do not follow the session.
+
+A move to the cloud leaves your project folder as it is. A session that comes to this computer works in its own copy of the project, never in your folder.
 
 ## Import a project to the cloud
 
@@ -69,5 +113,7 @@ Choose **Check updates** in the account menu at the bottom of the sidebar. It sa
 The app also checks every 15 minutes, and installs those updates in an idle period. **Check for updates** in the tray menu does the same as the button. A build from source cannot update itself. If the new application fails its health check, the updater attempts to restore the previous version.
 
 If startup repeatedly fails, quit UCCH from the tray and preserve the entire application data directory before reinstalling. Keep the database and its backups together. Never send the keys directory or cached credentials in a support request.
+
+If this computer does not connect, open **Settings → Account → This computer** on the computer's own page and choose **Check connection**. It checks the server's name, certificate, answer, clock and live connection, then the version and the disk, and says what to do about the first problem. **Copy report** copies the result for whoever runs the server. It includes the server's address, and no project, file or folder.
 
 For a lost computer, revoke its entry in **Desktop apps** and rotate any credentials accessible on that machine. A disconnected computer cannot receive a revocation until it reconnects.

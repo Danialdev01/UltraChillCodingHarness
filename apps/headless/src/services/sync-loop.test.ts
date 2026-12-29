@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -163,4 +164,69 @@ it("filters native project secrets, history and local ignore entries", async () 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+describe("a folder main names", () => {
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  /** Main holding these files, as `syncOnce` reads it. */
+  function mainWith(files: Record<string, string>, localPath: string) {
+    const store = new Map(Object.values(files).map((text) => [sha(text), Buffer.from(text)]));
+    const written: string[] = [];
+    const main = fakeMain({
+      "sync.projects": () => ({ projects: [{ projectId: P, localPath, threads: [] }] }),
+      "sync.index": () => ({ files: Object.entries(files).map(([path, text]) => ({ path, vector: { local: 1 }, sha256: sha(text), size: text.length })) }),
+      "sync.read": (p) => {
+        const text = files[p.path as string]!;
+        return { manifest: { sha256: sha(text), size: text.length, chunks: [{ sha256: sha(text), size: text.length }] } };
+      },
+      "sync.chunk.get": (p) => ({ data: store.get(p.sha256 as string)?.toString("base64") ?? null }),
+      "sync.chunks.missing": (p) => ({ missing: (p.sha256 as string[]).filter((s) => !store.has(s)) }),
+      "sync.chunk.put": (p) => (store.set(p.sha256 as string, Buffer.from(p.data as string, "base64")), { ok: true }),
+      "sync.write": (p) => (written.push(p.path as string), { ok: true, reason: null }),
+      "sync.record": () => ({ ok: true }),
+      "sync.done": () => ({ ok: true }),
+    });
+    return { ...main, written };
+  }
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ucch-sync-roots-"));
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it("is neither read nor written until a person here agrees, and asks once", async () => {
+    const root = join(dir, "secret");
+    await mkdir(root);
+    await writeFile(join(root, "mine.txt"), "private");
+    const main = mainWith({ "new.txt": "from main" }, root);
+    const asked: string[] = [];
+    const options = { nodeId: () => "d1", stateDir: join(dir, "state"), onUnapproved: (_id: string, path: string) => void asked.push(path) };
+    const loop = new DeviceSyncLoop(options);
+    for (let i = 0; i < 3; i++) await expect(loop.syncProject(main.call, P, root)).rejects.toThrow(/agreed to sync/);
+    expect(asked).toEqual([root]);
+    expect(main.of("sync.index")).toEqual([]);
+    expect(main.written).toEqual([]);
+
+    await loop.approve(P, root);
+    await loop.syncProject(main.call, P, root);
+    expect(await readFile(join(root, "new.txt"), "utf8")).toBe("from main");
+    expect(main.written).toEqual(["mine.txt"]);
+
+    // The agreement is for that folder, and outlives a restart.
+    const again = new DeviceSyncLoop(options);
+    await again.syncProject(main.call, P, root);
+    await expect(again.syncProject(main.call, P, dir)).rejects.toThrow(/agreed to sync/);
+    await symlink(dir, join(dir, "link"));
+    await expect(again.syncProject(main.call, P, join(dir, "link"))).rejects.toThrow(/agreed to sync/);
+  });
+
+  it("takes neither git's config and hooks nor a path outside the folder", async () => {
+    const root = join(dir, "p");
+    const main = mainWith({ "../escape.txt": "x", ".git/config": "[core]\n\tfsmonitor = evil", ".git/hooks/pre-commit": "evil", ".git/HEAD": "ref: refs/heads/main\n", ".git/refs/heads/config": "abc", "sub/.git": "gitdir: ../evil", "ok.txt": "ok" }, root);
+    const loop = new DeviceSyncLoop({ nodeId: () => "d1", stateDir: join(dir, "state"), refreshGit: async () => {} });
+    await loop.approve(P, root);
+    const report = await loop.syncProject(main.call, P, root);
+    expect(report.pulled.sort()).toEqual([".git/HEAD", ".git/refs/heads/config", "ok.txt"]);
+    for (const path of ["../escape.txt", ".git/config", ".git/hooks/pre-commit", "sub/.git"]) await expect(readFile(join(root, path))).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });

@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { agentMessages, agentRuns, nodes, projects, threads, turns, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
+import { agentMessages, agentRuns, delegations, nodes, projects, threads, turns, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
 import { can, type Command, type DomainEvent } from "@ucch/protocol";
 import type { Principal } from "./auth.js";
 import type { EngineResult } from "./engine.js";
@@ -240,7 +240,9 @@ export class AgentMessaging {
    */
   async recover(options: { resume?: (run: RecoveredRun) => Promise<boolean>; now?: () => number } = {}): Promise<void> {
     const now = options.now ?? Date.now;
-    const interrupted = await openSubagentRuns(this.db);
+    // Work on another machine did not stop with this server: its delegation follows it on.
+    const elsewhere = new Set((await this.db.select({ id: delegations.agentRunId }).from(delegations).where(eq(delegations.role, "origin"))).map((row) => row.id));
+    const interrupted = (await openSubagentRuns(this.db)).filter((run) => !elsewhere.has(run.id));
     for (const run of interrupted) {
       const [thread] = await this.db.select().from(threads).where(eq(threads.id, run.parentThreadId)).limit(1);
       if (!thread) continue;

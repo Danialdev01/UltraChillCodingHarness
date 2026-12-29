@@ -116,7 +116,7 @@ describe("AgentMessaging", () => {
 
 
 it("recovers interrupted child ownership without restarting its task", async () => {
-  const { service, dispatch, events } = setup([[{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: false }], [{ id: THREAD, projectId: PROJECT }], []]);
+  const { service, dispatch, events } = setup([[], [{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: false }], [{ id: THREAD, projectId: PROJECT }], []]);
   await service.recover();
   expect(dispatch).not.toHaveBeenCalled();
   expect(events).toEqual(expect.arrayContaining([
@@ -125,12 +125,21 @@ it("recovers interrupted child ownership without restarting its task", async () 
   ]));
 });
 
+it("leaves a child that works on another machine to its delegation", async () => {
+  const { service, dispatch, events } = setup([[{ id: "run" }], [{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true }], [{ id: THREAD, projectId: PROJECT }], []]);
+  const resume = vi.fn(async () => true);
+  await service.recover({ resume });
+  expect(resume).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(events).toEqual([]);
+});
+
 describe("restart recovery of subagent runs (plan15 L3a)", () => {
   const started: DomainEvent = { type: "agent.subagent_started", threadId: THREAD, turnId: ID, subagentId: "run", parentToolUseId: null, agent: "Claude Code", description: "Write the parser", model: null, childThreadId: OTHER, background: true };
   const NOW = Date.parse("2026-12-20T06:00:00.000Z");
 
   it("continues a background run on its own session and tells the parent it resumed, not failed", async () => {
-    const { service, events, dispatch } = setup([[{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 0, resumedAt: null }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
+    const { service, events, dispatch } = setup([[], [{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 0, resumedAt: null }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
     const resume = vi.fn(async () => true);
     await service.recover({ resume, now: () => NOW });
     expect(resume).toHaveBeenCalledWith(expect.objectContaining({ id: "run", parentThreadId: THREAD, childThreadId: OTHER, projectId: PROJECT, turnId: ID, description: "Write the parser", attempts: 1 }));
@@ -139,14 +148,14 @@ describe("restart recovery of subagent runs (plan15 L3a)", () => {
   });
 
   it("counts on from the run's last continue inside the window", async () => {
-    const { service } = setup([[{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 2, resumedAt: new Date(NOW - 60_000) }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
+    const { service } = setup([[], [{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 2, resumedAt: new Date(NOW - 60_000) }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
     const resume = vi.fn(async () => true);
     await service.recover({ resume, now: () => NOW });
     expect(resume).toHaveBeenCalledWith(expect.objectContaining({ attempts: 3, firstAttemptAt: new Date(NOW - 60_000).toISOString() }));
   });
 
   it("fails a background run only after the restart-continue cap", async () => {
-    const { service, events } = setup([[{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 3, resumedAt: new Date(NOW - 60_000) }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
+    const { service, events } = setup([[], [{ id: "run", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 3, resumedAt: new Date(NOW - 60_000) }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
     const resume = vi.fn(async () => true);
     await service.recover({ resume, now: () => NOW });
     expect(resume).not.toHaveBeenCalled();
@@ -163,7 +172,7 @@ describe("restart recovery of subagent runs (plan15 L3a)", () => {
       { id: "fg", parentThreadId: THREAD, childThreadId: SENDER, background: false, attempts: 0, resumedAt: null },
       { id: "bg", parentThreadId: THREAD, childThreadId: OTHER, background: true, attempts: 0, resumedAt: null },
     ];
-    const { service, events } = setup([runs, [{ id: THREAD, projectId: PROJECT }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
+    const { service, events } = setup([[], runs, [{ id: THREAD, projectId: PROJECT }], [{ id: THREAD, projectId: PROJECT }], []], [started]);
     const resume = vi.fn(async () => false);
     await service.recover({ resume, now: () => NOW });
     expect(resume).toHaveBeenCalledTimes(1);

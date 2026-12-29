@@ -23,7 +23,9 @@ interface Port {
 }
 
 /** Only the utility process port may install defaults. No login material crosses it. */
-export async function nativeAccount(db: Database, root: string, port = (process as unknown as { parentPort?: Port }).parentPort) {
+export async function nativeAccount(db: Database, root: string, port = (process as unknown as { parentPort?: Port }).parentPort,
+  /** The account main knows this computer's owner by, now and after each change; null when it is signed out. */
+  onOwner: (owner: string | null) => void = () => {}) {
   const path = join(root, "device-account.json");
   let current: Defaults | null = null;
   let writes = Promise.resolve();
@@ -40,6 +42,7 @@ export async function nativeAccount(db: Database, root: string, port = (process 
       ...(next ? { name: next.git.name, email: next.git.email } : {}),
     }).where(eq(users.id, DEV_USER_ID));
     current = next;
+    onOwner(next?.owner ?? null);
   }
   async function show(value: unknown) {
     const { name, login, email, avatarUrl, sessionBranches } = Profile.parse(value);
@@ -47,6 +50,7 @@ export async function nativeAccount(db: Database, root: string, port = (process 
   }
   const cached = await readFile(path, "utf8").catch(() => null);
   if (cached) current = schema.parse(JSON.parse(cached));
+  onOwner(current?.owner ?? null);
   port?.on("message", ({ data }) => {
     if (data?.type === "cloud-profile") {
       writes = writes.then(() => show(data.profile)).catch(() => console.error("Could not show the cloud account"));

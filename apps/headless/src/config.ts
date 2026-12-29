@@ -37,6 +37,8 @@ const Env = z.object({
     .transform((u) => u.replace(/\/+$/, "")),
   UCCH_JOIN_TOKEN: z.string().optional(),
   UCCH_NODE_NAME: z.string().trim().max(64).optional(),
+  /** The machine's own system, as the installer read it: inside the container it would be the image's. */
+  UCCH_HOST_SYSTEM: z.string().trim().max(128).optional(),
   DATA_DIR: z.string().default("/data"),
   UCCH_DIRECT_URL: z.string().url().optional(),
   UCCH_MAX_RUNS: z.coerce.number().int().positive().optional(),
@@ -72,6 +74,8 @@ export interface NodeConfig {
   mainUrl: string;
   joinToken: string | null;
   name: string;
+  /** The machine's system ("Debian GNU/Linux 12"), when the installer said so. */
+  hostSystem?: string;
   dataDir: string;
   workspaceRoot: string;
   identityDir: string;
@@ -168,6 +172,7 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv = process.env, native: Nat
     mainUrl: e.UCCH_MAIN_URL,
     joinToken: e.UCCH_JOIN_TOKEN?.trim() || null,
     name: e.UCCH_NODE_NAME || hostname(),
+    ...(e.UCCH_HOST_SYSTEM ? { hostSystem: e.UCCH_HOST_SYSTEM } : {}),
     dataDir,
     workspaceRoot: join(dataDir, "workspaces"),
     identityDir: join(dataDir, "identity"),

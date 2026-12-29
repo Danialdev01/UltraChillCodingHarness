@@ -257,9 +257,13 @@ describe("sync routes", () => {
     expect(cloned.statusCode).toBe(200);
     expect(cloned.json()).toMatchObject({ ok: true, mode: "sync", devices: [{ nodeId: "d1", name: "Linux PC", online: true, state: "cloning" }] });
     const runner = await a.inject({ method: "POST", url: "/api/projects/h/sync", payload: { action: "runner", threadId: T, nodeId: "d1" } });
-    expect(runner.json()).toMatchObject({ runnerNodeId: "d1", runnerName: "Linux PC" });
+    expect([runner.statusCode, runner.json().reason]).toEqual([409, "not-supported"]);
+    // One handed over before that was refused can still be brought back.
+    await w.sync.handover(USER, T, "d1", false);
     const got = await a.inject({ method: "GET", url: `/api/projects/h/sync?threadId=${T}` });
     expect(got.json()).toMatchObject({ mode: "sync", runnerNodeId: "d1", conflicts: [], interrupted: null });
+    const back = await a.inject({ method: "POST", url: "/api/projects/h/sync", payload: { action: "runner", threadId: T, nodeId: null } });
+    expect(back.json()).toMatchObject({ runnerNodeId: null });
     const bad = await a.inject({ method: "POST", url: "/api/projects/h/sync", payload: { action: "detach" } });
     expect(bad.statusCode).toBe(400);
     const refused = await a.inject({ method: "POST", url: "/api/projects/h/sync", payload: { action: "clone", nodeId: "d1", localPath: "/p" } });

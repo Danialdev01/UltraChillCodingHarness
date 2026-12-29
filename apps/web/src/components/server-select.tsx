@@ -2,14 +2,19 @@
 
 import * as React from "react"
 
+import { GaugeIcon } from "lucide-react"
+import { AUTO_SERVER } from "@ucch/protocol/plain"
+
 import { ServerCard } from "@/components/server-picker"
 import { getWorkChoices, type ServerChoice } from "@/lib/project-server"
+import { cn } from "@/lib/utils"
 
 /**
  * Where one project or session runs. A project starts on the server with the
  * most room, a session on its project's. With one server there is nothing to
  * choose and nothing is drawn. `null` is where it goes by itself: the only
- * server, or for a session its project's.
+ * server, or for a session its project's. A session can also be left to
+ * UCCH (`AUTO_SERVER`): it picks when the session starts, not when this opens.
  */
 export function ServerSelect({
   of,
@@ -57,6 +62,21 @@ export function ServerSelect({
   if (choices.length < 2) return null
   return children(
     <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto">
+      {prefer === "current" && choices.some((c) => !c.blocked && c.id !== home) && (
+        <label
+          className={cn(
+            "relative flex cursor-pointer flex-col gap-0.5 rounded-lg border p-2.5",
+            value === AUTO_SERVER ? "border-(--fd-accent) bg-(--fd-hover)" : "border-(--fd-border) hover:border-(--fd-border-hover)",
+          )}
+        >
+          <span className="flex items-center gap-2">
+            <input type="radio" name={`${kind}-server`} className="sr-only" checked={value === AUTO_SERVER} disabled={disabled} onChange={() => onChange(AUTO_SERVER)} />
+            <GaugeIcon className="text-muted-foreground size-3.5" aria-hidden />
+            <span className="text-[13px] font-medium text-(--fd-text)">Automatic</span>
+          </span>
+          <span className="text-muted-foreground text-[11.5px]">The server with the most room when the session starts.</span>
+        </label>
+      )}
       {choices.map((choice) => (
         <ServerCard key={choice.id} name={`${kind}-server`} choice={choice} selected={choice.id === (value ?? (prefer === "current" ? home : null))} onSelect={() => !disabled && onChange(prefer === "current" && choice.id === home ? null : choice.id)} />
       ))}

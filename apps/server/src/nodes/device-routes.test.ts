@@ -22,6 +22,7 @@ async function setup() {
   const registry = new NodeRegistry({ store, mainVersion: "0.1.0", now: () => clock });
   registries.push(registry);
   const audits: NodeAuditEntry[] = [];
+  const confirmed = { yes: true };
   const app = Fastify();
   registerDeviceRoutes(app, {
     store,
@@ -32,6 +33,7 @@ async function setup() {
       audits.push(entry);
     },
     now: () => clock,
+    servers: { isAdmin: async (userId) => userId === "alice", steppedUp: async () => confirmed.yes },
   });
   await app.ready();
   const as = (user: "alice" | "bob") => ({ "x-user": user });
@@ -40,7 +42,7 @@ async function setup() {
     return { res, body: res.json() as DeviceSignInStarted };
   };
   const poll = (deviceCode: string) => app.inject({ method: "POST", url: "/api/nodes/device/poll", payload: { deviceCode } });
-  return { app, store, audits, as, start, poll, advance: (ms: number) => (clock += ms) };
+  return { app, store, audits, confirmed, as, start, poll, advance: (ms: number) => (clock += ms) };
 }
 
 describe("UCCH Native device sign-in", () => {
@@ -92,6 +94,58 @@ describe("UCCH Native device sign-in", () => {
     expect((await t.app.inject({ method: "POST", url: "/api/nodes/device/approve", headers: t.as("alice"), payload: { code: body.userCode } })).statusCode).toBe(404);
     const bad = await t.app.inject({ method: "POST", url: "/api/nodes/device/start", payload: { publicKey: Buffer.alloc(31, 1).toString("base64") + "AAAAAAAA", name: "x", os: "linux", arch: "x64" } });
     expect(bad.statusCode).toBe(400);
+  });
+});
+
+describe("a server that asks to join", () => {
+  const ask = async () => {
+    const t = await setup();
+    const res = await t.app.inject({ method: "POST", url: "/api/nodes/device/start", payload: { publicKey: KEY, name: "vps-1", os: "linux", arch: "x64", label: "Debian GNU/Linux 12", kind: "server" } });
+    const body = res.json() as DeviceSignInStarted;
+    const decide = (action: "approve" | "deny", user: "alice" | "bob") => t.app.inject({ method: "POST", url: `/api/nodes/device/${action}`, headers: t.as(user), payload: { code: body.userCode } });
+    const see = (user: "alice" | "bob") => t.app.inject({ method: "GET", url: `/api/nodes/device/pending?code=${body.userCode}`, headers: t.as(user) });
+    return { ...t, body, decide, see };
+  };
+
+  it("is an admin's to see, approve or deny, and nobody else's", async () => {
+    const t = await ask();
+    expect(t.body.kind).toBe("server");
+    for (const res of [await t.see("bob"), await t.decide("approve", "bob"), await t.decide("deny", "bob")]) {
+      expect(res.statusCode).toBe(403);
+      expect(res.body).not.toContain("vps-1");
+    }
+    expect((await t.poll(t.body.deviceCode)).json()).toEqual({ status: "pending" });
+    expect((await t.see("alice")).json()).toMatchObject({ kind: "server", name: "vps-1", label: "Debian GNU/Linux 12", os: "linux" });
+    expect((await t.decide("approve", "alice")).statusCode).toBe(200);
+    const { nodeId } = (await t.poll(t.body.deviceCode)).json();
+    expect(await t.store.getNode(nodeId)).toMatchObject({ kind: "server", ownerUserId: null, availability: "always_on", deviceLabel: null });
+    expect(t.audits).toEqual([expect.objectContaining({ action: "node.join", userId: "alice" })]);
+    // It is not among the admin's own computers, and its code is spent.
+    expect((await t.app.inject({ method: "GET", url: "/api/account/device-nodes", headers: t.as("alice") })).json().devices).toEqual([]);
+    expect((await t.decide("approve", "alice")).statusCode).toBe(404);
+  });
+
+  it("needs the admin's password again, and keeps the code meanwhile", async () => {
+    const t = await ask();
+    t.confirmed.yes = false;
+    const refused = await t.decide("approve", "alice");
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().code).toBe("REAUTH_REQUIRED");
+    t.confirmed.yes = true;
+    expect((await t.decide("approve", "alice")).statusCode).toBe(200);
+  });
+
+  it("cannot be approved once its code has expired", async () => {
+    const t = await ask();
+    t.advance(DEVICE_SIGN_IN_TTL_MS + 1);
+    expect((await t.decide("approve", "alice")).statusCode).toBe(404);
+    expect((await t.poll(t.body.deviceCode)).statusCode).toBe(410);
+  });
+
+  it("is never registered by a caller that took it for a computer", async () => {
+    const t = await ask();
+    expect(await t.store.approveDeviceSignIn(t.body.userCode, "bob")).toBeNull();
+    expect(await t.store.approveDeviceSignIn(t.body.userCode, "alice", "server")).not.toBeNull();
   });
 });
 

@@ -73,6 +73,8 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRouteDeps): v
           break;
         case "runner":
           threadId = body.threadId;
+          // A computer has nothing that runs the messages it would be handed, and its owner never agreed to run them (plan17 item 7).
+          if (body.nodeId !== null) return reply.code(409).send({ error: "A session cannot be handed to a computer here. Start one there with Run on, My computer, or move it from its menu.", reason: "not-supported" });
           await deps.sync.handover(who.userId, body.threadId, body.nodeId, body.force ?? false);
           break;
         case "interrupted": {

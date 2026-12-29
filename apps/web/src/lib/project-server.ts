@@ -11,6 +11,8 @@ export interface HostServer {
   name: string
   local: boolean
   online: boolean
+  /** Offline, and an agent of this placement goes on there: it is picked up again when the server is back. */
+  reconnecting?: boolean
 }
 
 export interface WorkspaceServers {
@@ -19,6 +21,8 @@ export interface WorkspaceServers {
   servers: HostServer[]
   projects: Record<string, string>
   sessions: Record<string, string>
+  /** Placements (the workspace, a project or a session) whose agents go on on a server that is away. */
+  waiting?: string[]
 }
 
 export interface ProjectServer {
@@ -60,11 +64,16 @@ export function getWorkChoices(of: { workspaceId: string } | { projectId: string
   return call(`/api/nodes/choices?${query}`)
 }
 
-/** The server that work is on, of those `servers` names; null while everything of the workspace is on one server. */
+/** The server that work is on, of those `servers` names; null while everything of the workspace is on one server, unless it is reconnecting. */
 export function serverOf(servers: WorkspaceServers | undefined, projectId: string | undefined, threadId?: string): HostServer | null {
-  if (!servers || servers.servers.length < 2) return null
-  const id = (threadId && servers.sessions[threadId]) || (projectId && servers.projects[projectId]) || servers.home
-  return servers.servers.find((s) => s.id === id) ?? null
+  if (!servers) return null
+  const own = threadId && servers.sessions[threadId] ? threadId : projectId && servers.projects[projectId] ? projectId : null
+  const id = own ? (servers.sessions[own] ?? servers.projects[own]) : servers.home
+  const server = servers.servers.find((s) => s.id === id) ?? null
+  // The workspace's own placement is not named by an id the page has: whatever is in `waiting` and is no project or session.
+  const waiting = servers.waiting?.some((scope) => (own ? scope === own : !servers.projects[scope] && !servers.sessions[scope]))
+  if (server && !server.online && waiting) return { ...server, reconnecting: true }
+  return servers.servers.length < 2 ? null : server
 }
 
 /** `serverOf` in the open workspace, live. */

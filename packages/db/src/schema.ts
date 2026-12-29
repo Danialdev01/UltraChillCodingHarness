@@ -695,6 +695,14 @@ export const threads = pgTable(
      * project's server, wherever that is.
      */
     nodeId: text("node_id").references((): AnyPgColumn => nodes.id),
+    /** Goes up each time the session moves to another server: the write fence of its folder (plan17 D8). */
+    placementGeneration: integer("placement_generation").notNull().default(1),
+    /**
+     * The move between a computer and the cloud (`delegations.id`) that holds
+     * this copy: it is on its way out, has left, or has not arrived yet. No
+     * turn can start while it is set (plan17 D8). Null: an ordinary session.
+     */
+    sealedBy: uuid("sealed_by"),
     /** Set on the thread a handoff started: the one whose work it carries on. */
     handoffFromThreadId: uuid("handoff_from_thread_id"),
     /**
@@ -2318,6 +2326,10 @@ export const nodes = pgTable(
     shellVersion: text("shell_version"),
     /** New native projects on this device allow control from the web (plan14 D8). */
     remoteControlDefault: boolean("remote_control_default").notNull().default(false),
+    /** `prefer`, `normal`, `less` or `manual`: how an automatic choice of server counts it (plan17 D7). */
+    placementWeight: text("placement_weight").notNull().default("normal"),
+    /** What a person's own computer has that a task may need: its system, its graphics card. */
+    abilities: jsonb("abilities").$type<string[]>().notNull().default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2543,8 +2555,8 @@ export const placementCleanups = pgTable(
   "placement_cleanups",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    /** The placement key the files were written under: the project's id. */
-    scope: uuid("scope").notNull(),
+    /** The placement key the files were written under: a project's or session's id, or `repo-<project>` for commits kept there. */
+    scope: text("scope").notNull(),
     nodeId: text("node_id")
       .notNull()
       .references(() => nodes.id, { onDelete: "cascade" }),
@@ -2674,4 +2686,91 @@ export const toolOutputChunks = pgTable(
     index("tool_output_chunks_tsv_idx").using("gin", t.tsv),
     index("tool_output_chunks_trgm_idx").using("gin", sql`${t.body} gin_trgm_ops`),
   ],
+);
+
+/**
+ * Work asked of, or for, another UCCH (plan17 D6): one row on each side with
+ * the same id. It outlives the chat: deleting a session empties its columns
+ * here, so a stop can still reach the host.
+ */
+export const delegations = pgTable(
+  "delegations",
+  {
+    /** Made by the asking side. */
+    id: uuid("id").notNull(),
+    /** `origin`: this side asked. `host`: this side runs it. */
+    role: text("role").notNull(),
+    /** `task` | `session` | `move` (`DelegationKind`). */
+    kind: text("kind").notNull(),
+    /** The subagent's run at the origin, whose card shows it. */
+    agentRunId: text("agent_run_id").references(() => agentRuns.id, { onDelete: "set null" }),
+    /** The origin's mirror of the session, or the session itself at the host. */
+    threadId: uuid("thread_id").references(() => threads.id, { onDelete: "set null" }),
+    /** The project it is about on this side. */
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+    /** Whose work it is: on main, the owner of the device at the other end. */
+    ownerUserId: uuid("owner_user_id").references(() => users.id, { onDelete: "cascade" }),
+    /** The device at the other end; null on a device, whose other end is main. Not a reference: a removed device is an answer, not a cascade. */
+    peerNodeId: text("peer_node_id"),
+    peerName: text("peer_name"),
+    remoteThreadId: text("remote_thread_id"),
+    remoteHash: text("remote_hash"),
+    /** `DelegationState`. */
+    state: text("state").notNull(),
+    /** `DelegationAccess`: what the origin asked for, and at the host, what is used. */
+    access: text("access").notNull(),
+    title: text("title").notNull().default(""),
+    baseSha: text("base_sha"),
+    resultSha: text("result_sha"),
+    /** The last of the host's events the origin has stored. */
+    cursor: integer("cursor").notNull().default(-1),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    deadlineAt: timestamp("deadline_at", { withTimezone: true }),
+    /** `DelegationReason`, with `error` in words. */
+    reason: text("reason"),
+    error: text("error"),
+    /** What each side needs to go on after a restart; shaped by `apps/server/src/delegation/store.ts`. */
+    data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
+    /** The origin said it has the result. */
+    ackedAt: timestamp("acked_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id, t.role] }),
+    index("delegations_thread_idx").on(t.threadId),
+    index("delegations_run_idx").on(t.agentRunId),
+    index("delegations_project_idx").on(t.projectId),
+    index("delegations_open_idx").on(t.role, t.state),
+  ],
+);
+
+/**
+ * What a computer's owner lets the cloud have done there (plan17 D5). The
+ * rows on the computer decide; main's are a copy it publishes, to show.
+ */
+export const delegationGrants = pgTable(
+  "delegation_grants",
+  {
+    id: uuid("id").notNull().primaryKey().defaultRandom(),
+    /** The computer; `local` in its own database. */
+    nodeId: text("node_id").notNull(),
+    ownerUserId: uuid("owner_user_id").references(() => users.id, { onDelete: "cascade" }),
+    /** One project on the computer; null for all of them. On main it names nothing, so `projectName` shows it. */
+    projectId: uuid("project_id"),
+    projectName: text("project_name"),
+    /** `DelegationAccess`: the most a task may do. */
+    access: text("access").notNull().default("strict"),
+    askEachTime: boolean("ask_each_time").notNull().default(true),
+    /** Permission requests may be answered from the web too. */
+    remoteApproval: boolean("remote_approval").notNull().default(false),
+    maxConcurrent: integer("max_concurrent").notNull().default(1),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("delegation_grants_node_idx").on(t.nodeId)],
 );

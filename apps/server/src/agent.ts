@@ -11,7 +11,7 @@ import { contextAllowed, isDefaultRow, toRef, toView, type AgentProfiles } from 
 import { quotaSpent, type SessionQuota } from "./quotas.js";
 import type { ProfileRef } from "./profile-ref.js";
 import { mkdir, readdir, rm, stat, writeFile } from "@ucch/workspace-fs/fs";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { agentDeliberations, agentRuns, events, projects, threads, turns, users, workspaces, type AgentProfile, type Database } from "@ucch/db";
 import {
@@ -93,6 +93,7 @@ import {
   parseAttachmentManifest,
   type CliProviderId,
   type Command,
+  type DelegationAccess,
   type DomainEvent,
   type QueueReason,
   type MessageImage,
@@ -106,6 +107,9 @@ import {
   PLAIN_LANGUAGE_RULE,
   isEvaluatorTool,
   isRunTool,
+  DELEGATION_PARENT,
+  routeSubagent,
+  wantsOpenRouter,
 } from "@ucch/protocol";
 import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, isRemoteSshTool, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog, type RemoteSshTool } from "@ucch/protocol/plain";
 import type { RemoteCliTurnRunner } from "./remote-chat.js";
@@ -191,7 +195,7 @@ import { dbSkillStore, enabledSkills, type SkillStore } from "./skills.js";
 import { assembleCliInstructions, planSessionPrefix } from "./cli-instructions.js";
 export { ompInstructions } from "./cli-instructions.js";
 import { limitResumeAt, subagentsToRecreate } from "./handoff-subagents.js";
-import { SubagentRunner, type SubagentHarness, type SubagentServers, type SubagentCall, type SubagentRequest } from "./subagents.js";
+import { SubagentRunner, type SubagentHarness, type SubagentMachines, type SubagentServers, type SubagentCall, type SubagentRequest } from "./subagents.js";
 import { TurnSupervisor, type Finding, type SupervisorPolicy } from "./turn-supervisor.js";
 import type { OpenedMemory, SessionMemory } from "./session-memory.js";
 
@@ -350,6 +354,14 @@ export interface AgentOptions {
   /** The server a thread's folder is on (`StorageResolver.nodeOfThread`). Absent: always main. */
   /** Other servers a subagent can be put on by name, and its work brought back from. */
   subagentServers?: SubagentServers;
+  /** Work sent to and taken from another UCCH (`delegation/`, plan17 D4). */
+  delegation?: {
+    machines: Omit<SubagentMachines, "accessOf">;
+    /** The mode a session that works for another machine is held to; null for any other. */
+    modeOf(threadId: string): AgentPermissionMode | null;
+    /** Such a session's question to the agent that sent its task. */
+    question(threadId: string, messageId: string, text: string): Promise<{ text: string } | { error: string }>;
+  };
   serverOf?: (thread: { projectId: string; nodeId?: string | null }) => Promise<string>;
   /**
    * Pauses running turns at the server's CPU and memory limits (plan6 §3).
@@ -887,6 +899,7 @@ export class AgentTurnReactor {
             release: (child) => this.messaging?.release(child),
             notify: async (parent, child, text) => { await this.messaging?.notify(parent, child, text); },
             ...(options.subagentServers ? { servers: options.subagentServers } : {}),
+            ...(options.delegation ? { machines: { ...options.delegation.machines, accessOf: (threadId: string, subject: string) => this.#accessOf(threadId, subject) } } : {}),
             catalogue: () => catalogue(),
             customProvider: this.#customProvider(),
             claimCall: (threadId, request) => this.#claimCall(threadId, request),
@@ -1341,6 +1354,14 @@ export class AgentTurnReactor {
       if (!this.options.runs) return { error: "runs are unavailable on this server" };
       return this.options.runs.call(holder.threadId, name, args);
     }
+    // Another machine's work reaches only the agent that sent it, never this
+    // account's other sessions (plan17 D4).
+    if (this.options.delegation?.modeOf(holder.threadId)) {
+      if (name !== "ucch_message" || args.sessionId !== DELEGATION_PARENT) return { error: `this session works for another machine: only ucch_message to sessionId "${DELEGATION_PARENT}" is available` };
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      if (!text || text.length > 60_000) return { error: "message must contain 1–60000 characters" };
+      return this.options.delegation.question(holder.threadId, randomUUID(), text);
+    }
     if (!this.messaging) return { error: "project messaging is unavailable" };
     return this.messaging.call(holder.threadId, name, args);
   }
@@ -1668,6 +1689,7 @@ export class AgentTurnReactor {
     signal: AbortSignal,
   ): Promise<{ text: string } | { error: string }> {
     if (!this.#subagents) return Promise.resolve({ error: "this server does not run subagents" });
+    if (this.options.delegation?.modeOf(holder.threadId)) return Promise.resolve({ error: "this session works for another machine and cannot start subagents" });
     return this.#subagents.spawn(holder.threadId, holder.ownerId, request, signal);
   }
 
@@ -1722,7 +1744,7 @@ export class AgentTurnReactor {
         behavior: command.behavior,
         ...(command.message ? { message: command.message } : {}),
       };
-      if (command.scope === "session" && command.behavior === "allow") {
+      if (command.scope === "session" && command.behavior === "allow" && !this.options.delegation?.modeOf(command.threadId)) {
         this.#allowAll.add(command.threadId);
         this.#answerAll(command.threadId);
         return;
@@ -1923,8 +1945,44 @@ export class AgentTurnReactor {
     }
   }
 
+  /** The most a session may do: what its work on another machine is held to. */
+  async #accessOf(threadId: string, subject: string): Promise<DelegationAccess> {
+    const [thread] = await this.db.select({ readOnly: threads.readOnly }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread || thread.readOnly) return "readOnly";
+    const asked = (await this.store.threadHistory(threadId)).findLast(({ event }) => event.type === "user.message")?.event;
+    // Planning changes nothing, here or anywhere.
+    if (asked?.type === "user.message" && asked.plan === "draft") return "readOnly";
+    const [owner] = await this.db.select({ agentPermissionMode: users.agentPermissionMode }).from(users).where(eq(users.id, subject)).limit(1);
+    return owner ? this.#modeFor(threadId, owner) : "readOnly";
+  }
+
+  /**
+   * The harness and model for a task another machine sent (plan17 D4):
+   * chosen here, where the sign-ins are, as for a subagent. OpenRouter bills
+   * a key, and nobody here is asked, so only when the task names it.
+   */
+  async routeDelegated(subject: string, input: { model?: string | undefined; description: string; task: string }): Promise<{ provider: ProviderId; model: string | null } | { error: string }> {
+    const [owner] = await this.db.select({ provider: users.defaultProvider }).from(users).where(eq(users.id, subject)).limit(1);
+    const harnesses = await this.#routingHarnesses(subject, input.model);
+    const own = resolveProvider(undefined, null, owner?.provider ?? null, { ompEnabled: this.options.ompEnabled ?? false, antigravityEnabled: false });
+    const routing = routeSubagent(input.model, {
+      harnesses,
+      catalogue: input.model ? await catalogue().catch(() => []) : [],
+      parent: { provider: own, model: null },
+      customProvider: this.#customProvider(),
+      description: input.description,
+      task: input.task,
+    });
+    if (!routing.ok) return { error: routing.candidates.length ? `${routing.reason}: ${routing.candidates.join(", ")}` : routing.reason };
+    if (routing.via === "openrouter" && isSubscription(own) && !wantsOpenRouter(input.model, input.description, input.task)) return { error: `${routing.label} would be billed to a key there. Name OpenRouter to allow it, or a model a subscription there offers` };
+    return { provider: routing.provider, model: routing.model };
+  }
+
   /** The mode a thread's next question is judged under. */
   #modeFor(threadId: string, owner: { agentPermissionMode: string | null }): AgentPermissionMode {
+    // Another machine's work keeps the level it came with, "Allow all" or not.
+    const held = this.options.delegation?.modeOf(threadId);
+    if (held) return held;
     if (this.#allowAll.has(threadId)) return "allow_all";
     const parsed = AgentPermissionMode.safeParse(owner.agentPermissionMode);
     return parsed.success ? parsed.data : DEFAULT_AGENT_PERMISSION_MODE;
@@ -4180,15 +4238,19 @@ export class AgentTurnReactor {
         // A new session starts instead, with a recap of the conversation.
         // Looked for where the CLI will look: its folder for this tree.
         let resumeToken = thread.providerSessionId;
-        if (resumeToken) {
+        // It came from another computer, whose CLI kept the transcript.
+        const arrived = !resumeToken && !subagentId && (await this.#arrivedSince(threadId));
+        if (resumeToken || arrived) {
           const providers = this.options.providers;
-          const token = resumeToken;
-          let gone = !sameCredentialUser;
+          const token = resumeToken ?? "";
+          let gone = arrived || !sameCredentialUser;
           if (!gone && !subagentId && (provider === "claude" || provider === "codex") && providers) {
             gone = await Promise.resolve()
               .then(() => cliTranscriptExistsFor(providers.credsRoot, providers.credsDir(owner.id, provider, profile), provider, token, workspace))
               .then((exists) => !exists, () => false);
           }
+          // Moved to another server without its transcript: the CLI there never heard of it.
+          if (!gone && !subagentId && thread.placementGeneration > 1) gone = await this.#leftTranscript(threadId);
           if (gone) {
             resumeToken = null;
             // What the agent could still see: nothing from before a clear.
@@ -4455,7 +4517,7 @@ export class AgentTurnReactor {
           browser: nativeBrowser,
           widgets: widgetsOn(readAgentSettings(project.agent)) && !thread.parentThreadId,
           ...(noWeb ? { web: false } : {}),
-          ...(this.messaging && (!thread.readOnly || evaluator) ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId } : {}),
+          ...(this.messaging && (!thread.readOnly || evaluator) ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId && !this.options.delegation?.modeOf(threadId) } : {}),
           ...(inRun && this.messaging && !thread.readOnly ? { runs: true } : {}),
           ...(evaluator && this.messaging ? { evaluator: true } : {}),
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
@@ -4539,9 +4601,47 @@ export class AgentTurnReactor {
     for (const { event } of history) {
       if (event.type === "thread.harness_switched") brief = event.brief;
       // A clear after a switch empties that brief with the rest.
-      else if (event.type === "agent.session_started" || event.type === "thread.context_cleared") brief = null;
+      // What arrived from another computer is recapped whole, that brief's work with it.
+      else if (event.type === "agent.session_started" || event.type === "thread.context_cleared" || event.type === "thread.arrived") brief = null;
     }
     return brief;
+  }
+
+  /** Whether subagents of a session are out, here or elsewhere. */
+  subagentsRunning(threadId: string): boolean {
+    return (this.#subagents?.running(threadId).size ?? 0) > 0;
+  }
+
+  /** Whether the session last moved without its CLI's transcript, and has not started a new one since. */
+  async #leftTranscript(threadId: string): Promise<boolean> {
+    let left = false;
+    for (const { event } of await this.store.threadHistory(threadId)) {
+      if (event.type === "thread.moved") left = left || !event.transcript;
+      else if (event.type === "agent.session_started") left = false;
+    }
+    return left;
+  }
+
+  /** Whether the session came here from another computer, and has not started a CLI session or been cleared or handed over since. */
+  async #arrivedSince(threadId: string): Promise<boolean> {
+    let arrived = false;
+    for (const { event } of await this.store.threadHistory(threadId)) {
+      if (event.type === "thread.arrived") arrived = true;
+      else if (event.type === "agent.session_started" || event.type === "thread.context_cleared" || event.type === "thread.harness_switched") arrived = false;
+    }
+    return arrived;
+  }
+
+  /** The CLI session a thread resumes and whose login keeps it, for a move to copy its transcript; null when there is none. */
+  async cliSessionOf(threadId: string): Promise<{ subject: string; provider: CliProviderId; dirName: string; sessionId: string } | null> {
+    const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    const providers = this.options.providers;
+    if (!thread?.providerSessionId || !providers || thread.provider === "native" || !thread.provider) return null;
+    const provider = thread.provider as CliProviderId;
+    const owner = await this.#owner(thread.projectId, thread);
+    if (!owner) return null;
+    const profile = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
+    return { subject: owner.id, provider, dirName: basename(providers.credsDir(owner.id, provider, profile ? toRef(profile) : null)), sessionId: thread.providerSessionId };
   }
 
   /**
@@ -5591,7 +5691,7 @@ export class AgentTurnReactor {
       // own tools alone, so nothing of UCCH's -- no host callback -- runs
       // inside its process tree with the pilot's login beside it.
       const bridged = provider === "claude" || provider === "codex";
-      const offersSubagents = bridged || provider === "omp" ? this.#subagents !== null && !input.subagent && !input.sealed && (stored ? stored.tools.subagents : true) : false;
+      const offersSubagents = bridged || provider === "omp" ? this.#subagents !== null && !input.subagent && !input.sealed && !this.options.delegation?.modeOf(input.threadId) && (stored ? stored.tools.subagents : true) : false;
       const ompTools = !bridged || input.sealed ? false : stored ? stored.tools.omp : input.agentSettings?.ompBridge.enabled === true;
       // Interactive widgets: taught in the instructions (the fence works on
       // every harness), and `show_widget` on the bridge. Not for a

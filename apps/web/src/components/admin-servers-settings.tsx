@@ -23,17 +23,16 @@ import { SettingsSection } from "@/components/layout/settings-section"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { ReliabilitySection } from "@/components/reliability-section"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
+import { useStepUp } from "@/components/step-up"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
-import { PasswordInput } from "@/components/ui/password-input"
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs"
 import { XtermPane } from "@/components/xterm-pane"
 import { ApiError } from "@/lib/connect-api"
-import { reauthenticate } from "@/lib/api-keys"
 import { websocketOrigin } from "@/lib/client"
 import { qk } from "@/lib/query-keys"
 import {
@@ -42,14 +41,15 @@ import {
   formatBytes,
   getServer,
   listServers,
-  needsReauth,
   serverAction,
   updateServer,
   versionSkew,
   type CapacityPoint,
   type JoinInstructions,
   type ServerAction,
+  type PlacementWeight,
   type ServerSummary,
+  type ServerDetail,
 } from "@/lib/servers-api"
 import { appendOutput, EMPTY_OUTPUT, type TerminalOutput } from "@/lib/terminal-output"
 import { cn } from "@/lib/utils"
@@ -95,7 +95,7 @@ export function AdminServersSettings() {
         <ServersTable nodes={shown} mainVersion={mainVersion} onOpen={setOpen} />
       </SettingsSection>
       <ReliabilitySection />
-      <AddServerDialog open={adding} onOpenChange={setAdding} />
+      <AddServerDialog open={adding} onOpenChange={setAdding} approvalCommand={query.data?.approvalCommand} />
       {selected && (
         <ServerDialog
           summary={selected}
@@ -117,6 +117,16 @@ const STATUS_TONE: Record<ServerSummary["status"], "success" | "warning" | "neut
   disabled: "neutral",
   pending: "neutral",
   revoked: "danger",
+}
+
+const DROP_REASONS: Record<NonNullable<ServerDetail["lastDrop"]>["reason"], string> = {
+  lost: "the connection was lost",
+  silent: "it stopped answering",
+  replaced: "it connected again",
+  revoked: "it was revoked",
+  disabled: "it was disabled",
+  restarted: "it restarted or stopped",
+  other: "an error",
 }
 
 function relative(iso: string | null): string {
@@ -256,45 +266,6 @@ function ServersTable({
   )
 }
 
-// -- Step-up ------------------------------------------------------------------------
-
-/** Runs an action that may ask for the password once more (join tokens, revoking, the console). */
-function useStepUp() {
-  const [ask, setAsk] = React.useState(false)
-  const [password, setPassword] = React.useState("")
-  const guarded = async <T,>(work: () => Promise<T>): Promise<T> => {
-    if (ask) {
-      const result = await reauthenticate(password)
-      if (!result.ok) throw new Error(result.error)
-    }
-    try {
-      const value = await work()
-      setAsk(false)
-      setPassword("")
-      return value
-    } catch (e) {
-      if (needsReauth(e)) {
-        setAsk(true)
-        throw new Error("Confirm your password, then try again.")
-      }
-      throw e
-    }
-  }
-  const field = ask ? (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor="servers-password">Your password</Label>
-      <PasswordInput
-        id="servers-password"
-        value={password}
-        autoFocus
-        autoComplete="current-password"
-        onChange={(event) => setPassword(event.target.value)}
-      />
-    </div>
-  ) : null
-  return { guarded, field }
-}
-
 // -- Add server -----------------------------------------------------------------------
 
 function CopyBlock({ text, label }: { text: string; label: string }) {
@@ -335,7 +306,7 @@ function Countdown({ until }: { until: string }) {
   )
 }
 
-function AddServerDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function AddServerDialog({ open, onOpenChange, approvalCommand }: { open: boolean; onOpenChange: (open: boolean) => void; approvalCommand?: string }) {
   const queryClient = useQueryClient()
   const { busy, error, run } = useOutcome()
   const { guarded, field } = useStepUp()
@@ -411,6 +382,15 @@ function AddServerDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
               </Button>
               <Outcome error={error} done={null} />
             </div>
+            {approvalCommand && (
+              <div className="flex min-w-0 flex-col gap-1.5 border-t pt-4">
+                <p className="text-sm font-medium">Or start on the server</p>
+                <p className="text-muted-foreground text-xs">
+                  Run this on a Linux server. It shows a link and a code; open the link here and approve it. No token to copy.
+                </p>
+                <CopyBlock label="approval command" text={approvalCommand} />
+              </div>
+            )}
           </form>
         ) : (
           <JoinSteps minted={minted} />
@@ -440,7 +420,8 @@ function JoinSteps({ minted }: { minted: JoinInstructions }) {
           <CopyBlock label="command" text={minted.command} />
           <p className="text-muted-foreground text-xs">
             Add <code>-s -- --updater</code> after <code>sh</code> to allow one-click updates from this page (an updater
-            container gets the Docker socket). Run it again any time to update; <code>--uninstall</code> removes it.
+            container gets the Docker socket). Afterwards <code>ucch-node</code> on the server has <code>status</code>,{" "}
+            <code>doctor</code>, <code>logs</code>, <code>update</code> and <code>uninstall</code>.
           </p>
         </TabsPanel>
         <TabsPanel value="compose">
@@ -565,6 +546,18 @@ function ServerDialog({
                     <dd>{relative(detail.data.since)}</dd>
                   </>
                 )}
+                {detail.data.rttMs != null && (
+                  <>
+                    <dt className="text-muted-foreground">Latency</dt>
+                    <dd>{detail.data.rttMs < 1 ? "under 1" : Math.round(detail.data.rttMs)} ms</dd>
+                  </>
+                )}
+                {detail.data.lastDrop && (
+                  <>
+                    <dt className="text-muted-foreground">Last disconnect</dt>
+                    <dd title={detail.data.lastDrop.detail}>{relative(detail.data.lastDrop.at)} · {DROP_REASONS[detail.data.lastDrop.reason]}</dd>
+                  </>
+                )}
               </dl>
             )}
           </TabsPanel>
@@ -617,6 +610,7 @@ function ServerActions({ summary, mainVersion, onGone }: { summary: ServerSummar
   const { guarded, field } = useStepUp()
   const [name, setName] = React.useState(summary.name)
   const [labels, setLabels] = React.useState(summary.labels.join(", "))
+  const [weight, setWeight] = React.useState<PlacementWeight>(summary.placementWeight ?? "normal")
   const [manual, setManual] = React.useState<string | null>(null)
   const refresh = () => void queryClient.invalidateQueries({ queryKey: qk.servers.all })
 
@@ -646,6 +640,7 @@ function ServerActions({ summary, mainVersion, onGone }: { summary: ServerSummar
                 .split(",")
                 .map((l) => l.trim().toLowerCase())
                 .filter(Boolean),
+              placementWeight: weight,
             }
             await updateServer(summary.id, patch)
             refresh()
@@ -661,6 +656,16 @@ function ServerActions({ summary, mainVersion, onGone }: { summary: ServerSummar
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="server-relabel">Labels</Label>
             <Input id="server-relabel" value={labels} onChange={(e) => setLabels(e.target.value)} />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="server-weight">Automatic choice</Label>
+            <NativeSelect id="server-weight" value={weight} onChange={(v) => setWeight(v as PlacementWeight)}>
+              <option value="prefer">Prefer it</option>
+              <option value="normal">Normal</option>
+              <option value="less">Use it less often</option>
+              <option value="manual">Only when a person names it</option>
+            </NativeSelect>
+            <p className="text-muted-foreground text-xs">For sessions and subagents started on “Automatic”.</p>
           </div>
         </div>
         <div>

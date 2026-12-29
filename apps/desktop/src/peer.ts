@@ -33,7 +33,7 @@ const MAX_SESSIONS = 20;
 
 type Get = (path: string) => Promise<unknown>;
 interface Workspace { id: string; hash: string; kind?: string; archived?: boolean }
-interface Row { hash?: string | null; title?: string | null; status?: string; archivedAt?: string | null; settleState?: string | null; lastActivityAt?: string; project: { id: string } }
+interface Row { hash?: string | null; title?: string | null; status?: string; archivedAt?: string | null; settleState?: string | null; sealed?: boolean; lastActivityAt?: string; project: { id: string } }
 
 /** A server's workspaces: all of them on this computer, the open one on the cloud. */
 export async function listProjects(get: Get, which: { workspace: string | null } | "all"): Promise<{ projects: PeerProject[]; places: PeerPlaces; workspaceId: string | null }> {
@@ -50,7 +50,7 @@ export async function listProjects(get: Get, which: { workspace: string | null }
     for (const project of listed.projects) {
       places.set(project.hash, { workspace: workspace.hash, kind: workspace.kind ?? "project" });
       const sessions = listed.sessions
-        .filter((s) => s.project.id === project.id && s.hash && !s.archivedAt && s.settleState !== "settled")
+        .filter((s) => s.project.id === project.id && s.hash && !s.archivedAt && !s.sealed && s.settleState !== "settled")
         .sort((a, b) => (b.lastActivityAt ?? "").localeCompare(a.lastActivityAt ?? ""))
         .slice(0, MAX_SESSIONS)
         .map((s) => ({ hash: s.hash!, title: s.title ?? "Untitled", status: s.status ?? "idle", lastActivityAt: s.lastActivityAt ?? "" }));
@@ -82,9 +82,25 @@ export function peerPath(places: PeerPlaces, input: unknown): string | null {
   return typeof session === "string" && HASH.test(session) ? `${base}/p/${project}/${session}` : null;
 }
 
-/** The cloud pages the local page may open: its home and the account's settings. */
+const SESSION_PATH = /^\/[a-z0-9]{6,40}\/p\/[a-z0-9]{6,40}\/[a-z0-9]{6,40}$/i;
+
+/** The cloud pages the local page may open: its home, the account's settings, and a session that moved there (plan17 D8). */
 export function cloudPath(path: unknown): string {
-  return typeof path === "string" && /^\/(?:setting|admin)\/[a-z-]+$/.test(path) ? path : "/";
+  return typeof path === "string" && (/^\/(?:setting|admin)\/[a-z-]+$/.test(path) || SESSION_PATH.test(path)) ? path : "/";
+}
+
+/** Where the tray's "Move a session to the cloud" leads: the session on screen here, or the one last worked in; null for none. */
+export function moveFrom(url: string | null, origin: string, listed: { projects: PeerProject[]; places: PeerPlaces }): string | null {
+  const here = url ? URL.parse(url) : null;
+  if (here?.origin === origin && SESSION_PATH.test(here.pathname)) return `${here.pathname}?move=1`;
+  const latest = listed.projects
+    .flatMap((project) => project.sessions.map((session) => ({ project: project.hash, session })))
+    .sort((a, b) => b.session.lastActivityAt.localeCompare(a.session.lastActivityAt));
+  for (const { project, session } of latest) {
+    const path = peerPath(listed.places, { project, session: session.hash });
+    if (path && SESSION_PATH.test(path)) return `${path}?move=1`;
+  }
+  return null;
 }
 
 /** The workspace a cloud address is in, so the other side lists the one last open. */

@@ -65,6 +65,12 @@ export interface AppendTarget {
   threadId: string | null;
 }
 
+/** An event with the time it happened, which was not now. */
+export interface DatedEvent {
+  event: DomainEvent;
+  at: Date;
+}
+
 /**
  * Appends events and publishes them, in that order, inside one transaction.
  *
@@ -252,6 +258,24 @@ export class EventStore {
     }
 
     return stored;
+  }
+
+  /**
+   * Adds what already happened elsewhere, with numbers of this log's own and
+   * the times it happened (plan17 D8). Nobody is told: a finished turn of
+   * last week is no news. `projection` runs in the same transaction, for an
+   * empty batch too.
+   */
+  async importEvents(target: AppendTarget, batch: readonly DatedEvent[], projection: (tx: Transaction) => Promise<void>): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await lockStream(tx, target);
+      const next = await nextSeq(tx, target);
+      await projection(tx);
+      if (!batch.length) return;
+      await tx.insert(events).values(
+        batch.map(({ event, at }, i) => ({ projectId: target.projectId, threadId: target.threadId, seq: next + i, type: event.type, payload: jsonbSafe(event), createdAt: at })),
+      );
+    });
   }
 
   /**

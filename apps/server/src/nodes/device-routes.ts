@@ -1,5 +1,4 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { registerRemoteControlRoutes } from "./remote-control.js";
 import { z } from "zod";
 import {
   DeviceSignInRequest,
@@ -13,7 +12,7 @@ import {
 import type { Principal } from "../auth.js";
 import { DEVICE_SIGN_IN_INTERVAL_S, DEVICE_SIGN_IN_TTL_MS, isEd25519PublicKey, normalizeUserCode } from "../connect/pairing.js";
 import type { NodeRegistry } from "./registry.js";
-import type { NodeAuditEntry } from "./routes.js";
+import { REAUTH, type NodeAuditEntry } from "./routes.js";
 import type { NodeRow, NodeStore } from "./store.js";
 import type { NativeStore } from "./native-store.js";
 
@@ -27,6 +26,9 @@ import type { NativeStore } from "./native-store.js";
  *   approves or denies it. Approving registers a personal node they own;
  *   no admin and no join token are involved.
  * - `POST /api/nodes/device/poll`: the desktop's answer, handed out once.
+ * A headless server signs in the same way with `kind: "server"` (plan17 D9,
+ * `ucch-node up`), except that only a server admin may see, approve or deny
+ * it, and the node belongs to nobody.
  * - `/api/account/device-nodes`: the person's own desktops: list, rename,
  *   remote-control default, and sign out (revoke the key and drop the link).
  */
@@ -39,9 +41,10 @@ export interface DeviceRouteDeps {
   audit: (entry: NodeAuditEntry) => Promise<void>;
   changed?: () => void;
   now?: () => number;
+  /** Who may let a server into the fleet, and whether they just proved it is them (plan17 D9). Absent: nobody may. */
+  servers?: { isAdmin(userId: string): Promise<boolean>; steppedUp(principal: Principal): Promise<boolean> };
   /** Native usage and project stubs (plan14 §4); absent in tests that do not need them. */
   native?: NativeStore;
-  permitsRemote?: (userId: string, nodeId: string, projectId: string) => Promise<boolean>;
 }
 
 const PollBody = z.object({ deviceCode: z.string().min(1).max(128) }).strict();
@@ -74,10 +77,6 @@ export function personalDevice(node: NodeRow, online: boolean): PersonalDevice {
 }
 
 export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps): void {
-  if (deps.native && deps.permitsRemote) {
-    registerRemoteControlRoutes(app, { ...deps, native: deps.native, permitsRemote: deps.permitsRemote });
-  }
-
   const signedIn = async (request: FastifyRequest, reply: FastifyReply): Promise<Principal | null> => {
     const principal = await deps.principal(request);
     if (!principal) {
@@ -89,6 +88,25 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
       return null;
     }
     return principal;
+  };
+
+  /**
+   * The waiting sign-in under this code, if the caller may decide it;
+   * otherwise the refusal is sent. A server's reads as an admin's business to
+   * everyone else, without saying which server it is.
+   */
+  const decidable = async (principal: Principal, code: string, reply: FastifyReply) => {
+    const row = await deps.store.findDeviceSignIn(code);
+    if (!row) {
+      void reply.code(404).send({ error: "That code is unknown, already used or expired. Start again on the machine that showed it." });
+      return null;
+    }
+    const kind = row.device.kind ?? "personal";
+    if (kind === "server" && !(await deps.servers?.isAdmin(principal.userId))) {
+      void reply.code(403).send({ error: "This code adds a server. Only a server admin can approve it." });
+      return null;
+    }
+    return { row, kind };
   };
 
   /** One of the caller's own personal nodes, or the refusal is sent. Someone else's reads as missing. */
@@ -107,6 +125,8 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
     const parsed = DeviceSignInRequest.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "invalid sign-in" });
     const body = parsed.data;
+    const kind = body.kind ?? "personal";
+    if (kind === "server" && !deps.servers) return reply.code(404).send({ error: "this UCCH does not take servers" });
     if (!isEd25519PublicKey(body.publicKey)) return reply.code(400).send({ error: "publicKey must be a raw Ed25519 key in base64" });
     let started: Awaited<ReturnType<NodeStore["startDeviceSignIn"]>>;
     try {
@@ -122,6 +142,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
           appVersion: body.appVersion ?? null,
           shellVersion: body.shellVersion ?? null,
           ip: request.ip ?? null,
+          kind,
         },
       });
     } catch (error) {
@@ -137,6 +158,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
       verificationUrl: url.toString(),
       expiresAt: started.expiresAt.toISOString(),
       interval: DEVICE_SIGN_IN_INTERVAL_S,
+      kind,
     };
     return answer;
   });
@@ -157,10 +179,11 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
   // -- The approving browser (signed in) -----------------------------------------
 
   app.get<{ Querystring: { code?: string } }>("/api/nodes/device/pending", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
-    if (!(await signedIn(request, reply))) return;
-    const code = normalizeUserCode(request.query.code ?? "");
-    const row = code ? await deps.store.findDeviceSignIn(code) : null;
-    if (!row) return reply.code(404).send({ error: "That code is unknown, already used or expired. Start the sign-in again on the device." });
+    const principal = await signedIn(request, reply);
+    if (!principal) return;
+    const found = await decidable(principal, normalizeUserCode(request.query.code ?? "") ?? "", reply);
+    if (!found) return;
+    const { row, kind } = found;
     const d = row.device;
     const answer: PendingDeviceSignIn = {
       userCode: row.userCode,
@@ -172,6 +195,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
       appVersion: d.appVersion,
       ip: d.ip,
       expiresAt: row.expiresAt.toISOString(),
+      kind,
     };
     return answer;
   });
@@ -181,8 +205,24 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
     if (!principal) return;
     const parsed = CodeBody.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "code is required" });
-    const node = await deps.store.approveDeviceSignIn(parsed.data.code, principal.userId);
+    const found = await decidable(principal, parsed.data.code, reply);
+    if (!found) return;
+    // The same proof as a join token: it lets a machine into the fleet.
+    if (found.kind === "server" && !(await deps.servers!.steppedUp(principal))) return reply.code(403).send(REAUTH);
+    const node = await deps.store.approveDeviceSignIn(parsed.data.code, principal.userId, found.kind);
     if (!node) return reply.code(404).send({ error: "That code is unknown, already used or expired." });
+    if (found.kind === "server") {
+      await deps.audit({
+        userId: principal.userId,
+        action: "node.join",
+        targetType: "node",
+        targetId: node.id,
+        summary: `Approved server “${node.name}”`,
+        details: { os: node.os, arch: node.arch, askedFrom: found.row.device.ip, ip: request.ip },
+      });
+      deps.changed?.();
+      return { server: { id: node.id, name: node.name } };
+    }
     await deps.audit({
       userId: principal.userId,
       action: "node.device_sign_in",
@@ -200,6 +240,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
     if (!principal) return;
     const parsed = CodeBody.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "code is required" });
+    if (!(await decidable(principal, parsed.data.code, reply))) return;
     const ok = await deps.store.denyDeviceSignIn(parsed.data.code, principal.userId);
     if (!ok) return reply.code(404).send({ error: "That code is unknown, already used or expired." });
     return { ok: true };

@@ -2,24 +2,27 @@ import { sign } from "node:crypto";
 import { mkdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Handlers, LinkChannel } from "@ucch/node-link";
-import { MAIN_TO_NODE, NODE_HEARTBEAT_MS } from "@ucch/protocol";
+import { MAIN_TO_NODE, NODE_FEATURES, NODE_HEARTBEAT_MS, PERSONAL_SERVES, type NodeMethod } from "@ucch/protocol";
 import { fsHandlers, watchHandlers } from "@ucch/workspace-fs";
 import { BridgeRelay } from "./bridge-relay.js";
+import { DelegateRelay } from "./delegate-relay.js";
 import { DevDbRelay } from "./dev-db.js";
 import { tcpHandlers } from "./services/tcp.js";
 import { helloFields, isNative, type NodeConfig } from "./config.js";
 import { fromShell, toShell } from "./shell-port.js";
-import { forgetNodeId, loadOrCreateIdentity, saveNodeId, type NodeIdentity } from "./identity.js";
+import { forgetNodeId, loadOrCreateIdentity, renewIdentity, saveNodeId, type NodeIdentity } from "./identity.js";
 import { desktopLogin } from "./services/desktop-login.js";
 import { NodeCredentials } from "./services/creds.js";
-import { MainLink, NODE_VERSION } from "./link.js";
+import { bootMs, MainLink, NODE_VERSION } from "./link.js";
 import { gitHandlers } from "./services/git.js";
 import { backupHandlers } from "./services/backups.js";
 import { journalHandlers } from "./services/journal.js";
 import { createCpuSampler, readMetrics, nodeHandlers, UPDATE_TRIGGER } from "./services/metrics.js";
 import { procHandlers, type CredentialMaterialiser } from "./services/proc.js";
 import { ptyHandlers, type PtySpawn } from "./services/pty.js";
+import { requestApproval } from "./sign-in.js";
 import { PlacementState } from "./state.js";
+import { StatusReporter } from "./status.js";
 import { UsageOutbox, UsageUploader } from "./services/usage-outbox.js";
 import { DeviceSyncLoop } from "./services/sync-loop.js";
 import type { UsageDay } from "@ucch/protocol";
@@ -44,22 +47,33 @@ export interface HeadlessNodeOptions {
   maxDelayMs?: number;
 }
 
-export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds", "backup", "console", "journal", "project-placement", "tcp", "devdb"];
+/** Only a personal computer takes and gives work (plan17 D4): main drives a server itself. */
+const capabilitiesOf = (kind: NodeConfig["kind"]) => (kind === "personal" ? CAPABILITIES : CAPABILITIES.filter((name) => name !== NODE_FEATURES.delegate));
+
+export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds", "backup", "console", "journal", "project-placement", "tcp", "devdb", ...Object.values(NODE_FEATURES)];
 
 export class HeadlessNode {
   readonly placements: PlacementState;
   link: MainLink | null = null;
   private relay: BridgeRelay | null = null;
   private devDb: DevDbRelay | null = null;
+  private readonly delegate = new DelegateRelay({ send: (message) => toShell(message as never), channel: () => this.channel, features: () => this.mainFeatures });
   private beat: ReturnType<typeof setInterval> | null = null;
   private proc: ReturnType<typeof procHandlers> | null = null;
+  private ptys: ReturnType<typeof ptyHandlers> | null = null;
+  private fenceTimer: ReturnType<typeof setInterval> | null = null;
   private readonly sampleCpu = createCpuSampler();
   private readonly log: (m: string) => void;
   /** The node's keys, loaded at start (or given by a test harness). */
   identity: NodeIdentity | null = null;
   /** Main's box key for this connection: write-backs are sealed for it. */
   mainBoxKey: string | null = null;
+  /** The optional parts of the protocol main has (`NODE_FEATURES`). */
+  mainFeatures: readonly string[] = [];
   readonly creds: NodeCredentials;
+  /** `run/status.json`, for `ucch-node status` and `doctor`. */
+  readonly status: StatusReporter;
+  private readonly stopping = new AbortController();
   private closeLogins?: () => Promise<void>;
   /** Native usage roll-ups waiting for main (plan14 §4); only a personal node uploads. */
   readonly usage: UsageUploader;
@@ -74,6 +88,7 @@ export class HeadlessNode {
   ) {
     this.placements = new PlacementState(config.stateDir);
     this.log = options.log ?? ((m) => console.log(`[ucch-node] ${m}`));
+    this.status = new StatusReporter(config, this.log);
     this.creds = new NodeCredentials({
       cacheDir: config.credsCacheDir,
       personal: config.kind === "personal",
@@ -100,6 +115,7 @@ export class HeadlessNode {
       stateDir: config.stateDir,
       // The local runner (the desktop's own server) takes these through the shell.
       onMessages: (threadId, messages) => toShell({ type: "sync-messages", threadId, messages }),
+      onUnapproved: (projectId, path) => toShell({ type: "sync-approval", projectId, path }),
       onCancelTurn: (threadId, turnId) => toShell({ type: "sync-cancel-turn", threadId, turnId }),
       log: this.log,
     });
@@ -163,6 +179,11 @@ export class HeadlessNode {
     return this.wrap;
   }
 
+  /** What main may call here. A personal device refuses everything that would act on it (plan17 Phase 1). */
+  get serves(): ReadonlySet<NodeMethod> {
+    return this.config.kind === "personal" ? PERSONAL_SERVES : MAIN_TO_NODE;
+  }
+
   handlers(): Handlers {
     this.watches?.close();
     const watches = (this.watches = watchHandlers(this.config.workspaceRoot, { emit: (batch) => this.channel?.event("fs.changes", batch) }));
@@ -174,9 +195,13 @@ export class HeadlessNode {
       // more than those -- an agent's commands, version checks -- so this is
       // only the stop on a runaway.
       maxRuns: Math.max(32, this.config.maxRuns * 8),
-      host: new HostProcessHost({ wrapArgv: this.wrapper() }),
+      host: new HostProcessHost({ wrapArgv: this.wrapper(), maxQueuedBytes: 1024 * 1024 }),
+      spoolRoot: this.spoolDir,
+      terminals: () => this.ptys?.list() ?? [],
+      log: this.log,
       credentials: this.options.credentials ? this.options.credentials(this) : this.creds,
     }));
+    const ptys = (this.ptys = ptyHandlers({ root: this.config.workspaceRoot, consoleCwd: this.config.dataDir, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }));
     return {
       ...fsHandlers(this.config.workspaceRoot, { ...(this.options.onFsChange ? { onChange: this.options.onFsChange } : {}) }),
       ...watches,
@@ -184,7 +209,11 @@ export class HeadlessNode {
       ...tcpHandlers(this.config.workspaceRoot),
       ...proc,
       ...this.creds.handlers(),
-      ...ptyHandlers({ root: this.config.workspaceRoot, consoleCwd: this.config.dataDir, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }),
+      ...ptys,
+      "proc.drop": async (p: { runIds: string[]; ptyIds: string[] }, ctx) => {
+        ptys.drop(p.ptyIds);
+        return proc["proc.drop"]!(p, ctx);
+      },
       ...backupHandlers(this.config.backupsDir),
       ...journalHandlers({ workspaceRoot: this.config.workspaceRoot, journalDir: this.config.journalDir, placements: this.placements }),
       ...nodeHandlers({
@@ -193,14 +222,49 @@ export class HeadlessNode {
         updateTrigger: this.config.updater ? join(this.config.runDir, UPDATE_TRIGGER) : null,
         restart: () => process.exit(0),
       }),
+      ...(this.config.kind === "personal" ? this.delegate.handlers() : {}),
       ...this.options.extraHandlers?.(this),
     };
   }
 
+  private get spoolDir(): string {
+    return join(this.config.stateDir, "spool");
+  }
+
+  /**
+   * A workspace with a second copy fails over 30 s after main loses this
+   * server: what runs here for it must be gone by then, whether or not this
+   * side knows the link is dead (plan17 D3). `provenAt` is on this machine's
+   * own clock, which counts sleep.
+   */
+  watchFences(provenAt: () => number, now: () => number = bootMs): void {
+    if (this.fenceTimer) clearInterval(this.fenceTimer);
+    const fired = new Map<string, number>();
+    this.fenceTimer = setInterval(() => {
+      const proven = provenAt();
+      for (const [scope, ms] of this.proc?.fences() ?? []) {
+        if (now() - proven <= ms || fired.get(scope) === proven) continue;
+        fired.set(scope, proven);
+        this.log(`no word from main for ${Math.round(ms / 1000)} s: stopping what runs for ${scope}, which its other server takes over`);
+        void this.proc?.killScope(scope);
+      }
+    }, 500);
+    this.fenceTimer.unref?.();
+  }
+
+  /** Stops every agent, command and terminal here: this server may no longer work for main. */
+  async stopWork(): Promise<void> {
+    this.ptys?.killAll();
+    await this.proc?.killAll();
+  }
+
   async start(): Promise<void> {
+    // Output of runs a crash or an update ended.
+    await rm(this.spoolDir, { recursive: true, force: true });
     for (const dir of [this.config.workspaceRoot, this.config.credsCacheDir, this.config.journalDir, this.config.stateDir, this.config.runDir, this.config.backupsDir]) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
     }
+    await this.status.open();
     // Logins decrypted before a crash: nothing uses them now.
     await rm(join(this.config.runDir, "creds"), { recursive: true, force: true });
     await this.placements.load();
@@ -210,8 +274,15 @@ export class HeadlessNode {
       await this.usage.outbox.load();
       await this.sync.load();
       this.closeUsage = fromShell((message) => {
-        const m = message as { type?: string; days?: unknown; threadId?: unknown };
+        const m = message as { type?: string; projectId?: unknown; path?: unknown; days?: unknown; threadId?: unknown };
+        this.delegate.receive(m ?? {});
         if (m?.type === "usage-days" && Array.isArray(m.days)) void this.reportUsage(m.days as UsageDay[]).catch((e: unknown) => this.log(`usage roll-up: ${(e as Error).message}`));
+        // The shell saw the computer wake: do not wait for the link's own watch.
+        if (m?.type === "check-link") this.link?.check();
+        // The person answered the shell's question about a synced folder.
+        if (m?.type === "sync-approved" && typeof m.projectId === "string" && typeof m.path === "string") {
+          void this.sync.approve(m.projectId, m.path).catch((e: unknown) => this.log(`sync approval: ${(e as Error).message}`));
+        }
         // A turn running here: file rounds every 2 s until it ends.
         if ((m?.type === "turn-start" || m?.type === "turn-end") && typeof m.threadId === "string") this.sync.setTurnActive(m.threadId, m.type === "turn-start");
       });
@@ -222,7 +293,7 @@ export class HeadlessNode {
       name: this.config.name,
       identity,
       joinToken: this.config.joinToken,
-      capabilities: CAPABILITIES,
+      capabilities: capabilitiesOf(this.config.kind),
       ...(isNative(this.config)
         ? {
             hello: helloFields(this.config),
@@ -232,28 +303,50 @@ export class HeadlessNode {
         : {}),
       channel: {
         handlers,
-        serves: MAIN_TO_NODE,
+        serves: this.serves,
         checkFence: (method, _params, generation, workspaceId) => this.placements.check(method, generation, workspaceId),
         maxConcurrent: 256,
       },
-      onJoined: (nodeId) => saveNodeId(this.config.identityDir, nodeId),
+      ...(this.config.kind === "personal" || this.config.injectedIdentity
+        ? {}
+        : {
+            signIn: () => this.askToJoin(),
+            renewIdentity: () => this.newIdentity(),
+          }),
+      onProblem: (message) => this.status.problem(message),
+      onJoined: async (nodeId) => {
+        await saveNodeId(this.config.identityDir, nodeId);
+        this.status.set({ state: "connecting", nodeId, approval: null });
+      },
       onReady: (info, channel) => {
+        this.status.set({ state: "connected", nodeId: info.nodeId, name: info.name });
         this.placements.replaceAll(info.placements);
         this.mainBoxKey = info.mainBoxKey;
+        this.mainFeatures = info.features;
         if (this.config.kind === "personal") {
           void this.syncAccount(channel);
           void this.usage.kick();
           this.startSync(channel);
           this.postLinkState();
+          this.delegate.linkChanged();
         }
+        void this.creds.flushUnsent();
         void this.heartbeat(channel);
       },
+      onRefused: () => {
+        this.status.set({ state: "refused" });
+        void this.stopWork();
+      },
       onDown: () => {
+        this.status.set({ state: "connecting" });
         this.log("lost the link to main; retrying");
         this.sync.stop();
         this.postLinkState();
+        if (this.config.kind === "personal") this.delegate.linkChanged();
       },
       onRevoked: async () => {
+        this.status.set({ state: "revoked", nodeId: null });
+        await this.stopWork();
         await rm(join(this.config.runDir, "creds"), { recursive: true, force: true });
         await rm(this.config.credsCacheDir, { recursive: true, force: true });
         await mkdir(this.config.credsCacheDir, { recursive: true, mode: 0o700 });
@@ -265,7 +358,8 @@ export class HeadlessNode {
       ...(this.options.minDelayMs !== undefined ? { minDelayMs: this.options.minDelayMs } : {}),
       ...(this.options.maxDelayMs !== undefined ? { maxDelayMs: this.options.maxDelayMs } : {}),
     });
-    this.relay = new BridgeRelay(() => this.channel);
+    this.watchFences(() => this.link?.provenAt ?? 0);
+    this.relay = new BridgeRelay(() => ({ channel: this.channel, features: this.mainFeatures }));
     await this.relay.listen(this.bridgeSocket);
     if (this.config.kind !== "personal") {
       this.devDb = new DevDbRelay(() => this.channel, this.log);
@@ -273,10 +367,44 @@ export class HeadlessNode {
     }
     this.beat = setInterval(() => {
       const channel = this.channel;
+      this.status.beat({ latencyMs: channel ? (this.link?.rttMs ?? null) : null, runs: this.proc?.running() ?? 0 });
       if (channel) void this.heartbeat(channel);
     }, NODE_HEARTBEAT_MS);
     this.beat.unref?.();
-    await this.link.start();
+    if (identity.nodeId) this.status.set({ state: "connecting", nodeId: identity.nodeId });
+    try {
+      await this.link.start();
+    } catch (error) {
+      this.status.problem((error as Error).message);
+      await this.status.flush();
+      throw error;
+    }
+  }
+
+  /** Keys main has never seen, for a server it removed and is asked to take again. */
+  private async newIdentity(): Promise<NodeIdentity> {
+    this.log("main removed this server before; joining as a new one");
+    return (this.identity = await renewIdentity(this.config.identityDir));
+  }
+
+  /** No token (`ucch-node up`): shows a code and waits until an admin approves it in the browser. */
+  private async askToJoin(): Promise<{ nodeId: string; identity: NodeIdentity } | null> {
+    const answer = await requestApproval({
+      mainUrl: this.config.mainUrl,
+      name: this.config.name,
+      ...(this.config.hostSystem ? { label: this.config.hostSystem } : {}),
+      identity: () => this.identity!,
+      renewIdentity: () => this.newIdentity(),
+      onCode: (approval) => {
+        this.log(`to add this server, a server admin opens ${approval.url} and approves the code ${approval.code}`);
+        this.status.set({ state: "waiting_approval", approval });
+      },
+      onDenied: () => this.status.set({ state: "denied", approval: null }),
+      onProblem: (message) => this.status.problem(message),
+      signal: this.stopping.signal,
+      ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
+    });
+    return answer ? { nodeId: answer, identity: this.identity! } : null;
   }
 
   private async syncAccount(channel: LinkChannel): Promise<void> {
@@ -308,7 +436,10 @@ export class HeadlessNode {
   }
 
   async stop(): Promise<void> {
+    this.stopping.abort();
     if (this.beat) clearInterval(this.beat);
+    if (this.fenceTimer) clearInterval(this.fenceTimer);
+    await this.stopWork();
     await this.closeLogins?.();
     this.closeUsage?.();
     this.usage.stop();
@@ -319,5 +450,8 @@ export class HeadlessNode {
     await this.relay?.close();
     await this.devDb?.close();
     await this.placements.flush();
+    // Refused for good stays readable: "stopped" would hide why.
+    if (!["revoked", "denied"].includes(this.status.state)) this.status.set({ state: "stopped" });
+    await this.status.flush();
   }
 }

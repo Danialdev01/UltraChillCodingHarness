@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { statfs } from "node:fs/promises";
+import { hostname } from "node:os";
 import { mkdir } from "@ucch/workspace-fs/fs";
 import { readFile } from "@ucch/workspace-fs/fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
@@ -12,8 +13,8 @@ import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import { and, desc, eq, inArray, isNotNull, isNull, like, lt, ne, notInArray, notLike, or, sql } from "drizzle-orm";
-import { accountKeys, databaseDriver, openDatabase, events as dbEvents, notes, projectDevices, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
+import { and, desc, eq, inArray, isNotNull, isNull, like, lt, ne, not, notInArray, notLike, or, sql } from "drizzle-orm";
+import { accountKeys, databaseDriver, openDatabase, events as dbEvents, notes, placementCleanups, projectDevices, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
   GITHUB_LOGIN_ACCOUNT,
@@ -53,6 +54,9 @@ import { HostProcessHost, createProviders } from "@ucch/providers";
 import { AgentTurnReactor, type SyncTurnGate } from "./agent.js";
 import { FleetScheduler } from "./fleet-scheduler.js";
 import { ProjectMover } from "./nodes/project-move.js";
+import { SessionMover, size as sizeOf } from "./nodes/session-move.js";
+import { registerSessionMoveRoutes } from "./nodes/session-move-routes.js";
+import { copyTranscript } from "./nodes/transcripts.js";
 import { PROJECT_CAPABILITIES } from "./nodes/placement.js";
 import { TurnScheduler } from "./turn-scheduler.js";
 import { BridgeLeases } from "./bridge-leases.js";
@@ -115,6 +119,7 @@ import { admitGithubUser } from "./github-admission.js";
 import { ProviderService } from "./providers.js";
 import { OrchestrationEngine, applyProjection, type PlacedCommand, type Reactors } from "./engine.js";
 import { recoverInterruptedTurns } from "./restart-recovery.js";
+import { isMirror } from "./delegation/store.js";
 import { endedByCrash, keepBoot, recordBoot } from "./boot-record.js";
 import { alertOnNeed, registerReliabilityRoutes, Reliability, sessionLink } from "./reliability.js";
 import { ProcessGuard, runSteps } from "./process-guard.js";
@@ -141,15 +146,21 @@ import { StorageService } from "./storage.js";
 import { StorageQuota } from "./storage-quota.js";
 import { registerAdminUserRoutes } from "./admin-users-routes.js";
 import { NodeRegistry } from "./nodes/registry.js";
-import { placementCandidates, registerNodeRoutes } from "./nodes/routes.js";
-import { permitsRemoteProject, registerRemoteProjectSettings, remoteProjectSetting } from "./nodes/remote-project.js";
+import { placementCandidates, registerNodeRoutes, stepUpCheck } from "./nodes/routes.js";
+import { registerComputerRoutes, registerDelegationRoutes } from "./delegation/routes.js";
 import { registerDeviceRoutes } from "./nodes/device-routes.js";
 import { DrizzleNativeStore, nativeHandlers } from "./nodes/native-store.js";
 import { ensureCli, nativeLaunch, prepareGit } from "./native-tools.js";
 import { nativeFolders } from "./native-folders.js";
 import { nativeAccount } from "./native-account.js";
+import { DelegationService } from "./delegation/service.js";
+import { registerMoveRoutes } from "./delegation/move-routes.js";
+import type { LeaveDeps } from "./delegation/leave.js";
+import { ShellLink } from "./delegation/shell-link.js";
+import { computerAbilities, notifyShell, onShell } from "./delegation/computer.js";
 import { hasLocalSecret, LOCAL_SECRET_HEADER } from "./native-shell.js";
-import { diskThreshold, isFull, rank } from "./nodes/placement.js";
+import type { FoundServer } from "./subagents.js";
+import { chooseServer, diskThreshold, isFull, rank } from "./nodes/placement.js";
 import { RunGate } from "./nodes/run-gate.js";
 import { FsChunkStore, type FolderFs } from "@ucch/sync";
 import * as routedFs from "@ucch/workspace-fs/fs";
@@ -164,13 +175,14 @@ import { applyRange, unsatisfiable } from "./http-range.js";
 import { exists as routedExists } from "@ucch/workspace-fs/fs";
 import { accountDefaults, deviceAccountHandlers } from "./nodes/device-account.js";
 import { CredentialVault, DrizzleVaultStore } from "./nodes/credential-vault.js";
-import { bridgeHandlers } from "./nodes/bridge.js";
+import { BridgeConnections } from "./nodes/bridge.js";
+import { RemoteRuns, setRemoteRuns } from "./nodes/remote-runs.js";
 import { databaseUrlOn, devDatabaseHandlers } from "./nodes/dev-db.js";
 import { PreviewTunnels } from "./nodes/preview-tunnel.js";
-import { LOCAL_NODE_ID, NODE_RELEASE, SETTLED_SESSION_RETENTION_DAYS, type NodeCapacity, type WorkspaceHostLoad } from "@ucch/protocol";
+import { AUTO_SERVER, LOCAL_NODE_ID, NODE_FEATURES, NODE_FENCE_MS, NODE_RELEASE, SETTLED_SESSION_RETENTION_DAYS, type NodeCapacity, type WorkspaceHostLoad } from "@ucch/protocol";
 import { loadFromCapacity } from "./nodes/host-load.js";
 import { DrizzleNodeStore } from "./nodes/store.js";
-import { StorageResolver } from "./nodes/storage.js";
+import { keptRepo, keptRepoRoot, keptRepoScope, StorageResolver } from "./nodes/storage.js";
 import { RoutedProcessHost } from "./nodes/remote-process-host.js";
 import { routedSubscribe } from "./nodes/watch.js";
 import { nodeTerminal } from "./nodes/remote-terminal.js";
@@ -381,19 +393,32 @@ const credentialVault = new CredentialVault({
   boxKeyOf: (nodeId) => nodeRegistry.state(nodeId)?.boxKey ?? null,
   log: (message) => console.log(`[nodes] ${message}`),
 });
+/** Tool calls of agents on servers, kept through a lost link. */
+const bridgeConnections = new BridgeConnections(join(config.CREDS_ROOT, "omp-scheduler.sock"));
+const fencesOn = async (nodeId: string) => (await nodeStore.fencedOn(nodeId)).map((workspaceId) => ({ workspaceId, ms: NODE_FENCE_MS }));
 const nodeRegistry: NodeRegistry = new NodeRegistry({
+  prepare: async (nodeId, channel, features) => remoteRunsHere.reconcile(nodeId, channel, features, await fencesOn(nodeId)),
   store: nodeStore,
   mainVersion: NODE_RELEASE,
   boxKey: credentialVault.box.publicKey,
   handlers: (nodeId) => ({
     ...deviceAccountHandlers(nodeId, nodeStore, credentialVault, (owner) => accountDefaults(db, owner, config.DEFAULT_MODEL), () => nodeRegistry.state(nodeId)?.boxKey ?? null),
-    ...bridgeHandlers(join(config.CREDS_ROOT, "omp-scheduler.sock")),
+    ...bridgeConnections.handlers(nodeId),
     ...nativeHandlers(nodeId, { nodes: nodeStore, native: nativeStore }),
     ...syncHandlers(nodeId, syncService),
+    ...delegation.handlers(nodeId),
     ...devDatabaseHandlers(devServersFromConfig(config), (engine) => usesDevDatabase(nodeId, engine)),
   }),
+  features: () => Object.values(NODE_FEATURES).filter((name) => name !== NODE_FEATURES.delegate || config.DELEGATION),
   log: (message) => console.log(`[nodes] ${message}`),
 });
+/** What agents and terminals run on servers, kept through a lost link (plan17 D3). */
+const remoteRunsHere = new RemoteRuns({
+  registry: nodeRegistry,
+  enabled: config.NODE_DETACH,
+  fenced: async (id) => Boolean((await nodeStore.placementOf(id).catch(() => null))?.secondaryNodeId),
+});
+setRemoteRuns(remoteRunsHere);
 /** Every `fs` call on `WORKSPACE_ROOT` and every git command goes to the workspace's node (plan10 C6). */
 const storageResolver = new StorageResolver({ store: nodeStore, registry: nodeRegistry, workspaceRoot: config.WORKSPACE_ROOT });
 /** Agent runs per workspace, held while it moves (plan10 D3). */
@@ -405,15 +430,34 @@ async function localCapacity(): Promise<NodeCapacity | null> {
   const fs = await statfs(config.WORKSPACE_ROOT).catch(() => null);
   if (!fs) return null;
   const { totalmem, freemem, cpus, loadavg } = await import("node:os");
+  // What this container may use, which on a shared host is less than what the host has.
+  const cpu = resourceReadings?.cpu() ?? null;
+  const memory = resourceReadings?.memory() ?? null;
+  const limited = memory && memory.limitBytes > 0 ? memory : null;
+  const cores = cpu ? Math.max(1, Math.round(cpu.cores)) : cpus().length;
+  const cpuPercent = cpu ? Math.min(100, Math.max(0, cpu.rawPercent)) : undefined;
   return {
     diskTotal: fs.blocks * fs.bsize,
     diskFree: fs.bavail * fs.bsize,
-    memTotal: totalmem(),
-    memFree: freemem(),
-    cpus: cpus().length,
-    load1: loadavg()[0] ?? 0,
-    runs: 0,
+    memTotal: limited ? limited.limitBytes : totalmem(),
+    memFree: limited ? Math.max(0, limited.limitBytes - limited.usedBytes) : freemem(),
+    cpus: cores,
+    // The host's queue says nothing about a container held to a part of it.
+    load1: cpuPercent !== undefined && cores < cpus().length ? (cores * cpuPercent) / 100 : (loadavg()[0] ?? 0),
+    ...(cpuPercent !== undefined ? { cpuPercent } : {}),
+    runs: fleet.busyOn(LOCAL_NODE_ID),
+    maxRuns: config.AGENT_MAX_CONCURRENT_TOTAL,
   };
+}
+
+const placementChoices = registry.counter("ucch_placement_choices_total", "Servers chosen by UCCH itself, by whether the work stayed where it was and why.", ["choice", "reason"]);
+
+/** The server with the most room, for work whose own is `home` (plan17 D7). Its place there is kept until the turn starts. */
+async function pickServer(home: string): Promise<Required<FoundServer>> {
+  const candidates = (await placementCandidates(nodeStore, nodeRegistry, localCapacity)).map((c) => ({ ...c, busy: fleet.busyOn(c.id) }));
+  const chosen = chooseServer(candidates, { home, now: Date.now() });
+  placementChoices.inc({ choice: chosen.nodeId === home ? "home" : "other", reason: chosen.skipped.some((s) => s.nodeId === home) ? (chosen.nodeId === home ? "all_busy" : "home_busy") : "most_room" });
+  return { nodeId: chosen.nodeId, name: candidates.find((c) => c.id === chosen.nodeId)?.name ?? "the main server", reason: chosen.reason, kept: fleet.promise(chosen.nodeId) };
 }
 
 /**
@@ -443,6 +487,15 @@ async function workRefusal(nodeId: string): Promise<string | null> {
 
 /** The server `project.create` or `thread.create` names, checked; null when the work would be there anyway. */
 async function resolveCommandServer(command: PlacedCommand): Promise<{ nodeId: string | null } | { refusal: string }> {
+  if (command.serverNodeId === AUTO_SERVER) {
+    const home = command.type === "project.create" ? (await storageResolver.placementOf(command.workspaceId))?.primaryNodeId ?? LOCAL_NODE_ID : await storageResolver.nodeOfProject(command.projectId);
+    const picked = await pickServer(home);
+    // Its first message follows by itself, or the person takes their time over it.
+    setTimeout(picked.kept.release, 60_000).unref();
+    const resolved = await resolveCommandServer({ ...command, serverNodeId: picked.nodeId });
+    // A session of a project that is not in the cloud, or is moving, stays where it is.
+    return "refusal" in resolved && picked.nodeId !== home ? { nodeId: null } : resolved;
+  }
   const nodeId = command.serverNodeId;
   if (command.type === "project.create") {
     if (((await storageResolver.placementOf(command.workspaceId))?.primaryNodeId ?? LOCAL_NODE_ID) === nodeId) return { nodeId: null };
@@ -461,7 +514,8 @@ async function resolveCommandServer(command: PlacedCommand): Promise<{ nodeId: s
 }
 
 /** The server the person named for a subagent. Anything but a match that can take it now is an error that lists them. */
-async function findSubagentServer(parentThreadId: string, name: string): Promise<{ nodeId: string; name: string } | { error: string }> {
+async function findSubagentServer(parentThreadId: string, name: string): Promise<FoundServer | { error: string }> {
+  if (name.trim().toLowerCase() === AUTO_SERVER) return pickServer(await serverOfThreadId(parentThreadId));
   const ranked = rank(await placementCandidates(nodeStore, nodeRegistry, localCapacity), { role: "primary", weigh: "work", capabilities: PROJECT_CAPABILITIES });
   const wanted = name.trim().toLowerCase();
   const names = new Map((await nodeStore.listNodes()).map((n) => [n.id, n.name]));
@@ -470,11 +524,26 @@ async function findSubagentServer(parentThreadId: string, name: string): Promise
     const label = r.nodeId === LOCAL_NODE_ID ? `main (${names.get(r.nodeId) ?? "this server"})` : names.get(r.nodeId);
     return `${label}: ${r.blocked ?? (r.reasons.join(", ") || "available")}`;
   });
+  if (found.length !== 1) {
+    const [parent] = await db.select({ owner: threads.credentialUserId }).from(threads).where(eq(threads.id, parentThreadId)).limit(1);
+    const owner = parent?.owner;
+    if (owner) listed.push(...(await delegation.names(owner)));
+  }
   if (found.length !== 1) return { error: `${found.length ? "more than one server is" : "no server is"} named "${name}". Servers: ${listed.join("; ")}` };
   const label = names.get(found[0]!.nodeId) ?? name;
   // Where the parent already is, it needs no room of its own.
   if (found[0]!.blocked && (await serverOfThreadId(parentThreadId)) !== found[0]!.nodeId) return { error: `${label} cannot take it: ${found[0]!.blocked}. Ask the person how to go on. Servers: ${listed.join("; ")}` };
   return { nodeId: found[0]!.nodeId, name: label };
+}
+
+/** Files a subagent's folder on another server goes without, by name: it says what is missing rather than guessing. */
+async function leftOutOfClone(parentThreadId: string, nodeId: string): Promise<string> {
+  if ((await serverOfThreadId(parentThreadId)) === nodeId) return "";
+  const [parent] = await db.select().from(threads).where(eq(threads.id, parentThreadId)).limit(1);
+  if (!parent) return "";
+  const { names, more } = await projectGit.ignoredIn(treeFor(config.WORKSPACE_ROOT, parent.projectId, parent));
+  if (!names.length) return "";
+  return `This folder is a copy on another server. Files git ignores were not copied: ${names.join(", ")}${more ? ` and ${more} more` : ""}. Install dependencies again if you need them. If the task needs a file that is missing, such as a .env, say which one instead of making it up.`;
 }
 
 /** What a subagent on another server changed, as a branch in its parent's repository, told for its answer. */
@@ -500,6 +569,8 @@ async function bringSubagentBack(childThreadId: string): Promise<string> {
 
 /** A message into a session whose folder is being copied to another server would write behind the copy. */
 async function refuseWhileMoving(threadId: string): Promise<void> {
+  const held = runGate.pausedReason(threadId);
+  if (held) throw new Error(held);
   const [row] = await db.select({ state: projects.placementState, nodeId: threads.nodeId }).from(threads).innerJoin(projects, eq(projects.id, threads.projectId)).where(eq(threads.id, threadId)).limit(1);
   if (row?.state === "moving" && !row.nodeId && runGate.pausedReason((await access.projectOfThread(threadId)) ?? "")) throw new Error("its project is being moved to another server; try again in a minute");
 }
@@ -547,7 +618,10 @@ function cloneOf(session: { id: string; projectId: string; hash: string; nodeId:
 async function filesElsewhere(projectId: string): Promise<LeftBehind[]> {
   const home = await storageResolver.nodeOfProject(projectId);
   const clones = (await sessionsElsewhere(projectId)).map(cloneOf);
-  return [...clones, ...(home === LOCAL_NODE_ID ? [] : [{ scope: projectId, nodeId: home, roots: await nodeStore.projectRootsOf(projectId) }])];
+  // Any server may have run a session of it once: dropping what is not there does nothing.
+  const kept = (await nodeStore.listNodes()).filter((n) => n.kind === "server" && n.status !== "revoked")
+    .map((n) => ({ scope: keptRepoScope(projectId), nodeId: n.id, roots: [keptRepoRoot(projectId, n.id)] }));
+  return [...clones, ...kept, ...(home === LOCAL_NODE_ID ? [] : [{ scope: projectId, nodeId: home, roots: await nodeStore.projectRootsOf(projectId) }])];
 }
 
 /** Deleted by the next sweep, or once the server is back. */
@@ -721,7 +795,7 @@ function stopSessionContainers(threadId: string): void {
 const dequeued = await db
   .select({ id: threads.id, projectId: threads.projectId })
   .from(threads)
-  .where(eq(threads.status, "queued"));
+  .where(and(eq(threads.status, "queued"), not(isMirror)));
 for (const thread of dequeued) {
   const event: DomainEvent = { type: "turn.dequeued", threadId: thread.id, reason: "restart" };
   await store.append({ projectId: thread.projectId, threadId: thread.id }, [event], (tx) =>
@@ -1058,7 +1132,8 @@ const fleet = new FleetScheduler({
     const live = nodeRegistry.state(nodeId);
     const metrics = live?.metrics;
     return {
-      online: live !== null,
+      // Not while main still sorts out what runs there from before.
+      online: nodeRegistry.isOnline(nodeId),
       maxRuns: metrics?.maxRuns ?? metrics?.cpus ?? null,
       memFree: metrics?.memFree ?? 0,
       memTotal: metrics?.memTotal ?? 0,
@@ -1277,7 +1352,22 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     cliEnabled: cliProvidersEnabled(config),
     scheduler: fleet,
     serverOf: (thread) => storageResolver.nodeOfThread(thread),
-    subagentServers: { find: findSubagentServer, bringBack: bringSubagentBack },
+    subagentServers: { find: findSubagentServer, leftOut: leftOutOfClone, bringBack: bringSubagentBack },
+    // Bound late: it needs the engine, which is built from these turns.
+    delegation: {
+      machines: {
+        find: (...args) => delegation.machines.find(...args),
+        folder: (...args) => delegation.machines.folder(...args),
+        start: (...args) => delegation.machines.start(...args),
+        wait: (...args) => delegation.machines.wait(...args),
+        over: (...args) => delegation.machines.over(...args),
+        cancel: (...args) => delegation.machines.cancel(...args),
+        cancelFor: (...args) => delegation.machines.cancelFor(...args),
+        running: (...args) => delegation.machines.running(...args),
+      },
+      modeOf: (threadId) => delegation.host.modeOf(threadId),
+      question: (...args) => delegation.host.question(...args),
+    },
     governor,
     streamFlushMs: config.STREAM_FLUSH_MS,
     ompWorkersPerTurn: config.OMP_WORKERS_PER_TURN,
@@ -1481,7 +1571,15 @@ const clones = new CloneReactor(
  * with one lock per project, shared by everything that changes a repository's
  * refs or worktree list.
  */
-const projectGit = new ProjectGit(config.WORKSPACE_ROOT, undefined, (projectId, hash) => storageResolver.sessionElsewhere(projectId, hash));
+const projectGit = new ProjectGit(
+  config.WORKSPACE_ROOT,
+  undefined,
+  (projectId, hash) => storageResolver.sessionElsewhere(projectId, hash),
+  async (projectId, hash) => {
+    const nodeId = await storageResolver.nodeOfSession(projectId, hash);
+    return nodeId ? keptRepo(config.WORKSPACE_ROOT, projectId, nodeId) : null;
+  },
+);
 
 /**
  * A git worktree for each project session, so sessions on the same project
@@ -1496,6 +1594,7 @@ const worktrees = new WorktreeReactor(
   {
     workspaceRoot: config.WORKSPACE_ROOT,
     projectGit,
+    received: (id, hash) => delegation.host.received(id, hash),
     treeOf: async (threadId) => {
       const [thread] = await db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
       return thread ? treeFor(config.WORKSPACE_ROOT, thread.projectId, thread) : null;
@@ -1659,6 +1758,7 @@ const engine = new OrchestrationEngine(
       await reviveSession({ db, store, projectGit }, principal, threadId);
     },
     resolveServer: resolveCommandServer,
+    redirect: (principal, command, mayWrite) => delegation.client.redirect(principal, command, mayWrite),
     checkChat: (principal) => accountAccess.chatRefusal(principal.userId),
     checkCredentials: (principal, threadId) => agentTurns.credentialRefusal(principal, threadId),
     checkQuota: async (command) => {
@@ -1668,6 +1768,143 @@ const engine = new OrchestrationEngine(
     },
   },
 );
+
+/** A session that moves between a computer and the cloud, on the side it leaves (plan17 D8). */
+const leaving: LeaveDeps = {
+  session: async (threadId) => {
+    const [row] = await db.select({ thread: threads, defaultBranch: projects.defaultBranch, kind: workspaces.kind }).from(threads)
+      .innerJoin(projects, eq(projects.id, threads.projectId))
+      .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+      .where(eq(threads.id, threadId)).limit(1);
+    if (!row) return null;
+    const t = row.thread;
+    const tree = treeFor(config.WORKSPACE_ROOT, t.projectId, t);
+    // Without a branch of its own it works in the project's folder, whatever is checked out there.
+    const shared = !t.branch;
+    let branch = t.branch ?? "";
+    const refusal = async (): Promise<string | null> => {
+      if (row.kind !== "project") return "Only a session of a project can move.";
+      if (t.parentThreadId) return "A subagent's session cannot be moved.";
+      if (delegation.host.hosts(threadId) || (await delegation.client.isMirror(threadId))) return "This session works for another computer, and stays there.";
+      if (t.treeHash) return "This session works in another session's folder. Move that one, or start a new session.";
+      if (t.worktreeState === "settled") return "This session is settled: its folder is gone.";
+      if (t.branch && t.worktreeState !== "ready") return "This session's folder is not ready.";
+      if (sessionMover.moving(threadId)) return "This session is being moved to another server. Wait for it, or stop the move.";
+      if (shared) {
+        branch = (await projectGit.git(t.projectId, ["symbolic-ref", "--quiet", "--short", "HEAD"], { okExitCodes: [0, 1, 128], read: true })).trim();
+        if (!branch) return "The project's folder is on no branch. Switch to one first.";
+        if (!(await projectGit.git(t.projectId, ["rev-parse", "--verify", "--quiet", "HEAD"], { okExitCodes: [0, 1, 128], read: true })).trim()) return "This project has no commit yet. Make one first.";
+      } else {
+        const others = await db.select({ id: threads.id }).from(threads).where(and(eq(threads.projectId, t.projectId), ne(threads.id, threadId), inTree(t.hash))).limit(1);
+        if (others.length) return "Other sessions work in its folder.";
+      }
+      const children = await db.select({ id: threads.id }).from(threads).where(and(eq(threads.parentThreadId, threadId), inArray(threads.status, WORKING))).limit(1);
+      if (children.length || agentTurns.subagentsRunning(threadId)) return "Its subagents are still running. Wait for them, or stop them.";
+      return null;
+    };
+    const refused = await refusal();
+    return { threadId, projectId: t.projectId, tree, branch, baseBranch: t.baseBranch ?? row.defaultBranch ?? "main", shared, refusal: refused };
+  },
+  busy: async (threadId) => {
+    const [row] = await db.select({ status: threads.status }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    return Boolean(row && WORKING.includes(row.status)) || runGate.count(threadId) > 0;
+  },
+  quiesce: async ({ threadId, projectId, tree }) => {
+    const [row] = await db.select({ hash: threads.hash, nodeId: threads.nodeId }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!row) return;
+    terminals.closeSession(projectId, row.hash);
+    if ((await storageResolver.nodeOfThread({ projectId, nodeId: row.nodeId })) !== LOCAL_NODE_ID) return;
+    stopSessionContainers(threadId);
+    await stopProjectProcesses(config.WORKSPACE_ROOT, projectId, "", 2_000, tree);
+  },
+};
+/** Why there is no room here for so many bytes twice over: what is sent, and what is unpacked from it. */
+async function noRoomFor(bytes: number): Promise<boolean> {
+  const capacity = await localCapacity();
+  return Boolean(capacity && capacity.diskFree - bytes * 2 < diskThreshold(capacity));
+}
+
+/** Work between this server and its people's computers, or between this computer and the cloud (plan17 D4). */
+let deviceOwner: string | null = null;
+const delegationSeconds = registry.histogram("ucch_delegation_seconds", "How long each part of delegated work took.", [1, 5, 15, 60, 300, 1_800, 7_200, 86_400], ["phase"]);
+const delegation: DelegationService = new DelegationService({
+  db,
+  store,
+  bus,
+  dispatch: (principal, command) => engine.dispatch(principal, command),
+  projectGit,
+  workspaceRoot: config.WORKSPACE_ROOT,
+  spoolDir: join(config.CREDS_ROOT, "delegation"),
+  enabled: config.DELEGATION,
+  self: () => (config.UCCH_NATIVE ? hostname() : new URL(webOrigin(config)).hostname).slice(0, 200),
+  ...(config.UCCH_NATIVE
+    ? { desktop: { abilities: computerAbilities, link: new ShellLink(), owner: () => deviceOwner, userId: DEV_USER_ID, syncLinks: config.UCCH_SYNC_LINKS } }
+    : {
+        nodes: { store: nodeStore, registry: nodeRegistry },
+        server: async (_userId: string, projectId: string, name: string) => {
+          const home = await storageResolver.nodeOfProject(projectId);
+          if (name.trim().toLowerCase() === AUTO_SERVER) {
+            const picked = await pickServer(home);
+            setTimeout(picked.kept.release, 60_000).unref();
+            return { nodeId: picked.nodeId === home ? null : picked.nodeId, name: picked.name };
+          }
+          const wanted = name.trim().toLowerCase();
+          const names = new Map((await nodeStore.listNodes()).map((n) => [n.id, n.name]));
+          const ranked = rank(await placementCandidates(nodeStore, nodeRegistry, localCapacity), { role: "primary", weigh: "work", capabilities: PROJECT_CAPABILITIES });
+          const choices = ranked.map((r) => `${names.get(r.nodeId) ?? "main"}: ${r.blocked ?? "available"}`);
+          const found = ranked.filter((r) => names.get(r.nodeId)?.toLowerCase() === wanted);
+          if (found.length !== 1) return { error: `${found.length ? "more than one server is" : "no server is"} named "${name}"`, choices };
+          if (found[0]!.nodeId === home) return { nodeId: null, name: names.get(home) ?? name };
+          if (found[0]!.blocked) return { error: `${names.get(found[0]!.nodeId)} cannot take it: ${found[0]!.blocked}`, choices };
+          return { nodeId: found[0]!.nodeId, name: names.get(found[0]!.nodeId) ?? name };
+        },
+      }),
+  // Twice its size: the bundle, and what is unpacked from it.
+  room: async (bytes) => ((await noRoomFor(bytes)) ? "there is not enough free disk space for it there" : null),
+  leave: leaving,
+  page: async (threadId) => {
+    const [row] = await db.select({ hash: threads.hash, project: projects.hash, workspace: workspaces.hash, kind: workspaces.kind }).from(threads)
+      .innerJoin(projects, eq(projects.id, threads.projectId))
+      .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+      .where(eq(threads.id, threadId)).limit(1);
+    return row && row.kind !== "session" ? `/${row.workspace}/p/${row.project}/${row.hash}` : null;
+  },
+  removeThread: async (threadId) => {
+    const [row] = await db.select({ projectId: threads.projectId, hash: threads.hash }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!row || !(await deleteThreadsCompletely(threadId))) return;
+    await store.append({ projectId: row.projectId, threadId: null }, [{ type: "thread.removed", projectId: row.projectId, threadId, hash: row.hash, pushedBranch: null }]);
+  },
+  route: (userId, input) => agentTurns.routeDelegated(userId, input),
+  ask: (row) => {
+    notifyShell({ type: "delegate-consent", title: "Work from the cloud", body: `${row.title}\nProject: ${row.data.project?.name ?? ""}. Open UCCH to allow or refuse it.` });
+    hostedChanged();
+  },
+  onChange: () => hostedChanged(),
+  onSession: (row) => {
+    if (row.projectId && row.threadId) bus.publish({ seq: null, projectId: row.projectId, threadId: null, event: { type: "resource.changed", projectId: row.projectId, resource: "delegation" } });
+  },
+  audit: (action, row, details) =>
+    void audit.record({ projectId: row.projectId, userId: row.ownerUserId, clientId: null, action, targetType: "delegation", targetId: row.id, summary: `Work from ${row.peerName ?? "another computer"}: ${action.split(".")[1]}`, details: { peer: row.peerNodeId, ...details } }),
+  notify: async (parent, child, text) => { await agentTurns.messaging?.notify(parent, child, text); },
+  deliver: (threadId) => agentTurns.messaging?.requestDelivery(threadId),
+  onPhase: (phase, seconds) => delegationSeconds.observe({ phase }, seconds),
+  onError: (error) => app.log.warn({ err: error }, "delegated work"),
+});
+registry.gauge("ucch_delegations", "Delegated work by the side this server is on and its state", ["role", "state"], async (gauge) => {
+  const counts = await Promise.all((["origin", "host"] as const).map(async (role) => ({ role, rows: await delegation.records[role].states() })));
+  gauge.reset();
+  for (const { role, rows } of counts) for (const { state, count } of rows) gauge.set({ role, state }, count);
+});
+/** The desktop's tray says how much of the cloud's work runs here. */
+function hostedChanged(): void {
+  if (!config.UCCH_NATIVE) return;
+  void delegation.hosted().then(({ waiting, running }) => {
+    notifyShell({ type: "delegate-activity", waiting: waiting.length, running: running.length });
+    bus.publishToUser(DEV_USER_ID, { type: "resource.changed", projectId: null, resource: "delegation" });
+  }).catch((error: unknown) => app.log.warn({ err: error }, "delegated work: telling the shell"));
+}
+await delegation.load();
+
 /**
  * Changes on disk nobody announced -- a terminal, a dev server, git -- for
  * every project someone has open (see file-watcher.ts). What the server and
@@ -1698,6 +1935,8 @@ bus.tap(({ projectId, event }) => {
     // A worktree's copy going is the worktree going, not the project's file.
     else if (event.change !== "deleted") void sharedAgentFiles.fromTree(projectId, event.worktreeId, file);
   } else if (event.type === "thread.worktree_ready") {
+    // A copy for another machine's work: what is put there would come back as a change.
+    if (delegation.host.hosts(event.threadId)) return;
     void db
       .select({ hash: threads.hash, treeHash: threads.treeHash })
       .from(threads)
@@ -2416,6 +2655,13 @@ const metricsHistory = new MetricsHistory({
   log: { warn: (obj, msg) => app.log.warn(obj, msg) },
 });
 metricsHistory.start();
+registry.gauge("ucch_node_link_up", "1 for each server connected now", ["node"], (gauge) => {
+  gauge.reset();
+  for (const node of nodeRegistry.online()) gauge.set({ node }, 1);
+});
+registry.gauge("ucch_node_runs_detached", "Runs and terminals waiting for their server to come back", [], (gauge) => {
+  gauge.set(undefined, remoteRunsHere.detached);
+});
 registry.gauge("ws_connections", "Open WebSocket connections", [], (gauge) => {
   gauge.set(undefined, gateway.connectionCount);
 });
@@ -4279,6 +4525,15 @@ const sessionLifecycle = new SessionLifecycle({
       }
     }
   },
+  held: async (session, then) => {
+    if (sessionMover.moving(session.id)) return "This session is being moved. Wait for it, or stop the move.";
+    const held = await delegation.client.holds(session.id);
+    if (held) return held;
+    const [row] = await db.select({ sealedBy: threads.sealedBy }).from(threads).where(eq(threads.id, session.id)).limit(1);
+    if (!row?.sealedBy) return null;
+    // The old copy of one that left may be deleted. Its work is merged where it is now, and one that is still arriving is no copy yet.
+    return then === "discard" && (await delegation.records.origin.get(row.sealedBy)) ? null : "This session is moving to another computer, or has moved there.";
+  },
   hasActivity: async (session) => {
     const [row] = await db.select({ usedAt: threads.usedAt, status: threads.status }).from(threads).where(eq(threads.id, session.id)).limit(1);
     const draft = composer.get(session.id).draft;
@@ -5741,6 +5996,7 @@ registerNodeRoutes(app, {
   image: config.UCCH_HEADLESS_IMAGE ?? null,
   distDir: config.HEADLESS_DIST_DIR ?? null,
   audit: async (entry) => {
+    if (entry.action === "node.revoke" || entry.action === "node.device_sign_out") void delegation.deviceGone(entry.targetId ?? "").catch((error: unknown) => app.log.error({ err: error }, "could not end a removed computer's work"));
     await audit.record({ projectId: null, clientId: null, ...entry });
   },
   localCapacity,
@@ -5753,21 +6009,57 @@ registerNodeRoutes(app, {
     return { nodeId: kind === "project" ? ((await storageResolver.placementOf(workspaceId))?.primaryNodeId ?? LOCAL_NODE_ID) : await storageResolver.nodeOfProject(id) };
   },
 });
-if (launchSecret) {
-  registerRemoteProjectSettings(app, {
-    secret: launchSecret,
-    principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
-    setting: remoteProjectSetting(db),
-  });
-}
+const sessionCaller = (request: FastifyRequest) => auth.resolveSession(request.cookies[SESSION_COOKIE]);
+if (config.UCCH_NATIVE) registerComputerRoutes(app, { db, service: delegation, secret: launchSecret, principal: sessionCaller, signedIn: () => deviceOwner !== null, enabled: config.DELEGATION });
+registerDelegationRoutes(app, {
+  db,
+  service: delegation,
+  principal: sessionCaller,
+  projectGit,
+  project: async (principal, hash) => {
+    const project = await workspaceService.findByHash(hash, principal.userId);
+    const membership = project && project.workspaceId ? await workspaceService.membership(project.workspaceId, principal.userId) : null;
+    return project && project.mode === "cloud" && membership && can(membership, "session.create") ? { id: project.id, defaultBranch: project.defaultBranch ?? "main" } : null;
+  },
+  session: async (principal, hash) => {
+    const [thread] = await db.select({ id: threads.id }).from(threads).where(eq(threads.hash, hash)).limit(1);
+    const projectId = thread ? await access.threadProject(principal.userId, thread.id) : null;
+    const workspaceId = projectId ? await access.workspaceOfProject(projectId) : null;
+    const membership = workspaceId ? await workspaceService.membership(workspaceId, principal.userId) : null;
+    return thread && membership ? { id: thread.id, write: can(membership, "project.write") } : null;
+  },
+  online: (nodeId) => (nodeId ? nodeRegistry.isOnline(nodeId) : true),
+  audit: (entry) => audit.record({ projectId: null, clientId: null, targetType: "node", ...entry }),
+});
+registerMoveRoutes(app, {
+  db,
+  service: delegation,
+  leave: leaving,
+  enabled: config.SESSION_MOVE && config.DELEGATION,
+  principal: sessionCaller,
+  session: async (principal, hash) => {
+    const [thread] = await db.select({ id: threads.id }).from(threads).where(eq(threads.hash, hash)).limit(1);
+    const projectId = thread ? await access.threadProject(principal.userId, thread.id) : null;
+    const workspaceId = projectId ? await access.workspaceOfProject(projectId) : null;
+    const membership = workspaceId ? await workspaceService.membership(workspaceId, principal.userId) : null;
+    return thread && membership ? { id: thread.id, write: can(membership, "project.write") } : null;
+  },
+  online: (nodeId) => (nodeId ? nodeRegistry.isOnline(nodeId) : delegation.cloudOnline()),
+  room: async (bytes) => ((await noRoomFor(bytes)) ? "There is not enough free disk space here to pack it." : null),
+  audit: (entry) => audit.record({ clientId: null, targetType: "thread", ...entry }),
+});
 registerDeviceRoutes(app, {
-  permitsRemote: (userId, nodeId, projectId) => permitsRemoteProject(db, userId, nodeId, projectId),
   native: nativeStore,
   store: nodeStore,
   registry: nodeRegistry,
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  servers: {
+    isAdmin: serverAdminCheck,
+    steppedUp: stepUpCheck({ hasPassword: async (userId) => (await auth.passwordState(userId)).hasPassword, stepUp: stepUpStore }),
+  },
   mainUrl: () => webOrigin(config),
   audit: async (entry) => {
+    if (entry.action === "node.revoke" || entry.action === "node.device_sign_out") void delegation.deviceGone(entry.targetId ?? "").catch((error: unknown) => app.log.error({ err: error }, "could not end a removed computer's work"));
     await audit.record({ projectId: null, clientId: null, ...entry });
   },
 });
@@ -5858,8 +6150,25 @@ registerBackupRoutes(app, {
 
 // -- Where workspaces live: replication, moves, failover (plan10 D3, G) -------------
 
-const placementChanged = (workspaceId: string) =>
+const placementChanged = (workspaceId: string) => {
   bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId: null, resource: "workspace_placement", id: workspaceId });
+  void refreshFences(workspaceId).catch((error: unknown) => app.log.warn({ err: error }, "could not tell a server which workspaces fail over"));
+};
+// "Reconnecting to …" on the sessions whose agents go on without main, as it begins and ends.
+remoteRunsHere.onAway((_nodeId, scope) => {
+  void (async () => {
+    const [row] = await db.select({ workspaceId: projects.workspaceId }).from(projects).leftJoin(threads, eq(threads.projectId, projects.id))
+      .where(or(eq(projects.id, scope), eq(threads.id, scope))).limit(1);
+    const id = row?.workspaceId ?? scope;
+    bus.publishToWorkspace(id, { type: "resource.changed", projectId: null, resource: "workspace_placement", id });
+  })().catch((error: unknown) => app.log.warn({ err: error }, "could not say that a session waits for its server"));
+});
+/** A workspace got or lost its second copy: its first server learns whether to stop its work when main is gone. */
+async function refreshFences(workspaceId: string): Promise<void> {
+  const nodeId = (await nodeStore.placementOf(workspaceId))?.primaryNodeId;
+  if (!nodeId || !nodeRegistry.has(nodeId, NODE_FEATURES.procAttach)) return;
+  await nodeRegistry.channel(nodeId)?.call("proc.fence", { fences: await fencesOn(nodeId) });
+}
 const replicationRelay = new ReplicationRelay({
   store: nodeStore,
   registry: nodeRegistry,
@@ -5884,31 +6193,17 @@ nodeRegistry.on((e) => {
     for (const r of rows) {
       if ((await storageResolver.nodeOfThread(r)) !== e.nodeId) continue;
       // With a second copy, the workspace fails over and its turns go on there.
+      // Any other turn goes on when its server is back (`RemoteRuns`), or fails and is tried again (`turn-retry.ts`), which waits for the server.
       if (!r.nodeId && !r.ownNode && r.secondary) cutOff.set(r.workspaceId, [...(cutOff.get(r.workspaceId) ?? []), r.threadId]);
-      else {
-        const [last] = await db.select({ id: turns.id }).from(turns).where(eq(turns.threadId, r.threadId)).orderBy(desc(turns.seq)).limit(1);
-        if (last) waitingForServer.set(r.threadId, { nodeId: e.nodeId, turnId: last.id });
-      }
     }
   })().catch((error: unknown) => app.log.warn({ err: error }, "could not note the turns a server took down"));
 });
-/**
- * The turns a server without a stand-in took down with it, by thread. They
- * go on when it returns, unless something else was said there since.
- */
-const waitingForServer = new Map<string, { nodeId: string; turnId: string }>();
 nodeRegistry.on((e) => {
   if (e.type !== "up") return;
-  const back = [...waitingForServer].filter(([, w]) => w.nodeId === e.nodeId);
-  back.forEach(([threadId, w], i) => {
-    waitingForServer.delete(threadId);
-    void (async () => {
-      const [last] = await db.select({ id: turns.id, status: threads.status }).from(turns).innerJoin(threads, eq(threads.id, turns.threadId))
-        .where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1);
-      if (last?.id !== w.turnId || last.status === "queued") return;
-      await agentTurns.scheduleContinue(threadId, "restart", {}, { delayMs: 5_000 + i * 5_000 });
-    })().catch((error: unknown) => app.log.warn({ err: error, threadId }, "could not continue a turn after its server came back"));
-  });
+  // Back before its workspaces failed over: their turns went on, and are not the next failover's to continue.
+  void (async () => {
+    for (const workspaceId of cutOff.keys()) if ((await nodeStore.placementOf(workspaceId))?.primaryNodeId === e.nodeId) cutOff.delete(workspaceId);
+  })().catch((error: unknown) => app.log.warn({ err: error }, "could not clear a server's cut-off turns"));
 });
 const placementControl = new PlacementControl({
   store: nodeStore,
@@ -5957,6 +6252,7 @@ const projectMover = new ProjectMover({
   relay: replicationRelay,
   resolver: storageResolver,
   gate: runGate,
+  sessionMoving: (projectId) => sessionMover.movingIn(projectId),
   busy: async (projectId) => {
     const [row] = await db.select({ id: threads.id }).from(threads)
       .where(and(eq(threads.projectId, projectId), isNull(threads.nodeId), inArray(threads.status, ["queued", "running", "paused", "cancelling"]))).limit(1);
@@ -5986,12 +6282,110 @@ const projectMover = new ProjectMover({
   nodeName,
   log: (m) => app.log.warn(m),
 });
+
+const WORKING = ["queued", "running", "paused", "cancelling"];
+const sessionMoveSeconds = registry.histogram("ucch_session_move_seconds", "How long each part of moving a session to another server took.", [0.1, 0.5, 1, 5, 15, 60, 300, 1_800], ["phase"]);
+/** Moves one session to another server (plan17 Phase 7). */
+const sessionMover: SessionMover = new SessionMover({
+  store: nodeStore,
+  registry: nodeRegistry,
+  relay: replicationRelay,
+  resolver: storageResolver,
+  gate: runGate,
+  projectGit,
+  workspaceRoot: config.WORKSPACE_ROOT,
+  session: async (threadId) => {
+    const [row] = await db.select({ thread: threads, location: projects.location }).from(threads).innerJoin(projects, eq(projects.id, threads.projectId)).where(eq(threads.id, threadId)).limit(1);
+    if (!row) return null;
+    const t = row.thread;
+    const refusal = async (): Promise<string | null> => {
+      if (await delegation.client.holds(threadId)) return "This session is being moved to a computer. Wait for it, or stop the move.";
+      if (t.sealedBy) return "This session has moved to another computer.";
+      if (row.location !== "cloud") return "Only a session of a cloud project can move: this project also lives on a device.";
+      if (delegation.host.hosts(threadId) || (await delegation.client.isMirror(threadId))) return "This session works for another computer, and stays there.";
+      if (t.parentThreadId) return "A subagent's session cannot be moved.";
+      if (!t.branch || !t.baseBranch) return "This session works in the project's own folder. Move the project instead, in Project Settings.";
+      if (t.treeHash) return "This session works in another session's folder. Move that one, or start a new session.";
+      if (t.worktreeState === "settled") return "This session is settled: its folder is gone.";
+      if (t.worktreeState !== "ready") return "This session's folder is not ready.";
+      if (t.provider === "antigravity") return "Antigravity only runs on the main server.";
+      const others = await db.select({ id: threads.id }).from(threads).where(and(eq(threads.projectId, t.projectId), ne(threads.id, threadId), inTree(t.hash))).limit(1);
+      if (others.length) return "Other sessions work in its folder.";
+      const children = await db.select({ id: threads.id }).from(threads).where(and(eq(threads.parentThreadId, threadId), inArray(threads.status, WORKING))).limit(1);
+      if (children.length || agentTurns.subagentsRunning(threadId)) return "Its subagents are still running. Wait for them, or stop them.";
+      return null;
+    };
+    return { threadId, projectId: t.projectId, hash: t.hash, branch: t.branch ?? "", baseBranch: t.baseBranch ?? "", refusal: await refusal() };
+  },
+  busy: async (threadId) => {
+    const [row] = await db.select({ status: threads.status }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    return Boolean(row && WORKING.includes(row.status));
+  },
+  quiesce: async (session, nodeId) => {
+    terminals.closeSession(session.projectId, session.hash);
+    if (nodeId === LOCAL_NODE_ID) {
+      stopSessionContainers(session.threadId);
+      await stopProjectProcesses(config.WORKSPACE_ROOT, session.projectId, "", 2_000, sessionTree(config.WORKSPACE_ROOT, session.projectId, session.hash));
+    }
+  },
+  transcript: async (session, tree, from, to) => {
+    const cli = await agentTurns.cliSessionOf(session.threadId);
+    // Nothing started yet, or a harness that keeps its conversation here: nothing is left behind.
+    return cli ? copyTranscript({ registry: nodeRegistry, credsRoot: config.CREDS_ROOT, workspaceRoot: config.WORKSPACE_ROOT }, cli, tree, from, to) : true;
+  },
+  swap: async (move) => {
+    const event: DomainEvent = { type: "thread.moved", threadId: move.session.threadId, nodeId: move.nodeId, generation: move.generation, from: move.from.name, to: move.to.name, transcript: move.transcript, files: move.files, userId: move.userId };
+    await store.append({ projectId: move.session.projectId, threadId: move.session.threadId }, [event], async (tx) => {
+      await applyProjection(tx, [event], null);
+      await tx.insert(placementCleanups).values(move.cleanup);
+    });
+  },
+  settled: async (session) => {
+    const tree = sessionTree(config.WORKSPACE_ROOT, session.projectId, session.hash);
+    codeIndexTools.forgetWorktree(tree);
+    gitCache.invalidate(session.projectId);
+    fileWatcher.moved(session.projectId);
+    await previewTunnels.forget(session.projectId);
+    portWatcher.invalidate(session.projectId);
+    await sharedAgentFiles.seed(session.projectId, session.hash);
+  },
+  room: async (nodeId, bytes) => {
+    const capacity = nodeId === LOCAL_NODE_ID ? await localCapacity() : ((await placementCandidates(nodeStore, nodeRegistry, localCapacity)).find((c) => c.id === nodeId)?.capacity ?? null);
+    if (!capacity || capacity.diskFree - bytes >= diskThreshold(capacity)) return null;
+    return `“${await nodeName(nodeId)}” has too little free disk for it: ${sizeOf(capacity.diskFree)} free, and up to ${sizeOf(bytes)} needed on top of what it keeps free.`;
+  },
+  sweeping: () => projectMover.sweeping(),
+  nodeName,
+  onProgress: ({ projectId, threadId }) => bus.publish({ seq: null, projectId, threadId: null, event: { type: "resource.changed", projectId, resource: "session_placement", id: threadId } }),
+  onPhase: (phase, seconds) => sessionMoveSeconds.observe({ phase }, seconds),
+  audit: async (entry) => {
+    await audit.record({ projectId: entry.session.projectId, clientId: null, userId: entry.userId, action: entry.action, targetType: "thread", targetId: entry.session.threadId, summary: entry.summary, details: entry.details ?? {} });
+  },
+  log: (m) => app.log.warn(m),
+});
+registerSessionMoveRoutes(app, {
+  store: nodeStore,
+  registry: nodeRegistry,
+  mover: sessionMover,
+  enabled: config.SESSION_MOVE,
+  principal: sessionCaller,
+  session: async (principal, hash) => {
+    const [thread] = await db.select({ id: threads.id, projectId: threads.projectId, nodeId: threads.nodeId, status: threads.status }).from(threads).where(eq(threads.hash, hash)).limit(1);
+    const projectId = thread ? await access.threadProject(principal.userId, thread.id) : null;
+    const workspaceId = projectId ? await access.workspaceOfProject(projectId) : null;
+    const membership = workspaceId ? await workspaceService.membership(workspaceId, principal.userId) : null;
+    if (!thread || !membership) return null;
+    return { threadId: thread.id, projectId: thread.projectId, nodeId: await storageResolver.nodeOfThread(thread), busy: WORKING.includes(thread.status), write: can(membership, "project.write") };
+  },
+  refusal: workRefusal,
+});
 registerProjectServerRoutes(app, {
   store: nodeStore,
   registry: nodeRegistry,
   mover: projectMover,
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   canView: (workspaceId, userId) => workspaceService.canView(workspaceId, userId),
+  waitingFor: (nodeId) => remoteRunsHere.waitingFor(nodeId),
   placedIn: async (workspaceId) => ({
     projects: (await db.select({ id: projects.id, nodeId: projects.nodeId }).from(projects)
       .where(and(eq(projects.workspaceId, workspaceId), isNotNull(projects.nodeId)))).map((p) => ({ id: p.id, nodeId: p.nodeId! })),
@@ -8906,6 +9300,8 @@ const shutdown = async (signal: string, crash?: string) => {
       ["remote chats", () => remoteChats.stopAll()],
       ["ssh", () => sshPool.closeAll()],
       ["file watcher", () => fileWatcher.closeAll()],
+      // It goes on after the restart: the other side only waits.
+      ["delegation", () => delegation.stop()],
       ["agents", () => agentTurns.killAll()],
       // After the turns: none of them can ask the code index anything now.
       ["code index", () => codeIndex.stop()],
@@ -8957,7 +9353,11 @@ if (config.UCCH_NATIVE) {
     },
   });
   await db.update(workspaces).set({ name: "This computer" }).where(and(eq(workspaces.ownerUserId, DEV_USER_ID), eq(workspaces.name, "Personal")));
-  const account = await nativeAccount(db, config.CREDS_ROOT);
+  const account = await nativeAccount(db, config.CREDS_ROOT, undefined, (owner) => {
+    const before = deviceOwner;
+    deviceOwner = owner;
+    if (before && before !== owner) void delegation.signedOut().catch((error: unknown) => app.log.error({ err: error }, "could not end the cloud's work"));
+  });
   app.get("/api/native/account", async (_request, reply) => {
     reply.header("cache-control", "no-store");
     return account();
@@ -8978,6 +9378,9 @@ await bridgeLeases
 // Subagent runs a restart cut off: background ones continue on their own
 // sessions (plan15 L3a), then the inbox is delivered.
 await agentTurns.recoverSubagents();
+await delegation.resume();
+hostedChanged();
+onShell("delegate-stop-all", () => void delegation.host.stopHere().catch((error: unknown) => app.log.error({ err: error }, "could not stop the cloud's work")));
 await recoverDeliberations(db, store);
 
 // What deleted work left behind before deleting cleaned up after itself:

@@ -24,6 +24,9 @@ export interface CapacityPoint {
   load1: number
 }
 
+/** How UCCH counts a server when it chooses one itself; `manual`: never. */
+export type PlacementWeight = "prefer" | "normal" | "less" | "manual"
+
 export interface ServerSummary {
   id: string
   name: string
@@ -32,6 +35,7 @@ export interface ServerSummary {
   arch: string | null
   status: "pending" | "active" | "draining" | "disabled" | "revoked"
   availability: "always_on" | "intermittent"
+  placementWeight?: PlacementWeight
   labels: string[]
   version: string | null
   capacity: NodeCapacity | null
@@ -43,6 +47,8 @@ export interface ServerSummary {
 }
 
 export interface ServerList {
+  /** What to run on a new server that has no token: it asks, and an admin approves it. Absent from an older server. */
+  approvalCommand?: string
   nodes: ServerSummary[]
   mainUrl: string
   mainVersion: string | null
@@ -70,6 +76,10 @@ export interface ServerDetail {
   directUrl: string | null
   capabilities: string[]
   since: string | null
+  /** Round trip to the server in ms; null while offline, or from an older server. */
+  rttMs?: number | null
+  /** How its last connection ended, since main started. */
+  lastDrop?: { at: string; reason: "lost" | "silent" | "replaced" | "revoked" | "disabled" | "restarted" | "other"; detail: string } | null
 }
 
 export interface JoinInstructions {
@@ -112,7 +122,7 @@ export function createJoinToken(input: {
 
 export function updateServer(
   id: string,
-  patch: Partial<{ name: string; availability: "always_on" | "intermittent"; labels: string[]; directUrl: string | null }>,
+  patch: Partial<{ name: string; availability: "always_on" | "intermittent"; labels: string[]; directUrl: string | null; placementWeight: PlacementWeight }>,
 ): Promise<unknown> {
   return call(`/api/admin/nodes/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) })
 }

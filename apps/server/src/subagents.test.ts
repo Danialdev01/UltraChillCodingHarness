@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Database } from "@ucch/db";
 import type { Command, DomainEvent } from "@ucch/protocol";
 import type { Principal } from "./auth.js";
@@ -6,7 +6,8 @@ import type { Publication } from "./bus.js";
 import { ChoiceWaiters, type HarnessAvailability } from "./choices.js";
 import type { EngineResult } from "./engine.js";
 import type { EventStore } from "./eventstore.js";
-import { SubagentRunner, type SubagentDeps } from "./subagents.js";
+import type { DelegateRequestInput } from "./delegation/client.js";
+import { SubagentRunner, type SubagentDeps, type SubagentMachines } from "./subagents.js";
 
 const PARENT = "44444444-4444-4444-4444-444444444444";
 const CHILD = "66666666-6666-4666-8666-666666666666";
@@ -480,8 +481,31 @@ describe("a subagent on a named server", () => {
     expect(commands).toEqual([]);
   });
 
+  it("chosen by UCCH: says why and what its folder goes without, and gives its place back", async () => {
+    const kept = { threadId: null as string | null, release: vi.fn() };
+    const auto = servers({
+      find: async () => ({ nodeId: "node-2", name: "worker-2", reason: "3.8 idle cores", kept }),
+      leftOut: async () => "Files git ignores were not copied: .env.",
+      bringBack: async () => "",
+    });
+    const { run, commands, onParent } = runner([reply("Done.")], { servers: auto }, [[{ state: "ready", error: null }]]);
+    const outcome = await run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "auto" }, new AbortController().signal);
+    expect(outcome).toEqual({ text: "Done.\n\nIt ran on worker-2, chosen by UCCH: 3.8 idle cores." });
+    expect(onParent[0]).toMatchObject({ routing: expect.stringContaining("on worker-2 (chosen: 3.8 idle cores)") });
+    expect(commands.find((c) => c.type === "thread.send")).toMatchObject({ text: expect.stringContaining("Files git ignores were not copied: .env.") });
+    expect(kept.threadId).toBe(CHILD);
+    expect(kept.release).toHaveBeenCalled();
+  });
+
+  it("gives its place back when its session could not be made", async () => {
+    const release = vi.fn();
+    const { run } = runner([], { servers: servers({ find: async () => ({ nodeId: "node-2", name: "worker-2", kept: { threadId: null, release } }) }), harnesses: async () => { throw new Error("no database"); } });
+    await expect(run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "auto" }, new AbortController().signal)).rejects.toThrow("no database");
+    expect(release).toHaveBeenCalled();
+  });
+
   it("says so when its folder could not be made, and never sends the task", async () => {
-    const { run, commands } = runner([], { servers: servers({ bringBack: async () => "" }) }, [[{ state: "failed", error: "disk full" }]]);
+    const { run, commands } = runner([], { servers: servers({ bringBack: async () => "" }) }, [[{ state: "error", error: "disk full" }]]);
     const outcome = await run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "worker-2" }, new AbortController().signal);
     expect(outcome).toEqual({ error: "could not start on worker-2: disk full" });
     expect(commands.map((c) => c.type)).not.toContain("thread.send");
@@ -502,5 +526,83 @@ describe("a subagent on a named server", () => {
   it("brings back what a failed one changed too", async () => {
     const { run } = runner([[{ type: "agent.turn_failed", threadId: CHILD, turnId: TURN, error: "it broke" }]], { servers: servers() }, [[{ state: "ready", error: null }]]);
     expect(await run.spawn(PARENT, USER, { description: "Build", task: "Run the build", server: "worker-2" }, new AbortController().signal)).toEqual({ error: "it broke\n\nIts changes are on the branch ucch/child." });
+  });
+});
+
+describe("a subagent on another machine", () => {
+  const SESSION = { id: "d1", threadId: CHILD, hash: "child1234567", subagentId: "s1" };
+  function machines(over: Partial<SubagentMachines> = {}): SubagentMachines & { started: DelegateRequestInput[]; stopped: string[] } {
+    const started: DelegateRequestInput[] = [];
+    const stopped: string[] = [];
+    return {
+      started,
+      stopped,
+      find: async (_parent, _subject, name) => (name === "worker-1" ? { nodeId: null, name: "the cloud server", server: name } : name === "gone" ? { error: "not signed in" } : null),
+      folder: async () => ({ projectId: PROJECT, tree: "/w", secrets: [] }),
+      accessOf: async () => "strict",
+      start: async (input) => { started.push(input); return SESSION; },
+      wait: async () => ({ kind: "done", text: "All pass." }),
+      over: async () => {},
+      cancel: async (id) => void stopped.push(id),
+      cancelFor: async (id) => void stopped.push(id),
+      running: () => ["mirror"],
+      ...over,
+    };
+  }
+  const ask = { description: "Test", task: "Run the tests", server: "worker-1" };
+
+  it("sends the parent's folder and mode there, starts nothing here, and answers with its result", async () => {
+    const there = machines();
+    const { run, commands } = runner([], { machines: there });
+    expect(await run.spawn(PARENT, USER, ask, new AbortController().signal)).toEqual({ text: "All pass." });
+    expect(there.started).toMatchObject([{ server: "worker-1", access: "strict", parentTree: "/w", turnId: TURN, parentToolUseId: "toolu_1", background: false }]);
+    expect(commands).toEqual([]);
+    expect(await run.spawn(PARENT, USER, { ...ask, server: "gone" }, new AbortController().signal)).toEqual({ error: "not signed in" });
+  });
+
+  it("gives a background one's handle at once, and joins a second call for the same work", async () => {
+    let end!: () => void;
+    const wait = vi.fn();
+    const there = machines({ over: () => new Promise<void>((resolve) => { end = resolve; }), wait });
+    const { run } = runner([], { machines: there });
+    const first = await run.spawn(PARENT, USER, { ...ask, background: true }, new AbortController().signal);
+    expect(JSON.parse((first as { text: string }).text)).toMatchObject({ sessionId: CHILD, status: "running" });
+    const second = await run.spawn(PARENT, USER, { ...ask, background: true }, new AbortController().signal);
+    expect(JSON.parse((second as { text: string }).text)).toMatchObject({ duplicate: true });
+    expect(there.started).toHaveLength(1);
+    // Waiting would take the message that wakes the parent.
+    expect(wait).not.toHaveBeenCalled();
+    expect(run.running(PARENT)).toEqual(new Set(["mirror"]));
+    end();
+  });
+
+  it("stops it with its call, but not because this server goes down", async () => {
+    for (const closing of [false, true]) {
+      const there = machines({ wait: () => new Promise(() => {}) });
+      const { run } = runner([], { machines: there });
+      const abort = new AbortController();
+      const outcome = run.spawn(PARENT, USER, ask, abort.signal);
+      await vi.waitFor(() => expect(there.started).toHaveLength(1));
+      if (closing) run.shutdown();
+      abort.abort();
+      expect(await outcome).toEqual({ error: "the subagent was stopped" });
+      expect(there.stopped).toEqual(closing ? [] : ["d1"]);
+    }
+  });
+
+  it("sends files that look like secrets only when a person says so", async () => {
+    for (const allow of [false, true]) {
+      const there = machines({ folder: async () => ({ projectId: PROJECT, tree: "/w", secrets: [".env.local"] }) });
+      const { run, onParent, choices } = runner([], { machines: there });
+      const outcome = run.spawn(PARENT, USER, ask, new AbortController().signal);
+      const card = await vi.waitFor(() => { const event = onParent.find((e) => e.type === "agent.choice_requested"); if (event?.type !== "agent.choice_requested") throw new Error("not yet"); return event; });
+      expect(card).toMatchObject({ kind: "delegation_secrets" });
+      expect(card.detail).toContain(".env.local");
+      choices.answer(card.requestId, { optionId: allow ? "allow" : null });
+      if (allow) expect(await outcome).toEqual({ text: "All pass." });
+      else expect(JSON.stringify(await outcome)).toContain("nothing was sent");
+      expect(there.started).toHaveLength(allow ? 1 : 0);
+      if (allow) expect(there.started[0]!.secrets).toEqual([".env.local"]);
+    }
   });
 });

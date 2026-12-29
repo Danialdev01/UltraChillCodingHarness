@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DELEGATE_METHODS, type DelegateMethod } from "./delegation.js";
 
 /**
  * UCCH Nodes (plan10): the wire contract between the main UCCH server and a
@@ -25,6 +26,8 @@ export const NODE_AUTH_CONTEXT = "ucch-node-v1";
 
 /** The WebSocket close code that tells a node it is revoked: stop retrying, wipe the credential cache. */
 export const NODE_CLOSE_REVOKED = 4401;
+/** Main refuses this node as it is now: disabled, pending, or a signature that does not match. */
+export const NODE_CLOSE_AUTH = 4403;
 /** Closed because the protocol versions differ. */
 export const NODE_CLOSE_PROTOCOL = 4426;
 /** Closed because a newer connection for the same node replaced this one. */
@@ -36,6 +39,37 @@ export const NODE_STREAM_WINDOW = 1024 * 1024;
 /** A node is down after this many heartbeats in a row go missing. */
 export const NODE_HEARTBEAT_MS = 10_000;
 export const NODE_MISSED_HEARTBEATS = 3;
+
+/** How often a node asks main for proof that the link lives, and how long it goes without before it gives the link up (plan17 D3). */
+export const NODE_PROBE_MS = 10_000;
+export const NODE_LINK_DEAD_MS = 25_000;
+
+/**
+ * Optional parts of the protocol, by name. A node lists those it has in
+ * `hello.capabilities`, main in `ready.features`; neither uses one the other
+ * did not name, so `NODE_PROTOCOL` stays at 1 (plan17).
+ */
+export const NODE_FEATURES = {
+  /** Answers a `probe` frame. */
+  ack: "ack",
+  /** Keeps a detached process and terminal through a lost link: `proc.attach`, `proc.list`, `proc.drop`, `proc.fence`, `pty.attach`. */
+  procAttach: "proc-attach",
+  /** Keeps a `bridge.connect` through a lost link: `bridge.status`. */
+  bridgeResume: "bridge-resume",
+  /** Work sent between a desktop and main: `delegate.*`, both ways (plan17 Phases 5 and 6). */
+  delegate: "delegate",
+  /** Hands over and takes a CLI's transcript of a session that moves: `transcript.*` (plan17 Phase 7). */
+  transcript: "transcript",
+} as const;
+
+/** How long an agent goes on without main before its server stops it (plan17 D3). */
+export const NODE_DETACH_MS = 10 * 60_000;
+/**
+ * The same for a workspace with a second copy: from the last moment main is
+ * known to have been there, everything must be dead before main lets the copy
+ * take over, 30 s after it lost the server.
+ */
+export const NODE_FENCE_MS = 25_000;
 
 export const NodeOs = z.enum(["linux", "windows", "darwin"]);
 export type NodeOs = z.infer<typeof NodeOs>;
@@ -149,6 +183,8 @@ const Ready = z.object({
   mainBoxKey: z.string().max(64).optional(),
   /** Main's `NODE_PROTOCOL`: a desktop whose own is older updates before any synced write (plan14 §6). */
   protocol: z.number().int().optional(),
+  /** The optional parts main has (`NODE_FEATURES`); an older main names none. */
+  features: z.array(z.string().max(64)).max(64).optional(),
 });
 
 // -- Calls --------------------------------------------------------------------
@@ -194,9 +230,16 @@ const Cancel = z.object({ t: z.literal("cancel"), id: Id });
 
 const Heartbeat = z.object({ t: z.literal("heartbeat"), at: z.number().int(), metrics: NodeMetrics });
 
+/**
+ * "Are you there?" and its answer. The answer comes from the other process,
+ * not from a proxy between them, as a WebSocket pong may.
+ */
+const Probe = z.object({ t: z.literal("probe"), seq: z.number().int().nonnegative() });
+const ProbeAck = z.object({ t: z.literal("probe_ack"), seq: z.number().int().nonnegative() });
+
 const Event = z.object({ t: z.literal("event"), kind: z.string().max(64), payload: z.unknown() });
 
-export const NodeFrame = z.discriminatedUnion("t", [Hello, Challenge, Auth, Ready, Req, Res, Stream, Credit, Cancel, Heartbeat, Event]);
+export const NodeFrame = z.discriminatedUnion("t", [Hello, Challenge, Auth, Ready, Req, Res, Stream, Credit, Cancel, Heartbeat, Probe, ProbeAck, Event]);
 export type NodeFrame = z.infer<typeof NodeFrame>;
 export type NodeFrameOf<T extends NodeFrame["t"]> = Extract<NodeFrame, { t: T }>;
 
@@ -308,23 +351,6 @@ export const NativeProjectStub = z.object({
 });
 export type NativeProjectStub = z.infer<typeof NativeProjectStub>;
 
-// Only project-scoped operations cross the Native boundary. The desktop must
-// also resolve symlinks within the project and enforce its local opt-in.
-const NativePath = RelPath.refine((path) => !/[:\\]/.test(path) && !path.split("/").some((part) => !part || part === ".."));
-export const NativeRemoteRequest = z.discriminatedUnion("method", [
-  z.object({ method: z.literal("files.list"), path: NativePath }).strict(),
-  z.object({ method: z.literal("files.read"), path: NativePath }).strict(),
-  z.object({ method: z.literal("files.write"), path: NativePath, text: z.string().max(512 * 1024) }).strict(),
-  z.object({ method: z.literal("git.status") }).strict(),
-  z.object({ method: z.literal("git.diff") }).strict(),
-  z.object({ method: z.literal("thread.subscribe"), threadId: z.string().uuid(), cursor: z.string().max(256).optional() }).strict(),
-  z.object({ method: z.literal("terminal.open"), cols: z.number().int().positive().max(1000), rows: z.number().int().positive().max(1000) }).strict(),
-  z.object({ method: z.literal("terminal.input"), data: z.string().max(65536) }).strict(),
-  z.object({ method: z.literal("terminal.read") }).strict(),
-  z.object({ method: z.literal("terminal.close") }).strict(),
-]);
-export type NativeRemoteRequest = z.infer<typeof NativeRemoteRequest>;
-
 // Sync mode (plan14 §3): the shapes of `sync.*`.
 const Sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 /** Project-relative, `/`-separated, never escaping the project. */
@@ -357,14 +383,6 @@ export const SyncOutboxEvent = z.object({
 });
 
 export const NODE_METHODS = {
-  "native.remote": {
-    params: z.object({
-      projectId: z.string().uuid(),
-      sessionId: z.string().uuid(),
-      request: z.union([NativeRemoteRequest, z.object({ method: z.literal("session.close") }).strict()]),
-    }).strict(),
-    result: z.object({ data: z.unknown() }),
-  },
   // main → node: files
   "fs.read": { params: z.object({ path: RelPath, offset: z.number().int().nonnegative().optional(), length: z.number().int().positive().optional() }), result: z.object({ size: z.number() }) },
   "fs.write": { params: z.object({ path: RelPath, mode: z.number().int().optional(), append: z.boolean().optional(), mkdirs: z.boolean().optional() }), result: z.object({ size: z.number() }) },
@@ -398,10 +416,33 @@ export const NODE_METHODS = {
       overlay: z.array(CredentialFile).max(256).optional(),
       credential: CredentialRef.optional(),
       runId: Id,
+      /** Go on for this long after a lost link, to be attached to again (`proc-attach`). A cancel still stops it at once. */
+      detachMs: z.number().int().positive().max(24 * 60 * 60 * 1000).optional(),
     }),
     /** The call lasts as long as the process: it settles with the exit status. */
     result: z.object({ pid: z.number().int().nullable(), code: z.number().int().nullable(), signal: z.string().nullable() }),
   },
+  /**
+   * Main reads on after a lost link: `out` and `err` are the bytes it has of
+   * each stream, `input` the bytes of input the node said it has
+   * (`proc.list`), from where main sends on. Settles as `proc.spawn` does.
+   */
+  "proc.attach": {
+    params: z.object({ runId: Id, out: z.number().int().nonnegative(), err: z.number().int().nonnegative(), input: z.number().int().nonnegative() }),
+    result: z.object({ pid: z.number().int().nullable(), code: z.number().int().nullable(), signal: z.string().nullable() }),
+  },
+  /** The detached runs and terminals the node keeps, ended ones that main has not dropped included. */
+  "proc.list": {
+    params: z.object({}),
+    result: z.object({
+      runs: z.array(z.object({ runId: Id, input: z.number().int().nonnegative(), done: z.boolean() })),
+      terminals: z.array(z.object({ ptyId: Id, done: z.boolean() })),
+    }),
+  },
+  /** Main is done with these: one still going is stopped with everything it started, one that ended is forgotten. */
+  "proc.drop": { params: z.object({ runIds: z.array(Id).max(10_000).default([]), ptyIds: z.array(Id).max(10_000).default([]) }), result: z.object({}) },
+  /** The placements that fail over when this server is lost: their processes stop `ms` after main last answered. Replaces the list. */
+  "proc.fence": { params: z.object({ fences: z.array(z.object({ workspaceId: z.string().min(1).max(64), ms: z.number().int().positive() })).max(10_000) }), result: z.object({}) },
   "proc.signal": { params: z.object({ runId: Id, signal: z.enum(["SIGINT", "SIGTERM", "SIGKILL", "SIGHUP", "SIGSTOP", "SIGCONT"]) }), result: z.object({ found: z.boolean() }) },
   "pty.open": {
     params: z.object({
@@ -413,8 +454,15 @@ export const NODE_METHODS = {
       rows: z.number().int().positive().max(1000),
       /** The server console (plan10 C8): a login shell in the node's data folder, outside any workspace. */
       console: z.boolean().optional(),
+      /** As for `proc.spawn`. */
+      detachMs: z.number().int().positive().max(24 * 60 * 60 * 1000).optional(),
     }),
     /** Like `proc.spawn`, the call lasts as long as the terminal: its output is the `out` stream. */
+    result: z.object({ pid: z.number().int().nullable(), code: z.number().int().nullable(), signal: z.number().int().nullable() }),
+  },
+  /** Main reads a terminal on after a lost link, from the bytes it has; what was dropped meanwhile is skipped. */
+  "pty.attach": {
+    params: z.object({ ptyId: Id, out: z.number().int().nonnegative() }),
     result: z.object({ pid: z.number().int().nullable(), code: z.number().int().nullable(), signal: z.number().int().nullable() }),
   },
   "pty.input": { params: z.object({ ptyId: Id, data: z.string().max(1024 * 1024) }), result: z.object({ found: z.boolean() }) },
@@ -426,6 +474,19 @@ export const NODE_METHODS = {
   "creds.transcript": {
     params: z.object({ subject: z.string().max(128), provider: z.string().max(64), dirName: z.string().max(128), sessionId: z.string().max(128), cwd: z.string().max(4096).optional() }),
     result: z.object({ exists: z.boolean() }),
+  },
+  /**
+   * A session's transcript as its CLI keeps it, for a move to another server:
+   * `out` is the files as `packTranscript` writes them. `files` 0: there is none.
+   */
+  "transcript.get": {
+    params: z.object({ subject: z.string().max(128), provider: z.string().max(64), dirName: z.string().max(128), sessionId: z.string().min(16).max(128), cwd: z.string().max(4096) }),
+    result: z.object({ files: z.number().int(), bytes: z.number().int() }),
+  },
+  /** The same files, on the call's `in` stream, put where the CLI run in `cwd` here looks for them. */
+  "transcript.put": {
+    params: z.object({ subject: z.string().max(128), provider: z.string().max(64), dirName: z.string().max(128), sessionId: z.string().min(16).max(128), cwd: z.string().max(4096) }),
+    result: z.object({ files: z.number().int(), bytes: z.number().int() }),
   },
   /** Removes the transcripts of deleted sessions from every login folder the node keeps. */
   "creds.forget": { params: z.object({ sessionIds: z.array(z.string().min(16).max(128)).max(10_000) }), result: z.object({ removed: z.number().int() }) },
@@ -476,7 +537,10 @@ export const NODE_METHODS = {
   },
   /** node → main: one connection to the shared development database server. The node names an engine, never an address. */
   "devdb.connect": { params: z.object({ engine: z.enum(["postgresql", "mysql"]) }).strict(), result: z.object({}) },
-  "bridge.connect": { params: z.object({}), result: z.object({}) },
+  /** `id`: main keeps the connection through a lost link; `out` is how much of its answer the node has. */
+  "bridge.connect": { params: z.object({ id: Id.optional(), out: z.number().int().nonnegative().optional() }), result: z.object({}) },
+  /** Whether main still has this connection, and how much of the node's side it received. `done`: the node needs it no more. */
+  "bridge.status": { params: z.object({ id: Id, done: z.boolean().optional() }), result: z.object({ found: z.boolean(), input: z.number().int().nonnegative() }) },
   "creds.writeback": { params: CredentialRef.extend({ sealed: z.string().max(64 * 1024 * 1024) }), result: z.object({ accepted: z.boolean(), version: z.number().int() }) },
   "device.account": {
     params: z.object({ defaultsOnly: z.boolean().optional() }),
@@ -541,6 +605,7 @@ export const NODE_METHODS = {
     params: z.object({ threadId: z.string().uuid(), afterSeq: z.number().int().nonnegative() }),
     result: z.object({ messages: z.array(z.object({ seq: z.number().int(), text: z.string(), event: z.unknown() })) }),
   },
+  ...DELEGATE_METHODS,
 } as const;
 
 export type NodeMethod = keyof typeof NODE_METHODS;
@@ -554,15 +619,34 @@ export const SYNC_METHODS = ["sync.index", "sync.read", "sync.write", "sync.reco
 export const NODE_DEV_DB_PORTS = { postgresql: 55432, mysql: 53306 } as const;
 
 /** Methods a node calls on main. */
-export const NODE_TO_MAIN: readonly NodeMethod[] = ["device.account", "bridge.connect", "devdb.connect", "creds.writeback", "creds.lease", "usage.upload", "projects.stub", "projects.unstub", ...SYNC_METHODS];
+export const NODE_TO_MAIN: readonly NodeMethod[] = ["device.account", "bridge.connect", "bridge.status", "devdb.connect", "creds.writeback", "creds.lease", "usage.upload", "projects.stub", "projects.unstub", ...SYNC_METHODS];
+
+/** Methods either end may call: a personal device and main ask each other to do work (plan17 D4). */
+export const TWO_WAY_METHODS: ReadonlySet<NodeMethod> = new Set(Object.keys(DELEGATE_METHODS) as DelegateMethod[]);
 
 /** Methods only main may call. A node calling one of them is refused. */
 export const MAIN_TO_NODE = new Set<NodeMethod>(
-  (Object.keys(NODE_METHODS) as NodeMethod[]).filter((m) => !NODE_TO_MAIN.includes(m)),
+  (Object.keys(NODE_METHODS) as NodeMethod[]).filter((m) => !NODE_TO_MAIN.includes(m) && !TWO_WAY_METHODS.has(m)),
 );
+
+/**
+ * All a personal device serves (plan17 Phase 1). It is someone's own computer:
+ * main may ask what it is, and must not start a process, open a terminal or
+ * touch a file there, whatever main's own placement rules say. The device
+ * asks main for its sign-ins and synced files itself. `delegate.*` runs
+ * nothing by itself either: the desktop's own server decides, by the grants
+ * its owner made on it (plan17 D5).
+ */
+export const PERSONAL_SERVES = new Set<NodeMethod>(["node.info", ...TWO_WAY_METHODS]);
 
 /** Methods that change workspace bytes: they must carry the workspace's `generation`. */
 export const FENCED_METHODS = new Set<NodeMethod>(["fs.write", "fs.mkdir", "fs.rm", "fs.rename", "fs.copy", "fs.chmod", "fs.utimes", "fs.link", "journal.apply"]);
+
+/**
+ * Methods that start something which may write, held to the generation when
+ * main sends one: an older main does not (plan17 D3).
+ */
+export const FENCED_IF_GIVEN = new Set<NodeMethod>(["git.exec", "proc.spawn", "pty.open"]);
 
 export function isNodeMethod(name: string): name is NodeMethod {
   return Object.prototype.hasOwnProperty.call(NODE_METHODS, name);
@@ -596,6 +680,8 @@ export const NodeSummary = z.object({
   kind: NodeKind,
   /** A personal node's owner. */
   ownerUserId: z.string().nullable(),
+  /** Absent from a server older than this app: `normal`. */
+  placementWeight: z.lazy(() => NodePlacementWeight).optional(),
 });
 export type NodeSummary = z.infer<typeof NodeSummary>;
 
@@ -621,11 +707,16 @@ export const NodeJoinRequest = z.object({
 });
 export type NodeJoinRequest = z.infer<typeof NodeJoinRequest>;
 
+/** How much an automatic choice of server likes this one (plan17 D7); `manual`: only when a person names it. */
+export const NodePlacementWeight = z.enum(["prefer", "normal", "less", "manual"]);
+export type NodePlacementWeight = z.infer<typeof NodePlacementWeight>;
+
 export const UpdateNode = z.object({
   name: NodeName.optional(),
   availability: NodeAvailability.optional(),
   labels: z.array(NodeLabel).max(16).optional(),
   directUrl: z.string().url().max(512).nullable().optional(),
+  placementWeight: NodePlacementWeight.optional(),
 });
 export type UpdateNode = z.infer<typeof UpdateNode>;
 
@@ -669,6 +760,8 @@ export interface WorkspaceHostLoad {
 
 /** The pairing scope of a UCCH Native sign-in: approving it registers a personal node. */
 export const DEVICE_NODE_SCOPE = "device-node";
+/** The same for a headless server (plan17 D9): only a server admin may approve it. */
+export const SERVER_NODE_SCOPE = "server-node";
 
 /** `POST /api/nodes/device/start`: the app asks to sign in, with the key it made. */
 export const DeviceSignInRequest = z.object({
@@ -682,6 +775,8 @@ export const DeviceSignInRequest = z.object({
   label: z.string().trim().max(128).optional(),
   appVersion: z.string().max(64).optional(),
   shellVersion: z.string().max(64).optional(),
+  /** `server`: a headless server asks to join the fleet. Absent: a person's own computer. */
+  kind: z.enum(["server", "personal"]).optional(),
 });
 export type DeviceSignInRequest = z.infer<typeof DeviceSignInRequest>;
 
@@ -695,6 +790,8 @@ export interface DeviceSignInStarted {
   expiresAt: string;
   /** Seconds between polls. */
   interval: number;
+  /** What was asked for. A main that does not say it does not know servers can ask, and would add this one as somebody's computer. */
+  kind?: "server" | "personal";
 }
 
 /** `POST /api/nodes/device/poll`. */
@@ -715,7 +812,59 @@ export interface PendingDeviceSignIn {
   /** The address the sign-in started from. */
   ip: string | null;
   expiresAt: string;
+  kind: "server" | "personal";
 }
+
+/** `GET /api/nodes/release`: what main hands out, for `ucch-node doctor`. */
+export const NodeReleaseInfo = z.object({ release: z.string(), protocol: z.number().int() });
+export type NodeReleaseInfo = z.infer<typeof NodeReleaseInfo>;
+
+/**
+ * `run/status.json` on a node (plan17 Phase 4): what `ucch-node status` and
+ * `doctor` read. Written by the running node only, so an old `updatedAt`
+ * means it is not running. It names no project, folder or person.
+ */
+export const NODE_STATUS_STALE_MS = 45_000;
+export const NodeStatusFile = z.object({
+  v: z.literal(1),
+  /**
+   * `waiting_approval`: an admin must approve `approval.code`. `refused`: main
+   * knows this node and will not have it now (it is disabled).
+   */
+  state: z.enum(["starting", "waiting_approval", "denied", "connecting", "connected", "refused", "revoked", "stopped"]),
+  /** Since when it has been in this state. */
+  since: z.string(),
+  updatedAt: z.string(),
+  name: z.string(),
+  nodeId: z.string().nullable(),
+  mainUrl: z.string(),
+  version: z.string(),
+  protocol: z.number().int(),
+  latencyMs: z.number().nonnegative().nullable(),
+  lastError: z.object({ at: z.string(), message: z.string() }).nullable(),
+  runs: z.number().int().nonnegative(),
+  maxRuns: z.number().int().positive(),
+  approval: z.object({ code: z.string(), url: z.string(), expiresAt: z.string() }).nullable(),
+});
+export type NodeStatusFile = z.infer<typeof NodeStatusFile>;
+
+export const NODE_CHECK_IDS = ["docker", "dns", "tls", "main", "clock", "websocket", "version", "disk", "link"] as const;
+/** One line of `doctor`: what was looked at, what was found and what to do about it. */
+export const NodeCheck = z.object({
+  id: z.enum(NODE_CHECK_IDS),
+  status: z.enum(["ok", "warn", "fail", "skip"]),
+  detail: z.string(),
+  fix: z.string().optional(),
+});
+export type NodeCheck = z.infer<typeof NodeCheck>;
+export const NodeDoctorReport = z.object({
+  v: z.literal(1),
+  at: z.string(),
+  version: z.string(),
+  system: z.string(),
+  checks: z.array(NodeCheck),
+});
+export type NodeDoctorReport = z.infer<typeof NodeDoctorReport>;
 
 /** Account → Devices: one of my personal nodes. */
 export const PersonalDevice = z.object({

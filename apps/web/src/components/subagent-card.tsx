@@ -121,7 +121,9 @@ export function SubagentCard({ call, harness }: { call: ToolPart; harness?: stri
   const label = agents.length > 0 ? agents.join(", ") : agentOf(call.input) ?? "subagent";
   const description = runs.length === 1 ? runs[0]!.description : runs.length > 1 ? `${runs.length} tasks` : descriptionOf(call.input);
   const totals = sum(runs);
-  const live = runs.length === 1 && runs[0]!.status === "running" ? runs[0]!.summary : null;
+  const live = runs.length === 1 && runs[0]!.status === "running" ? (delegatedLine(runs[0]!) ?? runs[0]!.summary) : null;
+  // Waiting is not working: a machine that is away, or its owner's word.
+  const waits = running && runs.length > 0 && runs.every((run) => run.status !== "running" || delegatedLine(run) !== null);
 
   return (
     <details
@@ -137,7 +139,7 @@ export function SubagentCard({ call, harness }: { call: ToolPart; harness?: stri
           <span className="font-medium">{label}</span>
           {description && <span className="text-muted-foreground truncate">{description}</span>}
           <span className="text-muted-foreground ml-auto flex shrink-0 items-center gap-1.5 tabular-nums">
-            {running && <span className="text-ucch-active">running</span>}
+            {running && (waits ? <span className="text-warning">waiting</span> : <span className="text-ucch-active">running</span>)}
             {failed && <span className="text-destructive">failed</span>}
             {!running && interrupted && <span>interrupted</span>}
             {!running && !failed && !interrupted && <span>completed</span>}
@@ -227,6 +229,7 @@ function Run({ run, titled }: { run: SubagentRun; titled: boolean }) {
         </span>
       )}
       {run.routing && <p className="text-muted-foreground text-xs" data-testid="subagent-routing">{run.routing}</p>}
+      {titled && run.status === "running" && delegatedLine(run) && <span className="text-warning" data-testid="subagent-waiting">{delegatedLine(run)}</span>}
       {run.background && <span className="text-muted-foreground">Background agent</span>}
       {run.restartAttempts && run.status === "running" ? <span className="text-muted-foreground" data-testid="subagent-resumed">Continued after a server restart{run.restartAttempts > 1 ? ` (${run.restartAttempts} times)` : ""}</span> : null}
       {run.childThreadId && run.status === "running" && <button type="button" className="text-muted-foreground hover:text-foreground self-start underline" disabled={!client || stopping} onClick={() => void stop()} data-testid="subagent-stop">{stopping ? "Stopping…" : "Stop agent"}</button>}
@@ -244,6 +247,17 @@ function Run({ run, titled }: { run: SubagentRun; titled: boolean }) {
       )}
     </div>
   );
+}
+
+/** What work on another machine waits for; null while it goes on there. */
+export function delegatedLine(run: Pick<SubagentRun, "delegated">): string | null {
+  const d = run.delegated;
+  if (!d) return null;
+  if (d.message) return d.message;
+  if (d.state === "requested" || d.state === "sending") return `Sending the project to ${d.machine}`;
+  if (d.state === "returning") return `Bringing the result back from ${d.machine}`;
+  if (d.state === "cancelling") return `Stopping on ${d.machine}`;
+  return null;
 }
 
 export function Result({ text, error }: { text: string; error: boolean }) {

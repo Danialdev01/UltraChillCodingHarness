@@ -23,6 +23,8 @@ export interface WorkspaceSessionRow {
   branch: string | null;
   baseBranch: string | null;
   worktreeState: string | null;
+  /** Read-only: it moved to another computer or the cloud, or is on its way (plan17 D8). */
+  sealed: boolean;
   pinned: boolean;
   archivedAt: Date | null;
   lastActivityAt: Date;
@@ -99,6 +101,7 @@ export async function listWorkspaceSessions(
       settleBaseBranch: threads.settleBaseBranch,
       mergeCommitSha: threads.mergeCommitSha,
       settledAt: threads.settledAt,
+      sealed: sql<boolean>`${threads.sealedBy} is not null`,
       pinned: threads.pinned,
       archivedAt: threads.archivedAt,
       lastActivityAt: threads.lastActivityAt,

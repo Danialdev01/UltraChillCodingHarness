@@ -241,7 +241,7 @@ describe("bridge relay (B6)", () => {
       },
     });
     const nodeSide = new LinkChannel(b);
-    const relay = new BridgeRelay(() => nodeSide);
+    const relay = new BridgeRelay(() => ({ channel: nodeSide, features: [] }));
     const sock = join(dir, "sched.sock");
     await relay.listen(sock);
     expect((await stat(sock)).mode & 0o777).toBe(0o600);
@@ -257,7 +257,7 @@ describe("bridge relay (B6)", () => {
   });
 
   it("refuses when the node is not connected", async () => {
-    const relay = new BridgeRelay(() => null);
+    const relay = new BridgeRelay(() => ({ channel: null, features: [] }), { newCallWaitMs: 50 });
     const sock = join(dir, "sched2.sock");
     await relay.listen(sock);
     const reply = await new Promise<string>((resolve) => {

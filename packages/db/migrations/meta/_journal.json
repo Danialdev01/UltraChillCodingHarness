@@ -715,6 +715,41 @@
       "when": 1798447099325,
       "tag": "0101_server_address",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1798512953500,
+      "tag": "0102_placement_weight",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798523551596,
+      "tag": "0103_delegations",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798526090069,
+      "tag": "0104_delegation_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1798528518299,
+      "tag": "0105_session_moves",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1798528886732,
+      "tag": "0106_session_seal",
+      "breakpoints": true
     }
   ]
 }

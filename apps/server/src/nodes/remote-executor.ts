@@ -1,9 +1,9 @@
 import { EmbeddedExecutor } from "./embedded-executor.js";
-import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, resolve as resolvePath, sep } from "node:path";
 import { ExecInterruptedError, HostExecutor, type ExecOptions, type ExecResult, type Executor, type HostExecutorOptions } from "@ucch/agent";
 import { asFsError } from "@ucch/node-link";
 import { routeOf, rootOfRoute, storage, toNodePaths, type RemoteTarget } from "@ucch/workspace-fs";
+import { remoteRuns } from "./remote-runs.js";
 
 /**
  * The native agent loop's executor for any workspace (plan10 C4).
@@ -138,40 +138,30 @@ export class RoutedExecutor implements Executor {
       TERM: "dumb",
     };
     for (const [k, v] of Object.entries(this.options.extraEnv?.() ?? {})) if (typeof v === "string") env[k] = toNodePaths(v, mainRoot);
-    const runId = randomUUID();
     const cap = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
     const stdout = new Capture(cap);
     const stderr = new Capture(cap);
-    const call = target.channel.open(
-      "proc.spawn",
-      { argv: argv.map((a) => toNodePaths(a, mainRoot)), cwd: toNodePaths(cwd, mainRoot), env, runId },
-      { deadlineMs: 0 },
+    const run = remoteRuns().start(
+      target,
+      { argv: argv.map((a) => toNodePaths(a, mainRoot)), cwd: toNodePaths(cwd, mainRoot), env },
+      (stream, chunk) => (stream === "stdout" ? stdout : stderr).push(chunk),
     );
-    call.input.end();
     let interrupted: "timeout" | "aborted" | null = null;
     let kill: NodeJS.Timeout | undefined;
     const interrupt = (reason: "timeout" | "aborted") => {
       if (interrupted) return;
       interrupted = reason;
-      void target.channel.call("proc.signal", { runId, signal: "SIGTERM" }).catch(() => {});
-      kill = setTimeout(() => void target.channel.call("proc.signal", { runId, signal: "SIGKILL" }).catch(() => {}), KILL_GRACE_MS);
+      run.signal("SIGTERM");
+      kill = setTimeout(() => run.signal("SIGKILL"), KILL_GRACE_MS);
       kill.unref?.();
     };
     const timer = setTimeout(() => interrupt("timeout"), options.timeoutMs);
     const onAbort = () => interrupt("aborted");
     options.signal?.addEventListener("abort", onAbort, { once: true });
     if (options.signal?.aborted) onAbort();
-    const drain = async (stream: AsyncIterable<Buffer>, into: Capture) => {
-      try {
-        for await (const chunk of stream) into.push(chunk);
-      } catch {
-        /* the result says why */
-      }
-    };
     let status: { code: number | null };
     try {
-      const [, , r] = await Promise.all([drain(call.out, stdout), drain(call.err, stderr), call.result]);
-      status = r;
+      status = await run.result;
     } catch (e) {
       throw new Error(`could not run ${command}: ${(asFsError(e) as Error).message}`);
     } finally {

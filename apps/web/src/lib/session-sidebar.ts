@@ -37,6 +37,8 @@ export interface SidebarSession {
   settleBaseBranch?: string | null
   mergeCommitSha?: string | null
   settledAt?: string | null
+  /** This copy is read-only: the session moved to another computer, or is on its way (plan17 D8). */
+  sealed?: boolean
   pinned: boolean
   archivedAt: string | null
   lastActivityAt: string
@@ -418,6 +420,7 @@ export function branchLine(session: SidebarSession): {
     const sha = session.mergeCommitSha ? ` @ ${session.mergeCommitSha.slice(0, 7)}` : ""
     return { text: `merged into ${base ?? "base"}${sha}`, tone: "merged" }
   }
+  if (session.sealed) return { text: "moved, read-only here", tone: "normal" }
   const target = (branch: string) => (base && base !== branch ? `${branch} → ${base}` : branch)
   if (session.settleState === "failed") {
     return { text: `${target(session.branch ?? "?")} · settle failed`, tone: "failed" }

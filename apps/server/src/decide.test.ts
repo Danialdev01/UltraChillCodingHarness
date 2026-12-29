@@ -228,6 +228,20 @@ describe("authorization", () => {
   });
 });
 
+it("a copy whose session is on another computer can be renamed and stopped, and nothing else", () => {
+  const state: DecisionState = { project: project(), thread: thread({ sealed: true }) };
+  for (const command of [
+    { type: "thread.send", threadId: THREAD, text: "go on" },
+    { type: "thread.compact", threadId: THREAD },
+    { type: "thread.clear_context", threadId: THREAD },
+  ]) {
+    expect(run(state, Command.parse(command))).toMatchObject({ ok: false, error: { code: "conflict" } });
+  }
+  expect(run(state, { type: "thread.update", threadId: THREAD, title: "New" })).toMatchObject({ ok: true });
+  // Someone outside the workspace is not told that it moved.
+  expect(run({ ...state, workspace: workspace({ membership: null }) }, { type: "thread.send", threadId: THREAD, text: "x" })).toMatchObject({ ok: false, error: { code: "not_found" } });
+});
+
 describe("thread.send", () => {
   it("records the user message", () => {
     const d = run({ project: project(), thread: thread() }, {

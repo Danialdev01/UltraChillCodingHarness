@@ -137,6 +137,8 @@ const SESSION_EVENTS: ReadonlySet<DomainEvent["type"]> = new Set([
   "thread.settled",
   "thread.worktree_ready",
   "thread.worktree_failed",
+  "thread.moved",
+  "thread.arrived",
   "turn.started",
   "agent.turn_completed",
   "agent.turn_failed",

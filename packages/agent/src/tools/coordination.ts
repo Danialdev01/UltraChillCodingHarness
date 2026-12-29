@@ -10,7 +10,7 @@ export const coordinationTools = [
   defineTool({ name: "ucch_session_read", description: "Read a workspace session's latest conversation: its last turns' prompts and replies. Works on active, archived and settled sessions.", permission: "read",
     inputSchema: z.strictObject({ sessionId: z.string().uuid(), turns: z.number().int().min(1).max(10).nullable() }), run: (args, ctx) => ctx.coordination!("ucch_session_read", args, ctx) }),
   defineTool({ name: "ucch_message", description: "Send a prompt or task data to any session in this workspace. An archived or settled session becomes active again and runs it. Supply replyTo when answering an incoming message. Messages wake idle recipients; busy sessions receive them on a follow-up turn.", permission: "exec",
-    inputSchema: z.strictObject({ sessionId: z.string().uuid(), text: z.string().min(1).max(60_000), replyTo: z.string().uuid().nullable() }),
+    inputSchema: z.strictObject({ sessionId: z.string().min(1).max(40), text: z.string().min(1).max(60_000), replyTo: z.string().uuid().nullable() }),
     run: (args, ctx) => ctx.coordination!("ucch_message", args, ctx) }),
   defineTool({ name: "ucch_inbox", description: "Read the persistent inbox. Use the returned cursor for subsequent pages.", permission: "read",
     inputSchema: z.strictObject({ cursor: z.string().uuid().nullable() }), run: (args, ctx) => ctx.coordination!("ucch_inbox", args, ctx) }),

@@ -2365,6 +2365,41 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     expect(run.errors).toEqual([]);
   }
 
+  it.each([
+    ["starts from a recap when its transcript stayed behind", false, false],
+    ["resumes when the transcript came along", true, true],
+  ])("after a move to another server %s", async (_name, transcript, resumes) => {
+    const run = bridgeReactor(keyed, {}, false, "claude", { ...thread, provider: "claude", providerSessionId: "cli-session", placementGeneration: 2 });
+    run.history.push(
+      { type: "user.message", threadId: THREAD, text: "Name the ship Beagle" },
+      { type: "agent.message", threadId: THREAD, turnId: "00000000-0000-4000-8000-0000000000f1", content: [{ type: "text", text: "The ship is the Beagle." }] },
+      { type: "thread.moved", threadId: THREAD, nodeId: "vps", generation: 2, from: "main", to: "vps", transcript },
+    );
+    await turn(run);
+    const input = run.seen[0]!.input;
+    expect(input.resumeToken ?? null).toBe(resumes ? "cli-session" : null);
+    expect(input.prompt.includes("The ship is the Beagle.")).toBe(!resumes);
+  });
+
+  it("starts from a recap in a session that came from another computer, and only until the agent has its own", async () => {
+    const said: DomainEvent[] = [
+      { type: "user.message", threadId: THREAD, text: "Name the ship Beagle" },
+      { type: "agent.message", threadId: THREAD, turnId: "00000000-0000-4000-8000-0000000000f1", content: [{ type: "text", text: "The ship is the Beagle." }] },
+      { type: "thread.arrived", threadId: THREAD, from: "thinkpad" },
+    ];
+    const first = bridgeReactor(keyed, {}, false, "claude", { ...thread, provider: "claude" });
+    first.history.push(...said);
+    await turn(first);
+    expect(first.seen[0]!.input.resumeToken ?? null).toBeNull();
+    expect(first.seen[0]!.input.prompt).toContain("The ship is the Beagle.");
+
+    const later = bridgeReactor(keyed, {}, false, "claude", { ...thread, provider: "claude", providerSessionId: "cli-session" });
+    later.history.push(...said, { type: "agent.session_started", threadId: THREAD, turnId: "00000000-0000-4000-8000-0000000000f2", provider: "claude", sessionId: "cli-session" });
+    await turn(later);
+    expect(later.seen[0]!.input.resumeToken).toBe("cli-session");
+    expect(later.seen[0]!.input.prompt).not.toContain("The ship is the Beagle.");
+  });
+
   it("passes a targeted worker message through the owning Codex parent session", async () => {
     const run = bridgeReactor(keyed, {}, false, "codex", { ...thread, provider: "codex", providerSessionId: "parent-session" });
     await turn(run, { type: "thread.send", threadId: THREAD, text: "Update the task", provider: "codex", subagentId: "parent-session:/root/alpha" },

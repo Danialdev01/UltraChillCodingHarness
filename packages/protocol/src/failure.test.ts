@@ -19,6 +19,7 @@ describe("classifyFailure", () => {
     ["openrouter: 404 No endpoints found", "request"],
     ["API Error: 400 invalid_request_error", "request"],
     ["The session is too full for this message", "request"],
+    ["claude exited with could not run claude on the server: link closed (1006)", "transient"],
     ["claude exited with signal SIGKILL", "crash"],
     ["codex exited with code 1", "crash"],
     ["omp exited on SIGSEGV", "crash"],

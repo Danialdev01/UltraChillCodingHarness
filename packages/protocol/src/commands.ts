@@ -108,8 +108,12 @@ const ThreadCreate = z.object({
    * the person, else the Default account.
    */
   profileId: z.string().uuid().optional(),
-  /** Server-only, with `parentThreadId`: a session no turn of which may change anything. */
+  /** Server-only, with `parentThreadId` or `delegationId`: a session no turn of which may change anything. */
   readOnly: z.literal(true).optional(),
+  /** Server-only: a session for work another UCCH sent (plan17 D4), in a clone made from the commits that came with it. */
+  delegationId: z.string().uuid().optional(),
+  /** Server-only, with `delegationId`: a session that is being moved here (plan17 D8). It cannot run until the move says so. */
+  arriving: z.literal(true).optional(),
   /**
    * The server the session works on, in a clone of its own on a branch of
    * its own; needs `baseBranch`, except for a subagent, which starts from

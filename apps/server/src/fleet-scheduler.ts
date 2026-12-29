@@ -45,9 +45,20 @@ export interface TurnSlots {
   acquire(request: FleetRequest): Promise<() => void>;
 }
 
+/** A place kept on a server for a turn that is on its way: its clone may take minutes. */
+export interface KeptPlace {
+  threadId: string | null;
+  release(): void;
+}
+
+const PROMISE_MS = 10 * 60_000;
+
 export class FleetScheduler implements TurnSlots {
   readonly #options: FleetSchedulerOptions;
   readonly #workers = new Map<string, TurnScheduler>();
+
+  /** Places promised to turns that have not asked for their slot yet, by server. */
+  readonly #promised = new Map<string, Set<KeptPlace>>();
 
   #held = false;
 
@@ -55,7 +66,37 @@ export class FleetScheduler implements TurnSlots {
     this.#options = options;
   }
 
+  /**
+   * Counts a chosen server's place as taken until the turn it was chosen for
+   * asks for its slot there (`threadId`, set once the session exists), it is
+   * let go, or `ttlMs` is over. Without it, five starts at once all see the
+   * same empty server.
+   */
+  promise(nodeId: string, ttlMs = PROMISE_MS): KeptPlace {
+    const held = this.#promised.get(nodeId) ?? new Set<KeptPlace>();
+    this.#promised.set(nodeId, held);
+    const promise: KeptPlace = {
+      threadId: null,
+      release: () => {
+        clearTimeout(timer);
+        held.delete(promise);
+      },
+    };
+    const timer = setTimeout(promise.release, ttlMs);
+    timer.unref?.();
+    held.add(promise);
+    return promise;
+  }
+
+  /** Agent processes a server runs, will run next, or was chosen for. */
+  busyOn(nodeId: string): number {
+    const scheduler = nodeId === LOCAL_NODE_ID ? this.#options.local : this.#workers.get(nodeId);
+    const { running, waiting } = scheduler?.stats() ?? { running: { cli: 0, omp: 0 }, waiting: { cli: 0, omp: 0 } };
+    return running.cli + running.omp + waiting.cli + waiting.omp + (this.#promised.get(nodeId)?.size ?? 0);
+  }
+
   async acquire({ nodeId, ...request }: FleetRequest): Promise<() => void> {
+    for (const held of this.#promised.values()) for (const p of [...held]) if (p.threadId === request.threadId) p.release();
     const { local } = this.#options;
     if (!nodeId || nodeId === LOCAL_NODE_ID) return local.acquire(request);
     const there = await this.#worker(nodeId).acquire(request);

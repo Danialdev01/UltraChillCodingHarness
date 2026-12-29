@@ -20,6 +20,7 @@ import { LastLocation } from "@/lib/last-location"
 import { BootstrapSeed } from "@/lib/queries/bootstrap"
 import { QueryProvider } from "@/lib/query-client"
 import { getBootstrap, devicePending } from "@/lib/session"
+import { ComputerWorkPrompt } from "@/components/computer-work"
 import { DeviceApprovalPrompt } from "@/components/device-approval-prompt"
 import { ActiveWorkspaceProvider } from "@/lib/workspace-context"
 import { ResourcesPanelProvider } from "@/lib/resources-panel"
@@ -84,6 +85,7 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
         <RealtimeProvider>
           {/* A new device of this account waiting for approval (plan9 §E4). */}
           <DeviceApprovalPrompt />
+          <ComputerWorkPrompt />
           {/* A session asked for by address, from UCCH Native's other page. */}
           <React.Suspense fallback={null}>
             <RequestedSession />

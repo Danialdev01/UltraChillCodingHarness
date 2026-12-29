@@ -1,5 +1,6 @@
 import { FAILURE_CATEGORIES } from "./failure.js";
 import { z } from "zod";
+import { DelegationAccess, DelegationState } from "./delegation.js";
 import { ProjectDatabase } from "./database.js";
 import { FileDiff } from "./file-diff.js";
 import { MessageKnowledge } from "./knowledge.js";
@@ -173,12 +174,48 @@ const ThreadCreated = z.object({
   readOnly: z.literal(true).optional(),
   /** The server its folder is on, a clone of its own. Absent: the project's. */
   nodeId: z.string().optional(),
+  /** Made for work another UCCH sent (plan17 D4): its folder is a clone made from the commits that came with it. */
+  delegationId: z.string().uuid().optional(),
+  /** It is being moved here from another UCCH, and cannot run until it has arrived. */
+  arriving: z.literal(true).optional(),
 });
 
 /** The session's worktree exists and is checked out on its branch. */
 const ThreadWorktreeReady = z.object({
   type: z.literal("thread.worktree_ready"),
   threadId: z.string().uuid(),
+});
+
+/**
+ * The session's folder is on another server from now on (plan17 D8): this
+ * event is the switch. `nodeId` null: the project's own server.
+ */
+const ThreadMoved = z.object({
+  type: z.literal("thread.moved"),
+  threadId: z.string().uuid(),
+  nodeId: z.string().max(64).nullable(),
+  /** The folder's write fence there; the one before it is refused. */
+  generation: z.number().int().positive(),
+  /** The servers' names as they were, for the row in the chat. */
+  from: z.string().max(200),
+  to: z.string().max(200),
+  /** The agent program's own transcript came along; false: its next session starts from a recap. */
+  transcript: z.boolean(),
+  /** Bytes of git-ignored files the person had copied too. */
+  files: z.number().int().nonnegative().optional(),
+  userId: z.string().uuid().nullable().optional(),
+});
+
+/**
+ * Everything above this came with the session from another UCCH (plan17 D8),
+ * or, with `copy`, from a session here it was copied from. The agent
+ * program's own transcript did not: its next session starts from a recap.
+ */
+const ThreadArrived = z.object({
+  type: z.literal("thread.arrived"),
+  threadId: z.string().uuid(),
+  from: z.string().max(200),
+  copy: z.boolean().optional(),
 });
 
 /** `git worktree add` refused; the session cannot run until it is recreated. */
@@ -1029,8 +1066,9 @@ const AgentChoiceRequested = z.object({
    * `resume_compact`: a big session idle past its cache's life is offered a compaction before it resumes.
    * `provider_down`: the provider kept failing until the automatic tries ran out.
    * `subagent_openrouter`: a subagent would run on OpenRouter (billed to a key); the person allows it first.
+   * `delegation_secrets`: files that look like secrets would be sent to another machine; the person allows it first.
    */
-  kind: z.enum(["harness_limit", "subagent_limit", "resume_compact", "provider_down", "subagent_openrouter"]),
+  kind: z.enum(["harness_limit", "subagent_limit", "resume_compact", "provider_down", "subagent_openrouter", "delegation_secrets"]),
   title: z.string(),
   detail: z.string().optional(),
   options: z.array(ChoiceOption).max(12),
@@ -1468,6 +1506,23 @@ const AgentSubagentOutput = z.object({
   subagentId: z.string(),
   kind: z.enum(["text", "thinking"]),
   text: z.string().max(20_000),
+});
+
+/**
+ * A subagent on another machine (plan17 D6): where its work has got to there.
+ * Its card shows the machine and, while it waits, what for.
+ */
+const AgentSubagentDelegated = z.object({
+  type: z.literal("agent.subagent_delegated"),
+  threadId: z.string().uuid(),
+  subagentId: z.string().min(1),
+  state: DelegationState,
+  /** The machine's name, as a person knows it. */
+  machine: z.string().max(200),
+  /** The level it runs at there. */
+  access: DelegationAccess.optional(),
+  /** What it waits for or why it ended, in words. */
+  message: z.string().max(4_000).optional(),
 });
 
 const AgentSubagentFinished = z.object({
@@ -1941,6 +1996,8 @@ export const LiveResource = z.enum([
   "workspace_placement",
   /** A project moved to another server, or its move made progress. */
   "project_placement",
+  /** A session's move to another server or computer made progress; `id` is the thread. */
+  "session_placement",
   /** A diagram's generation started or ended; `id` is the diagram kind. */
   "diagrams",
   /**
@@ -1973,6 +2030,8 @@ export const LiveResource = z.enum([
   "devices",
   /** UCCH Connect's tunnel started, stopped or changed state. Published to the admin who acted. */
   "connect",
+  /** Work between this server and a person's computer changed state (plan17 D6): a session's own, or on a desktop, what the cloud asks of it. */
+  "delegation",
 ]);
 export type LiveResource = z.infer<typeof LiveResource>;
 
@@ -2218,6 +2277,8 @@ export const DomainEvent = z.discriminatedUnion("type", [
   ContainerStateChanged,
   ThreadCreated,
   ThreadWorktreeReady,
+  ThreadMoved,
+  ThreadArrived,
   ThreadWorktreeFailed,
   ThreadRemoved,
   ThreadSettled,
@@ -2287,6 +2348,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   AgentSubagentOutput,
   AgentFileDiff,
   AgentTurnDiff,
+  AgentSubagentDelegated,
   AgentSubagentFinished,
   AgentPeerReviewRequested,
   AgentPeerReviewStarted,

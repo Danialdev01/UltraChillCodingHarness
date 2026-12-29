@@ -24,6 +24,8 @@ export interface ProjectServerRouteDeps {
   placedIn(workspaceId: string): Promise<{ projects: { id: string; nodeId: string }[]; sessions: { id: string; nodeId: string }[] }>;
   /** The project by its address, for a member; `movable` is why not, or null. */
   project(hash: string, userId: string): Promise<{ id: string; nodeId: string; canWrite: boolean; refusal: string | null } | null>;
+  /** The placements (a workspace, project or session id) whose agents go on on this server without main. */
+  waitingFor(nodeId: string): string[];
   /** Why a server cannot take a project, or null. */
   refusal(nodeId: string): Promise<string | null>;
 }
@@ -42,8 +44,10 @@ export function registerProjectServerRoutes(app: FastifyInstance, deps: ProjectS
     const home = (await deps.store.placementOf(request.params.id))?.primaryNodeId ?? LOCAL_NODE_ID;
     const placed = await deps.placedIn(request.params.id);
     const ids = new Set([home, ...placed.projects.map((p) => p.nodeId), ...placed.sessions.map((s) => s.nodeId)]);
+    const ours = new Set([request.params.id, ...placed.projects.map((p) => p.id), ...placed.sessions.map((s) => s.id)]);
     return {
       home,
+      waiting: [...ids].flatMap((id) => deps.waitingFor(id)).filter((scope) => ours.has(scope)),
       servers: await Promise.all([...ids].map(serverOf)),
       projects: Object.fromEntries(placed.projects.map((p) => [p.id, p.nodeId])),
       sessions: Object.fromEntries(placed.sessions.map((s) => [s.id, s.nodeId])),

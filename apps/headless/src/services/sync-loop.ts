@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { NodeResult } from "@ucch/protocol";
 import {
   createIgnore,
   DeviceOutbox,
   FolderSide,
+  isUnsafeForDevice,
   jsonVersionStore,
   RemoteChunkStore,
   RemoteMainSide,
@@ -34,6 +35,11 @@ import {
  *   and takes the messages waiting for its sessions (`sync.queue`), in seq
  *   order, after a cursor that survives a restart.
  *
+ * Main names the folder, so main could name any folder. One is synced only
+ * when a person on this computer chose it (plan17 Phase 1): UCCH Native's own
+ * link file, or an approval kept here in `approved.json`. Paths that leave
+ * the folder, and git's config and hooks, are never taken from main.
+ *
  * It stops at once when the link goes down or the node stops; a round in
  * flight finishes, but nothing after it is scheduled.
  */
@@ -54,6 +60,8 @@ export interface DeviceSyncLoopOptions {
   stateDir: string;
   /** Messages for a session this device runs, in seq order: for the local runner. */
   onMessages?: (threadId: string, messages: QueuedMessages) => void;
+  /** Main names a folder nobody here approved: ask the person. Once per folder until they answer. */
+  onUnapproved?: (projectId: string, path: string) => void;
   /** Main moved a session away mid-turn and confirmed: the local runner stops that turn. */
   onCancelTurn?: (threadId: string, turnId: string) => void;
   /** `git update-index --refresh` after a pull touched `.git`. */
@@ -72,7 +80,14 @@ interface CursorFile {
 
 const run = promisify(execFile);
 
+/**
+ * After a pull touched `.git`. A first clone arrives without a config, which
+ * is never taken from main: `git init` writes a plain one and changes nothing
+ * that is there.
+ */
 async function refreshGitIndex(root: string): Promise<void> {
+  const has = (name: string) => stat(join(root, ".git", name)).then(() => true, () => false);
+  if ((await has("HEAD")) && !(await has("config"))) await run("git", ["init", "-q", "--template="], { cwd: root }).catch(() => {});
   await run("git", ["update-index", "-q", "--refresh"], { cwd: root }).catch(() => {});
 }
 
@@ -80,6 +95,13 @@ async function writeAtomic(file: string, data: string): Promise<void> {
   const tmp = `${file}.${randomUUID()}.tmp`;
   await writeFile(tmp, data, { mode: 0o600 });
   await rename(tmp, file);
+}
+
+/** Main named a folder nobody on this computer chose. */
+export class UnapprovedFolder extends Error {
+  constructor(path: string) {
+    super(`nobody on this computer agreed to sync ${path}`);
+  }
 }
 
 export class DeviceSyncLoop {
@@ -124,6 +146,42 @@ export class DeviceSyncLoop {
   }
 
   private outboxSnapshot: OutboxSnapshot | null = null;
+
+  /** Folders already asked about since the start: one question each. */
+  private readonly asked = new Set<string>();
+
+  private async approvals(): Promise<Record<string, string>> {
+    try {
+      const data = JSON.parse(await readFile(join(this.dir, "approved.json"), "utf8")) as { v?: number; roots?: Record<string, string> };
+      return data.v === 1 && data.roots && typeof data.roots === "object" ? data.roots : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** The person on this computer agreed to sync this folder with this project. */
+  async approve(projectId: string, path: string): Promise<void> {
+    if (!isAbsolute(path)) throw new Error("the folder must be a full path");
+    await mkdir(path, { recursive: true });
+    const real = await realpath(path);
+    const roots = { ...(await this.approvals()), [projectId]: real };
+    await this.persist("approved.json", () => JSON.stringify({ v: 1, roots }));
+    this.asked.delete(`${projectId}\0${path}`);
+    if (this.call) this.scheduleRound(0);
+  }
+
+  /** The approved folder, or a refusal; the first refusal asks. */
+  private async approvedRoot(projectId: string, path: string): Promise<string> {
+    const approved = (await this.approvals())[projectId];
+    const real = isAbsolute(path) ? await realpath(path).catch(() => null) : null;
+    if (approved && real === approved) return approved;
+    const key = `${projectId}\0${path}`;
+    if (!this.asked.has(key)) {
+      this.asked.add(key);
+      this.options.onUnapproved?.(projectId, path);
+    }
+    throw new UnapprovedFolder(path);
+  }
 
   /** The outbox, made for this device once its node id is known. */
   private box(): DeviceOutbox | null {
@@ -239,7 +297,8 @@ export class DeviceSyncLoop {
       try {
         await this.syncProject(call, project.projectId, project.localPath);
       } catch (error) {
-        this.log(`sync ${project.projectId}: ${(error as Error).message}`);
+        // Waiting for an answer: said once, by the question.
+        if (!(error instanceof UnapprovedFolder)) this.log(`sync ${project.projectId}: ${(error as Error).message}`);
       }
     }
   }
@@ -259,14 +318,15 @@ export class DeviceSyncLoop {
       ignore = await nativeIgnore(root);
       // Re-read ignore rules on every round.
       this.sides.delete(projectId);
-    }
+    } else root = await this.approvedRoot(projectId, root);
+    const base = ignore;
+    ignore = (path) => isUnsafeForDevice(path) || base(path);
     let entry = this.sides.get(projectId);
     if (!entry || entry.root !== root) {
       const refresh = this.options.refreshGit ?? refreshGitIndex;
-      const Side = native ? NativeSide : FolderSide;
       entry = {
         root,
-        side: new Side({
+        side: new DeviceSide({
           nodeId,
           root,
           versions: jsonVersionStore(join(this.dir, "versions", `${projectId}.json`), this.options.fs),
@@ -401,8 +461,9 @@ export async function nativeIgnore(root: string) {
 }
 
 /** The scanner skips symlinks. A pull must also refuse writes through them. */
-class NativeSide extends FolderSide {
+class DeviceSide extends FolderSide {
   override async write(...args: Parameters<FolderSide["write"]>) {
+    if (isUnsafeForDevice(args[0])) throw new Error(`main sent a path this computer does not take: ${args[0]}`);
     let current = this.root;
     for (const part of args[0].split("/")) {
       current = join(current, part);

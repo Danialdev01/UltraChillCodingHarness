@@ -4,6 +4,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { LinkChannel, boxKeyMessage, type Handlers, type Transport } from "@ucch/node-link";
 import {
   LOCAL_NODE_ID,
+  NODE_FEATURES,
+  NODE_CLOSE_AUTH,
   NODE_CLOSE_PROTOCOL,
   NODE_CLOSE_REPLACED,
   NODE_CLOSE_REVOKED,
@@ -16,7 +18,13 @@ import {
   type NodeMethod,
   type NodeMetrics,
 } from "@ucch/protocol";
+import { LATENCY_BUCKETS, registry as metrics } from "../metrics.js";
 import type { NodeRow, NodeStore } from "./store.js";
+
+const linkRtt = metrics.histogram("ucch_node_link_rtt_seconds", "Round trip of a probe over a server's link.", LATENCY_BUCKETS, ["node"]);
+const linkOutage = metrics.histogram("ucch_node_link_outage_seconds", "How long a server's link was away before it came back.", [0.5, 1, 2, 3, 5, 10, 30, 60, 120, 300, 600, 3600], ["node"]);
+const linkDown = metrics.counter("ucch_node_link_down_total", "Server links that ended, by why.", ["node", "reason"]);
+const linkBytes = metrics.counter("ucch_node_link_bytes_total", "Bytes over server links: on the wire, and the streams' own bytes.", ["node", "direction", "kind"]);
 
 /**
  * Main's side of every node link (plan10 C1).
@@ -33,7 +41,6 @@ import type { NodeRow, NodeStore } from "./store.js";
  * and calls it down after `NODE_MISSED_HEARTBEATS` missed ones.
  */
 
-export const NODE_CLOSE_AUTH = 4403;
 export const NODE_CLOSE_TIMEOUT = 4408;
 const HANDSHAKE_MS = 15_000;
 const TOUCH_EVERY_MS = 60_000;
@@ -47,8 +54,14 @@ export interface NodeLiveState {
   history: { at: number; diskFree: number; memFree: number; load1: number }[];
   lastTouch: number;
   version: string;
+  /** Round trip of the last probe the node answered, in ms; null from a node that answers none. */
+  rttMs: number | null;
   /** The node's X25519 key, signed with its identity key: what logins are sealed for (plan10 E1). */
   boxKey: string | null;
+  /** The optional parts of the protocol it has (`NODE_FEATURES`). */
+  features: readonly string[];
+  /** Whether it may be used: false while `prepare` runs. */
+  ready: boolean;
 }
 
 export type RegistryEvent =
@@ -57,6 +70,26 @@ export type RegistryEvent =
   | { type: "metrics"; nodeId: string; metrics: NodeMetrics }
   | { type: "event"; nodeId: string; kind: string; payload: unknown };
 
+/** The link before this one: when it went and why (kept while main runs). */
+export interface LinkDrop {
+  at: number;
+  reason: LinkDropReason;
+  detail: string;
+}
+
+/** Why a link ended, as a small fixed set: it labels a metric. */
+export type LinkDropReason = "lost" | "silent" | "replaced" | "revoked" | "disabled" | "restarted" | "other";
+
+export function dropReason(code: number): LinkDropReason {
+  if (code === 1006) return "lost";
+  if (code === NODE_CLOSE_TIMEOUT) return "silent";
+  if (code === NODE_CLOSE_REPLACED) return "replaced";
+  if (code === NODE_CLOSE_REVOKED) return "revoked";
+  if (code === NODE_CLOSE_AUTH) return "disabled";
+  if (code === 1000 || code === 1001 || code === 1005) return "restarted";
+  return "other";
+}
+
 export interface NodeRegistryOptions {
   store: NodeStore;
   mainVersion: string;
@@ -64,6 +97,14 @@ export interface NodeRegistryOptions {
   boxKey?: string;
   /** What nodes may call on main: the bridge relay, credential write-back and lease. */
   handlers?: (nodeId: string) => Handlers;
+  /**
+   * Runs once a node proved itself and before anything else may use it: main
+   * ends what it does not know there (`RemoteRuns.reconcile`). A failure
+   * drops the link, and the node connects again.
+   */
+  prepare?: (nodeId: string, channel: LinkChannel, features: readonly string[]) => Promise<void>;
+  /** The optional parts of the protocol main offers; all of them when left out. */
+  features?: () => readonly string[];
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -102,6 +143,7 @@ function wsTransport(socket: WebSocket): Transport {
 
 export class NodeRegistry {
   private readonly live = new Map<string, NodeLiveState>();
+  private readonly drops = new Map<string, LinkDrop>();
   private readonly listeners = new Set<(e: RegistryEvent) => void>();
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly sweep: ReturnType<typeof setInterval>;
@@ -149,6 +191,10 @@ export class NodeRegistry {
     let version = "";
     let boxKey: string | null = null;
     let authed = false;
+    let answers = false;
+    let features: readonly string[] = [];
+    let probeSeq = 0;
+    let probedAt = 0;
     const handshake = setTimeout(() => {
       if (!authed) channel.close(NODE_CLOSE_TIMEOUT, "handshake timed out");
     }, HANDSHAKE_MS);
@@ -175,6 +221,8 @@ export class NodeRegistry {
             if ((frame.kind ?? "server") !== node.kind) return refuse(NODE_CLOSE_AUTH, `this node is registered as ${node.kind}`);
             nodeId = frame.nodeId;
             version = frame.version;
+            features = frame.capabilities;
+            answers = frame.capabilities.includes(NODE_FEATURES.ack);
             boxKey = frame.boxKey && frame.boxSig && verifyBoxKey(node.publicKey, frame.nodeId, frame.boxKey, frame.boxSig) ? frame.boxKey : null;
             nonce = randomBytes(32).toString("base64url");
             channel.send({ t: "challenge", nonce });
@@ -199,10 +247,17 @@ export class NodeRegistry {
             const previous = this.live.get(nodeId);
             if (previous) previous.channel.close(NODE_CLOSE_REPLACED, "replaced by a newer connection");
             const now = this.now();
-            this.live.set(nodeId, { channel, since: now, lastBeat: now, metrics: null, history: [], lastTouch: 0, version, boxKey });
+            this.live.set(nodeId, { channel, since: now, lastBeat: now, metrics: null, history: [], lastTouch: 0, version, rttMs: null, boxKey, features, ready: false });
+            const dropped = this.drops.get(nodeId);
+            if (dropped && dropped.reason !== "replaced") linkOutage.observe({ node: nodeId }, (now - dropped.at) / 1000);
             const placements = await this.options.store.placementsOn(nodeId);
-            channel.send({ t: "ready", nodeId, name: node.name, placements, mainVersion: this.options.mainVersion, protocol: NODE_PROTOCOL, ...(this.options.boxKey ? { mainBoxKey: this.options.boxKey } : {}) });
+            channel.send({ t: "ready", nodeId, name: node.name, placements, mainVersion: this.options.mainVersion, protocol: NODE_PROTOCOL, features: [...(this.options.features?.() ?? Object.values(NODE_FEATURES))], ...(this.options.boxKey ? { mainBoxKey: this.options.boxKey } : {}) });
             await this.options.store.touchNode(nodeId, { lastSeenAt: new Date(now) });
+            await this.options.prepare?.(nodeId, channel, features);
+            const state = this.live.get(nodeId);
+            // It went, or a newer link took its place, while that ran.
+            if (state?.channel !== channel) return;
+            state.ready = true;
             this.log(`node ${node.name} (${nodeId}) connected`);
             this.emit({ type: "up", nodeId });
             return;
@@ -216,6 +271,10 @@ export class NodeRegistry {
         if (!state || state.channel !== channel) return;
         const now = this.now();
         state.lastBeat = now;
+        if (answers) {
+          probedAt = performance.now();
+          channel.probe(++probeSeq);
+        }
         state.metrics = metrics;
         state.history.push({ at, diskFree: metrics.diskFree, memFree: metrics.memFree, load1: metrics.load1 });
         if (state.history.length > RING) state.history.shift();
@@ -226,18 +285,33 @@ export class NodeRegistry {
           void this.options.store.touchNode(nodeId, { lastSeenAt: new Date(now), capacity }).catch(() => {});
         }
       },
+      onProbeAck: (seq) => {
+        const state = nodeId ? this.live.get(nodeId) : undefined;
+        if (state?.channel !== channel || seq !== probeSeq) return;
+        state.rttMs = performance.now() - probedAt;
+        linkRtt.observe({ node: nodeId! }, state.rttMs / 1000);
+      },
+      onTraffic: (direction, wire, payload) => {
+        if (!authed || !nodeId) return;
+        linkBytes.inc({ node: nodeId, direction, kind: "wire" }, wire);
+        if (payload) linkBytes.inc({ node: nodeId, direction, kind: "payload" }, payload);
+      },
       onEvent: (kind, payload) => {
         if (authed && nodeId) this.emit({ type: "event", nodeId, kind, payload });
       },
       onClose: (code, reason) => {
         clearTimeout(handshake);
         if (!nodeId || !authed) return;
+        linkDown.inc({ node: nodeId, reason: dropReason(code) });
         const state = this.live.get(nodeId);
         if (state?.channel !== channel) return;
         this.live.delete(nodeId);
+        this.drops.set(nodeId, { at: this.now(), reason: dropReason(code), detail: reason || String(code) });
+        const known = state.ready;
         this.log(`node ${nodeId} disconnected (${code}${reason ? `: ${reason}` : ""})`);
         void this.options.store.touchNode(nodeId, { lastSeenAt: new Date(this.now()) }).catch(() => {});
-        this.emit({ type: "down", nodeId, reason: reason || String(code) });
+        // Never up for anyone else: nothing to call down.
+        if (known) this.emit({ type: "down", nodeId, reason: reason || String(code) });
       },
       defaultDeadlineMs: 60_000,
     });
@@ -255,8 +329,13 @@ export class NodeRegistry {
   }
 
   channel(nodeId: string): LinkChannel | null {
-    const c = this.live.get(nodeId)?.channel;
-    return c?.isOpen ? c : null;
+    const state = this.live.get(nodeId);
+    return state?.ready && state.channel.isOpen ? state.channel : null;
+  }
+
+  /** Whether the node, connected now, has an optional part of the protocol. */
+  has(nodeId: string, feature: string): boolean {
+    return this.live.get(nodeId)?.features.includes(feature) ?? false;
   }
 
   isOnline(nodeId: string): boolean {
@@ -270,8 +349,13 @@ export class NodeRegistry {
     return rest;
   }
 
+  /** How this node's last link ended, since main started. */
+  lastDrop(nodeId: string): LinkDrop | null {
+    return this.drops.get(nodeId) ?? null;
+  }
+
   online(): string[] {
-    return [...this.live.keys()];
+    return [...this.live].filter(([, state]) => state.ready).map(([id]) => id);
   }
 
   /** Revokes a node for good: its socket closes with 4401 and its key is never accepted again. */

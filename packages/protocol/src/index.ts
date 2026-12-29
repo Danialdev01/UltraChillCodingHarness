@@ -23,4 +23,6 @@ export * from "./knowledge.js";
 export * from "./knowledge-limits.js";
 export * from "./ssh.js";
 export * from "./node.js";
+export * from "./delegation.js";
+export * from "./delegation-plain.js";
 export * from "./runs.js";

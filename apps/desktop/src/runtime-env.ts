@@ -47,6 +47,8 @@ export function runtimeEnvironment(options: {
     DATABASE_URL: pathToFileURL(layout.db).toString(),
     MIGRATIONS_DIR: join(dir, "server", "migrations"),
     WORKSPACE_ROOT: layout.workspaces,
+    // Which cloud project each synced folder is (native-sync.ts).
+    UCCH_SYNC_LINKS: join(layout.root, "node", "state", "sync", "links"),
     CREDS_ROOT: layout.creds,
     CODE_INDEX_ROOT: join(layout.root, "code-index"),
     DOC_KIT_DIR: join(dir, "server", "doc-kit"),

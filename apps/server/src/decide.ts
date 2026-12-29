@@ -96,6 +96,8 @@ export interface ThreadSnapshot {
   credentialUserId?: string | null;
   queuedCredentialUserId?: string | null;
   hasActiveChildren?: boolean;
+  /** This copy has left for another computer, is leaving, or has not arrived yet (plan17 D8). */
+  sealed?: boolean;
   scheduledResume?: ScheduledResume | null;
 }
 
@@ -194,7 +196,14 @@ const fail = (code: DecisionError["code"], message: string): Decision => ({
   error: { code, message },
 });
 
+/** What may still be done to a copy whose work is another computer's: its name, pin and archive are its own. */
+const SEALED_MAY: ReadonlySet<Command["type"]> = new Set<Command["type"]>(["thread.update", "thread.cancel"]);
+
 export function decide(state: DecisionState, command: Command, ctx: DecisionContext): Decision {
+  if (state.thread?.sealed && !SEALED_MAY.has(command.type)) {
+    const thread = requireThread(state, ctx, "project.write");
+    return "error" in thread ? thread.decision : fail("conflict", "this session is moving to another computer, or has moved there");
+  }
   switch (command.type) {
     // -- Projects ------------------------------------------------------------
 
@@ -305,7 +314,9 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       if ("error" in project) return project.decision;
 
       const hash = ctx.newHash();
-      if (command.readOnly && !command.parentThreadId) return fail("invalid", "only a subagent's session is read-only");
+      if (command.delegationId && !ctx.internal) return fail("forbidden", "only the server starts a session for another machine's work");
+      if (command.arriving && !command.delegationId) return fail("invalid", "only a session that is being moved here arrives");
+      if (command.readOnly && !command.parentThreadId && !command.delegationId) return fail("invalid", "only a subagent's session is read-only");
       if (command.parentThreadId) {
         // A subagent's session (`ucch_agent`): only the server starts one,
         // in its parent's folder, and a subagent does not start its own.
@@ -407,7 +418,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         const refused = profileRefusal(state, command.profileId, ctx.userId);
         if (refused) return refused;
       }
-      const baseBranch = command.baseBranch ?? (ctx.serverNodeId ? project.value.defaultBranch : undefined);
+      const baseBranch = command.baseBranch ?? (command.delegationId ? project.value.defaultBranch ?? "main" : ctx.serverNodeId ? project.value.defaultBranch : undefined);
       if (ctx.serverNodeId && !baseBranch) {
         return fail("invalid", "a session on another server needs a base branch to start from");
       }
@@ -426,7 +437,9 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           // unless the project commits straight to its base, when the
           // session works in the project's checkout like the first one does.
           // On another server it always has a branch: the clone is its own.
-          ...(baseBranch && (project.value.sessionBranches !== false || ctx.serverNodeId)
+          // So has another machine's work, wherever it runs.
+          ...(command.delegationId ? { delegationId: command.delegationId, ...(command.readOnly ? { readOnly: true as const } : {}), ...(command.arriving ? { arriving: true as const } : {}) } : {}),
+          ...(baseBranch && (project.value.sessionBranches !== false || ctx.serverNodeId || command.delegationId)
             ? { baseBranch, branch: sessionBranch(hash) }
             : {}),
           ...(ctx.serverNodeId ? { nodeId: ctx.serverNodeId } : {}),

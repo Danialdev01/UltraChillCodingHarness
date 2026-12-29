@@ -1,8 +1,8 @@
 import { createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { LinkChannel, memoryTransportPair, type Handlers } from "@ucch/node-link";
-import { MAIN_TO_NODE, NODE_CLOSE_PROTOCOL, NODE_CLOSE_REVOKED, NODE_HEARTBEAT_MS, NODE_MISSED_HEARTBEATS, NODE_PROTOCOL, nodeAuthMessage, type NodeFrame } from "@ucch/protocol";
-import { NODE_CLOSE_AUTH, NODE_CLOSE_TIMEOUT, NodeRegistry, type RegistryEvent } from "./registry.js";
+import { MAIN_TO_NODE, NODE_CLOSE_AUTH, NODE_CLOSE_PROTOCOL, NODE_CLOSE_REVOKED, NODE_HEARTBEAT_MS, NODE_MISSED_HEARTBEATS, NODE_PROTOCOL, nodeAuthMessage, type NodeFrame } from "@ucch/protocol";
+import { NODE_CLOSE_TIMEOUT, NodeRegistry, type RegistryEvent } from "./registry.js";
 import { JOIN_TOKEN_TTL_MS, MemoryNodeStore } from "./store.js";
 
 function rawPublicKey(key: KeyObject): string {

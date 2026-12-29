@@ -6,12 +6,17 @@
  * The installer needs nothing but Docker on the node. It fetches the node's
  * build context -- the bundled `headless.mjs`, its Dockerfile and runtime
  * package.json -- from main, unless main names a ready image to pull.
+ *
+ * Without a token (plan17 D9, what `ucch-node up` runs) the node asks to join
+ * and shows a code that a server admin approves in the browser.
  */
 
 export interface InstallContext {
   /** Main's public origin, as nodes will dial it. */
   mainUrl: string;
+  /** Empty: join by approval in the browser. */
   token: string;
+  /** Empty: the machine's own name, or the installer's `--name`. */
   name: string;
   /** A registry image to pull instead of building locally. */
   image: string | null;
@@ -23,7 +28,7 @@ export function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function psQuote(value: string): string {
+export function psQuote(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
@@ -31,7 +36,7 @@ export function envFile(ctx: InstallContext): string {
   return [
     `UCCH_MAIN_URL=${ctx.mainUrl}`,
     `UCCH_JOIN_TOKEN=${ctx.token}`,
-    `UCCH_NODE_NAME=${ctx.name.replace(/[\r\n]/g, " ")}`,
+    ...(ctx.name ? [`UCCH_NODE_NAME=${ctx.name.replace(/[\r\n]/g, " ")}`] : []),
     ...(ctx.insecure ? ["UCCH_ALLOW_INSECURE_MAIN=1"] : []),
     ...(ctx.image ? [`UCCH_HEADLESS_IMAGE=${ctx.image}`] : []),
     "",
@@ -112,12 +117,15 @@ DIR=\${UCCH_NODE_DIR:-/opt/ucch-node}
 YES=0
 UNINSTALL=0
 UPDATER=0
-for arg in "$@"; do
-  case "$arg" in
+NAME=''
+while [ $# -gt 0 ]; do
+  case "$1" in
     -y|--yes) YES=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --updater) UPDATER=1 ;;
+    --name) NAME=\${2:-}; [ $# -gt 1 ] && shift ;;
   esac
+  shift
 done
 
 say() { printf '\\033[1m==>\\033[0m %s\\n' "$*"; }
@@ -154,16 +162,26 @@ $SUDO docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin 
 
 say "Installing the UCCH node in $DIR"
 $SUDO mkdir -p "$DIR/build"
-$SUDO chmod 700 "$DIR"
+# Readable, so a sudoer can stand in it; .env holds the token and is 0600.
+$SUDO chmod 755 "$DIR"
 fetch() { $SUDO curl -fsSL "$MAIN/api/nodes/$1" -o "$2"; }
 fetch "compose.yml${ctx.image ? "?image=1" : ""}" "$DIR/docker-compose.yml"
 fetch dist/update.sh "$DIR/update.sh"
-if [ ! -f "$DIR/.env" ] || ! grep -q '^UCCH_MAIN_URL=' "$DIR/.env"; then
+if [ ! -f "$DIR/.env" ] || ! $SUDO grep -q '^UCCH_MAIN_URL=' "$DIR/.env"; then
   $SUDO sh -c "umask 077; cat > '$DIR/.env'" <<'UCCH_ENV'
 ${envFile(ctx)}UCCH_ENV
+${ctx.name ? "" : `  # One line, whatever the machine calls itself.
+  [ -n "$NAME" ] || NAME=$(hostname 2>/dev/null || uname -n)
+  printf 'UCCH_NODE_NAME=%s\\n' "$(printf '%s' "$NAME" | tr -d '\\r\\n' | cut -c1-64)" | $SUDO tee -a "$DIR/.env" >/dev/null
+`}fi
+if ! $SUDO grep -q '^UCCH_HOST_SYSTEM=' "$DIR/.env" && [ -r /etc/os-release ]; then
+  printf 'UCCH_HOST_SYSTEM=%s\\n' "$(. /etc/os-release && printf '%s' "\${PRETTY_NAME:-Linux}" | tr -d '\\r\\n"' | cut -c1-128)" | $SUDO tee -a "$DIR/.env" >/dev/null
 fi
+fetch dist/ucch-node "$DIR/ucch-node"
+$SUDO mkdir -p /usr/local/bin
+$SUDO sh -c 'sed "s|^DIR=.*|DIR=\\\${UCCH_NODE_DIR:-$1}|" "$1/ucch-node" > /usr/local/bin/ucch-node && chmod 755 /usr/local/bin/ucch-node' sh "$DIR"
 # One-click updates: a sidecar with the Docker socket. Opt-in, asked once.
-if ! grep -q '^UCCH_UPDATER=' "$DIR/.env"; then
+if ! $SUDO grep -q '^UCCH_UPDATER=' "$DIR/.env"; then
   if [ "$UPDATER" = 1 ] || { [ "$YES" = 0 ] && ask "Allow updating this node from the Servers page? (gives an updater container the Docker socket)"; }; then
     printf 'COMPOSE_PROFILES=updater\nUCCH_UPDATER=1\n' | $SUDO tee -a "$DIR/.env" >/dev/null
   else
@@ -179,19 +197,14 @@ ${ctx.image ? "$SUDO docker compose pull" : "$SUDO docker compose build --pull"}
 $SUDO docker compose up -d
 
 say "Waiting for the node to join"
-i=0
-while [ $i -lt 60 ]; do
-  if $SUDO docker compose logs node 2>/dev/null | grep -q 'connected to main'; then
-    # The token is spent: it never needs to sit on this disk again.
-    $SUDO sed -i 's/^UCCH_JOIN_TOKEN=.*/UCCH_JOIN_TOKEN=/' "$DIR/.env"
-    say "Joined. This server now appears in Admin → Servers."
-    exit 0
-  fi
-  i=$((i + 1))
-  sleep 2
-done
-$SUDO docker compose logs --tail 30 node || true
-fail "the node did not connect within two minutes (see the log above)"
+if UCCH_NODE_DIR="$DIR" /usr/local/bin/ucch-node wait; then
+  # The token is spent: it never needs to sit on this disk again.
+  $SUDO sed -i 's/^UCCH_JOIN_TOKEN=.*/UCCH_JOIN_TOKEN=/' "$DIR/.env"
+  say "Joined. This server now appears in Admin → Servers. See: ucch-node status"
+  exit 0
+fi
+$SUDO docker compose logs --tail 30 node </dev/null || true
+fail "the node did not join (see the log above, or run: ucch-node doctor)"
 `;
 }
 
@@ -213,8 +226,17 @@ Fetch 'compose.yml${ctx.image ? "?image=1" : ""}' (Join-Path $Dir 'docker-compos
 $envPath = Join-Path $Dir '.env'
 if (-not (Test-Path $envPath)) {
   @'
-${envFile(ctx)}'@ | Set-Content -NoNewline -Encoding ascii $envPath
+${envFile(ctx)}'@ | Set-Content -Encoding ascii $envPath
+${ctx.name ? "" : `  $nodeName = if ($env:UCCH_NODE_NAME) { $env:UCCH_NODE_NAME } else { $env:COMPUTERNAME }
+  Add-Content -Encoding ascii $envPath "UCCH_NODE_NAME=$nodeName"
+`}  Add-Content -Encoding ascii $envPath 'UCCH_HOST_SYSTEM=Windows'
 }
+Fetch 'dist/ucch-node.ps1' (Join-Path $Dir 'ucch-node.ps1')
+# A .cmd beside it, so the command works in any window and under any script policy.
+'@powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0ucch-node.ps1" %*' | Set-Content -Encoding ascii (Join-Path $Dir 'ucch-node.cmd')
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (($userPath -split ';') -notcontains $Dir) { [Environment]::SetEnvironmentVariable('Path', "$userPath;$Dir".TrimStart(';'), 'User') }
+if (($env:Path -split ';') -notcontains $Dir) { $env:Path = "$env:Path;$Dir" }
 ${ctx.image ? "" : `Fetch 'dist/Dockerfile' (Join-Path $Dir 'build/Dockerfile')
 Fetch 'dist/package.json' (Join-Path $Dir 'build/package.json')
 Fetch 'dist/headless.mjs' (Join-Path $Dir 'build/headless.mjs')
@@ -223,16 +245,14 @@ Push-Location $Dir
 try {
   ${ctx.image ? "docker compose pull" : "docker compose build --pull"}
   docker compose up -d
-  for ($i = 0; $i -lt 60; $i++) {
-    if ((docker compose logs node 2>$null) -match 'connected to main') {
-      (Get-Content $envPath) -replace '^UCCH_JOIN_TOKEN=.*', 'UCCH_JOIN_TOKEN=' | Set-Content -Encoding ascii $envPath
-      Write-Host 'Joined. Turn on "Start Docker Desktop when you sign in" so the node comes back after a restart.'
-      return
-    }
-    Start-Sleep -Seconds 2
+  & (Join-Path $Dir 'ucch-node.ps1') wait
+  if ($LASTEXITCODE -eq 0) {
+    (Get-Content $envPath) -replace '^UCCH_JOIN_TOKEN=.*', 'UCCH_JOIN_TOKEN=' | Set-Content -Encoding ascii $envPath
+    Write-Host 'Joined. Turn on "Start Docker Desktop when you sign in" so the node comes back after a restart. See: ucch-node status'
+    return
   }
   docker compose logs --tail 30 node
-  throw 'The node did not connect within two minutes.'
+  throw 'The node did not join (see the log above, or run: ucch-node doctor).'
 } finally { Pop-Location }
 `;
 }
@@ -247,6 +267,11 @@ export interface InstallInstructions {
   compose: string;
   env: string;
   dokploy: string[];
+}
+
+/** The one command without a token: the server shows a code to approve in the browser (plan17 D9). */
+export function approvalCommand(mainUrl: string): string {
+  return `curl -fsSL ${shQuote(`${mainUrl}/api/nodes/install.sh`)} | sh`;
 }
 
 export function instructions(ctx: InstallContext, expiresAt: Date): InstallInstructions {

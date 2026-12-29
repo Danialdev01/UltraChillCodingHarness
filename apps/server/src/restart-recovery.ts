@@ -1,4 +1,5 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, not, sql } from "drizzle-orm";
+import { isMirror } from "./delegation/store.js";
 import { threads, turns, type Database } from "@ucch/db";
 import type { DomainEvent, TokenUsage } from "@ucch/protocol";
 import { applyProjection } from "./engine.js";
@@ -67,7 +68,8 @@ export async function recoverInterruptedTurns(
       subagentRun: sql<boolean>`exists (select 1 from "agent_runs" r where r."child_thread_id" = "threads"."id" and r."status" = 'running')`,
     })
     .from(threads)
-    .where(inArray(threads.status, ["running", "paused", "cancelling"]));
+    // A session that shows another machine's work was not cut off by this restart.
+    .where(and(inArray(threads.status, ["running", "paused", "cancelling"]), not(isMirror)));
   const continues: InterruptedThread[] = [];
   const gaveUp: string[] = [];
   for (const thread of stuck) {

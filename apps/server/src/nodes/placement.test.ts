@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NodeCapacity } from "@ucch/protocol";
-import { blockedReason, diskThreshold, isFull, rank, scoreOf, type PlacementCandidate } from "./placement.js";
+import { blockedReason, chooseServer, diskThreshold, isFull, rank, scoreOf, type PlacementCandidate } from "./placement.js";
 
 const GB = 1024 ** 3;
 const cap = (over: Partial<NodeCapacity> = {}): NodeCapacity => ({ diskTotal: 100 * GB, diskFree: 60 * GB, memTotal: 8 * GB, memFree: 4 * GB, cpus: 4, load1: 1, runs: 0, ...over });
@@ -101,5 +101,60 @@ describe("full (plan10 D1, G4)", () => {
   });
   it("is not full without capacity", () => {
     expect(isFull(null, [], now).full).toBe(false);
+  });
+});
+
+describe("choosing a server by itself (plan17 D7)", () => {
+  const now = 1_000_000;
+  const at = (id: string, over: Partial<PlacementCandidate> = {}, c: Partial<NodeCapacity> = {}) =>
+    node(id, { measuredAt: now, busy: 0, capabilities: ["project-placement"], capacity: cap({ cpuPercent: 25, ...c }), ...over });
+  const busy = { cpuPercent: 95 };
+  const cases: [string, PlacementCandidate[], string, RegExp][] = [
+    ["stays home when another is only as good", [at("home"), at("b")], "home", /no other server has clearly more room/],
+    ["stays home when another is a little better", [at("home"), at("b", {}, { cpuPercent: 10 })], "home", /clearly more room/],
+    ["goes to one with clearly more room", [at("home", {}, { cpuPercent: 60 }), at("b", {}, { cpuPercent: 5 })], "b", /3\.8 idle cores/],
+    ["leaves a home at 95 % CPU, and says so", [at("home", {}, busy), at("b")], "b", /where the session is: CPU at 95 %/],
+    ["counts idle cores, not shares: 64 idle beat 2", [at("a", {}, { cpus: 2, cpuPercent: 0 }), at("b", {}, { cpus: 64, cpuPercent: 0 }), at("home", {}, busy)], "b", /64 idle cores/],
+    ["skips 5 % of memory", [at("home", {}, busy), at("b", {}, { memFree: 0.4 * GB }), at("c", {}, { cpuPercent: 80 })], "c", /./],
+    ["skips figures over 30 s old", [at("home", {}, busy), at("b", { measuredAt: now - 30_001 }), at("c", {}, { cpuPercent: 80 })], "c", /./],
+    ["skips one that never sent any", [at("home", {}, busy), at("b", { capacity: null })], "home", /waits its turn/],
+    ["skips one at its limit of agents", [at("home", {}, busy), at("b", { busy: 4 }), at("c", {}, { cpuPercent: 80 })], "c", /./],
+    ["reads the load of a node that sends no CPU figure", [at("home", {}, busy), at("b", { capacity: cap({ load1: 4 }) }), at("c", {}, { cpuPercent: 80 })], "c", /./],
+    ["skips a personal device", [at("home", {}, busy), at("b", { kind: "personal" })], "home", /waits its turn/],
+    ["skips an old release", [at("home", {}, busy), at("b", { capabilities: [] })], "home", /waits its turn/],
+    ["skips what is drained or offline", [at("home", {}, busy), at("b", { status: "draining" }), at("c", { online: false })], "home", /waits its turn/],
+    ["never picks a manual one", [at("home", {}, busy), at("b", { weight: "manual" })], "home", /waits its turn/],
+    ["leaves a manual home as soon as another can", [at("home", { weight: "manual" }), at("b", {}, { cpuPercent: 90 })], "b", /./],
+    ["prefers the preferred", [at("home", {}, busy), at("b"), at("c", { weight: "prefer" })], "c", /./],
+    ["takes a less liked one last", [at("home", {}, busy), at("b", { weight: "less" }), at("c")], "c", /./],
+    ["uses a computer that may be off only when no other can", [at("home", {}, busy), at("b", { availability: "intermittent" }, { cpus: 64 }), at("c", {}, { cpuPercent: 90 })], "c", /./],
+    ["and then does", [at("home", {}, busy), at("b", { availability: "intermittent" })], "b", /./],
+    ["waits at home when nothing has room", [at("home", {}, busy), at("b", {}, busy)], "home", /no server has room now/],
+  ];
+  for (const [name, nodes, expected, why] of cases) {
+    it(name, () => {
+      const chosen = chooseServer(nodes, { home: "home", now });
+      expect(chosen.nodeId).toBe(expected);
+      expect(chosen.reason).toMatch(why);
+    });
+  }
+
+  it("spreads five at once over two equal servers, as each choice counts", () => {
+    const taken: Record<string, number> = { b: 0, c: 0 };
+    for (let i = 0; i < 5; i++) {
+      const { nodeId } = chooseServer([at("home", {}, busy), at("b", { busy: taken.b! }), at("c", { busy: taken.c! })], { home: "home", now });
+      taken[nodeId]!++;
+    }
+    expect([taken.b, taken.c].sort()).toEqual([2, 3]);
+  });
+
+  it("is quick: 20 servers, 95 % within 50 ms", () => {
+    const nodes = Array.from({ length: 20 }, (_, i) => at(`n${i}`, {}, { cpuPercent: i }));
+    const took = Array.from({ length: 200 }, () => {
+      const start = performance.now();
+      chooseServer(nodes, { home: "n0", now });
+      return performance.now() - start;
+    }).sort((x, y) => x - y);
+    expect(took[189]).toBeLessThan(50);
   });
 });

@@ -11,7 +11,7 @@ vi.mock("@/lib/view-transitions", () => ({
 }))
 
 // Which server it is on is asked of the API.
-let server: { id: string; name: string; local: boolean; online: boolean } | null = null
+let server: { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean } | null = null
 vi.mock("@/lib/project-server", () => ({ useServerOf: () => server }))
 
 let usage: { data?: number; isError: boolean } = { isError: false }
@@ -85,9 +85,13 @@ describe("SessionCard", () => {
     expect(render("claude")).not.toContain("worker-2")
     server = { id: "w", name: "worker-2", local: false, online: false }
     const html = render("claude")
+    server = { ...server, reconnecting: true }
+    const back = render("claude")
     server = null
     expect(html).toContain("worker-2")
     expect(html).toContain("offline")
+    expect(back).toContain("reconnecting")
+    expect(back).not.toContain(">offline<")
   })
 
   it("leaves the project out inside its group", () => {

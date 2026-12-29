@@ -51,7 +51,26 @@ Main must be reachable from the server at its public `https://` address. A
 plain `http://` main works only with `UCCH_ALLOW_INSECURE_MAIN=1` on the
 server, for a trusted LAN; the Servers page then shows a red warning.
 
-### A Linux VPS or desktop: one command
+### A Linux server without a token
+
+On the machine, as a user that can `sudo`:
+
+```sh
+curl -fsSL 'https://<main>/api/nodes/install.sh' | sh
+```
+
+It installs the server as below, then shows a link and a code. Open the link
+in a browser where a **server admin** is signed in, check that the code, name,
+system and address are the machine you are at, confirm your password, and
+approve. The server connects within seconds. Nothing secret is copied: the code
+alone lets nobody in. A code lasts 10 minutes; the server shows a new one after
+that. Turned down, it stops asking until `ucch-node restart`. It joins as
+*always on*; change that on the Servers page.
+
+Add `-s -- --name vps-1` after `sh` to choose its name. On Windows, run
+`irm 'https://<main>/api/nodes/install.ps1' | iex` in PowerShell.
+
+### A Linux VPS or desktop: one command with a token
 
 On the machine, as a user that can `sudo`:
 
@@ -68,9 +87,29 @@ The script:
 3. builds and starts the container (`docker compose up -d`);
 4. waits for it to connect, then removes the spent token from `.env`.
 
-Re-running it updates the server and keeps its data. `sh install.sh
---uninstall` stops it and asks whether to keep the data. `--updater` turns
-on the one-click **Update** button (see [Updating](#updating)).
+Re-running it updates the server and keeps its data. `--updater` turns on the
+one-click **Update** button (see [Updating](#updating)).
+
+### The `ucch-node` command
+
+Both installers also put `ucch-node` on the machine:
+
+| Command | What it does |
+| --- | --- |
+| `ucch-node up` | Installs the server, or starts it, and waits until it has joined. `--main`, `--name`. |
+| `ucch-node status` | State, latency, runs, version and the last error. Exit code 0 only when connected. `--json` for scripts. |
+| `ucch-node doctor` | Checks Docker, DNS, the certificate, main, the clock, WebSockets, the version, the disk and the link, in that order, and says what to fix first. Exit code 1 when something failed. `--json`. |
+| `ucch-node logs` | The log. `-f` follows it. |
+| `ucch-node update` | Fetches the build main hands out. Keeps the data. |
+| `ucch-node restart` | Restarts it and waits until it has joined. |
+| `ucch-node uninstall` | Stops it and asks whether to delete the data. |
+
+A server set up by hand or by Dokploy has no such command. Run the same checks
+in its container: `docker compose exec node node /app/headless.mjs doctor`
+(`/app/headless/dist/headless.mjs` in the full image).
+
+The node writes what `status` shows to `/data/run/status.json`. It holds no
+project, folder or person.
 
 ### Docker Compose by hand
 
@@ -141,12 +180,13 @@ Set these in the server's `.env` (or Dokploy's Environment):
 (with a badge when it is behind main), disk, memory, a one-hour load graph,
 its workspaces and when it was last seen. Click a server for:
 
-- **System**: OS, CPU, memory, uptime, Docker version.
+- **System**: OS, CPU, memory, uptime, Docker version, the latency to main,
+  and when and why the connection last dropped.
 - **Console**: a root-less shell inside the server's container, in its data
   folder. It needs your password again and is written to the audit log.
 - **Hosted here**: the workspaces, projects and sessions on it. **Revoke**
   asks again while a project or session is still there.
-- **Actions**: rename and labels, **Update**, **Restart**, **Drain** (no new
+- **Actions**: rename, labels, **Automatic choice**, **Update**, **Restart**, **Drain** (no new
   workspaces), **Disable**, **Enable** and **Revoke**.
 
 **Revoke** is final: the server's key is refused from then on and it wipes
@@ -224,7 +264,7 @@ An intermittent server cannot hold the second copy.
 ## Projects and sessions on another server
 
 A server needs release 0.2.0 or later for this; an older one shows **Update
-available** and cannot be picked. Personal devices are never offered.
+available** and cannot be picked. Personal devices are not in the server list.
 
 **A project.** **New project** has a server picker when there is more than
 one server, with the least loaded one chosen (free memory first, then CPU
@@ -243,13 +283,40 @@ device cannot move.
 than its project. It works in a clone of its own, on its `ucch/…` branch;
 settling brings the commits to the project and merges them as usual. Files
 git ignores, such as `.env` and `node_modules`, are not in the clone. A
-session stays on the server it was started on.
+session stays where it was started unless you move it.
+
+**Moving a session.** Choose **Move…** in the session's menu, then a server.
+Uncommitted work goes along and is uncommitted on arrival; staged and
+unstaged changes become one set. The dialog lists the files git ignores by
+name, and copies only those you tick. If the agent is working, the move waits
+for the turn to end. Terminals and dev servers close. The agent program's own
+history is copied when possible; otherwise the next turn starts from a
+summary. A failure before the switch changes nothing, and **Stop the move**
+works until then. The old copy is deleted a day later. A session cannot move
+while its subagents run, or when other sessions share its folder. To move one
+to a personal computer or from there to the cloud, see
+[UCCH Native](native.md#move-a-session). `SESSION_MOVE=false` turns moves off.
+
+**Automatic.** Choose **Automatic** under **Run on**, or ask for a subagent
+"on whichever server has room". UCCH then picks the server with the most idle
+CPU cores, free memory and free places for agents, and says which one and
+why. It leaves out personal devices and servers that are offline, draining,
+out of date, short of disk, at 95 % CPU, at 5 % free memory or at their limit
+of agents. Work stays where the session is unless another server has clearly
+more room, because moving costs a copy of the repository. A server marked
+*Sometimes off* is used only when no other can take the work. When none has
+room, the work waits where the session is. An admin sets how much each server
+is liked under **Settings → Admin → Servers → Actions → Automatic choice**.
+
+A server keeps one bare copy of a project's commits (`.repos/` in its data
+folder), so the next session there downloads only new commits. It is deleted
+with the project.
 
 **A delegated task.** Name a server when you ask for a subagent ("run the
 tests on worker-2"). It starts from a copy of the asking session's files,
 uncommitted changes included. Its changes come back as a branch in that
 session's repository, with the command that applies them; nothing is merged
-by itself. If the server is unknown, full or offline the agent is told so
+by itself. The subagent is told which ignored files are missing, by name. If the server is unknown, full or offline the agent is told so
 and the task does not run anywhere else.
 
 **Previews** of dev servers on a server open as usual, hot reload included.
@@ -263,9 +330,28 @@ at `127.0.0.1:55432` (PostgreSQL) and `127.0.0.1:53306` (MySQL). UCCH writes
 that address to a new project's `.env`, and corrects it after a move if the
 line is still the one it wrote.
 
+**When the connection drops.** Agents, their commands and terminals keep
+running on the server for up to 10 minutes. The session shows *Reconnecting to
+worker-2. The agent is still running.* When the server is back, UCCH reads on
+from the exact place it had reached, so nothing is lost or run twice. A tool
+call the agent makes meanwhile waits up to a minute. **Stop** works during the
+cut: the chat stops at once, and the server stops the work before it is used
+again.
+
+- With a second copy, the limit is 25 seconds. By then the first server has
+  stopped everything it ran for the workspace, background commands included,
+  so the two servers never both work on it.
+- After 10 minutes the server stops the work. UCCH then tries the turn again
+  when the server returns.
+- If main itself restarts, the server stops what the old main had started,
+  and the session continues with a new turn.
+- An older server, from before this release, still loses its agents with the
+  connection. Update it.
+
+Set `NODE_DETACH=false` on main to turn this off.
+
 **Offline.** Chats stay readable. New messages wait and say which server they
-wait for. A turn that was cut off continues when the server is back, unless
-something else was said in the meantime.
+wait for.
 
 ## Backups and restore
 
@@ -360,6 +446,9 @@ expire, it shows **Sign in again** on main, once for every server.
 - A server reaches main's development databases by engine name only, and only
   while something on it uses that engine. Those databases share one account, so
   treat a server as able to read all of them.
+- **Revoke** and **Disable** stop everything running on the server at once
+  when it is connected. A server that cannot be reached stops its agents when
+  it learns of it, or 10 minutes after it lost main, whichever is first.
 - Every request main makes of a server is on an allowlist and schema-checked;
   every path is confined to the server's data folder; git takes arguments,
   never a shell line.
@@ -386,10 +475,11 @@ expire, it shows **Sign in again** on main, once for every server.
 
 | Symptom | Check |
 | --- | --- |
-| The server never appears | `docker compose logs node` on the machine. *join token is unknown, already used or expired*: make a new token. A certificate error: main's HTTPS certificate must be valid. *UCCH_MAIN_URL must be https://*: main is `http://`; see above. *revoked*: add it again with a new token. |
+| The server never appears | `ucch-node doctor` on the machine names the step that fails; `ucch-node logs` has the details. *join token is unknown, already used or expired*: make a new token. A certificate error: main's HTTPS certificate must be valid. *UCCH_MAIN_URL must be https://*: main is `http://`; see above. *revoked*: `ucch-node restart` asks to join again, as a new server. |
 | It shows as down | The container is stopped, the machine is off, or it cannot reach main. `docker compose ps` and the logs. |
 | *Update available* won't go away | The server's image was not rebuilt: run the update command above, or redeploy on Dokploy. |
 | **Update** only shows a command to run | The update sidecar is not installed: run that command on the machine, or re-run the installer with `--updater`. |
+| It drops and comes back | Open the server in **Settings → Admin → Servers**: *Last disconnect* says whether the network was lost, it stopped answering, or it was replaced by another connection with the same key. A server notices a dead connection within 25 seconds and tries again at most 10 seconds apart for the first 5 minutes, then 30. |
 | A workspace on a server is slow to open files | Every file passes through main: check the latency between them. |
 | A scheduled backup failed | The owner's activity names why. A server target that is offline is retried at the next slot. |
 | Import says the file is damaged | The download or copy was cut off; the checksums did not match. Download it again. |
@@ -398,6 +488,8 @@ expire, it shows **Sign in again** on main, once for every server.
 ## Personal devices
 
 [UCCH Native](native.md) pairs a personal node with one account through a browser approval. Personal nodes are excluded from general workspace placement. Do not enroll a laptop as a shared server to work around a pairing failure. Check the account, server origin, device status and compatible protocol version first.
+
+A personal device refuses everything a server accepts: main cannot start a process, open a terminal, read files or run git on it. It answers for its status, and for work its owner allowed in the desktop app: each request is checked there against that permission, whatever main says. See [Work from the cloud](native.md#work-from-the-cloud). `DELEGATION=false` on main, or on the computer, turns this off. It decides itself which folders sync, see [File sync](native.md).
 
 Revoke a lost device through **Settings → Account → Desktop apps**. Revocation prevents future authenticated connections. It cannot remotely erase an offline filesystem.
 

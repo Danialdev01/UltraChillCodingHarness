@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   generateHash,
   hasScope,
@@ -16,6 +16,7 @@ import {
   type RunStatus,
   type StoredEvent,
   ACTIVE_RUN_STATUSES,
+  can,
 } from "@ucch/protocol";
 import {
   agentDeliberations,
@@ -106,6 +107,12 @@ export interface EngineOptions {
    * when it is where the work would be anyway.
    */
   resolveServer?: (command: PlacedCommand) => Promise<{ nodeId: string | null } | { refusal: string }>;
+  /**
+   * A command for a session that runs on another machine (plan17 D4): its
+   * answer when it was carried there or refused, null for any other session.
+   * `mayWrite` says whether the sender may write to the session's project.
+   */
+  redirect?: (principal: Principal, command: Command, mayWrite: () => Promise<boolean>) => Promise<EngineResult | null>;
   /**
    * Whether the sender has provider credentials configured. Asked for a person's `thread.send`.
    */
@@ -243,6 +250,14 @@ export class OrchestrationEngine {
       return { ok: false, code: "forbidden", message: "API keys cannot open sign-in terminals; use a shell in a project" };
     }
 
+    if (this.options.redirect && "threadId" in command && command.threadId) {
+      const answered = await this.options.redirect(principal, command, async () => {
+        const { workspace } = await this.#loadState(command, principal);
+        return Boolean(workspace?.membership && can(workspace.membership, "project.write"));
+      });
+      if (answered) return answered;
+    }
+
     if (command.type === "thread.send" && !principal.internal && this.options.checkCredentials) {
       const refusal = await this.options.checkCredentials(principal, command.threadId);
       if (refusal) return { ok: false, code: "forbidden", message: refusal };
@@ -374,6 +389,7 @@ export class OrchestrationEngine {
           credentialUserId: row.credentialUserId,
           queuedCredentialUserId: row.queuedCredentialUserId,
           scheduledResume: row.scheduledResume,
+          sealed: Boolean(row.sealedBy),
           hasActiveChildren: command.type === "thread.cancel" && (await this.db.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.parentThreadId, row.id), eq(agentRuns.status, "running"))).limit(1)).length > 0,
         };
       }
@@ -884,7 +900,7 @@ export async function applyProjection(
             ...(event.credentialUserId ? { queuedCredentialUserId: event.credentialUserId } : {}),
             ...(!event.agentMessageIds ? { agentMessagesPaused: false } : {}),
           })
-          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"])))
+          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"]), isNull(threads.sealedBy)))
           .returning({ id: threads.id });
         if (claimed.length === 0) throw new ProjectionConflict("this thread already has a turn in progress");
         // The first thing said names the session, if nobody has yet: a pure
@@ -942,7 +958,7 @@ export async function applyProjection(
         const claimed = await tx
           .update(threads)
           .set({ status: "running" })
-          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"])))
+          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"]), isNull(threads.sealedBy)))
           .returning({ id: threads.id });
         if (claimed.length === 0) throw new ProjectionConflict("this thread is busy");
         break;
@@ -963,7 +979,7 @@ export async function applyProjection(
         const claimed = await tx
           .update(threads)
           .set({ status: "running" })
-          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"])))
+          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"]), isNull(threads.sealedBy)))
           .returning({ id: threads.id });
         if (claimed.length === 0) throw new ProjectionConflict("this thread is busy");
         break;
@@ -985,7 +1001,7 @@ export async function applyProjection(
         const claimed = await tx
           .update(threads)
           .set({ status: "running" })
-          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"])))
+          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"]), isNull(threads.sealedBy)))
           .returning({ id: threads.id });
         if (claimed.length === 0) throw new ProjectionConflict("this thread is busy");
         break;
@@ -1048,7 +1064,7 @@ export async function applyProjection(
         const claimed = await tx
           .update(threads)
           .set({ scheduledResume: resume })
-          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"])))
+          .where(and(eq(threads.id, event.threadId), inArray(threads.status, ["idle", "error"]), isNull(threads.sealedBy)))
           .returning({ id: threads.id });
         if (claimed.length === 0) throw new ProjectionConflict("this thread is busy");
         break;
@@ -1087,6 +1103,7 @@ export async function applyProjection(
           nodeId: event.nodeId ?? null,
           parentThreadId: event.parentThreadId ?? null,
           readOnly: event.readOnly ?? false,
+          sealedBy: event.arriving ? (event.delegationId ?? null) : null,
           profileId: existingProfile(event.profileId),
         });
         // A subagent's session is not one of the project's sessions.
@@ -1105,6 +1122,25 @@ export async function applyProjection(
         await tx
           .update(threads)
           .set({ worktreeState: "ready", worktreeError: null })
+          .where(eq(threads.id, event.threadId));
+        break;
+
+      case "thread.moved": {
+        // The switch itself (`nodes/session-move.ts`): once per generation, or not at all.
+        const moved = await tx
+          .update(threads)
+          .set({ nodeId: event.nodeId, placementGeneration: event.generation })
+          .where(and(eq(threads.id, event.threadId), eq(threads.placementGeneration, event.generation - 1), inArray(threads.status, ["idle", "error"]), isNull(threads.sealedBy)))
+          .returning({ id: threads.id });
+        if (moved.length === 0) throw new ProjectionConflict("the session changed while it was being moved");
+        break;
+      }
+
+      case "thread.arrived":
+        // What it ran on is the other machine's: here it starts on whatever is signed in.
+        await tx
+          .update(threads)
+          .set({ status: "idle", provider: null, providerSessionId: null, contextReading: null, sessionPrefix: null, scheduledResume: null })
           .where(eq(threads.id, event.threadId));
         break;
 

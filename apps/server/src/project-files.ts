@@ -92,7 +92,7 @@ async function ownPids(): Promise<Set<number>> {
  * Someone's editor or shell that merely has the folder open has neither.
  * Empty where there is no `/proc`.
  */
-async function projectPids(workspaceRoot: string, projectId: string, binDir: string): Promise<number[]> {
+async function projectPids(workspaceRoot: string, projectId: string, binDir: string, only?: string): Promise<number[]> {
   const root = projectRoot(workspaceRoot, projectId);
   const worktrees = `${sessionTreesOf(workspaceRoot, projectId)}/`;
   const own = await ownPids();
@@ -104,8 +104,9 @@ async function projectPids(workspaceRoot: string, projectId: string, binDir: str
     const mine = environ.split("\0").some((entry) => {
       if (entry.startsWith("UCCH_ROOT=")) {
         const dir = entry.slice("UCCH_ROOT=".length);
-        return dir === root || dir.startsWith(worktrees);
+        return only ? dir === only : dir === root || dir.startsWith(worktrees);
       }
+      if (only) return false;
       return entry.startsWith("PATH=") && entry.slice("PATH=".length).split(delimiter).includes(binDir);
     });
     if (mine) pids.push(pid);
@@ -129,14 +130,16 @@ export async function stopProjectProcesses(
   projectId: string,
   binDir: string,
   graceMs = 2_000,
+  /** Only what was started in this session's folder. */
+  tree?: string,
 ): Promise<void> {
-  if (nativeFolder(workspaceRoot, projectId)) return; // Other applications can share this cwd.
+  if (!tree && nativeFolder(workspaceRoot, projectId)) return; // Other applications can share this cwd.
   const until = Date.now() + graceMs;
-  let pids = await projectPids(workspaceRoot, projectId, binDir);
+  let pids = await projectPids(workspaceRoot, projectId, binDir, tree);
   signalAll(pids, "SIGTERM");
   while (pids.length && Date.now() < until) {
     await sleep(100);
-    pids = await projectPids(workspaceRoot, projectId, binDir);
+    pids = await projectPids(workspaceRoot, projectId, binDir, tree);
   }
   signalAll(pids, "SIGKILL");
 }

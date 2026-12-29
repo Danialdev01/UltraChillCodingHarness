@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { join } from "node:path";
 import { NodeCallError } from "@ucch/node-link";
 import { LOCAL_NODE_ID } from "@ucch/protocol";
 import { ownerOfPath, relativeToRoot, setStorageRouter, type RemoteTarget, type StorageRouter } from "@ucch/workspace-fs";
@@ -12,9 +14,9 @@ import { SESSION_GENERATION, type NodeStore, type OwnerKind, type ProjectPlaceme
  * base is always its workspace's.
  *
  * A project, resource store or knowledge base belongs to one workspace for
- * life, and a session to one server, so those are cached for good. Where a
- * workspace or project lives changes (a move, a failover), so placements are
- * cached until `forget` or `forgetProject` -- which every change calls.
+ * life, so those are cached for good. Where a workspace, project or session
+ * lives changes (a move, a failover), so placements are cached until
+ * `forget`, `forgetProject` or `forgetSession` -- which every change calls.
  *
  * A workspace on `local` routes nowhere: its paths stay plain `node:fs`. A
  * workspace on a node that is offline fails fast with that node's name
@@ -38,6 +40,28 @@ export interface WorkspaceLocation {
   generation: number;
 }
 
+const KEPT = ".repos";
+const PROJECT_REPO = /^([0-9a-f-]{36})\.git$/;
+
+/** What `placement_cleanups` and the write fence know a kept repository by. */
+export const keptRepoScope = (projectId: string) => `repo-${projectId}`;
+export const keptRepoRoot = (projectId: string, nodeId: string) => `${KEPT}/${nodeId}/${projectId}.git`;
+
+/**
+ * The commits of a project a server keeps for its next clone there (plan17
+ * Phase 3): a bare repository beside the sessions' folders, never anybody's
+ * work. Its path names its server, as it belongs to no session.
+ */
+export function keptRepo(workspaceRoot: string, projectId: string, nodeId: string): string {
+  return join(workspaceRoot, keptRepoRoot(projectId, nodeId));
+}
+
+function keptRepoOf(workspaceRoot: string, path: string): { nodeId: string; scope: string } | null {
+  const [first, nodeId, repo] = (relativeToRoot(workspaceRoot, path) ?? "").split("/");
+  const projectId = first === KEPT && nodeId && repo ? PROJECT_REPO.exec(repo)?.[1] : undefined;
+  return projectId ? { nodeId: nodeId!, scope: keptRepoScope(projectId) } : null;
+}
+
 export class StorageResolver {
   private readonly owners = new Map<string, string | null>();
   private readonly placements = new Map<string, Promise<WorkspacePlacement | null>>();
@@ -46,6 +70,8 @@ export class StorageResolver {
   private readonly projects = new Map<string, Promise<ProjectPlacement | null>>();
   private readonly knownProjects = new Map<string, ProjectPlacement>();
   private readonly sessions = new Map<string, SessionPlacement>();
+  /** Set while a move works on one of a session's two copies: its path means that one. */
+  private readonly aside = new AsyncLocalStorage<{ key: string; placement: SessionPlacement }>();
 
   constructor(
     private readonly options: { store: NodeStore; registry: NodeRegistry; workspaceRoot: string },
@@ -91,8 +117,29 @@ export class StorageResolver {
     return p;
   }
 
+  /** A session moved: the next path of its folder asks the store again. */
+  forgetSession(threadId: string): void {
+    for (const [key, placement] of this.sessions) if (placement.threadId === threadId) this.sessions.delete(key);
+  }
+
+  /**
+   * Runs `work` with a session's folder taken to be where `placement` says,
+   * whatever the store says: how a move reaches the old copy and the new one
+   * by the one path both have. Everybody else still gets the store's answer.
+   */
+  as<T>(session: { projectId: string; hash: string }, placement: SessionPlacement, work: () => Promise<T>): Promise<T> {
+    return this.aside.run({ key: `${session.projectId}/${session.hash}`, placement }, work);
+  }
+
+  private asideOf(key: string): SessionPlacement | null {
+    const aside = this.aside.getStore();
+    return aside?.key === key ? aside.placement : null;
+  }
+
   private async sessionOf(projectId: string, hash: string): Promise<SessionPlacement | null> {
     const key = `${projectId}/${hash}`;
+    const aside = this.asideOf(key);
+    if (aside) return aside;
     const cached = this.sessions.get(key);
     if (cached) return cached;
     const session = await this.options.store.sessionPlacement(projectId, hash);
@@ -144,8 +191,15 @@ export class StorageResolver {
     return p;
   }
 
+  /** The server a session's folder is on when it is a clone on another server than its project's; null for a worktree. */
+  async nodeOfSession(projectId: string, hash: string): Promise<string | null> {
+    return (await this.sessionOf(projectId, hash))?.nodeId ?? null;
+  }
+
   /** The node a path's workspace lives on; null for a path main keeps (or that belongs to no workspace). */
   async locate(path: string): Promise<WorkspaceLocation | null> {
+    const kept = keptRepoOf(this.options.workspaceRoot, path);
+    if (kept) return { workspaceId: kept.scope, scope: kept.scope, nodeId: kept.nodeId, generation: SESSION_GENERATION };
     const owner = ownerOfPath(this.options.workspaceRoot, path);
     if (!owner) return null;
     let workspaceId: string | null;
@@ -154,7 +208,7 @@ export class StorageResolver {
       if (!project) return null;
       workspaceId = project.workspaceId;
       const session = owner.session ? await this.sessionOf(owner.id, owner.session) : null;
-      if (session?.nodeId) return { workspaceId, scope: session.threadId, nodeId: session.nodeId, generation: SESSION_GENERATION };
+      if (session?.nodeId) return { workspaceId, scope: session.threadId, nodeId: session.nodeId, generation: session.generation };
       if (project.nodeId) return { workspaceId, scope: project.projectId, nodeId: project.nodeId, generation: project.generation };
     } else {
       workspaceId = await this.workspaceOf(owner.kind, owner.id);
@@ -165,15 +219,15 @@ export class StorageResolver {
     return { workspaceId, scope: workspaceId, nodeId: placement.primaryNodeId, generation: placement.generation };
   }
 
-  /** What can hold a run in this folder (`RunGate`): a move of its workspace, or of its project. */
+  /** What can hold a run in this folder (`RunGate`): a move of its workspace, of its project, or of the session. */
   async holdsOf(path: string): Promise<string[]> {
     const where = await this.locate(path);
     if (!where) return [];
     const owner = ownerOfPath(this.options.workspaceRoot, path);
-    // A session on another server stays put whatever moves.
+    // A session on another server stays put whatever else moves.
     const project = owner?.kind === "project" ? owner.id : null;
     const session = project && owner?.session ? await this.sessionOf(project, owner.session) : null;
-    return session?.nodeId ? [where.scope] : [...new Set([where.scope, ...(project ? [project] : [])])];
+    return session?.nodeId ? [where.scope] : [...new Set([where.scope, ...(project ? [project] : []), ...(session ? [session.threadId] : [])])];
   }
 
   /**
@@ -184,7 +238,8 @@ export class StorageResolver {
   isRemoteCached(path: string): boolean {
     const owner = ownerOfPath(this.options.workspaceRoot, path);
     if (!owner) return false;
-    const session = owner.session ? this.sessions.get(`${owner.id}/${owner.session}`) : undefined;
+    const key = `${owner.id}/${owner.session}`;
+    const session = owner.session ? (this.asideOf(key) ?? this.sessions.get(key)) : undefined;
     if (session?.nodeId) return session.nodeId !== LOCAL_NODE_ID;
     const project = owner.kind === "project" ? this.knownProjects.get(owner.id) : undefined;
     if (project?.nodeId) return project.nodeId !== LOCAL_NODE_ID;

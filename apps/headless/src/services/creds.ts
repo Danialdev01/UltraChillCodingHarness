@@ -3,7 +3,7 @@ import { chmod, lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile 
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { NodeCallError, credentialAad, open, seal, type BoxKeyPair, type Handlers, type LinkChannel } from "@ucch/node-link";
 import { NODE_METHODS, NODE_PATH_TOKENS, type CredentialFile, type CredentialRef } from "@ucch/protocol";
-import { cliTranscriptExists } from "@ucch/providers/cli-transcripts";
+import { cliTranscriptExists, packTranscript, unpackTranscript } from "@ucch/providers/cli-transcripts";
 import type { CredentialMaterialiser } from "./proc.js";
 
 /**
@@ -108,6 +108,7 @@ export class NodeCredentials implements CredentialMaterialiser {
     await writeFile(tmp, p.sealed, { mode: 0o600 });
     await rename(tmp, join(dir, `${p.version}.sealed`));
     for (const name of await readdir(dir)) {
+      if (name === "unsent.json" && ((await this.unsent(p))?.ref.version ?? -1) >= p.version) continue;
       if (name !== "pending.json" && name !== `${p.version}.sealed`) await rm(join(dir, name), { force: true });
     }
     await writeFile(join(dir, "ref.json"), JSON.stringify({ subject: p.subject, provider: p.provider, dirName: p.dirName }), { mode: 0o600 });
@@ -153,6 +154,14 @@ export class NodeCredentials implements CredentialMaterialiser {
         const cwd = p.cwd?.split(NODE_PATH_TOKENS.root).join(this.options.root);
         return { exists: await cliTranscriptExists(home, p.provider, p.sessionId, cwd) };
       },
+      "transcript.get": async (p: Key & { sessionId: string; cwd: string }, ctx) => {
+        const packed = await packTranscript(join(this.options.sessionsDir, keyOf(p)), p.provider, p.sessionId, p.cwd.split(NODE_PATH_TOKENS.root).join(this.options.root));
+        if (!packed) return { files: 0, bytes: 0 };
+        for await (const chunk of packed.stream) await ctx.out.write(chunk);
+        return { files: packed.files, bytes: packed.bytes };
+      },
+      "transcript.put": async (p: Key & { sessionId: string; cwd: string }, ctx) =>
+        unpackTranscript(join(this.options.sessionsDir, keyOf(p)), p.provider, p.sessionId, p.cwd.split(NODE_PATH_TOKENS.root).join(this.options.root), ctx.input),
       "creds.forget": async (p: { sessionIds: string[] }) => ({ removed: await this.forgetSessions(p.sessionIds) }),
       "creds.drop": async (p: { subject?: string }) => {
         let removed = 0;
@@ -179,7 +188,10 @@ export class NodeCredentials implements CredentialMaterialiser {
     if (pending && pending.version === ref.version) return JSON.parse(open(pending.sealed, box, credentialAad(ref)).toString("utf8")) as CredentialFile[];
     const sealed = await readFile(join(this.cachePath(ref), `${ref.version}.sealed`), "utf8").catch(() => null);
     if (!sealed) throw new NodeCallError("ENOENT", `login ${ref.provider} v${ref.version} is not cached on this node`);
-    return JSON.parse(open(sealed, box, credentialAad(ref)).toString("utf8")) as CredentialFile[];
+    const files = JSON.parse(open(sealed, box, credentialAad(ref)).toString("utf8")) as CredentialFile[];
+    const kept = this.options.personal ? null : await this.unsent(ref);
+    if (kept?.ref.version !== ref.version) return files;
+    return [...files.filter((f) => !kept.files.some((k) => k.path === f.path)), ...kept.files];
   }
 
   async acquire(ref: CredentialRef, runId: string): Promise<string> {
@@ -311,10 +323,88 @@ export class NodeCredentials implements CredentialMaterialiser {
     }
     const channel = this.options.channel();
     const mainKey = this.options.mainBoxKey();
-    if (!channel || !mainKey) throw new Error("not connected to main");
+    if (!channel || !mainKey) return this.keepUnsent(current.ref, files);
     const sealed = seal(Buffer.from(JSON.stringify(files)), mainKey, credentialAad(current.ref));
-    const result = (await channel.call("creds.writeback", { ...current.ref, sealed })) as { accepted: boolean; version: number };
+    let result: { accepted: boolean; version: number };
+    try {
+      result = await channel.call("creds.writeback", { ...current.ref, sealed });
+    } catch (error) {
+      // The link went as it was being sent. Main takes the same files twice without harm.
+      if (error instanceof NodeCallError && error.code === "ENODE_DOWN") return this.keepUnsent(current.ref, files);
+      throw error;
+    }
+    if (result.accepted) await this.cacheRefreshed(current.ref, result.version, files);
     this.options.log?.(`${current.ref.provider} login write-back ${result.accepted ? `accepted as v${result.version}` : "refused: main has a newer one"}`);
+  }
+
+  /**
+   * Main took a refresh and counts this node as holding the new version: the
+   * cache gets it, under the old version as well, which a run may have been
+   * told just before.
+   */
+  private async cacheRefreshed(ref: CredentialRef, version: number, changed: CredentialFile[]): Promise<void> {
+    const box = this.options.box();
+    const dir = this.cachePath(ref);
+    const sealed = await readFile(join(dir, `${ref.version}.sealed`), "utf8").catch(() => null);
+    if (!box || !sealed) return;
+    const base = JSON.parse(open(sealed, box, credentialAad(ref)).toString("utf8")) as CredentialFile[];
+    const bytes = Buffer.from(JSON.stringify([...base.filter((f) => !changed.some((c) => c.path === f.path)), ...changed]));
+    for (const v of new Set([ref.version, version])) {
+      await writeFile(join(dir, ".refreshed.tmp"), seal(bytes, box.publicKey, credentialAad({ ...ref, version: v })), { mode: 0o600 });
+      await rename(join(dir, ".refreshed.tmp"), join(dir, `${v}.sealed`));
+    }
+  }
+
+  /**
+   * A server's refreshed login that could not be sent (plan17 D3), sealed for
+   * this node itself. The provider has already retired the token main holds:
+   * dropping this would sign the account out.
+   */
+  private async keepUnsent(ref: CredentialRef, files: CredentialFile[]): Promise<void> {
+    const box = this.options.box();
+    if (!box) throw new Error("not connected to main");
+    const dir = this.cachePath(ref);
+    // Files an earlier run left unsent and this one did not change again.
+    const before = (await this.unsent(ref))?.files.filter((f) => !files.some((g) => g.path === f.path)) ?? [];
+    const sealed = seal(Buffer.from(JSON.stringify([...before, ...files])), box.publicKey, credentialAad(ref));
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await writeFile(join(dir, ".unsent.tmp"), JSON.stringify({ ...ref, sealed }), { mode: 0o600 });
+    await rename(join(dir, ".unsent.tmp"), join(dir, "unsent.json"));
+    this.options.log?.(`kept a refreshed ${ref.provider} login to send when main is back`);
+  }
+
+  private async unsent(key: Key): Promise<{ ref: CredentialRef; files: CredentialFile[] } | null> {
+    const box = this.options.box();
+    const text = await readFile(join(this.cachePath(key), "unsent.json"), "utf8").catch(() => null);
+    if (!box || !text) return null;
+    try {
+      const { sealed, ...ref } = JSON.parse(text) as CredentialRef & { sealed: string };
+      return { ref, files: JSON.parse(open(sealed, box, credentialAad(ref)).toString("utf8")) as CredentialFile[] };
+    } catch (error) {
+      this.options.log?.(`an unsent login is unreadable: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  /** Main is back: sends every login a run refreshed without it. */
+  async flushUnsent(): Promise<void> {
+    if (this.options.personal) return;
+    for (const name of await readdir(this.options.cacheDir).catch(() => [] as string[])) {
+      const file = join(this.options.cacheDir, name, "unsent.json");
+      const key = await readFile(file, "utf8").then((t) => JSON.parse(t) as Key, () => null);
+      if (!key) continue;
+      await this.locked(keyOf(key), async () => {
+        const kept = await this.unsent(key);
+        const channel = this.options.channel();
+        const main = this.options.mainBoxKey();
+        if (!kept || !channel || !main) return;
+        const { ref } = kept;
+        const result = await channel.call("creds.writeback", { ...ref, sealed: seal(Buffer.from(JSON.stringify(kept.files)), main, credentialAad(ref)) });
+        this.options.log?.(`${ref.provider} login kept while main was away: ${result.accepted ? `accepted as v${result.version}` : "refused: main has a newer one"}`);
+        if (result.accepted) await this.cacheRefreshed(ref, result.version, kept.files);
+        await rm(file, { force: true });
+      }).catch((error: unknown) => this.options.log?.(`could not send a kept login: ${(error as Error).message}`));
+    }
   }
 
   /** Every transcript (file or folder) named by one of `ids`, in every login's session folders. */

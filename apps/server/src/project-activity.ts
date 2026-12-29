@@ -70,6 +70,8 @@ const SESSION_ROWS: ReadonlySet<DomainEvent["type"]> = new Set([
   "thread.updated",
   "thread.worktree_ready",
   "thread.worktree_failed",
+  "thread.moved",
+  "thread.arrived",
 ]);
 
 export class ProjectActivityPublisher {

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useSearchParams } from "next/navigation"
 import { CopyIcon, ExternalLinkIcon, FolderIcon, SearchIcon, SettingsIcon, Trash2Icon } from "lucide-react"
 
 import { useFilesPanel } from "@/components/files-panel"
@@ -48,7 +49,7 @@ export function SessionMenu({
   const sessionWorkspace = workspace.kind === "session"
   // The one skills chat is not renamed, settled or deleted from here.
   const skillsWorkspace = workspace.kind === "skills"
-  const { actionsFor, dialogs } = useSessionActions({ workspace, projects, activeProjectHash: project.hash })
+  const { actionsFor, dialogs, move } = useSessionActions({ workspace, projects, activeProjectHash: project.hash })
   const ws = useWorkspaceHash()
   const router = useTransitionRouter()
   const invalidate = useInvalidate()
@@ -59,6 +60,17 @@ export function SessionMenu({
 
   const actions = session && !skillsWorkspace ? actionsFor(session, statusOf(session)) : []
   const settled = session?.settleState === "settled"
+
+  // `?move=1`: how UCCH Native's tray asks where this session should go.
+  const wantsMove = useSearchParams().get("move") === "1"
+  React.useEffect(() => {
+    if (!wantsMove || !session) return
+    if (!session.sealed && session.settleState !== "settled") move(session)
+    // Once: going back or reloading must not ask again.
+    const url = new URL(window.location.href)
+    url.searchParams.delete("move")
+    window.history.replaceState(window.history.state, "", url)
+  }, [wantsMove, session, move])
 
   async function copyBranch() {
     if (!branch) return

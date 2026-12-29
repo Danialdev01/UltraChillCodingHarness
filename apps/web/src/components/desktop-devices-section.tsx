@@ -4,6 +4,7 @@ import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { CheckIcon, LaptopIcon, LogOutIcon, PencilIcon, XIcon } from "lucide-react"
 import type { PersonalDevice } from "@ucch/protocol"
+import { DELEGATION_ACCESS_LABELS } from "@ucch/protocol/plain"
 
 import { InlineError } from "@/components/layout/inline-error"
 import { SettingsSection } from "@/components/layout/settings-section"
@@ -12,6 +13,8 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { fetchDeviceGrants, revokeDeviceGrant } from "@/lib/delegation-api"
+import { ACCESS_HELP } from "@/lib/delegation-text"
 import { fetchDeviceNodes, signOutDeviceNode, updateDeviceNode } from "@/lib/connect-api"
 import { qk } from "@/lib/query-keys"
 import { relativeTime } from "@/lib/stats-format"
@@ -84,6 +87,41 @@ export function DesktopDevicesSection() {
   )
 }
 
+/** What the cloud may do on a computer (plan17 D5). Read here and taken away here; allowed only on the computer. */
+function DeviceGrants({ device }: { device: PersonalDevice }) {
+  const { busy, error, run } = useOutcome()
+  const query = useQuery({ queryKey: qk.deviceNodes.grants(device.id), queryFn: () => fetchDeviceGrants(device.id) })
+  if (!query.data?.length) return null
+  return (
+    <ul className="mt-1.5 flex flex-col gap-1 text-xs">
+      {query.data.map((grant) => (
+        <li key={grant.id} className="flex flex-wrap items-center gap-x-2">
+          <span title={ACCESS_HELP[grant.access]}>
+            Takes work from here: {grant.projectName ?? "all projects"} · {DELEGATION_ACCESS_LABELS[grant.access]}
+            {grant.askEachTime ? " · asks each time" : ""}
+          </span>
+          <button
+            type="button"
+            className="text-muted-foreground hover:text-foreground underline underline-offset-2 disabled:opacity-50"
+            disabled={busy}
+            aria-label={`Take away work for ${grant.projectName ?? "all projects"} on ${device.name}`}
+            onClick={() =>
+              void run(async () => {
+                await revokeDeviceGrant(device.id, grant.id)
+                await query.refetch()
+                return "Taken away."
+              })
+            }
+          >
+            Take away
+          </button>
+        </li>
+      ))}
+      {error && <li role="alert" className="text-destructive">{error}</li>}
+    </ul>
+  )
+}
+
 function DeviceRow({
   device,
   busy,
@@ -141,6 +179,7 @@ function DeviceRow({
             .filter(Boolean)
             .join(" · ")}
         </p>
+        <DeviceGrants device={device} />
       </div>
       {editing === null && (
         <Button variant="ghost" size="sm" disabled={busy} aria-label={`Rename ${device.name}`} onClick={() => onEdit(device.name)}>

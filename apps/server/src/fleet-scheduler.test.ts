@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FleetScheduler, type ServerReading } from "./fleet-scheduler.js";
 import { TurnScheduler } from "./turn-scheduler.js";
 
@@ -54,5 +54,28 @@ describe("FleetScheduler", () => {
     await tick();
     expect(turn.running).toBe(false);
     expect(f.waitOf("a")?.reason).toBe("memory");
+  });
+
+  it("counts a promised place until its turn asks for a slot, it is let go, or time is up", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fleet: f } = fleet();
+      const first = f.promise("w");
+      const second = f.promise("w");
+      f.promise("w", 1_000);
+      expect(f.busyOn("w")).toBe(3);
+      vi.advanceTimersByTime(1_000);
+      expect(f.busyOn("w")).toBe(2);
+      second.release();
+      expect(f.busyOn("w")).toBe(1);
+      first.threadId = "a";
+      ask(f, "a", "w");
+      await vi.advanceTimersByTimeAsync(0);
+      // The turn itself counts now, once.
+      expect(f.busyOn("w")).toBe(1);
+      expect(f.busyOn("another")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

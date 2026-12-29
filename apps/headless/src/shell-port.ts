@@ -17,6 +17,8 @@ export type ShellMessage =
   | { type: "link-state"; online: boolean; queuedUsage: number; outboxFull: boolean }
   /** Sync mode (plan14 §3): messages main queued for a session this device runs, in seq order. */
   | { type: "sync-messages"; threadId: string; messages: import("@ucch/protocol").NodeResult<"sync.queue">["messages"] }
+  /** Main names a folder nobody on this computer chose (plan17 Phase 1): the shell asks, and answers `sync-approved`. */
+  | { type: "sync-approval"; projectId: string; path: string }
   /** Sync mode: the person moved a session away mid-turn and confirmed; stop that turn here. */
   | { type: "sync-cancel-turn"; threadId: string; turnId: string };
 

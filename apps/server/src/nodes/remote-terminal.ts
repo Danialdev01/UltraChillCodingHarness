@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import { asFsError } from "@ucch/node-link";
 import { routeOf, rootOfRoute, toNodePaths } from "@ucch/workspace-fs";
 import type { TerminalProcess } from "../terminals.js";
+import { remoteRuns } from "./remote-runs.js";
 
 /**
  * Terminals on a workspace's node (plan10 C5): `pty.open` for the life of the
@@ -54,9 +56,25 @@ export function nodeTerminal(file: string, args: string[], options: PtySpawnOpti
     if (!target) return bind(local());
     const mainRoot = rootOfRoute(options.cwd, target);
     const ptyId = randomUUID();
-    const channel = target.channel;
-    const call = channel.open(
-      "pty.open",
+    let channel = target.channel;
+    const closed = new AbortController();
+    const decoder = new StringDecoder("utf8");
+    const remote: TerminalProcess = {
+      write: (data) => void channel.call("pty.input", { ptyId, data }).catch(() => {}),
+      resize: (cols, rows) => {
+        size = { cols, rows };
+        void channel.call("pty.resize", { ptyId, cols, rows }).catch(() => {});
+      },
+      kill: () => {
+        if (channel.isOpen) void channel.call("pty.close", { ptyId }).catch(() => {});
+        else closed.abort();
+      },
+      onData: () => undefined,
+      onExit: () => undefined,
+    };
+    let size: { cols: number; rows: number } | null = null;
+    const result = remoteRuns().terminal(
+      target,
       {
         ptyId,
         argv: [file, ...args].map((a) => toNodePaths(a, mainRoot)),
@@ -65,25 +83,17 @@ export function nodeTerminal(file: string, args: string[], options: PtySpawnOpti
         cols: options.cols,
         rows: options.rows,
       },
-      { deadlineMs: 0 },
+      (chunk) => say(decoder.write(chunk)),
+      (state, next) => {
+        channel = next;
+        if (state === "lost") return say("\r\n\x1b[2m[The server is away. The terminal is still running there; what you type now is not sent.]\x1b[0m\r\n");
+        say("\x1b[2m[Connected again.]\x1b[0m\r\n");
+        if (size) void next.call("pty.resize", { ptyId, ...size }).catch(() => {});
+      },
+      closed.signal,
     );
-    call.input.end();
-    const remote: TerminalProcess = {
-      write: (data) => void channel.call("pty.input", { ptyId, data }).catch(() => {}),
-      resize: (cols, rows) => void channel.call("pty.resize", { ptyId, cols, rows }).catch(() => {}),
-      kill: () => void channel.call("pty.close", { ptyId }).catch(() => {}),
-      onData: () => undefined,
-      onExit: () => undefined,
-    };
     bind(remote);
-    void (async () => {
-      try {
-        for await (const chunk of call.out) say(chunk.toString("utf8"));
-      } catch {
-        /* the result says why */
-      }
-    })();
-    call.result.then(
+    result.then(
       (r) => exit({ exitCode: r.code ?? 1, ...(r.signal !== null ? { signal: r.signal } : {}) }),
       (error: unknown) => {
         say(`\r\nThe server's terminal ended: ${(asFsError(error) as Error).message}\r\n`);

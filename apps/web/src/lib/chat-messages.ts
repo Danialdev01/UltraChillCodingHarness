@@ -97,6 +97,8 @@ export interface SubagentRun {
   childThreadId?: string;
   background?: boolean;
   routing?: string;
+  /** It runs on another machine: which, and how it is there (plan17 D6). */
+  delegated?: { machine: string; state: string; message?: string };
   /** A Claude Code built-in subagent its parent can continue: chatting with it goes through the parent. */
   resumeHandle?: string;
   /** Restart continues in a row: a server restart cut it off and it went on by itself (plan15 L3a). */
@@ -348,6 +350,10 @@ export interface ChatMessage {
   streaming: boolean;
   /** Not a turn: the row where the session switched harness. */
   switched?: HarnessSwitch;
+  /** Not a turn: the row where the session went to another server or computer. */
+  moved?: { from: string; to: string; transcript: boolean };
+  /** Not a turn: the row under a conversation that came from another computer or the cloud, or is a copy of one here. */
+  arrived?: { from: string; copy: boolean };
   /** Not a turn: the row where the session's context was cleared. */
   cleared?: true;
   /** Not a turn: a line about the session's run (plan15 L1), as `describeRunEvent` words it. */
@@ -647,6 +653,11 @@ export function toMessages(
       case "agent.subagent_routed": {
         const run = subagent(event.subagentId);
         if (run) { run.provider = event.provider; run.model = event.model; run.routing = event.routing; }
+        break;
+      }
+      case "agent.subagent_delegated": {
+        const run = subagent(event.subagentId);
+        if (run) run.delegated = { machine: event.machine, state: event.state, ...(event.message ? { message: event.message } : {}) };
         break;
       }
       case "agent.subagent_resumed": {
@@ -1157,6 +1168,30 @@ export function toMessages(
             ...(event.checkpointSha ? { checkpointSha: event.checkpointSha } : {}),
             ...(event.briefNote ? { briefNote: event.briefNote } : {}),
           },
+        });
+        break;
+
+      case "thread.moved":
+        messages.push({
+          role: "assistant",
+          text: "",
+          parts: [],
+          streaming: false,
+          startedAt: null,
+          completedAt: row.receivedAt ?? null,
+          moved: { from: event.from, to: event.to, transcript: event.transcript },
+        });
+        break;
+
+      case "thread.arrived":
+        messages.push({
+          role: "assistant",
+          text: "",
+          parts: [],
+          streaming: false,
+          startedAt: null,
+          completedAt: row.receivedAt ?? null,
+          arrived: { from: event.from, copy: event.copy === true },
         });
         break;
 

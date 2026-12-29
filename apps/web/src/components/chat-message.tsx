@@ -33,6 +33,7 @@ import {
   TelescopeIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
+  TruckIcon,
 } from "lucide-react";
 import type { MessageMode } from "@ucch/protocol";
 import { isShowWidgetTool } from "@ucch/protocol/plain";
@@ -126,6 +127,8 @@ export const Message = memo(function Message({
   if (message.deliberation) return <div ref={ref}><DeliberationRow state={message.deliberation} /></div>;
   if (message.fromReviewer) return <div ref={ref}><ReviewerMessage message={message} /></div>;
   if (message.switched) return <HarnessSwitchRow ref={ref} change={message.switched} />;
+  if (message.moved) return <SessionMovedRow ref={ref} moved={message.moved} />;
+  if (message.arrived) return <SessionArrivedRow ref={ref} arrived={message.arrived} />;
   if (message.cleared) return <ContextClearedRow ref={ref} />;
   if (message.runNote) return <RunNoteRow ref={ref} note={message.runNote} />;
   if (message.agentMessage) return <div ref={ref}><AgentSessionMessage message={message} /></div>;
@@ -582,6 +585,35 @@ function ContextClearedRow({ ref }: { ref: Ref<HTMLDivElement> }) {
       <span className="bg-border h-px flex-1" />
       <EraserIcon className="size-3.5 shrink-0" />
       <span>Context cleared</span>
+      <span className="bg-border h-px flex-1" />
+    </div>
+  );
+}
+
+/** Where the session's work goes on somewhere else. */
+function SessionMovedRow({ ref, moved }: { ref: Ref<HTMLDivElement>; moved: { from: string; to: string; transcript: boolean } }) {
+  return (
+    <div ref={ref} className="text-muted-foreground flex items-center gap-2 py-1 text-xs" data-testid="session-moved">
+      <span className="bg-border h-px flex-1" />
+      <TruckIcon className="size-3.5 shrink-0" aria-hidden />
+      <span className="min-w-0 break-words">
+        Moved from {moved.from} to {moved.to}
+        {moved.transcript ? "" : ". The agent goes on from a summary of this conversation"}
+      </span>
+      <span className="bg-border h-px flex-1" />
+    </div>
+  );
+}
+
+/** Under the messages that came along: from here on they are this copy's own. */
+function SessionArrivedRow({ ref, arrived }: { ref: Ref<HTMLDivElement>; arrived: { from: string; copy: boolean } }) {
+  return (
+    <div ref={ref} className="text-muted-foreground flex items-center gap-2 py-1 text-xs" data-testid="session-arrived">
+      <span className="bg-border h-px flex-1" />
+      <TruckIcon className="size-3.5 shrink-0" aria-hidden />
+      <span className="min-w-0 break-words">
+        {arrived.copy ? `Copied from “${arrived.from}”` : `Moved here from ${arrived.from}`}. The agent goes on from a summary of this conversation
+      </span>
       <span className="bg-border h-px flex-1" />
     </div>
   );

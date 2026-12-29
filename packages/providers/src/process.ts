@@ -123,6 +123,12 @@ export interface HostProcessHostOptions {
    * a lower priority (apps/server/src/child-priority.ts). Messages still name
    * the command itself.
    */
+  /**
+   * Stops reading a child's output while this many bytes of it wait to be
+   * taken, so the child waits on its pipe. Only for a consumer that reads
+   * `lines` to the end: a child left paused never closes.
+   */
+  maxQueuedBytes?: number;
   wrapArgv?: (argv: readonly string[], env?: NodeJS.ProcessEnv, cwd?: string) => string[];
 }
 
@@ -165,16 +171,35 @@ export class HostProcessHost implements ProcessHost {
       wake = null;
     };
 
+    const limit = this.options.maxQueuedBytes ?? Infinity;
+    let queued = 0;
+    const full = () => queued > limit;
+    const take = (): OutputLine | undefined => {
+      const line = queue.shift();
+      if (line) {
+        queued -= line.line.length;
+        if (queued <= limit / 2) for (const source of [child.stdout, child.stderr]) if (source.isPaused()) source.resume();
+      }
+      return line;
+    };
+
     const attach = (stream: "stdout" | "stderr", source: NodeJS.ReadableStream) => {
       const splitter = splitLines();
       source.setEncoding("utf8");
       source.on("data", (chunk: string) => {
-        for (const line of splitter.push(chunk)) queue.push({ stream, line });
+        for (const line of splitter.push(chunk)) {
+          queue.push({ stream, line });
+          queued += line.length;
+        }
+        if (full()) source.pause();
         notify();
       });
       source.on("end", () => {
         const tail = splitter.flush();
-        if (tail !== null) queue.push({ stream, line: tail });
+        if (tail !== null) {
+          queue.push({ stream, line: tail });
+          queued += tail.length;
+        }
         notify();
       });
     };
@@ -215,7 +240,7 @@ export class HostProcessHost implements ProcessHost {
         return {
           async next(): Promise<IteratorResult<OutputLine>> {
             for (;;) {
-              const line = queue.shift();
+              const line = take();
               if (line) return { value: line, done: false };
               if (closed) {
                 if (spawnError) throw new Error(`could not run ${command}: ${spawnError.message}`);

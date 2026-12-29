@@ -1,3 +1,4 @@
+import { delegateRoute } from "./delegate-relay.js";
 import { routerRelay, type RouterSession } from "./router-relay.js";
 import { prepareDatabase } from "./database-template.js";
 import { rm } from "node:fs/promises";
@@ -5,6 +6,8 @@ import { randomBytes } from "node:crypto";
 import { freePort, runtimeEnvironment } from "./runtime-env.js";
 import { join } from "node:path";
 import { safeStorage, utilityProcess, type UtilityProcess } from "electron";
+import type { NodeDoctorReport } from "@ucch/protocol";
+import { runDoctorProcess } from "./doctor.js";
 import { loadRuntimeSecret } from "./keys.js";
 import type { CloudProfile } from "./cloud-session.js";
 import type { LayerInfo, Layout } from "./layout.js";
@@ -46,6 +49,7 @@ export class UtilityRuntime implements RuntimeControl {
   #accountReady = false;
   #pendingAccount: unknown;
   #profile: CloudProfile | null = null;
+  #headlessEntry: string | null = null;
 
   constructor(env: RuntimeEnv) {
     this.#env = env;
@@ -59,6 +63,7 @@ export class UtilityRuntime implements RuntimeControl {
   async start(dir: string, layer: LayerInfo): Promise<void> {
     const { layout } = this.#env;
     this.#stopping = false;
+    this.#headlessEntry = join(dir, layer.entries.headless);
     const [serverPort, webPort] = await Promise.all([freePort(), freePort()]);
     const encryptionKey = await loadRuntimeSecret(layout.keys, safeStorage);
     this.#serverPort = serverPort;
@@ -87,10 +92,26 @@ export class UtilityRuntime implements RuntimeControl {
     });
   }
 
+  /**
+   * The connection checks of `ucch-node doctor` (plan17 Phase 4), in a
+   * process of their own: they work when the link's process is down, and
+   * they are given neither the device's key nor its id.
+   */
+  doctor(mainUrl: string): Promise<NodeDoctorReport> {
+    const entry = this.#headlessEntry;
+    if (!entry) return Promise.reject(new Error("UCCH is still starting. Try again in a moment."));
+    return runDoctorProcess((env) => utilityProcess.fork(entry, [], { serviceName: "UCCH doctor", stdio: "pipe", env: { ...process.env, ...env } }), {
+      dataDir: join(this.#env.layout.root, "node"),
+      mainUrl,
+      shellVersion: this.#env.shellVersion,
+    });
+  }
+
   async forgetHeadless(): Promise<void> {
     const child = this.#children.get("headless");
     if (child) {
       this.#children.delete("headless");
+      this.#children.get("server")?.postMessage({ type: "delegate-link", online: false, supported: false });
       await new Promise<void>((resolve) => {
         child.once("exit", () => resolve());
         child.kill();
@@ -105,6 +126,16 @@ export class UtilityRuntime implements RuntimeControl {
   setProfile(profile: CloudProfile): void {
     this.#profile = profile;
     if (this.#accountReady) this.#children.get("server")?.postMessage({ type: "cloud-profile", profile });
+  }
+
+  /** Tells the headless link something only the shell knows: the computer woke, a folder was approved. */
+  postHeadless(message: unknown): void {
+    this.#children.get("headless")?.postMessage(message);
+  }
+
+  /** Tells the app's own server something the person asked for in the tray. */
+  postServer(message: unknown): void {
+    this.#children.get("server")?.postMessage(message);
   }
 
   #postAccount(message: unknown): void {
@@ -144,6 +175,12 @@ export class UtilityRuntime implements RuntimeControl {
         this.#children.get("headless")?.postMessage(message);
         return;
       }
+      // Work the cloud and this computer give each other (`delegate-relay.ts`).
+      const to = delegateRoute(which, type);
+      if (to) {
+        this.#children.get(to)?.postMessage(message);
+        return;
+      }
       if (which === "headless" && type === "device-account") this.#postAccount(message);
       if (which === "server" && type === "account-ready") {
         this.#accountReady = true;
@@ -155,6 +192,7 @@ export class UtilityRuntime implements RuntimeControl {
     child.on("exit", (code: number) => {
       if (this.#children.get(which) !== child) return;
       this.#children.delete(which);
+      if (which === "headless") this.#children.get("server")?.postMessage({ type: "delegate-link", online: false, supported: false });
       if (!this.#stopping) this.#env.onCrash(which, code);
     });
     this.#children.set(which, child);

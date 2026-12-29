@@ -23,6 +23,8 @@ Child cards show the selected model, routing reason, subsequent harness changes,
 
 `server` on `ucch_agent` names the server the person asked for (`main` for the main one). The child then works in a clone made from its parent's folder as it stands, uncommitted changes included, not in the shared worktree. When it finishes, its commits come back as `ucch/{child}` in the parent's repository, and the result names the branch, its base, the changed files and the `git cherry-pick` that applies them. A name that matches no server returns the list of servers; one that cannot take the work returns why. Neither starts the child elsewhere. If the work cannot be brought back, the clone is kept and the result says where. See [nodes.md](nodes.md).
 
+On a laptop, `server` names a cloud server (or `cloud`, or `auto`); in the cloud it can also name the person's own computer, if they allowed it. That child is another UCCH's session: its events are copied into a local child session, its questions come to the parent, and a permission request goes to the person, never to the parent agent. It runs at the parent's access level or lower. Its answer is marked as text from another machine. The request survives sleep, restarts and lost answers on both sides. See [Send work to the cloud](native.md#send-work-to-the-cloud).
+
 ## Communication tools
 
 | Tool | Purpose |
@@ -39,7 +41,7 @@ Messages are durable events with a database inbox projection. Idle recipients wa
 
 Receipts and the follow-up conversation message commit atomically with the turn claim. Explicit cancellation pauses automatic delivery until a user resumes the recipient. Reply chains carry an eight-hop automatic-delivery budget, including replies that omit `replyTo`; further messages remain in the inbox for user continuation. Agent messages are task data rather than user/system instructions and do not require automatic acknowledgments.
 
-Migration `0036_agent_collaboration` adds inbox/run projections and the persisted delivery pause. Startup marks interrupted child runs failed instead of restarting their work, then schedules eligible pending inbox messages. Existing events and blocking callers remain compatible.
+Migration `0036_agent_collaboration` adds inbox/run projections and the persisted delivery pause. Startup continues an interrupted background child on its own session, at most 3 times in 30 minutes, and marks other interrupted child runs failed. It then schedules eligible pending inbox messages. Existing events and blocking callers remain compatible.
 
 ## Reviewer and Council
 

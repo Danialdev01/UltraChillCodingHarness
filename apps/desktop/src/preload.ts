@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("ucchNative", {
   info: () => ipcRenderer.invoke("ucch:shell-info"),
   signIn: (mainUrl?: string) => ipcRenderer.invoke("ucch:sign-in", mainUrl),
   cancelSignIn: () => ipcRenderer.invoke("ucch:sign-in-cancel"),
+  doctor: () => ipcRenderer.invoke("ucch:doctor"),
   openAccount: (path?: string) => ipcRenderer.invoke("ucch:open-account", path),
   signOut: () => ipcRenderer.invoke("ucch:sign-out"),
   nativeSync: (hash: string, action: string, workspaceId?: string) => ipcRenderer.invoke("ucch:native-sync", hash, action, workspaceId),

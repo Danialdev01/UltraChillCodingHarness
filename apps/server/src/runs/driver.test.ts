@@ -288,6 +288,28 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE)("RunDriver", () => {
     expect((await h.features()).find((feature) => feature.featureId === "f-001")).toMatchObject({ status: "passing" });
   }, 60_000);
 
+  it("gives no strike to a session whose wait was over but whose turn a restart kept from starting", async () => {
+    const h = await harness();
+    await h.send({ type: "run.start", threadId: h.threadId, goal: "g", autoApprove: true });
+    await h.idle();
+    await h.turn(async (tool) => void (await tool("run_features_propose", { changes: h.plan(1) })));
+    await h.turn();
+    const run = await h.run();
+    expect(run).toMatchObject({ stalledSessions: 1, sessionOpen: true });
+    const { threadId } = h;
+    const append = (events: DomainEvent[]) => h.store.append({ projectId: h.projectId, threadId }, events, (tx) => applyProjection(tx, events, null));
+    const turnId = crypto.randomUUID();
+    const at = new Date().toISOString();
+    // The provider fails, the run waits, the wait ends -- and the server dies before the next turn starts.
+    await append([{ type: "turn.started", threadId, turnId, provider: "claude", credentialUserId: h.userId }]);
+    await append([{ type: "agent.turn_failed", threadId, turnId, error: "API Error: 529 Overloaded" }]);
+    await append([{ type: "run.waiting", threadId, runId: run.id, reason: "provider", at }]);
+    await append([{ type: "run.resumed", threadId, runId: run.id, at }]);
+    await h.driver.recover();
+    await h.idle();
+    expect(await h.run()).toMatchObject({ status: "running", stalledSessions: 1, sessionIndex: run.sessionIndex + 1 });
+  }, 60_000);
+
   it("starts each session index once: a send for one already started is refused, and so is a second start in the log", async () => {
     const h = await harness();
     await h.send({ type: "run.start", threadId: h.threadId, goal: "g", autoApprove: true });

@@ -73,6 +73,16 @@ export async function saveNodeId(dir: string, nodeId: string): Promise<void> {
   await writeFile(join(dir, ID_FILE), JSON.stringify({ nodeId }), { mode: 0o600 });
 }
 
+/**
+ * Puts the keys main will not take again aside and makes new ones: a revoked
+ * server that is added once more is a new server. Only a node without an id
+ * may do this, since its id is worthless without its key.
+ */
+export async function renewIdentity(dir: string): Promise<NodeIdentity> {
+  for (const file of [KEY_FILE, BOX_FILE]) await rm(join(dir, file), { force: true });
+  return loadOrCreateIdentity(dir);
+}
+
 /** Forgets the node id (revoked): the key stays, but main will never accept it again. */
 export async function forgetNodeId(dir: string): Promise<void> {
   await rm(join(dir, ID_FILE), { force: true });

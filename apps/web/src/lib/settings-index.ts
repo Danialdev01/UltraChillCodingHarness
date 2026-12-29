@@ -43,7 +43,7 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
   {
     label: "Account",
     entries: [
-      { scope: "account", id: "account", keywords: "profile name email avatar password github sign in devices sessions sign out logout" },
+      { scope: "account", id: "account", keywords: "profile name email avatar password github sign in devices sessions sign out logout this computer connection check doctor" },
       { scope: "account", id: "skills", keywords: "skills skill instructions SKILL.md prompts enable disable usage used import folder trigger audit approve permission auto commands" },
       {
         scope: "account",

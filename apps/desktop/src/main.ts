@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { open, readFile } from "node:fs/promises";
 import { arch, hostname, release } from "node:os";
 import { join } from "node:path";
-import { app, BaseWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, session, shell, Tray, WebContentsView } from "electron";
+import { app, BaseWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, session, shell, Tray, WebContentsView } from "electron";
 import electronUpdater from "electron-updater";
 import { accountErrorPage, accountNavigation, accountPermission, changeServerUrl, openLocalUrl } from "./account.js";
 import { checkServer, connectPage } from "./connect.js";
@@ -13,7 +13,7 @@ import { CloudSession, type CloudFetch } from "./cloud-session.js";
 import { forgetDeviceKey, loadOrCreateDeviceKey, type DeviceKey } from "./keys.js";
 import { isRuntimeUrl, localHeaders } from "./local-request.js";
 import { layoutFor } from "./layout.js";
-import { cloudPath, creationPath, listProjects, peerPath, workspaceOf, type PeerList, type PeerPlaces } from "./peer.js";
+import { cloudPath, creationPath, listProjects, moveFrom, peerPath, workspaceOf, type PeerList, type PeerPlaces } from "./peer.js";
 import { UtilityRuntime } from "./runtime.js";
 import { loadSettings, saveSettings, type ShellSettings } from "./settings.js";
 import { describeOs, signIn } from "./sign-in.js";
@@ -89,6 +89,24 @@ if (!app.requestSingleInstanceLock()) {
 /** The headless runtime's latest `link-state`, for the web app's offline indicator. */
 let linkState: { online: boolean; queuedUsage: number; outboxFull: boolean } | null = null;
 
+/** What the cloud has done on this computer now, for the tray (plan17 Phase 6). */
+let cloudWork = { waiting: 0, running: 0 };
+
+function showCloudWork(message: unknown): void {
+  const { waiting, running } = message as { waiting?: unknown; running?: unknown };
+  cloudWork = { waiting: Number(waiting) || 0, running: Number(running) || 0 };
+  if (tray) refreshTray();
+}
+
+/** Someone's word is needed: said outside the window too, which may be closed. Allowing it happens only in the window. */
+function askCloudWork(message: unknown): void {
+  const { title, body } = message as { title?: unknown; body?: unknown };
+  if (!Notification.isSupported()) return;
+  const notice = new Notification({ title: String(title ?? "").slice(0, 100), body: String(body ?? "").slice(0, 500) });
+  notice.on("click", () => showLocal("/"));
+  notice.show();
+}
+
 const runtime = new UtilityRuntime({
   layout,
   shellVersion: app.getVersion(),
@@ -98,7 +116,14 @@ const runtime = new UtilityRuntime({
     const m = message as { type?: string; protocol?: number; online?: unknown; queuedUsage?: unknown; outboxFull?: unknown };
     if (m?.type === "device-revoked") void forgetDevice(true);
     if (m?.type === "link-state") linkState = { online: m.online === true, queuedUsage: Number(m.queuedUsage) || 0, outboxFull: m.outboxFull === true };
-    if (m?.type === "reset") linkState = null;
+    if (m?.type === "sync-approval") void approveSync(message).catch((error: unknown) => log(`sync approval: ${String(error)}`));
+    if (m?.type === "delegate-activity") showCloudWork(message);
+    if (m?.type === "delegate-consent") askCloudWork(message);
+    if (m?.type === "reset") {
+      linkState = null;
+      cloudWork = { waiting: 0, running: 0 };
+      if (tray) refreshTray();
+    }
     if (m?.type === "main-protocol" && typeof m.protocol === "number") scheduler?.onMainProtocol(m.protocol, PROTOCOL);
   },
   onCrash: (which, code) => {
@@ -156,6 +181,7 @@ async function boot(): Promise<void> {
   if (showWhenStarted) showLastView();
   startUpdates();
   powerMonitor.on("resume", () => {
+    runtime.postHeadless({ type: "check-link" });
     scheduler?.onOnline();
     void syncAccount();
   });
@@ -667,6 +693,15 @@ function refreshTray(): void {
     Menu.buildFromTemplate([
       { label: "Open UCCH", click: () => showLastView() },
       { type: "separator" },
+      ...(cloudWork.waiting ? [{ label: cloudWork.waiting === 1 ? "The cloud asks to run a task…" : `The cloud asks to run ${cloudWork.waiting} tasks…`, click: () => showLocal("/") }] : []),
+      ...(cloudWork.running
+        ? [
+            { label: cloudWork.running === 1 ? "1 task from the cloud is running" : `${cloudWork.running} tasks from the cloud are running`, click: () => showLocal("/setting/account") },
+            { label: "Stop all", click: () => runtime.postServer({ type: "delegate-stop-all" }) },
+          ]
+        : []),
+      ...(cloudWork.waiting || cloudWork.running ? [{ type: "separator" as const }] : []),
+      ...(settings.device ? [{ label: "Move a session to the cloud…", click: () => void moveFromTray() }] : []),
       { label: settings.device ? `Linked as ${settings.device.name}` : "Link this computer…", enabled: !settings.device, click: () => void linkFromTray() },
       { label: settings.mainUrl ? "Change server…" : "Choose server…", click: () => showConnect() },
       { label: "Check for updates", click: () => checkForUpdates() },
@@ -695,6 +730,12 @@ function refreshTray(): void {
 
 function secureDeviceKey(): boolean {
   return deviceKey.protected && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
+}
+
+/** Before the lid closes: opens the session on screen, or the last one, where it asks what goes along (plan17 D8). */
+async function moveFromTray(): Promise<void> {
+  const listed = await listProjects(getJson(localFetch), "all").catch(() => null);
+  showLocal((listed && moveFrom(localView?.webContents.getURL() ?? null, runtime.origin, listed)) ?? "/");
 }
 
 /** The tray has nowhere to show why linking failed, so it says so in a dialog. */
@@ -789,6 +830,24 @@ async function chooseDistro(path: string): Promise<string | null | undefined> {
     cancelId: distros.length + 1,
   });
   return response === 0 ? null : distros[response - 1];
+}
+
+/**
+ * The server asks this computer to sync a folder nobody here approved yet
+ * (plan17 Phase 1). The server cannot answer for the person: only this window can.
+ */
+async function approveSync(message: unknown): Promise<void> {
+  const { projectId, path } = message as { projectId?: unknown; path?: unknown };
+  if (typeof projectId !== "string" || typeof path !== "string") return;
+  const { response } = await dialog.showMessageBox(ensureWindow(), {
+    type: "question",
+    message: "Sync this folder with your server?",
+    detail: `${path}\n\nMembers of the project's workspace will be able to read and change the files in it. Allow this only if you chose this folder yourself.`,
+    buttons: ["Do not sync", "Sync this folder"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (response === 1) runtime.postHeadless({ type: "sync-approved", projectId, path });
 }
 
 /** The folder last picked, so a page can only open what the person chose in the system dialog. */
@@ -892,6 +951,10 @@ function registerIpc(): void {
     // The headless link's last report (plan14 §4): absent until it has reported.
     ...(settings.device && linkState ? linkState : {}),
   }));
+  local("ucch:doctor", () => {
+    if (!settings.mainUrl) throw new Error("Connect this app to a server first.");
+    return runtime.doctor(settings.mainUrl);
+  });
   local("ucch:sign-in", async () => {
     await cloud.refresh();
     if (cloud.access === "owner") return startSignIn();

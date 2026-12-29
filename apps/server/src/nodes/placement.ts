@@ -1,4 +1,4 @@
-import { LOCAL_NODE_ID, type NodeAvailability, type NodeCapacity, type NodeKind, type NodeStatus } from "@ucch/protocol";
+import { LOCAL_NODE_ID, type NodeAvailability, type NodeCapacity, type NodeKind, type NodePlacementWeight, type NodeStatus } from "@ucch/protocol";
 
 /**
  * Which server a workspace should live on (plan10 D1): a pure ranking, so the
@@ -28,6 +28,12 @@ export interface PlacementCandidate {
   /** Absent: `server`. */
   kind?: NodeKind;
   capabilities?: readonly string[];
+  /** How much an automatic choice likes it. Absent: `normal`. */
+  weight?: NodePlacementWeight;
+  /** When `capacity` was read; null when it is not known to be current. */
+  measuredAt?: number | null;
+  /** Agent turns running, waiting and promised there, as main counts them. */
+  busy?: number;
 }
 
 export interface PlacementNeed {
@@ -120,6 +126,88 @@ export function rank(nodes: readonly PlacementCandidate[], need: PlacementNeed):
     return { nodeId: node.id, score, reasons, ...(blocked ? { blocked } : {}) };
   });
   return ranked.sort((a, b) => Number(!!a.blocked) - Number(!!b.blocked) || b.score - a.score || a.nodeId.localeCompare(b.nodeId));
+}
+
+// -- Choosing for somebody (plan17 D7) ----------------------------------------
+
+/** Figures older than this say nothing about now. */
+export const FRESH_MS = 30_000;
+export const CPU_FULL_PERCENT = 95;
+export const MEMORY_LOW_FRACTION = 0.05;
+/** A move costs a clone and its transfer, so another server must be clearly better. */
+export const HOME_BONUS = 1.5;
+const PREFERENCE: Record<NodePlacementWeight, number> = { prefer: 2, normal: 1, less: 0.5, manual: 0 };
+
+export interface ServerChoiceNeed {
+  /** Where the work goes when nothing is better: its session's or project's own server. */
+  home: string;
+  now: number;
+  diskReserveBytes?: number;
+}
+
+export interface ChosenServer {
+  nodeId: string;
+  /** In a few words, for the card and the agent. */
+  reason: string;
+  /** Why each other server was not looked at. */
+  skipped: { nodeId: string; reason: string }[];
+}
+
+interface Room {
+  score: number;
+  idleCores: number;
+  memFree: number;
+  slots: number;
+}
+
+function slotsOf(node: PlacementCandidate, c: NodeCapacity): { free: number; all: number } {
+  // As `FleetScheduler`: two at the least, since a turn that waits for a subagent holds one.
+  const all = Math.max(2, c.maxRuns ?? c.cpus);
+  return { free: Math.max(0, all - (node.busy ?? c.runs)), all };
+}
+
+function roomOf(node: PlacementCandidate, now: number): Room | string {
+  const c = node.capacity;
+  if (!c || c.cpus <= 0 || c.memTotal <= 0) return "no figures from it yet";
+  if (node.measuredAt === undefined || node.measuredAt === null || now - node.measuredAt > FRESH_MS) return "its figures are out of date";
+  const cpuPercent = c.cpuPercent ?? Math.min(100, (100 * c.load1) / c.cpus);
+  if (cpuPercent >= CPU_FULL_PERCENT) return `CPU at ${Math.round(cpuPercent)} %`;
+  const memFree = c.memFree / c.memTotal;
+  if (memFree <= MEMORY_LOW_FRACTION) return `only ${Math.round(memFree * 100)} % of memory free`;
+  const slots = slotsOf(node, c);
+  if (slots.free === 0) return `already runs its limit of ${slots.all} agents`;
+  const idleCores = c.cpus * (1 - cpuPercent / 100);
+  return { score: PREFERENCE[node.weight ?? "normal"] * idleCores * memFree * (slots.free / slots.all), idleCores, memFree, slots: slots.free };
+}
+
+/**
+ * The server with the most room for one agent. Its home when that has as
+ * much, or when no server has any: then it waits its turn there. Pure.
+ */
+export function chooseServer(nodes: readonly PlacementCandidate[], need: ServerChoiceNeed): ChosenServer {
+  const skipped: ChosenServer["skipped"] = [];
+  const open: { node: PlacementCandidate; room: Room; score: number }[] = [];
+  for (const node of nodes) {
+    const home = node.id === need.home;
+    // Work already is at home: only its load counts there, not whether it could take new work.
+    const blocked = home
+      ? undefined
+      : ((node.weight ?? "normal") === "manual" && "only used when a person names it") ||
+        blockedReason(node, { role: "primary", capabilities: PROJECT_CAPABILITIES, ...(need.diskReserveBytes !== undefined ? { diskReserveBytes: need.diskReserveBytes } : {}) });
+    const room = blocked ? blocked : roomOf(node, need.now);
+    if (typeof room === "string") skipped.push({ nodeId: node.id, reason: room });
+    else open.push({ node, room, score: room.score * (home ? HOME_BONUS : 1) });
+  }
+  // A computer that may be off takes work only when nothing else can -- unless the work is on it already.
+  const steady = open.filter((o) => o.node.availability === "always_on" || o.node.id === need.home);
+  const best = (steady.length ? steady : open).sort(
+    (a, b) => b.score - a.score || Number(b.node.id === need.home) - Number(a.node.id === need.home) || a.node.id.localeCompare(b.node.id),
+  )[0];
+  if (!best) return { nodeId: need.home, reason: "no server has room now, so it waits its turn where the session is", skipped };
+  const figures = `${best.room.idleCores.toFixed(best.room.idleCores < 10 ? 1 : 0)} idle cores, ${Math.round(best.room.memFree * 100)} % memory free, room for ${best.room.slots} more ${best.room.slots === 1 ? "agent" : "agents"}`;
+  if (best.node.id === need.home) return { nodeId: need.home, reason: open.length > 1 ? `no other server has clearly more room (${figures})` : `no other server can take it now (${figures})`, skipped };
+  const home = skipped.find((s) => s.nodeId === need.home);
+  return { nodeId: best.node.id, reason: `${figures}${home ? `; where the session is: ${home.reason}` : ""}`, skipped };
 }
 
 /** Memory samples of one node, oldest first: what `full` looks back over. */

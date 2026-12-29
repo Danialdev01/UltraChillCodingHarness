@@ -2,10 +2,11 @@ import { readFile } from "node:fs/promises";
 import { arch as osArch, cpus, platform, release, totalmem, uptime } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { CreateJoinToken, LOCAL_NODE_ID, NodeJoinRequest, UpdateNode, type NodeCapacity, type NodeSummary } from "@ucch/protocol";
+import { CreateJoinToken, LOCAL_NODE_ID, NODE_PROTOCOL, NODE_RELEASE, NodeJoinRequest, UpdateNode, type NodeCapacity, type NodeReleaseInfo, type NodeSummary } from "@ucch/protocol";
 import type { Principal } from "../auth.js";
 import { STEP_UP_TTL_MS, type StepUpStore } from "../step-up.js";
-import { installPs1, installSh, instructions, nodeCompose, updaterScript, type InstallContext } from "./install.js";
+import { nodeCommandPs1, nodeCommandSh } from "./node-command.js";
+import { approvalCommand, installPs1, installSh, instructions, nodeCompose, updaterScript, type InstallContext } from "./install.js";
 import type { NodeRegistry } from "./registry.js";
 import { JOIN_TOKEN_TTL_MS, type NodeRow, type NodeStore } from "./store.js";
 import { PROJECT_CAPABILITIES, rank, type PlacementCandidate } from "./placement.js";
@@ -25,7 +26,7 @@ export async function placementCandidates(store: NodeStore, registry: NodeRegist
       .map(async (n) => {
         const live = registry.state(n.id);
         const capacity = n.id === LOCAL_NODE_ID ? ((await localCapacity?.()) ?? null) : live?.metrics ? (({ inflight: _i, journalLag: _j, ...c }) => c)(live.metrics) : n.capacity;
-        return { id: n.id, name: n.name, status: n.status, availability: n.availability, labels: n.labels, online: registry.isOnline(n.id), capabilities: n.capabilities, capacity, version: live?.version ?? n.version, kind: n.kind };
+        return { id: n.id, name: n.name, status: n.status, availability: n.availability, labels: n.labels, online: registry.isOnline(n.id), capabilities: n.capabilities, capacity, version: live?.version ?? n.version, kind: n.kind, weight: n.placementWeight, measuredAt: n.id === LOCAL_NODE_ID ? Date.now() : live?.metrics ? live.lastBeat : null };
       }),
   );
 }
@@ -44,7 +45,7 @@ export async function placementCandidates(store: NodeStore, registry: NodeRegist
 
 export interface NodeAuditEntry {
   userId: string | null;
-  action: "node.join" | "node.join_token" | "node.update" | "node.drain" | "node.disable" | "node.enable" | "node.revoke" | "node.self_update" | "node.restart" | "node.console" | "node.device_sign_in" | "node.device_sign_out" | "node.remote_control";
+  action: "node.join" | "node.join_token" | "node.update" | "node.drain" | "node.disable" | "node.enable" | "node.revoke" | "node.self_update" | "node.restart" | "node.console" | "node.device_sign_in" | "node.device_sign_out";
   targetType: "node";
   targetId: string;
   summary: string;
@@ -97,7 +98,7 @@ function thin<T>(points: T[], max: number): T[] {
   return Array.from({ length: max }, (_, i) => points[Math.min(points.length - 1, Math.floor((i + 1) * step) - 1)]!);
 }
 
-const REAUTH = { code: "REAUTH_REQUIRED", error: "Confirm your password to continue." };
+export const REAUTH = { code: "REAUTH_REQUIRED", error: "Confirm your password to continue." };
 
 export function summarize(node: NodeRow, registry: NodeRegistry, workspaces: number): NodeSummary {
   const live = registry.state(node.id);
@@ -119,6 +120,16 @@ export function summarize(node: NodeRow, registry: NodeRegistry, workspaces: num
     local: node.id === LOCAL_NODE_ID,
     kind: node.kind,
     ownerUserId: node.ownerUserId,
+    placementWeight: node.placementWeight,
+  };
+}
+
+/** Within five minutes of `POST /api/account/reauth`; an account with no password has nothing to prove. */
+export function stepUpCheck(deps: Pick<NodeRouteDeps, "hasPassword" | "stepUp" | "now">): (principal: Principal) => Promise<boolean> {
+  return async (principal) => {
+    if (!(await deps.hasPassword(principal.userId))) return true;
+    const at = await deps.stepUp.get(principal.sessionId);
+    return Boolean(at && (deps.now ?? Date.now)() - at.getTime() <= STEP_UP_TTL_MS);
   };
 }
 
@@ -143,12 +154,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     return principal;
   };
 
-  /** Within five minutes of `POST /api/account/reauth`; an account with no password has nothing to prove. */
-  const steppedUp = async (principal: Principal): Promise<boolean> => {
-    if (!(await deps.hasPassword(principal.userId))) return true;
-    const at = await deps.stepUp.get(principal.sessionId);
-    return Boolean(at && now() - at.getTime() <= STEP_UP_TTL_MS);
-  };
+  const steppedUp = stepUpCheck(deps);
 
   const context = (token: string, name: string): InstallContext => ({ mainUrl: deps.mainUrl(), token, name, image: deps.image, insecure: insecure() });
 
@@ -194,6 +200,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
       mainUrl: deps.mainUrl(),
       mainVersion: deps.mainVersion ?? null,
       insecure: insecure(),
+      approvalCommand: approvalCommand(deps.mainUrl()),
     };
   });
 
@@ -226,7 +233,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     const node = await nodeOf(request.params.id, reply, true, true);
     if (!node) return;
     const patch = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
-    if (node.id === LOCAL_NODE_ID && Object.keys(patch).some((k) => k !== "name" && k !== "labels")) {
+    if (node.id === LOCAL_NODE_ID && Object.keys(patch).some((k) => k !== "name" && k !== "labels" && k !== "placementWeight")) {
       return reply.code(409).send({ error: "the main server's availability and address are fixed" });
     }
     const updated = await deps.store.updateNode(node.id, patch);
@@ -324,6 +331,7 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
       } else infoError = "offline";
     }
     const workspaces = await deps.store.workspacesOn(node.id);
+    const drop = deps.registry.lastDrop(node.id);
     return {
       node: summarize(node, deps.registry, workspaces.length),
       mainVersion: deps.mainVersion ?? null,
@@ -335,6 +343,8 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
       directUrl: node.directUrl,
       capabilities: node.capabilities,
       since: live ? new Date(live.since).toISOString() : null,
+      rttMs: live?.rttMs ?? null,
+      lastDrop: drop ? { at: new Date(drop.at).toISOString(), reason: drop.reason, detail: drop.detail } : null,
     };
   });
 
@@ -452,6 +462,8 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
       const token = request.query.token ?? "";
       const open = token ? await deps.store.findOpenToken(token) : null;
       reply.header("cache-control", "no-store");
+      // No token at all (`ucch-node up`): the server asks, and an admin approves it in the browser.
+      if (!token) return reply.type("text/plain; charset=utf-8").send(kind === "sh" ? installSh(context("", "")) : installPs1(context("", "")));
       if (!open) {
         // Still a script, so `curl … | sh` says why instead of running an HTML page.
         const message = "This install link's join token is unknown, already used or expired. Create a new one in Admin → Servers.";
@@ -471,8 +483,12 @@ export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): v
     return reply.type("text/yaml; charset=utf-8").send(nodeCompose({ image }));
   });
 
+  app.get("/api/nodes/release", async (): Promise<NodeReleaseInfo> => ({ release: NODE_RELEASE, protocol: NODE_PROTOCOL }));
+
   app.get<{ Params: { file: string } }>("/api/nodes/dist/:file", async (request, reply) => {
     if (request.params.file === "update.sh") return reply.type("text/plain; charset=utf-8").send(updaterScript());
+    if (request.params.file === "ucch-node") return reply.type("text/plain; charset=utf-8").send(nodeCommandSh(deps.mainUrl()));
+    if (request.params.file === "ucch-node.ps1") return reply.type("text/plain; charset=utf-8").send(nodeCommandPs1(deps.mainUrl()));
     const entry = DIST_FILES[request.params.file];
     if (!entry) return reply.code(404).send({ error: "not found" });
     if (!deps.distDir) return reply.code(404).send({ error: "this server has no node build to hand out; set UCCH_HEADLESS_IMAGE or run the image" });

@@ -1,12 +1,13 @@
-import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { basename, sep } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { asFsError, type LinkChannel } from "@ucch/node-link";
 import { NODE_PATH_TOKENS, type CredentialFile, type CredentialRef } from "@ucch/protocol";
 import type { RunGate } from "./run-gate.js";
 import type { ChildHandle, ChildSignal, ExitStatus, OutputLine, ProcessHost, RunResult, SpawnSpec } from "@ucch/providers";
 import { splitLines } from "@ucch/providers";
-import { routeOf, rootOfRoute, type RemoteTarget } from "@ucch/workspace-fs";
+import { routeOf, rootOfRoute } from "@ucch/workspace-fs";
+import { remoteRuns, type RunTarget } from "./remote-runs.js";
 
 /**
  * `ProcessHost` for every workspace, local or not (plan10 C3, C7).
@@ -33,8 +34,6 @@ const CRED_VARS: { envVar: string; provider: string; suffix: string }[] = [
   { envVar: "PI_CODING_AGENT_DIR", provider: "omp", suffix: `${sep}agent` },
 ];
 
-/** No deadline: a `proc.spawn` call lasts as long as the process (0 is "none" to the channel). */
-const SPAWN_DEADLINE_MS = 0;
 /** The largest per-run file shipped with a spawn. */
 const OVERLAY_MAX = 4 * 1024 * 1024;
 
@@ -163,62 +162,58 @@ function lineQueue() {
   };
 }
 
-export function remoteChild(channel: LinkChannel, target: Pick<RemoteTarget, "nodeId" | "workspaceId">, t: TranslatedSpawn, spec: SpawnSpec, credential: CredentialRef | null): ChildHandle {
-  const runId = randomUUID();
-  const call = channel.open(
-    "proc.spawn",
+/** A process on a server as the handle the providers read; a lost link does not end it (`RemoteRuns`). */
+export function remoteChild(target: RunTarget, t: TranslatedSpawn, spec: SpawnSpec, credential: CredentialRef | null): ChildHandle {
+  const q = lineQueue();
+  const reader = (name: "stdout" | "stderr") => {
+    const split = splitLines();
+    // A piece can end inside a character: the decoder holds its first bytes for the next one.
+    const decoder = new StringDecoder("utf8");
+    return {
+      push(chunk: Buffer) {
+        for (const line of split.push(decoder.write(chunk))) q.push({ stream: name, line });
+      },
+      end() {
+        for (const line of split.push(decoder.end())) q.push({ stream: name, line });
+        const tail = split.flush();
+        if (tail !== null) q.push({ stream: name, line: tail });
+      },
+    };
+  };
+  const readers = { stdout: reader("stdout"), stderr: reader("stderr") };
+  const run = remoteRuns().start(
+    target,
     {
       argv: t.argv,
       cwd: t.cwd,
       env: t.env,
-      runId,
       ...(spec.stdin !== undefined ? { stdin: spec.stdin } : {}),
       ...(spec.holdStdin ? { holdStdin: true } : {}),
       ...(t.overlay.length ? { overlay: t.overlay } : {}),
       ...(credential ? { credential } : {}),
     },
-    { deadlineMs: SPAWN_DEADLINE_MS },
+    (stream, chunk) => readers[stream].push(chunk),
   );
-  const q = lineQueue();
-  const pump = async (stream: AsyncIterable<Buffer>, name: "stdout" | "stderr") => {
-    const split = splitLines();
-    try {
-      for await (const chunk of stream) for (const line of split.push(chunk.toString("utf8"))) q.push({ stream: name, line });
-    } catch {
-      /* the call's result says why */
-    }
-    const tail = split.flush();
-    if (tail !== null) q.push({ stream: name, line: tail });
-  };
-  const pumps = Promise.all([pump(call.out, "stdout"), pump(call.err, "stderr")]);
-  let spawnError: Error | null = null;
-  const exited: Promise<ExitStatus> = call.result.then(
-    (r) => ({ code: r.code, signal: r.signal }),
+  const exited: Promise<ExitStatus> = run.result.then(
+    (r) => {
+      readers.stdout.end();
+      readers.stderr.end();
+      q.end();
+      return { code: r.code, signal: r.signal };
+    },
     (e: unknown) => {
-      spawnError = asFsError(e) as Error;
+      readers.stdout.end();
+      readers.stderr.end();
+      q.end(new Error(`could not run ${spec.argv[0]} on the server: ${(asFsError(e) as Error).message}`));
       return { code: null, signal: null };
     },
   );
-  void Promise.all([pumps, exited]).then(() => q.end(spawnError ? new Error(`could not run ${spec.argv[0]} on the server: ${spawnError.message}`) : undefined));
-  if (!spec.holdStdin) call.input.end();
-  let stdinOpen = Boolean(spec.holdStdin);
-  const endStdin = () => {
-    if (!stdinOpen) return;
-    stdinOpen = false;
-    call.input.end();
-  };
-  void exited.then(endStdin);
   return {
     lines: q.lines,
     exited,
-    write(line) {
-      if (!stdinOpen) return;
-      void call.input.write(line.endsWith("\n") ? line : `${line}\n`).catch(() => {});
-    },
-    endStdin,
-    signal(sig: ChildSignal) {
-      void channel.call("proc.signal", { runId, signal: sig }).catch(() => {});
-    },
+    write: (line) => run.write(Buffer.from(line.endsWith("\n") ? line : `${line}\n`)),
+    endStdin: () => run.endInput(),
+    signal: (sig: ChildSignal) => run.signal(sig),
   };
 }
 
@@ -251,7 +246,7 @@ export class RoutedProcessHost implements ProcessHost {
           ? await this.options.credentials(target.nodeId, t.credential, target.channel)
           : { ...t.credential, version: 0 }
         : null;
-      const c = remoteChild(target.channel, target, t, spec, credential);
+      const c = remoteChild(target, t, spec, credential);
       if (credential && this.options.credentialsDone) {
         const done = this.options.credentialsDone;
         void c.exited.finally(() => done(target.nodeId, credential));

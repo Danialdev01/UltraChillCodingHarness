@@ -43,6 +43,7 @@ const RESOURCES: Record<LiveResource, CacheEffect> = {
   database_data: { invalidate: [qk.database.all] },
   workspace_members: { invalidate: [qk.members.all, qk.bootstrap()] },
   project_placement: { invalidate: [qk.placement.all, qk.bootstrap(), qk.project.all, qk.hostLoad.all] },
+  session_placement: { invalidate: [qk.placement.all] },
   workspace_placement: { invalidate: [qk.placement.all, qk.bootstrap(), qk.hostLoad.all] },
   keys: { invalidate: [qk.keys.all] },
   git: { invalidate: [qk.git.all] },
@@ -57,6 +58,7 @@ const RESOURCES: Record<LiveResource, CacheEffect> = {
   // or moved. In a session workspace the project carries the title too.
   sessions: { invalidate: [qk.sessions.all], deferred: [qk.bootstrap()] },
   commands: { invalidate: [qk.commands.all] },
+  delegation: { invalidate: [qk.delegation.all] },
   runtimes: { invalidate: [qk.runtimes.all] },
   // A terminal opened or closed, or a command button's command ended: the
   // header's Dev and Build buttons read the list again.
@@ -143,6 +145,11 @@ export function cacheEffect(event: DomainEvent): CacheEffect {
     case "thread.worktree_ready":
     case "thread.worktree_failed":
       return { invalidate: [qk.sessions.all, qk.bootstrap()] }
+    case "thread.arrived":
+      return { invalidate: [qk.sessions.all, qk.bootstrap()] }
+    // Its files, git state and previews are another server's from now on.
+    case "thread.moved":
+      return { invalidate: [qk.sessions.all, qk.placement.all, qk.files.all, qk.git.all, qk.hostLoad.all] }
     default:
       return NONE
   }

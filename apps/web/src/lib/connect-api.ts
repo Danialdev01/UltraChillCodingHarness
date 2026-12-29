@@ -120,8 +120,10 @@ export function fetchPendingDeviceSignIn(code: string): Promise<PendingDeviceSig
   return call<PendingDeviceSignIn>(`/api/nodes/device/pending?code=${encodeURIComponent(code)}`)
 }
 
-export async function approveDeviceSignIn(code: string): Promise<PersonalDevice> {
-  return (await call<{ device: PersonalDevice }>("/api/nodes/device/approve", { method: "POST", body: JSON.stringify({ code }) })).device
+/** Approves a computer for this account or, for a server admin, a server for the fleet. */
+export async function approveDeviceSignIn(code: string): Promise<{ name: string }> {
+  const answer = await call<{ device?: PersonalDevice; server?: { id: string; name: string } }>("/api/nodes/device/approve", { method: "POST", body: JSON.stringify({ code }) })
+  return (answer.server ?? answer.device)!
 }
 
 export async function denyDeviceSignIn(code: string): Promise<void> {
@@ -165,7 +167,7 @@ export interface SyncState {
 export type SyncAction =
   | { action: "clone"; nodeId: string; localPath: string }
   | { action: "detach" | "remove"; nodeId: string }
-  | { action: "runner"; nodeId: string | null; threadId: string }
+  | { action: "runner"; nodeId: null; threadId: string }
   | { action: "mine" | "theirs" | "discard"; conflictPath: string }
 
 const projectApi = (hash: string) => `/api/projects/${encodeURIComponent(hash)}`

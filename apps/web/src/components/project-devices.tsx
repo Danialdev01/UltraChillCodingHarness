@@ -79,7 +79,6 @@ export function ProjectDevices({ project, threadId, running, openFile }: {
           <fieldset disabled={update.isPending || offline} className="grid min-w-0 grid-cols-2 items-stretch gap-2 @md:flex @md:flex-wrap disabled:cursor-not-allowed">
             {mode !== "native" && nodeId && !local && sync && <Button size="sm" onClick={() => update.mutate("pick")}>Clone to this device</Button>}
             {mode === "sync" && threadId && sync && <>
-              {local && nodeId && <Button size="sm" disabled={running || sync.runnerNodeId === nodeId} onClick={() => update.mutate({ action: "runner", nodeId, threadId })}>Run here</Button>}
               <Button size="sm" disabled={running || (!sync.runnerNodeId && !sync.interrupted)} onClick={() => update.mutate({ action: "runner", nodeId: null, threadId })}>Run on server</Button>
               {running && <span>Switch after this turn finishes.</span>}
             </>}

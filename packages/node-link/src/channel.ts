@@ -1,4 +1,5 @@
 import {
+  FENCED_IF_GIVEN,
   FENCED_METHODS,
   NODE_STREAM_WINDOW,
   isNodeMethod,
@@ -53,6 +54,8 @@ export interface StreamSink {
   write(chunk: Buffer | string): Promise<void>;
   end(): void;
   readonly ended: boolean;
+  /** Bytes the other end's consumer has taken, as far as it said. */
+  readonly acked: number;
 }
 
 export interface HandlerContext {
@@ -78,6 +81,10 @@ export interface ChannelOptions {
   checkFence?: (method: NodeMethod, params: unknown, generation: number | undefined, workspaceId: string | undefined) => void;
   onEvent?: (kind: string, payload: unknown) => void;
   onHeartbeat?: (metrics: NodeMetrics, at: number) => void;
+  /** The other end answered `probe(seq)`. */
+  onProbeAck?: (seq: number) => void;
+  /** Every frame's size on the wire, for the byte counters; `payload` is a stream piece's own size. */
+  onTraffic?: (direction: "in" | "out", wireBytes: number, payloadBytes: number) => void;
   /** Frames the channel does not handle itself: the handshake. */
   onFrame?: (frame: NodeFrame) => void;
   onClose?: (code: number, reason: string) => void;
@@ -185,6 +192,7 @@ class Outbox implements StreamSink {
   private waiters: (() => void)[] = [];
   private closed = false;
   ended = false;
+  acked = 0;
 
   constructor(
     private readonly sendFrame: (frame: NodeFrameOf<"stream">) => void,
@@ -197,6 +205,7 @@ class Outbox implements StreamSink {
 
   grant(bytes: number): void {
     this.credit += bytes;
+    this.acked += bytes;
     const waiters = this.waiters;
     this.waiters = [];
     for (const w of waiters) w();
@@ -247,6 +256,12 @@ interface Running {
 
 let counter = 0;
 
+/** The bytes a base64 text stands for. */
+function payloadSize(base64: string): number {
+  const pad = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  return (base64.length * 3) / 4 - pad;
+}
+
 export class LinkChannel {
   private readonly pending = new Map<string, Pending>();
   private readonly running = new Map<string, Running>();
@@ -276,7 +291,10 @@ export class LinkChannel {
 
   send(frame: NodeFrame): void {
     if (this.closedWith) return;
-    this.transport.send(JSON.stringify(frame));
+    const data = JSON.stringify(frame);
+    // Frames are ASCII but for names and messages: the length is the size, near enough to count.
+    this.options.onTraffic?.("out", data.length, frame.t === "stream" && frame.chunk ? payloadSize(frame.chunk) : 0);
+    this.transport.send(data);
   }
 
   close(code = 1000, reason = ""): void {
@@ -291,6 +309,11 @@ export class LinkChannel {
 
   heartbeat(metrics: NodeMetrics): void {
     this.send({ t: "heartbeat", at: Date.now(), metrics });
+  }
+
+  /** Asks the other end to answer; only when it named the `ack` feature, or it stays silent. */
+  probe(seq: number): void {
+    this.send({ t: "probe", seq });
   }
 
   call<M extends NodeMethod>(method: M, params: NodeParams<M>, options: CallOptions = {}): Promise<NodeResult<M>> {
@@ -384,6 +407,7 @@ export class LinkChannel {
   private receive(data: string): void {
     const frame = parseNodeFrame(data);
     if (!frame) return;
+    this.options.onTraffic?.("in", data.length, frame.t === "stream" && frame.chunk ? payloadSize(frame.chunk) : 0);
     switch (frame.t) {
       case "req":
         void this.serve(frame);
@@ -434,6 +458,12 @@ export class LinkChannel {
       case "heartbeat":
         this.options.onHeartbeat?.(frame.metrics, frame.at);
         return;
+      case "probe":
+        this.send({ t: "probe_ack", seq: frame.seq });
+        return;
+      case "probe_ack":
+        this.options.onProbeAck?.(frame.seq);
+        return;
       case "event":
         this.options.onEvent?.(frame.kind, frame.payload);
         return;
@@ -459,7 +489,7 @@ export class LinkChannel {
     let params: unknown;
     try {
       params = parseNodeParams(method, frame.params);
-      if (FENCED_METHODS.has(method)) this.options.checkFence?.(method, params, frame.generation, frame.workspaceId);
+      if (FENCED_METHODS.has(method) || (FENCED_IF_GIVEN.has(method) && frame.generation !== undefined)) this.options.checkFence?.(method, params, frame.generation, frame.workspaceId);
     } catch (e) {
       reply(false, undefined, toWireError(e, "EINVAL"));
       return;

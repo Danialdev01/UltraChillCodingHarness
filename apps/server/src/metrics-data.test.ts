@@ -61,6 +61,7 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE)("the production database", () => {
     const suspicious = shown.filter((name) => /encrypted|secret|passw|passphrase|token|_hash$|_key$|code$|\.key$|cookie/.test(name.split(".")[1] ? `.${name.split(".")[1]}` : name));
     expect(suspicious.sort()).toMatchInlineSnapshot(`
       [
+        "delegations.remote_hash",
         "device_pairings.public_key",
         "device_usage_days.cache_read_tokens",
         "device_usage_days.cache_write_tokens",

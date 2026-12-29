@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createIgnore, DEFAULT_SYNC_IGNORES, isGitLocalFile, JOURNAL_IGNORES, parseUcchignore } from "./ignore.js";
+import { createIgnore, DEFAULT_SYNC_IGNORES, isGitLocalFile, JOURNAL_IGNORES, parseUcchignore, isUnsafeForDevice } from "./ignore.js";
 
 describe("parseUcchignore", () => {
   it("skips blanks and comments, trims, and drops leading and trailing slashes", () => {
@@ -74,5 +74,14 @@ describe(".ucchignore", () => {
     expect(ignored("assets/web/a.png")).toBe(false);
     expect(ignored("pkg/out/tmp/x")).toBe(true);
     expect(ignored("pkg/out/x")).toBe(false);
+  });
+});
+
+describe("isUnsafeForDevice", () => {
+  it.each(["", "/etc/passwd", "../x", "a/../../x", "a//b", "C:/x", "\\\\host\\x", "a\\..\\x", ".. /x", ".git/config", ".GIT/Config", ".git./config", "git~1/config", ".git/config::$DATA", ".git/hooks/post-checkout", ".git/commondir", ".git/modules/a/config", ".git/modules/a/hooks/x", "sub/.git/config", "sub/.git", ".git"])("refuses %j", (path) => {
+    expect(isUnsafeForDevice(path)).toBe(true);
+  });
+  it.each(["a.txt", "src/config", "hooks/use-x.ts", ".gitignore", ".github/hooks/x", ".git/HEAD", ".git/refs/heads/config", ".git/refs/heads/hooks/a", ".git/logs/refs/heads/config", ".git/objects/ab/cd", "a..b/c", "..."])("takes %j", (path) => {
+    expect(isUnsafeForDevice(path)).toBe(path === "...");
   });
 });

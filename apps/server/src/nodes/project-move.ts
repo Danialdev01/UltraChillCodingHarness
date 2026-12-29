@@ -1,4 +1,5 @@
 import { LOCAL_NODE_ID } from "@ucch/protocol";
+import { z } from "zod";
 import { CLEANUP_AFTER_MS, DRAIN_MS, PlacementError } from "./placement-control.js";
 import type { NodeRegistry } from "./registry.js";
 import { syncEndpoints, type ReplicaEndpoint, type ReplicationRelay } from "./replication.js";
@@ -35,6 +36,8 @@ export interface ProjectMoverOptions {
   gate: RunGate;
   /** Whether a turn of the project's own server is queued or running, the native loop's included. */
   busy(projectId: string): Promise<boolean>;
+  /** Whether a session of it is on its way to another server: its repository is part of that. */
+  sessionMoving?(projectId: string): boolean;
   /** Just before the last copy: terminals and dev servers in the project stop writing to it. */
   quiesce(projectId: string): Promise<void>;
   /** The project is on its new server and answers there: worktree links, `.env`, watchers. */
@@ -87,6 +90,7 @@ export class ProjectMover {
       if (!workspace) throw new PlacementError("no such workspace");
       const from = before.nodeId ?? workspace.primaryNodeId;
       if (from === targetNodeId) throw new PlacementError("The project is already on that server.");
+      if (this.options.sessionMoving?.(projectId)) throw new PlacementError("One of its sessions is being moved. Try again when that is done.");
       if (workspace.placementState === "moving" || workspace.placementState === "failing_over") throw new PlacementError("Its workspace is being moved. Try again when that is done.");
       const source = this.endpoint(projectId, from, await this.options.nodeName(from));
       const sink = this.endpoint(projectId, targetNodeId, target);
@@ -171,11 +175,17 @@ export class ProjectMover {
     return (this.#sweeping ??= this.#sweep().finally(() => (this.#sweeping = null)));
   }
 
+  /** The sweep under way, if any. */
+  sweeping(): Promise<unknown> {
+    return this.#sweeping?.catch(() => {}) ?? Promise.resolve();
+  }
+
   async #sweep(): Promise<number> {
     const { store, relay, resolver } = this.options;
     let removed = 0;
     for (const row of await store.dueCleanups(new Date(this.now()))) {
-      const project = await store.projectPlacement(row.scope);
+      // A kept repository's scope is no id, and nothing can want it back.
+      const project = z.string().uuid().safeParse(row.scope).success ? await store.projectPlacement(row.scope) : null;
       if (project) {
         const workspace = await store.placementOf(project.workspaceId);
         if (project.placementState === "moving") continue;
@@ -184,12 +194,17 @@ export class ProjectMover {
           continue;
         }
       }
+      const session = project || !z.string().uuid().safeParse(row.scope).success ? null : await store.placedSession(row.scope);
+      if (session?.live && (session.nodeId ?? (await resolver.nodeOfProject(session.projectId))) === row.nodeId) {
+        await store.removeCleanup(row.id);
+        continue;
+      }
       const end = relay.endpoint(row.scope, row.nodeId);
       if (!end) continue;
       try {
         // A node refuses to drop what it believes it is the primary of.
         // Gone for good, nothing will ever write under that key again.
-        await end.promote(project?.generation ?? Number.MAX_SAFE_INTEGER, "secondary");
+        await end.promote(project?.generation ?? session?.generation ?? Number.MAX_SAFE_INTEGER, "secondary");
         await end.drop(row.roots);
         await store.removeCleanup(row.id);
         removed++;

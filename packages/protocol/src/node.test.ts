@@ -25,6 +25,8 @@ const FRAMES: Frame[] = [
   { t: "credit", id: "1", ch: "out", bytes: 1024 },
   { t: "cancel", id: "1" },
   { t: "heartbeat", at: 1, metrics },
+  { t: "probe", seq: 1 },
+  { t: "probe_ack", seq: 1 },
   { t: "event", kind: "proc.exit", payload: { runId: "r", code: 0 } },
 ];
 
