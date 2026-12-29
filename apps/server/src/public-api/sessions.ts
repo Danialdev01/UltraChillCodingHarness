@@ -68,7 +68,7 @@ export const isSessionCursor = (value: string): boolean => CURSOR.test(value);
 export class PublicSessions {
   constructor(
     private readonly db: Database,
-    private readonly origin: string,
+    private readonly origin: () => string,
   ) {}
 
   #query(userId: string, where: SQL | undefined) {
@@ -242,7 +242,7 @@ export class PublicSessions {
       waiting: isWaiting,
       project: { id: projectId, hash: projectHash, name: projectName },
       workspaceId,
-      url: `${this.origin.replace(/\/+$/, "")}/${workspaceHash}/p/${projectHash}/${hash}`,
+      url: `${this.origin().replace(/\/+$/, "")}/${workspaceHash}/p/${projectHash}/${hash}`,
     };
   }
 }

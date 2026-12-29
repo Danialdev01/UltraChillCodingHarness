@@ -10,7 +10,11 @@ Notation: **UI** is where a person finds it; **Flow** is the path through the sy
 
 ## 1. Accounts and sign-in
 
-**Ways in** (at least one must be configured, or the server won't start):
+**First setup.** A server with no `ROOT_DOMAIN` or `PUBLIC_WEB_ORIGIN` and no accounts sends every visitor to `/setup`. It asks for the setup code from the server's log (new on every start, ten tries a minute), the server's domain, and the first admin's email and password, unless `DEFAULT_USER_*` names one. It checks that the domain and a live preview's address reach this server; a failed check is a warning. A server with accounts never shows it.
+
+**Server address.** The environment's address wins over the saved one, which wins over `ucch.localhost`. Admins change a saved one under Admin → Integrations, at once and without a restart; the address before it is accepted until the next restart.
+
+**Ways in** (at least one must be configured, or somebody must have a password, once first setup is done; otherwise the server won't start):
 - **Email and password.** A default account is seeded on first boot from `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD`, and only when that email is unused, so restarts never reset it. In the image, a missing password is generated into `/data/secrets/default_user_password`.
 - **GitHub OAuth** (`GITHUB_CLIENT_ID`/`SECRET`). Admission follows `GITHUB_ALLOWED_USERS` / `GITHUB_ALLOWED_ORGS`; with neither set, only existing accounts may sign in. The OAuth token is kept, encrypted, and doubles as the account's GitHub token for listing repositories.
 - **`DEV_AUTH_BYPASS=true`** (development only): every request is a fixed local user.

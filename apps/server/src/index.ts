@@ -105,7 +105,7 @@ import { serverReadings, Watchdog } from "./watchdog.js";
 import { probePriorityTools, terminalPriority, unwrapped, wrapperFor } from "./child-priority.js";
 import { AuthService, DEV_USER_ID } from "./auth.js";
 import { EventBus } from "./bus.js";
-import { antigravityPilot, cliProvidersEnabled, dockerEnabled, loadConfig, logLevel, shellPluginEnabled, webOrigin } from "./config.js";
+import { antigravityPilot, cliProvidersEnabled, dockerEnabled, hasSignInMethod, loadConfig, logLevel, NO_SIGN_IN_METHOD, shellPluginEnabled, webOrigin } from "./config.js";
 import { dockerEnvFor } from "./docker/env.js";
 import { DockerMonitor } from "./docker/monitor.js";
 import { describeContainers } from "./docker/describe.js";
@@ -120,6 +120,8 @@ import { alertOnNeed, registerReliabilityRoutes, Reliability, sessionLink } from
 import { ProcessGuard, runSteps } from "./process-guard.js";
 import { ResourceGovernor } from "./resource-governor.js";
 import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
+import { AddressProbes, ServerAddressStore } from "./server-address.js";
+import { FirstSetup, registerSetupRoutes } from "./setup-routes.js";
 import { registerWopiRoutes, WopiTokens } from "./wopi.js";
 import { AccountAccessService, areaOfRoute, areaRefusal } from "./account-access.js";
 import { usageReport } from "./usage-report.js";
@@ -585,6 +587,18 @@ const guard = new ProcessGuard({
 // and nothing is paused.
 const serverSettings = new ServerSettingsStore(db);
 await serverSettings.load();
+// Before anything that builds a URL: a saved address goes onto `config`,
+// unless the environment names one. `config` is read when a URL is built,
+// never copied, so a change made later is followed too.
+const serverAddress = new ServerAddressStore(db, config);
+await serverAddress.load();
+const addressProbes = new AddressProbes();
+const firstSetup = new FirstSetup(db, config, serverAddress);
+await firstSetup.load();
+if (!hasSignInMethod(config) && !firstSetup.required) {
+  const [passwordUser] = await db.select({ id: users.id }).from(users).where(isNotNull(users.passwordHash)).limit(1);
+  if (!passwordUser) throw new Error(NO_SIGN_IN_METHOD);
+}
 // The live-metrics URL (metrics-url-routes.ts): loaded before the HTTP
 // server exists, since its request handler asks it which paths are its own.
 const metricsUrl = new MetricsUrlStore(db, config.SECRET_KEY);
@@ -1958,9 +1972,15 @@ async function auditCommand(
  * is loopback; the container runtime swaps in the project's container here.
  */
 const preview = new PreviewGateway({
-  rootDomain: config.ROOT_DOMAIN,
-  scheme: config.PUBLIC_SCHEME,
-  webOrigin: webOrigin(config),
+  get rootDomain() {
+    return config.ROOT_DOMAIN;
+  },
+  get scheme() {
+    return config.PUBLIC_SCHEME;
+  },
+  get webOrigin() {
+    return webOrigin(config);
+  },
   secret: config.SECRET_KEY,
   resolve: (hash) => workspaceService.previewTarget(hash),
   target: (project, port) => previewTunnels.target(project.id, port),
@@ -2038,7 +2058,13 @@ const app = Fastify({
           req.headers.cookie = `${cookies ? `${cookies}; ` : ""}${SESSION_COOKIE}=native`;
         }
       }
+      if (addressProbes.handleRequest(req, res)) return;
       if (preview.handleRequest(req, res)) return;
+      const redirect = launchSecret ? null : firstSetup.redirectFor(req.method, (req.url ?? "/").split("?")[0]!);
+      if (redirect) {
+        res.writeHead(302, { location: redirect, "cache-control": "no-store" }).end();
+        return;
+      }
       // Ahead of the web app, which would take `/{hash}/metric` for a workspace page.
       if (web && metricsUrl.matches((req.url ?? "/").split("?")[0]!)) return handler(req, res);
       if (web?.handleRequest(req, res)) return;
@@ -2063,8 +2089,6 @@ app.addHook("onRoute", (route) => {
 });
 // Keyed by the visitor's own address, so everyone the tunnel carries is not one 127.0.0.1.
 await app.register(rateLimit, { global: false, keyGenerator: (request) => clientIpOf(request) });
-
-const configuredOrigins = new Set([webOrigin(config), `${config.PUBLIC_SCHEME}://${config.ROOT_DOMAIN}`]);
 
 /**
  * A personal API key (`Authorization: Bearer ucch_pat_...`) stands in for the
@@ -2094,7 +2118,8 @@ app.addHook("onRequest", async (request, reply) => {
 app.addHook("onRequest", async (request, reply) => {
   if ((request as unknown as Record<symbol, boolean>)[API_KEY_REQUEST]) return;
   // The tunnel's origin is allowed only while the tunnel is up.
-  const allowedOrigins = allowedOriginsWith(configuredOrigins, connect.tunnelUrl);
+  const allowedOrigins = allowedOriginsWith(serverAddress.allowedOrigins(), connect.tunnelUrl);
+  if (firstSetup.originAllowed(request.url, request.headers.origin, request.headers.host)) return;
   if (!originAllowed(request.method, request.headers.origin, allowedOrigins, config.NODE_ENV !== "production")) {
     return reply.code(403).send({ error: "cross-origin request refused" });
   }
@@ -5461,10 +5486,12 @@ registerSkillRoutes(app, {
   chatRefusal: (userId) => accountAccess.chatRefusal(userId),
 });
 
-const publicSessions = new PublicSessions(db, webOrigin(config));
+const publicSessions = new PublicSessions(db, () => webOrigin(config));
 const eventStreams = new EventStreams({ bus, sessions: publicSessions, active: (sessionId) => auth.sessionActive(sessionId) });
 registerPublicApiRoutes(app, {
-  origin: webOrigin(config),
+  get origin() {
+    return webOrigin(config);
+  },
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   dispatch: (principal, command) => gateway.dispatch(principal, "api", command),
   sessions: publicSessions,
@@ -5489,7 +5516,9 @@ registerPublicApiRoutes(app, {
 const webhookService = new WebhookService(db, {
   secretKey: config.SECRET_KEY,
   production: config.NODE_ENV === "production",
-  origin: webOrigin(config),
+  get origin() {
+    return webOrigin(config);
+  },
   onError: (error, message) => app.log.error({ err: error }, message),
 });
 webhookService.start(bus);
@@ -6089,8 +6118,16 @@ registerReliabilityRoutes(app, {
   principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
   isAdmin: (userId) => isServerAdmin(db, config.SERVER_ADMIN_EMAILS, userId),
 });
+registerSetupRoutes(app, {
+  setup: firstSetup,
+  probes: addressProbes,
+  accountCreated: async (userId) => void (await workspaceService.ensureDefault(userId)),
+});
 registerServerSettingsRoutes(app, {
   db,
+  address: serverAddress,
+  probes: addressProbes,
+  previewPort: () => config.PUBLIC_PREVIEW_PORT,
   store: serverSettings,
   principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
   adminEmails: config.SERVER_ADMIN_EMAILS,
@@ -6148,8 +6185,12 @@ registerServerSettingsRoutes(app, {
 registerWopiRoutes(app, {
   tokens: new WopiTokens(config.SECRET_KEY),
   collaboraUrl: () => serverSettings.integrations.collaboraUrl || config.COLLABORA_URL?.replace(/\/+$/, "") || null,
-  hostOrigin: (config.WOPI_HOST_ORIGIN ?? webOrigin(config)).replace(/\/+$/, ""),
-  webOrigin: webOrigin(config),
+  get hostOrigin() {
+    return (config.WOPI_HOST_ORIGIN ?? webOrigin(config)).replace(/\/+$/, "");
+  },
+  get webOrigin() {
+    return webOrigin(config);
+  },
   bodyLimit: config.UPLOAD_MAX_BYTES,
   principalFor: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   project: async (hash, userId) => {
@@ -8563,6 +8604,8 @@ app.post("/api/auth/login", {
 
 app.get("/api/auth/github", async (request, reply) => {
   if (config.DEV_AUTH_BYPASS) return reply.redirect("/");
+  // The first account is made with the setup code, not by whoever signs in first.
+  if (firstSetup.required) return reply.redirect("/setup");
 
   // Without this, an unset client id is interpolated as the string
   // "undefined" and the user lands on a GitHub error page with no clue why.
@@ -8597,6 +8640,7 @@ app.get("/api/auth/github", async (request, reply) => {
 app.get<{ Querystring: { code?: string; state?: string } }>(
   "/api/auth/github/callback",
   async (request, reply) => {
+    if (firstSetup.required) return reply.redirect("/setup");
     const { code, state } = request.query;
     const expected = request.cookies[OAUTH_STATE_COOKIE];
     reply.clearCookie(OAUTH_STATE_COOKIE, { path: "/" });
@@ -8774,7 +8818,8 @@ app.server.on("upgrade", (request, socket, head) => {
 });
 
 function publicOrigin(): string {
-  return `${config.PUBLIC_SCHEME}://${config.ROOT_DOMAIN}`;
+  // A saved address may carry a port; the environment's is as it always was.
+  return serverAddress.source === "saved" ? webOrigin(config) : `${config.PUBLIC_SCHEME}://${config.ROOT_DOMAIN}`;
 }
 
 // -- Boot --------------------------------------------------------------------
@@ -8794,14 +8839,15 @@ if (localPrincipal) {
 /**
  * The default account, so a fresh install has a way in before any GitHub App
  * is configured. Creation is skipped when the email already exists, so a
- * changed password is never reset by a restart.
+ * changed password is never reset by a restart. Not while first setup is due,
+ * which makes this account itself, nor after it has made one.
  */
-if (config.DEFAULT_USER_EMAIL && config.DEFAULT_USER_PASSWORD) {
+if (config.DEFAULT_USER_EMAIL && config.DEFAULT_USER_PASSWORD && !firstSetup.required && !serverAddress.setupDone) {
   const { id, created } = await auth.ensurePasswordUser({
     email: config.DEFAULT_USER_EMAIL,
     password: config.DEFAULT_USER_PASSWORD,
     login: config.DEFAULT_USER_EMAIL.split("@")[0]!,
-    name: "Danial Irfan",
+    name: config.DEFAULT_USER_EMAIL.split("@")[0]!,
   });
   await workspaceService.ensureDefault(id);
   // The operator's account runs the server, whatever else changes.
@@ -9010,4 +9056,7 @@ app.log.info(
   },
   "ucch server ready",
 );
+if (firstSetup.code) {
+  app.log.warn(`UCCH is not set up yet. Open this server in a browser and enter this setup code: ${firstSetup.code}`);
+}
 guard.ready();

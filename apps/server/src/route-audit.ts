@@ -99,6 +99,10 @@ const IGNORED = new Set([
   "POST /api/internal/collab/authorize",
   "POST /api/internal/collab/files/read",
   "POST /api/auth/login",
+  // First setup: there is nobody yet for it to be logged to, and trying an address changes nothing.
+  "POST /api/setup",
+  "POST /api/setup/check",
+  "POST /api/server/address/check",
   "POST /api/auth/logout",
   // The steps of an import before there is a project (project-import-routes.ts).
   "POST /api/project-imports",
@@ -356,6 +360,13 @@ const TABLE: Record<string, Describe> = {
     targetId: p.id,
     summary: "Changed the workspace's agent settings",
     resource: "workspace_members",
+    scope: "account",
+  }),
+  "PATCH /api/server/address": (_p, b) => ({
+    action: "server.address_changed",
+    targetType: "account",
+    summary: `Changed the server's address to ${quoted(b?.origin, "a new one")}`,
+    resource: "account_settings",
     scope: "account",
   }),
   "PATCH /api/server/resources": (_p, b) => ({

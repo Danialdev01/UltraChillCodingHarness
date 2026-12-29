@@ -11,6 +11,7 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 - `documentation/spec.md`: how the product behaves. `documentation/architecture.md`: how it is built. `documentation/plan/`: plans.
 - `documentation/api.md`: the public API (`/api/v1`), API keys, live events and webhooks. A new route a key must not reach goes in `apiKeyRefusal` (`apps/server/src/api-keys.ts`).
 - `documentation/nodes.md`: worker servers: placing workspaces, projects, sessions and delegated tasks on them.
+- `apps/server/src/server-address.ts` (the address, environment first, then saved) and `setup-routes.ts` (a new server's first setup). Read `config`'s address fields when a URL is built, never copy them at boot: a saved address changes them live.
 - `apps/web/CLAUDE.md`: rules for any change under `apps/web`.
 
 - [Native projects](../documentation/native.md) use the desktop shell for project navigation and cloud router requests. Local CLI profiles stay on the device.
@@ -25,7 +26,7 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 ## Running it here
 
 - Use `pnpm dev:nested`, and preview port 4001 (web is 4000, collab 4002). Never run a bare `pnpm dev`: it inherits the host's settings and would touch the host's data. `pnpm dev:up` needs Docker, which is not here.
-- Sign in with `danialirfan@danialirfan.dev` / `danialdev`. If POSTs return 403, set `PUBLIC_WEB_ORIGIN` in `.env` to the preview's origin.
+- Sign in with `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD` from `.env`. If POSTs return 403, set `PUBLIC_WEB_ORIGIN` in `.env` to the preview's origin.
 - Database: `ucch_harness_dev`, from `DATABASE_URL` in `.env`. Migrations apply on server boot.
 - A live-metrics URL (`https://<host>/<secret>/metric`) is a credential: never commit or repeat it. See `documentation/metrics.md`.
 

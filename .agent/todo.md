@@ -4,27 +4,20 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (0)
+## Inbox (1)
+
+### Performance increase
+
+<!-- task:1050a364-2fc5-46c0-9da5-25bec502c21b -->
+- stage: inbox · status: idle · updated: 2026-12-29T01:07:39.836Z
+
+Research how t3code connects with different machines with minimal latency. research in detail how its so good. create a documentation/plan/[plan17.md](http://plan17.md) on how can i improve the performance if i connect between ucch integrations.
+
+## Planned (0)
 
 _Nothing here._
 
-## Planned (1)
-
-### inside the sidebar session item preview, add more information
-
-<!-- task:c9495e8c-58a1-4a0f-9583-24b527ecc79a -->
-- stage: planned · status: idle · updated: 2026-12-28T07:38:09.478Z
-
-- add session creation dueration(how long have the session been active
-- remove the "{icon} Personal"
-- add "Token spent {token spent}"
-- make sure all of the other info is correct and not placeholder
-
-References:
-
-- ![ArcoLinux_2026-12-28_15-33-27.png](references/todo/c9495e8c-58a1-4a0f-9583-24b527ecc79a/ArcoLinux_2026-12-28_15-33-27.png)
-
-## In progress (3)
+## In progress (4)
 
 ### I want the ability to preview videos inside the code editor section.
 
@@ -51,6 +44,20 @@ References:
 - stage: in_progress · status: idle · updated: 2026-12-27T12:19:31.421Z
 
 for the chat section remember to "Write in plain langguage (ISO 24495-1:2023): main point first, short sentences, familiar words, easy-to-find structure, technical choices explain concretely, and no detail the user doesn't need."
+
+### inside the sidebar session item preview, add more information
+
+<!-- task:c9495e8c-58a1-4a0f-9583-24b527ecc79a -->
+- stage: in_progress · status: idle · updated: 2026-12-28T11:27:14.038Z
+
+- add session creation dueration(how long have the session been active
+- remove the "{icon} Personal"
+- add "Token spent {token spent}"
+- make sure all of the other info is correct and not placeholder
+
+References:
+
+- ![ArcoLinux_2026-12-28_15-33-27.png](references/todo/c9495e8c-58a1-4a0f-9583-24b527ecc79a/ArcoLinux_2026-12-28_15-33-27.png)
 
 ## In review (0)
 

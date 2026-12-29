@@ -63,6 +63,7 @@ const ACCOUNT_READS = new Set([
 /** Routes that manage the account, sign a device in or run the server. */
 const ACCOUNT_PREFIXES = [
   "/api/auth",
+  "/api/setup",
   "/api/pair",
   "/api/account",
   "/api/admin",

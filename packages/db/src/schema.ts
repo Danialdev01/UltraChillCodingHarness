@@ -207,6 +207,8 @@ export const serverSettings = pgTable("server_settings", {
    * `{ secretEncrypted, secretHash, createdAt, rotatedAt }`, or `{}` when off.
    */
   metrics: jsonb("metrics").notNull().default({}),
+  /** Where people open this server, when the environment does not say: `{ origin, setupAt }` (server-address.ts). */
+  address: jsonb("address").notNull().default({}),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

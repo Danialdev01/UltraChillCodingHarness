@@ -17,6 +17,8 @@ export const qk = {
   workspaces: { all: ["workspaces"] as const },
   /** The server's integrations (Admin → Integrations): the draw.io server. */
   serverIntegrations: ["server-integrations"] as const,
+  /** Where people open the server (Admin → Integrations). */
+  serverAddress: ["server-address"] as const,
   projects: {
     all: ["projects"] as const,
     list: (workspaceId: string) => ["projects", "list", workspaceId] as const,
@@ -44,6 +46,8 @@ export const qk = {
     list: (projectHash: string) => ["sessions", "list", projectHash] as const,
     /** Every session in a workspace, for the sidebar; `sessions.all` reaches it too. */
     workspace: (workspaceId: string, archived = false) => ["sessions", "workspace", workspaceId, archived] as const,
+    /** What one session has spent, for its sidebar preview. */
+    usage: (threadId: string) => ["sessions", "usage", threadId] as const,
   },
   /** Tasks (`/task`): the person's own lists, a workspace's, one task, and the Inbox count. */
   tasks: {

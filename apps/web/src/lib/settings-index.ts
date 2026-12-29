@@ -97,7 +97,7 @@ const ADMIN_GROUPS: readonly SettingsGroup[] = [
     label: "Connections",
     adminOnly: true,
     entries: [
-      { scope: "admin", id: "integrations", keywords: "integrations drawio draw.io diagrams.net diagram server url admin" },
+      { scope: "admin", id: "integrations", keywords: "server address domain subdomain url hostname dns integrations drawio draw.io diagrams.net diagram admin" },
       { scope: "admin", id: "api", keywords: "api keys resend secrets email admin" },
     ],
   },

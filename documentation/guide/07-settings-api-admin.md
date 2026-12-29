@@ -63,7 +63,7 @@ flowchart LR
 
 ![The admin Users page with four accounts](../images/admin-users.png)
 
-Administrators add and suspend accounts, set storage limits, add [worker servers](06-databases-and-servers.md#worker-servers) and connect outside services. For backups, see [backups and restore](../nodes.md#backups-and-restore).
+Administrators add and suspend accounts, set storage limits, add [worker servers](06-databases-and-servers.md#worker-servers) and connect outside services. The server's domain is under **Admin → Integrations → Server address**; it is read-only when the server's environment sets it. For backups, see [backups and restore](../nodes.md#backups-and-restore).
 
 ## Secrets
 
@@ -78,6 +78,7 @@ Passwords, API tokens and SSH keys are encrypted with `SECRET_KEY` before they a
 | Usage | [`usage-report.ts`](../../apps/server/src/usage-report.ts), [`usage-history.ts`](../../apps/server/src/usage-history.ts) | [`components/usage`](../../apps/web/src/components/usage) |
 | Public API | [`public-api`](../../apps/server/src/public-api), [`api-keys.ts`](../../apps/server/src/api-keys.ts) | [`api-access-settings.tsx`](../../apps/web/src/components/api-access-settings.tsx) |
 | Webhooks | [`webhooks.ts`](../../apps/server/src/webhooks.ts) | [`webhook-settings.tsx`](../../apps/web/src/components/webhook-settings.tsx) |
+| Server address, first setup | [`server-address.ts`](../../apps/server/src/server-address.ts), [`setup-routes.ts`](../../apps/server/src/setup-routes.ts) | [`server-address-settings.tsx`](../../apps/web/src/components/server-address-settings.tsx), [`setup-form.tsx`](../../apps/web/src/components/setup-form.tsx) |
 | Admin users | [`admin-users-routes.ts`](../../apps/server/src/admin-users-routes.ts) | [`admin-users-settings.tsx`](../../apps/web/src/components/admin-users-settings.tsx) |
 
 ## Tests

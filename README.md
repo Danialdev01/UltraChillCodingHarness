@@ -21,19 +21,27 @@ It works with any stack, and has ready-made setups for Laravel, Next.js, React, 
 
 ## What it does
 
-| Area | You can |
-|---|---|
-| [Agents and sessions](documentation/guide/03-agents-and-sessions.md) | work with the built-in agent, Claude Code, Codex, OMP or Antigravity, several at once, and approve risky steps |
-| [Code, Git, terminal and preview](documentation/guide/04-code-git-terminal-preview.md) | edit files together, review diffs, commit, open pull requests, run shells, and share the running app with your workspace |
-| [Tasks, notes and knowledge](documentation/guide/05-tasks-notes-knowledge.md) | plan work on a board, assign tasks to people or agents, and keep notes and diagrams that agents read |
-| [Databases and servers](documentation/guide/06-databases-and-servers.md) | manage PostgreSQL and MySQL databases, open SSH servers, and run work on more machines |
-| [Settings, API and administration](documentation/guide/07-settings-api-admin.md) | manage people, roles and usage, and control UCCH from another application |
 
-| Review changes | Approve risky steps |
-|---|---|
+| Area                                                                                   | You can                                                                                                                  |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| [Agents and sessions](documentation/guide/03-agents-and-sessions.md)                   | work with the built-in agent, Claude Code, Codex, OMP or Antigravity, several at once, and approve risky steps           |
+| [Code, Git, terminal and preview](documentation/guide/04-code-git-terminal-preview.md) | edit files together, review diffs, commit, open pull requests, run shells, and share the running app with your workspace |
+| [Tasks, notes and knowledge](documentation/guide/05-tasks-notes-knowledge.md)          | plan work on a board, assign tasks to people or agents, and keep notes and diagrams that agents read                     |
+| [Databases and servers](documentation/guide/06-databases-and-servers.md)               | manage PostgreSQL and MySQL databases, open SSH servers, and run work on more machines                                   |
+| [Settings, API and administration](documentation/guide/07-settings-api-admin.md)       | manage people, roles and usage, and control UCCH from another application                                                |
+
+
+
+
+&nbsp;
+
+
+| Review changes                                                                      | Approve risky steps                                                                  |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | ![The Changes view with a diff and a commit form](documentation/images/changes.png) | ![An agent asking to run an SQL update](documentation/images/permission-request.png) |
-| **Plan work** | **Keep project diagrams** |
-| ![The task board](documentation/images/tasks-board.png) | ![An entity diagram beside its source](documentation/images/diagram.png) |
+| **Plan work**                                                                       | **Keep project diagrams**                                                            |
+| ![The task board](documentation/images/tasks-board.png)                             | ![An entity diagram beside its source](documentation/images/diagram.png)             |
+
 
 The screenshots show invented data and a scripted AI model.
 
@@ -118,15 +126,15 @@ One authenticated WebSocket carries commands up and events down. Authentication 
 
 Because a browser can't set headers on a WebSocket handshake, the client exchanges its session cookie for a **short-lived, single-use ticket** over HTTPS and spends that on the upgrade. A long-lived token in a query string would leak into proxy logs and `Referer` headers; a ticket that's worthless once spent doesn't.
 
-### Why URLs look like `p3000-a1b2c3d4e5f6.ucch.danialirfan.dev`
+### Why URLs look like `p3000-a1b2c3d4e5f6.ucch.example.com`
 
 When you run `php artisan serve` in a project, that port becomes publicly reachable at its own subdomain:
 
 
-| URL                      | What it is                            |
-| ------------------------ | ------------------------------------- |
-| `ucch.danialirfan.dev`   | the web app                           |
-| `p3000-{projectHash}...` | port 3000 of that project's app       |
+| URL                      | What it is                                               |
+| ------------------------ | -------------------------------------------------------- |
+| `ucch.example.com`       | the web app                                              |
+| `p3000-{projectHash}...` | port 3000 of that project's app                          |
 | `pv-{previewHash}...`    | reserved for published previews, which are not built yet |
 
 
@@ -138,8 +146,8 @@ The path form still works — it 302s to the subdomain.
 
 Open a project, start its dev server in the built-in terminal (`php artisan serve --port=8001`, `npm run dev`, anything that binds a port), then open **Preview settings** in the session details and enter the port. You get two addresses:
 
-- **Share:** `https://ucch.danialirfan.dev/{hash}/preview` — the entry point. It checks that you are a member of the project's workspace and forwards you on; `/{hash}/preview/dashboard` lands on the app's `/dashboard`.
-- **App origin:** `https://p8001-{hash}.ucch.danialirfan.dev` — where the app is actually served, and what it sees as its own origin.
+- **Share:** `https://ucch.example.com/{hash}/preview` — the entry point. It checks that you are a member of the project's workspace and forwards you on; `/{hash}/preview/dashboard` lands on the app's `/dashboard`.
+- **App origin:** `https://p8001-{hash}.ucch.example.com` — where the app is actually served, and what it sees as its own origin.
 
 Only members of the project's workspace can open it: the entry point mints a single-use ticket, and the preview host swaps it for its own cookie (the session cookie never leaves the root domain). The proxy only ever connects to the port stored on the project — the hostname is checked against it, so a preview cookie for one project cannot reach any other port on the host. HTTP and WebSocket upgrades are both proxied, so Vite HMR works; Vite 6 and later must allow the hostname (`server.allowedHosts: true` in `vite.config`).
 
@@ -250,13 +258,13 @@ The server seeds a default account on first boot:
 
 |              |                               |
 | ------------ | ----------------------------- |
-| **Email**    | `danialirfan@danialirfan.dev` |
-| **Password** | `danialdev`                   |
+| **Email**    | `admin@example.com`           |
+| **Password** | `ucch-dev-password`           |
 
 
 Set by `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD`. The account is only created when that email is unused, so restarting never resets a password you have changed — and **changing it in `.env` later has no effect.** Change the password under **Settings → Account** before exposing the server.
 
-There are three ways to authenticate, and the server refuses to start unless at least one is configured — a server nobody can enter is a startup error, not a runtime surprise:
+There are three ways to authenticate, and the server refuses to start unless at least one is configured, somebody has a password, or its first setup is still to be done — a server nobody can enter is a startup error, not a runtime surprise:
 
 - **Password** — the seeded account above
 - **GitHub OAuth** — the "Continue with GitHub" button, once `GITHUB_CLIENT_ID`/`SECRET` are set
@@ -281,8 +289,8 @@ For an end-to-end check against the built image, see `scripts/smoke-container.sh
 Three different things share the word "preview":
 
 - **Previewing your work on UCCH itself** — that's the local run above.
-- **The live preview** (`p{port}-{hash}.ucch.danialirfan.dev`) of a dev server you started in a project's terminal — described above, and working.
-- **Published previews** (`pv-{hash}.ucch.danialirfan.dev`), where UCCH builds a project from a specific commit into a frozen copy you can share. Not implemented yet; see [`documentation/spec.md` Open work](documentation/spec.md#open-work).
+- **The live preview** (`p{port}-{hash}.ucch.example.com`) of a dev server you started in a project's terminal — described above, and working.
+- **Published previews** (`pv-{hash}.ucch.example.com`), where UCCH builds a project from a specific commit into a frozen copy you can share. Not implemented yet; see [`documentation/spec.md` Open work](documentation/spec.md#open-work).
 
 ---
 
@@ -312,8 +320,8 @@ Everything stateful lives under **`/data`**: `postgres/`, `mysql/`, `workspaces/
 1. **Projects → Create Project** → `ucch`.
 2. Inside it: **Create Service → Application**. **Provider**: this repository, branch `main`. **Build Type**: **Dockerfile**, path `Dockerfile`, context `.`. The last stage, `app`, is the default; leave **Docker Build Stage** empty or set it to `app`.
 Optional **Build-time Arguments**, compiled into the image (changing one needs a rebuild, not a restart): `NEXT_PUBLIC_TLDRAW_LICENSE_KEY` (tldraw's licence, for the notes whiteboard and the Design board; required on an https domain, where tldraw hides the board a few seconds after it opens without one. tldraw.dev offers a free hobby key for non-commercial use), `BUILD_ID` (any build name, e.g. a commit sha: open tabs offer to reload when it changes), `NEXT_PUBLIC_PWA=1` (the service worker).
-3. **Environment**: paste [`.env.example`](.env.example) and set **`ROOT_DOMAIN`**. That is the only required value. Setting `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD` for your first login is recommended.
-4. **Domains**: add `ROOT_DOMAIN` → container port **3000**, HTTPS on, certificate Let's Encrypt.
+3. **Environment**: paste [`.env.example`](.env.example). Nothing in it is required: a new server asks for its domain and first account in the browser. To decide them here instead, set **`ROOT_DOMAIN`**, `DEFAULT_USER_EMAIL` and `DEFAULT_USER_PASSWORD`.
+4. **Domains**: add your domain, e.g. `ucch.example.com` → container port **3000**, HTTPS on, certificate Let's Encrypt.
 5. **Advanced → Volumes**: a volume mounted at **`/data`**.
 6. **Advanced → Swarm Settings → Update Config**: set **`Order` to `stop-first`**. **This matters**: the default start-first rollout would run two containers, so two PostgreSQL servers, on one data directory, and corrupt it.
 7. **Deploy**. The first build takes \~10 minutes; later ones reuse BuildKit's cache. Turn on **Auto Deploy** (or add Dokploy's webhook to the GitHub repository) to deploy on every push to `main`.
@@ -341,7 +349,17 @@ Database migrations run automatically every time the server starts.
 
 ### 3. First sign-in
 
-Open `https://<ROOT_DOMAIN>` and sign in with `DEFAULT_USER_EMAIL` (default `admin@<ROOT_DOMAIN>`) and `DEFAULT_USER_PASSWORD`. If you left the password blank, one was generated. Read it from the container's terminal in Dokploy (or `docker exec <container> …`):
+Open your domain. A new server with no `ROOT_DOMAIN` shows its setup page. Enter:
+
+- the **setup code** from the end of the server's log (**Logs** in Dokploy, or `docker logs <container>`). It changes on every restart.
+- your **domain** or subdomain. UCCH checks that it reaches this server, for the app and for live previews, and lets you save it either way.
+- the **email and password** of the first admin.
+
+Change the domain later under **Settings → Admin → Integrations → Server address**. `ROOT_DOMAIN` or `PUBLIC_WEB_ORIGIN` in the environment always wins over the saved one, and makes that setting read-only. **Locked out by a wrong domain?** Set `ROOT_DOMAIN` (and `PUBLIC_SCHEME=https`) and restart.
+
+A server that already has accounts never shows the setup page.
+
+**With `ROOT_DOMAIN` set**, there is no setup page. Open `https://<ROOT_DOMAIN>` and sign in with `DEFAULT_USER_EMAIL` (default `admin@<ROOT_DOMAIN>`) and `DEFAULT_USER_PASSWORD`. If you left the password blank, one was generated. Read it from the container's terminal in Dokploy (or `docker exec <container> …`):
 
 ```bash
 cat /data/secrets/default_user_password
@@ -353,7 +371,7 @@ Optional GitHub sign-in: create an OAuth App with callback `https://<ROOT_DOMAIN
 
 ### Generated secrets
 
-On every start, [`init-secrets`](deploy/s6/scripts/init-secrets) makes sure `secret_key`, `postgres_password`, `dev_db_password` and `default_user_password` exist in `/data/secrets`. It only writes a file that is missing, so restarts keep the values the database was initialised with. A variable of the same name in the Environment tab takes precedence; use that only to carry over an existing install. **Without `secret_key`, stored API keys can't be decrypted**, so it is in every backup.
+On every start, [`init-secrets`](deploy/s6/scripts/init-secrets) makes sure `secret_key`, `postgres_password`, `dev_db_password` and `default_user_password` exist in `/data/secrets` (the last one not on a new server that is set up in the browser). It only writes a file that is missing, so restarts keep the values the database was initialised with. A variable of the same name in the Environment tab takes precedence; use that only to carry over an existing install. **Without `secret_key`, stored API keys can't be decrypted**, so it is in every backup.
 
 ### Who can sign in
 
@@ -448,32 +466,32 @@ With Cloudflare:
 2. Dokploy → **Settings → Web Server → Traefik → Environment**: add `CF_DNS_API_TOKEN=<token>`.
 3. Same place, **File System → `traefik.yml`**: next to the existing `letsencrypt` resolver add
    ```yaml
-      certificatesResolvers:
-        letsencrypt-dns:
-          acme:
-            email: you@example.com
-            storage: /etc/dokploy/traefik/dynamic/acme-dns.json
-            dnsChallenge:
-              provider: cloudflare
+         certificatesResolvers:
+           letsencrypt-dns:
+             acme:
+               email: you@example.com
+               storage: /etc/dokploy/traefik/dynamic/acme-dns.json
+               dnsChallenge:
+                 provider: cloudflare
    ```
 4. Route the preview hosts to the application. If your Dokploy version accepts a wildcard domain, add `*.<ROOT_DOMAIN>` → port 3000 with the `letsencrypt-dns` resolver. Otherwise add a file under **File System → `dynamic/`**, e.g. `ucch-previews.yml`, with the application's service name from its **General** tab:
    ```yaml
-      http:
-        routers:
-          ucch-previews:
-            rule: HostRegexp(`^p[0-9]+-[a-z0-9]{12}\.ucch\.example\.com$`)
-            entryPoints: [websecure]
-            service: ucch-previews
-            tls:
-              certResolver: letsencrypt-dns
-              domains:
-                - main: ucch.example.com
-                  sans: ["*.ucch.example.com"]
-        services:
-          ucch-previews:
-            loadBalancer:
-              servers:
-                - url: http://<application service name>:3000
+         http:
+           routers:
+             ucch-previews:
+               rule: HostRegexp(`^p[0-9]+-[a-z0-9]{12}\.ucch\.example\.com$`)
+               entryPoints: [websecure]
+               service: ucch-previews
+               tls:
+                 certResolver: letsencrypt-dns
+                 domains:
+                   - main: ucch.example.com
+                     sans: ["*.ucch.example.com"]
+           services:
+             ucch-previews:
+               loadBalancer:
+                 servers:
+                   - url: http://<application service name>:3000
    ```
 5. **Restart Traefik**. After a minute: `curl -vI https://anything.ucch.example.com 2>&1 | grep -i issuer` shows Let's Encrypt.
 
@@ -517,23 +535,23 @@ Stop with `docker compose down` (add `-v` to wipe all data).
 
 1. Build the bridge. This writes one self-contained file, `packages/omp-bridge/dist/omp-bridge.mjs`:
    ```bash
-      pnpm --filter @ucch/omp-bridge build
+         pnpm --filter @ucch/omp-bridge build
    ```
 2. Name the two models the tools use, in an OMP overlay. Most tools run on `smol`; `omp_debug` runs on `default`. Any OpenRouter ids will do:
    ```bash
-      mkdir -p ~/.config/ucch
-      cat > ~/.config/ucch/omp-bridge.yml <<'YAML'
-      modelRoles:
-        default: openrouter/anthropic/claude-sonnet-4.5
-        smol: openrouter/google/gemini-3.8-flash
-      YAML
+         mkdir -p ~/.config/ucch
+         cat > ~/.config/ucch/omp-bridge.yml <<'YAML'
+         modelRoles:
+           default: openrouter/anthropic/claude-sonnet-4.5
+           smol: openrouter/google/gemini-3.8-flash
+         YAML
    ```
 3. Add it to Claude Code, for every project (`-s user`). Run this from the repository root so `$PWD` is right. The `--` ends Claude's options; `-e` would take the words after it otherwise.
    ```bash
-      claude mcp add -s user omp \
-        -e OPENROUTER_API_KEY=sk-or-... \
-        -e UCCH_OMP_OVERLAY="$HOME/.config/ucch/omp-bridge.yml" \
-        -- node "$PWD/packages/omp-bridge/dist/omp-bridge.mjs"
+         claude mcp add -s user omp \
+           -e OPENROUTER_API_KEY=sk-or-... \
+           -e UCCH_OMP_OVERLAY="$HOME/.config/ucch/omp-bridge.yml" \
+           -- node "$PWD/packages/omp-bridge/dist/omp-bridge.mjs"
    ```
 
 Start `claude` in a project and `/mcp` lists `omp`. The bridge works in the directory Claude Code was started in. Claude Code asks before each `omp_*` call unless you allow it.

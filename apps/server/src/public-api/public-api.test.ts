@@ -66,7 +66,7 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE)("the public API", () => {
     test = await openTestDatabase();
     bus = new EventBus();
     store = new EventStore(test.db, bus);
-    const sessions = new PublicSessions(test.db, "https://ucch.test/");
+    const sessions = new PublicSessions(test.db, () => "https://ucch.test/");
     const projectAccess = new ProjectAccess(test.db);
     streams = new EventStreams({ bus, sessions, active: async () => active, heartbeatMs: 40, recheckMs: 60 });
     app = Fastify();
