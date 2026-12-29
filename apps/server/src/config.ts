@@ -668,6 +668,8 @@ export type Config = Readonly<
     OMP_BRIDGE_BIN: string;
     AGENT_MAX_CONCURRENT_TOTAL: number;
     GATE_MAX_PARALLEL: number;
+    /** `ROOT_DOMAIN` or `PUBLIC_WEB_ORIGIN` is set, so the saved address is not used. */
+    ADDRESS_FROM_ENV: boolean;
   }
 >;
 
@@ -725,7 +727,7 @@ export function logLevel(config: Config): NonNullable<Config["LOG_LEVEL"]> {
 }
 
 /** The origin the browser reaches the web app on. */
-export function webOrigin(config: Config): string {
+export function webOrigin(config: Pick<Config, "PUBLIC_WEB_ORIGIN" | "PUBLIC_SCHEME" | "ROOT_DOMAIN">): string {
   return config.PUBLIC_WEB_ORIGIN ?? `${config.PUBLIC_SCHEME}://${config.ROOT_DOMAIN}`;
 }
 
@@ -762,6 +764,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env, host: () => 
   const capacity = parsed.data.AGENT_MAX_CONCURRENT_TOTAL && parsed.data.GATE_MAX_PARALLEL ? null : host();
   const config = {
     ...parsed.data,
+    // Whether the environment says where this server is, so nothing saved may (server-address.ts).
+    ADDRESS_FROM_ENV: Boolean(present.ROOT_DOMAIN || present.PUBLIC_WEB_ORIGIN),
     OMP_BRIDGE_BIN: resolveBridgeBin(parsed.data.OMP_BRIDGE_BIN),
     AGENT_MAX_CONCURRENT_TOTAL: parsed.data.AGENT_MAX_CONCURRENT_TOTAL ?? defaultCliTotal(capacity!),
     GATE_MAX_PARALLEL: parsed.data.GATE_MAX_PARALLEL ?? defaultGateParallel(capacity!),
@@ -787,21 +791,26 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env, host: () => 
   ) {
     throw new Error("AGENT_MEMORY_RESUME_PERCENT needs AGENT_MEMORY_PAUSE_PERCENT, and must be at most it");
   }
-  // The server needs at least one way to authenticate somebody. Password
-  // login, GitHub, or the development bypass all qualify; none of them does
-  // not, and starting in that state would produce a server nobody can enter.
-  const hasGithub = Boolean(config.GITHUB_CLIENT_ID && config.GITHUB_CLIENT_SECRET);
-  const hasDefaultUser = Boolean(config.DEFAULT_USER_EMAIL && config.DEFAULT_USER_PASSWORD);
   if (config.UCCH_NATIVE && (config.HOST !== "127.0.0.1" || source.DATABASE_DRIVER !== "pglite" ||
       !/^[A-Za-z0-9_-]{43}$/.test(source.UCCH_LOCAL_SECRET ?? ""))) {
     throw new Error("UCCH Native requires 127.0.0.1, PGlite and a 32-byte launch secret");
   }
-  if (!config.UCCH_NATIVE && !config.DEV_AUTH_BYPASS && !hasGithub && !hasDefaultUser) {
-    throw new Error(
-      "no authentication method configured: set GITHUB_CLIENT_ID/SECRET, or DEFAULT_USER_EMAIL/PASSWORD, or DEV_AUTH_BYPASS",
-    );
-  }
   return Object.freeze(config);
+}
+
+export const NO_SIGN_IN_METHOD =
+  "no authentication method configured: set GITHUB_CLIENT_ID/SECRET, or DEFAULT_USER_EMAIL/PASSWORD, or DEV_AUTH_BYPASS";
+
+/**
+ * Whether the environment gives anybody a way in: password login, GitHub, or
+ * the development bypass. Without one, a server nobody has an account on
+ * could not be entered; index.ts refuses to start then, unless its first
+ * setup is what will make the account.
+ */
+export function hasSignInMethod(config: Config): boolean {
+  const github = Boolean(config.GITHUB_CLIENT_ID && config.GITHUB_CLIENT_SECRET);
+  const defaultUser = Boolean(config.DEFAULT_USER_EMAIL && config.DEFAULT_USER_PASSWORD);
+  return Boolean(config.UCCH_NATIVE) || config.DEV_AUTH_BYPASS || github || defaultUser;
 }
 
 /**

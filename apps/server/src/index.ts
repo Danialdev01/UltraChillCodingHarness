@@ -178,8 +178,14 @@ import { registerNoteRoutes } from "./notes-routes.js";
 import { registerWorkspaceNoteRoutes } from "./workspace-notes-routes.js";
 import { registerEnvRoutes } from "./env-routes.js";
 import { registerAccountKeyRoutes } from "./account-keys-routes.js";
-import { ApiKeyStore, apiKeyRefusal, bearerApiKey } from "./api-keys.js";
+import { ApiKeyLimiter, ApiKeyStore, apiKeyRefusal, bearerApiKey } from "./api-keys.js";
+import { EventStreams } from "./public-api/event-stream.js";
+import { rewritePublicApi } from "./public-api/rewrite.js";
+import { registerPublicApiRoutes } from "./public-api/routes.js";
+import { PublicSessions } from "./public-api/sessions.js";
 import { registerApiKeyRoutes } from "./api-keys-routes.js";
+import { WebhookService } from "./webhooks.js";
+import { registerWebhookRoutes } from "./webhooks-routes.js";
 import { registerSkillRoutes } from "./skills-routes.js";
 import { SkillAuditor, inScratchDir } from "./skill-audit.js";
 import { SkillLibrary } from "./skill-folders.js";
@@ -2008,6 +2014,7 @@ const app = Fastify({
   // One line per request drowned the log; the slow ones and the failures
   // are logged below, and /metrics counts every one.
   disableRequestLogging: true,
+  rewriteUrl: (request) => rewritePublicApi(request.method, request.url ?? "/"),
   trustProxy: config.TRUSTED_PROXIES,
   // Fastify does not apply its own timeouts to a server it did not create, so
   // Node's default 5-minute request timeout would cut off a large upload on a
@@ -2066,13 +2073,20 @@ const configuredOrigins = new Set([webOrigin(config), `${config.PUBLIC_SCHEME}:/
  * the cross-origin check below does not apply to it.
  */
 const API_KEY_REQUEST = Symbol("apiKeyRequest");
+const apiKeyLimiter = new ApiKeyLimiter();
 app.addHook("onRequest", async (request, reply) => {
   const token = bearerApiKey(request.headers.authorization);
   if (!token) return;
   const principal = await auth.resolveSession(token);
-  if (!principal?.apiKey) return reply.code(401).send({ error: "invalid, expired or revoked API key" });
-  const refusal = apiKeyRefusal(request.method, request.url, principal.apiKey.access);
-  if (refusal) return reply.code(403).send({ error: refusal });
+  if (!principal?.apiKey) return reply.code(401).send({ error: "invalid, expired or revoked API key", code: "unauthorized" });
+  const wait = apiKeyLimiter.take(principal.apiKey.id);
+  if (wait !== null) {
+    return reply.code(429).header("retry-after", String(wait)).send({ error: "too many requests with this API key", code: "rate_limited" });
+  }
+  // The matched route, not the address as sent: see `apiKeyRefusal`. No match is a 404 below.
+  const route = request.routeOptions.url;
+  const refusal = route ? apiKeyRefusal(request.method, route, principal.apiKey.access) : null;
+  if (refusal) return reply.code(403).send({ error: refusal, code: "forbidden" });
   request.cookies[SESSION_COOKIE] = token;
   (request as unknown as Record<symbol, boolean>)[API_KEY_REQUEST] = true;
 });
@@ -2168,6 +2182,8 @@ const httpSeconds = registry.histogram(
   ["route", "method", "status"],
 );
 app.addHook("onResponse", async (request, reply) => {
+  // An event stream is open for hours by design: not a slow request.
+  if (request.routeOptions.url === "/api/v1/events" && reply.raw.statusCode === 200) return;
   httpSeconds.observe(
     { route: request.routeOptions.url ?? "unmatched", method: request.method, status: String(reply.statusCode) },
     reply.elapsedTime / 1000,
@@ -5445,6 +5461,43 @@ registerSkillRoutes(app, {
   chatRefusal: (userId) => accountAccess.chatRefusal(userId),
 });
 
+const publicSessions = new PublicSessions(db, webOrigin(config));
+const eventStreams = new EventStreams({ bus, sessions: publicSessions, active: (sessionId) => auth.sessionActive(sessionId) });
+registerPublicApiRoutes(app, {
+  origin: webOrigin(config),
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  dispatch: (principal, command) => gateway.dispatch(principal, "api", command),
+  sessions: publicSessions,
+  streams: eventStreams,
+  projectByHash: (hash, userId) => workspaceService.findByHash(hash, userId),
+  projectIds: async (userId, workspaceId) => {
+    if (workspaceId && !(await access.canAccessWorkspace(userId, workspaceId))) return null;
+    const rows = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .innerJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, projects.workspaceId), eq(workspaceMembers.userId, userId)))
+      .where(workspaceId ? eq(projects.workspaceId, workspaceId) : undefined);
+    return rows.map((row) => row.id);
+  },
+  canAccessProject: (userId, projectId) => access.canAccessProject(userId, projectId),
+  usageToday: async (userId, timeZone) => {
+    const { totals } = await usageReport(db, { userId }, "today", timeZone);
+    return { costUsd: totals.costUsd, requests: totals.requests, tokens: totals.tokens };
+  },
+});
+
+const webhookService = new WebhookService(db, {
+  secretKey: config.SECRET_KEY,
+  production: config.NODE_ENV === "production",
+  origin: webOrigin(config),
+  onError: (error, message) => app.log.error({ err: error }, message),
+});
+webhookService.start(bus);
+registerWebhookRoutes(app, {
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  webhooks: webhookService,
+});
+
 registerApiKeyRoutes(app, {
   principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
   store: apiKeyStore,
@@ -6561,6 +6614,7 @@ const browserLive = browser
 // Whatever a session still holds open goes with it.
 auth.onSessionsEnded((sessionIds) => {
   gateway.closeSessions(sessionIds);
+  eventStreams.closeSessions(sessionIds);
   preview.closeSessions(sessionIds);
   browserLive?.closeSessions(sessionIds);
   collab?.accessChanged({ sessionIds });
@@ -8785,6 +8839,7 @@ const shutdown = async (signal: string, crash?: string) => {
       ["ports", () => portWatcher.stop()],
       ["preview tunnels", () => previewTunnels.close()],
       ["gateway", () => gateway.close()],
+      ["event streams", () => eventStreams.closeAll()],
       ["engine", () => engine.worker.stop()],
       // After the engine: a command still in the queue can still queue a clone.
       ["clones", () => clones.worker.stop()],
@@ -8810,6 +8865,8 @@ const shutdown = async (signal: string, crash?: string) => {
       ["code index", () => codeIndex.stop()],
       ["code index process", () => cbm.dispose()],
       ["bridges", () => bridgeLeases.close()],
+      // After the turns, whose end is still told; what is unsent waits for the next process.
+      ["webhooks", () => webhookService.stop()],
       // Saves the minute in progress, so a deploy loses none of it.
       ["metrics", () => metricsHistory.stop()],
       ["live browser", () => browserLive?.close()],

@@ -96,12 +96,12 @@ jobs:
       - name: Build the shell
         working-directory: apps/desktop
         env:
+          # Optional: only pre-fills the "which server?" screen.
           UCCH_DEFAULT_MAIN: ${{ vars.UCCH_DEFAULT_MAIN }}
           UCCH_RELEASE_REPO: ${{ github.repository }}
           DESKTOP_RELEASE_PUBLIC_KEY: ${{ vars.DESKTOP_RELEASE_PUBLIC_KEY }}
         run: |
           : "${DESKTOP_RELEASE_PUBLIC_KEY:?Configure the release verification key before packaging}"
-          : "${UCCH_DEFAULT_MAIN:?Configure the public main server origin before packaging}"
           npm pkg set version="$VERSION"
           node -e 'const fs = require("node:fs"); const file = "electron-builder.yml"; fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("Danialdev01/UltraChillCodingHarness", process.env.GITHUB_REPOSITORY))'
           node build.mjs

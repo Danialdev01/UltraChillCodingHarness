@@ -12,6 +12,8 @@ export class BlockedAddressError extends Error {}
 export interface PublicRequestOptions {
   signal: AbortSignal;
   headers: OutgoingHttpHeaders;
+  /** Sent as a POST; a GET without it. */
+  body?: string | undefined;
   /** For tests: resolve names without DNS. */
   resolve?: ((host: string) => Promise<string[]>) | undefined;
   /** For tests: which addresses are refused. Defaults to every non-public one. */
@@ -19,7 +21,7 @@ export interface PublicRequestOptions {
 }
 
 /**
- * One GET to a public address, redirects left to the caller to check again.
+ * One request to a public address -- a GET, or a POST with `body` -- redirects left to the caller to check again.
  *
  * The address checked is the address dialled: the check runs inside the
  * socket's own `lookup`, so a name cannot resolve to a public address for
@@ -34,7 +36,7 @@ export async function publicRequest(url: URL, options: PublicRequestOptions): Pr
     const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
       url,
       {
-        method: "GET",
+        method: options.body === undefined ? "GET" : "POST",
         signal: options.signal,
         lookup: guardedLookup(blocked, options.resolve),
         headers: options.headers,
@@ -44,7 +46,7 @@ export async function publicRequest(url: URL, options: PublicRequestOptions): Pr
       done,
     );
     request.on("error", fail);
-    request.end();
+    request.end(options.body);
   });
 }
 

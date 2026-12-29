@@ -3,6 +3,7 @@ import { ServerHostCards } from "@/components/usage/server-host-cards"
 import { AdminUsersSettings } from "@/components/admin-users-settings"
 import { ApiKeySettings } from "@/components/api-key-settings"
 import { IntegrationSettings } from "@/components/integration-settings"
+import { ServerAddressSettings } from "@/components/server-address-settings"
 import { UsageDashboard } from "@/components/usage/usage-dashboard"
 import type { AdminPageId } from "@/lib/sections"
 import type { WorkspaceStorage } from "@/lib/session"
@@ -37,7 +38,12 @@ export function AdminPage({
         </div>
       )
     case "integrations":
-      return <IntegrationSettings />
+      return (
+        <div className="flex flex-col gap-8">
+          <ServerAddressSettings />
+          <IntegrationSettings />
+        </div>
+      )
     case "api":
       return <ApiKeySettings />
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseHost, parsePathAlias, parsePreviewAlias, previewUrl, projectUrl } from "./hostname.js";
 
-const ROOT = "ucch.danialirfan.dev";
+const ROOT = "ucch.example.com";
 const HASH = "a1b2c3d4e5f6";
 
 describe("parseHost", () => {
@@ -45,7 +45,7 @@ describe("parseHost", () => {
     expect(parseHost(`p3000-${HASH}.attacker.com`, ROOT).kind).toBe("unknown");
     // Suffix-similar domain: endsWith() alone would accept this without the
     // leading-dot check.
-    expect(parseHost(`p3000-${HASH}.evilucch.danialirfan.dev`, ROOT).kind).toBe("unknown");
+    expect(parseHost(`p3000-${HASH}.evilucch.example.com`, ROOT).kind).toBe("unknown");
   });
 
   it("rejects privileged and out-of-range ports", () => {

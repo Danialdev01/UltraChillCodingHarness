@@ -1,10 +1,51 @@
 # UCCH — Ultra Chill Coding Harness
 
-A cloud coding harness. Clone a GitHub repository into a container, run it, point an AI agent at it, watch the diff, commit, and publish a shareable live preview — all from the browser.
+UCCH is a coding workspace you host yourself and use from a browser. Open a Git repository, ask an AI agent to work on it, review the changes, commit them, and share a live preview of the running app.
 
-Built for **HTML, PHP, Laravel, React (Vite), and Next.js**. Deployed on a Dokploy VPS.
+It works with any stack, and has ready-made setups for Laravel, Next.js, React, ASP.NET Core and Rust. It is deployed as one container, for example on a VPS with Dokploy.
 
-> **Docs:** [`agent-coordination.md`](documentation/agent-coordination.md) (cross-harness agents and messages) · [`workspace-knowledge.md`](documentation/workspace-knowledge.md) (shared notes, graph, search, and agents' access to knowledge) · [`architecture.md`](documentation/architecture.md) (stack, structure, integrations) · [`spec.md`](documentation/spec.md) (every feature, end to end, plus open work) · [`solutions.md`](documentation/solutions.md) (problems and how they were solved) · [`reference.md`](documentation/reference.md) (routes, frames, commands, events, modules).
+![A session in UCCH: the agent has added low-stock badges to a small shop, and its checks passed](documentation/images/session-chat.png)
+
+**New to the code? Start with the [developer guide](documentation/guide/README.md).** It shows each feature, how it works and where its code is.
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Running it locally](#running-it-locally)
+- [Deploying on Dokploy](#deploying-on-dokploy)
+- [Use the OMP bridge in your own Claude Code](#use-the-omp-bridge-in-your-own-claude-code)
+- [Layout](#layout)
+- [Documentation map](#further-reading)
+
+## What it does
+
+| Area | You can |
+|---|---|
+| [Agents and sessions](documentation/guide/03-agents-and-sessions.md) | work with the built-in agent, Claude Code, Codex, OMP or Antigravity, several at once, and approve risky steps |
+| [Code, Git, terminal and preview](documentation/guide/04-code-git-terminal-preview.md) | edit files together, review diffs, commit, open pull requests, run shells, and share the running app with your workspace |
+| [Tasks, notes and knowledge](documentation/guide/05-tasks-notes-knowledge.md) | plan work on a board, assign tasks to people or agents, and keep notes and diagrams that agents read |
+| [Databases and servers](documentation/guide/06-databases-and-servers.md) | manage PostgreSQL and MySQL databases, open SSH servers, and run work on more machines |
+| [Settings, API and administration](documentation/guide/07-settings-api-admin.md) | manage people, roles and usage, and control UCCH from another application |
+
+| Review changes | Approve risky steps |
+|---|---|
+| ![The Changes view with a diff and a commit form](documentation/images/changes.png) | ![An agent asking to run an SQL update](documentation/images/permission-request.png) |
+| **Plan work** | **Keep project diagrams** |
+| ![The task board](documentation/images/tasks-board.png) | ![An entity diagram beside its source](documentation/images/diagram.png) |
+
+The screenshots show invented data and a scripted AI model.
+
+## Quick start
+
+You need Node 22 or later and Docker.
+
+```bash
+corepack enable && pnpm dev:up
+```
+
+Open [http://localhost:3000](http://localhost:3000) and sign in with the [default account](#signing-in). Then add an AI provider under **Settings → AI Provider** and create a project. [Getting started](documentation/guide/01-getting-started.md) goes through each step, and [Running it locally](#running-it-locally) has the details.
 
 ---
 
@@ -12,23 +53,47 @@ Built for **HTML, PHP, Laravel, React (Vite), and Next.js**. Deployed on a Dokpl
 
 ### The shape of the system
 
-```
-          browser  ──HTTPS / WSS──▶  one container (s6-overlay), port 3000, volume /data
-                                      ├─ server  (Fastify: /api, /ws, preview proxy, terminals, agents)
-                                      │    └─ streams everything else to ─▶ web (Next.js, loopback)
-                                      ├─ collab  (Hocuspocus, loopback; /collab is passed through)
-                                      ├─ postgres (+ mariadb with ENABLE_MYSQL)
-                                      └─ child processes: shells, git, rg, claude, codex, omp, dev servers
-          p{port}-{hash}.ROOT_DOMAIN ─▶ server's preview proxy ─▶ that project's dev server
+```mermaid
+flowchart LR
+  browser["Browser"] -->|"HTTPS and WebSocket"| server
+  browser -->|"p{port}-{hash}.ROOT_DOMAIN"| server
+  subgraph box["One container (s6-overlay), port 3000, volume /data"]
+    server["server (Fastify)<br/>API, /ws, agents,<br/>terminals, preview proxy"]
+    web["web (Next.js)"]
+    collab["collab (Hocuspocus)"]
+    pg[("PostgreSQL,<br/>and MariaDB with ENABLE_MYSQL")]
+    children["Child processes<br/>shells, git, claude, codex, omp,<br/>dev servers"]
+  end
+  server -->|"pages"| web
+  server -->|"/collab"| collab
+  server --> pg
+  collab --> pg
+  server --> children
 ```
 
 **The server is the execution boundary.** Every terminal, git command, file read and agent turn happens on the server or in a child of it, inside the one container, as its unprivileged `node` user. The browser renders events and diffs; it never executes anything and holds no independent model of the world. Details: [`documentation/architecture.md`](documentation/architecture.md).
+
+### From a request to merged code
+
+```mermaid
+flowchart LR
+  ask["Ask for a change"] --> agent["The agent edits<br/>and runs checks"]
+  agent -->|"risky step"| approve["You approve or refuse"]
+  approve --> agent
+  agent --> review["Review the diff<br/>and the live preview"]
+  review -->|"not right yet"| ask
+  review --> commit["Commit"]
+  commit --> settle["Settle the session:<br/>merge its branch"]
+  settle --> push["Push"]
+```
+
+A session has a branch of its own only when **Settings → Preferences → New branch for every session** is on. Otherwise it works directly in the project's folder, and there is nothing to settle.
 
 ### Workspaces, projects, sub-agents
 
 Work is organised as **user → workspaces → projects → sub-agents**. A workspace is a company or team container; you switch between them from the dropdown at the top of the sidebar, and create new ones from the same menu. Every account gets a "Personal" workspace on first sign-in, so the switcher is never empty.
 
-Projects are created *into* a workspace, and that boundary is enforced server-side: a project can only be created in a workspace you own.
+Projects are created *into* a workspace, and the server enforces that boundary: you can create one only where your role allows it. Owners, admins and members can by default; viewers cannot.
 
 ### Everything is an event
 
@@ -45,7 +110,7 @@ The `events` table is the single source of truth; every other table is a project
 
 - **`decide()` is pure** — no database, clock, or randomness. Every rule about what the system will and won't do lives in one exhaustively testable function.
 - **Intent is separable from outcome.** A decision records `container.state_changed: creating`; the reactor records what actually resulted. Both are in the log.
-- **Threads can be resumed, forked, and replayed** for free, because everything the model saw — system prompts, context injections, tool calls, results — is in the log.
+- **Threads can be resumed and replayed**, because everything the model saw — system prompts, context injections, tool calls, results — is in the log. Forking a conversation is planned, not built.
 
 ### Talking to the server
 
@@ -61,8 +126,8 @@ When you run `php artisan serve` in a project, that port becomes publicly reacha
 | URL                      | What it is                            |
 | ------------------------ | ------------------------------------- |
 | `ucch.danialirfan.dev`   | the web app                           |
-| `p3000-{projectHash}...` | port 3000 of that project's container |
-| `pv-{previewHash}...`    | a published, frozen preview           |
+| `p3000-{projectHash}...` | port 3000 of that project's app       |
+| `pv-{previewHash}...`    | reserved for published previews, which are not built yet |
 
 
 The obvious alternative — `/{hash}/port:3000/...` — breaks every target framework. Laravel emits `/build/app.css`, Vite emits `/@vite/client`, Next.js emits `/_next/static/...`; all absolute, all missing the prefix. HMR sockets are built from `location.origin`, and SPA routers destroy the prefix on the first client-side navigation. Making that work needs an HTML-rewriting proxy plus per-framework base-path hacks, and still leaks. Subdomains remove the problem entirely, and isolate cookies per project as a bonus.
@@ -71,18 +136,18 @@ The path form still works — it 302s to the subdomain.
 
 ### Live preview of a running dev server
 
-Open a project, start its dev server in the built-in terminal (`php artisan serve --port=8001`, `npm run dev`, anything that binds a port), then press the globe button in the top bar and enter the port. You get two addresses:
+Open a project, start its dev server in the built-in terminal (`php artisan serve --port=8001`, `npm run dev`, anything that binds a port), then open **Preview settings** in the session details and enter the port. You get two addresses:
 
-- **Share:** `https://ucch.danialirfan.dev/{hash}/preview` — the entry point. It checks that you own the project and forwards you on; `/{hash}/preview/dashboard` lands on the app's `/dashboard`.
+- **Share:** `https://ucch.danialirfan.dev/{hash}/preview` — the entry point. It checks that you are a member of the project's workspace and forwards you on; `/{hash}/preview/dashboard` lands on the app's `/dashboard`.
 - **App origin:** `https://p8001-{hash}.ucch.danialirfan.dev` — where the app is actually served, and what it sees as its own origin.
 
-Only the project's owner can open it: the entry point mints a single-use ticket, and the preview host swaps it for its own cookie (the session cookie never leaves the root domain). The proxy only ever connects to the port stored on the project — the hostname is checked against it, so a preview cookie for one project cannot reach any other port on the host. HTTP and WebSocket upgrades are both proxied, so Vite HMR works; Vite 6 and later must allow the hostname (`server.allowedHosts: true` in `vite.config`).
+Only members of the project's workspace can open it: the entry point mints a single-use ticket, and the preview host swaps it for its own cookie (the session cookie never leaves the root domain). The proxy only ever connects to the port stored on the project — the hostname is checked against it, so a preview cookie for one project cannot reach any other port on the host. HTTP and WebSocket upgrades are both proxied, so Vite HMR works; Vite 6 and later must allow the hostname (`server.allowedHosts: true` in `vite.config`).
 
 Locally the address is `http://p8001-{hash}.ucch.localhost:3001` — `*.ucch.localhost` resolves to 127.0.0.1 on Linux, and `PUBLIC_PREVIEW_PORT=3001` puts the server's port on the URL because nothing sits in front of it.
 
 ### What the agent can and cannot do
 
-Agents run as one of four harnesses: the built-in loop (`packages/agent`, over OpenRouter), Claude Code, Codex, or OMP. Each session works in its own git worktree on a `ucch/{hash}` branch, so `main` and other sessions are never touched. The built-in loop's tools (`read_file`, `edit_file`, `glob`, `grep`, `bash`, …) are confined to the project directory: no symlinks out, no writes into `.git`, commands as argv arrays. There is deliberately **no push tool**: agents can commit; only a person pushes. Per-turn checkpoints and revert are specified in the protocol but not built yet ([`spec.md` Open work](documentation/spec.md#open-work)).
+Agents run on one of five harnesses: the built-in loop (`packages/agent`, over OpenRouter or AnonRouter), Claude Code, Codex, OMP, or Antigravity (chat only). With **New branch for every session** turned on, each session works in its own git worktree on a `ucch/{hash}` branch, so `main` and other sessions are not touched. It is off by default. The built-in loop's tools (`read_file`, `edit_file`, `glob`, `grep`, `bash`, …) are confined to the project directory: no symlinks out, no writes into `.git`, commands as argv arrays. There is deliberately **no push tool**: agents can commit; only a person pushes. Per-turn checkpoints and revert are specified in the protocol but not built yet ([`spec.md` Open work](documentation/spec.md#open-work)).
 
 ### Research
 
@@ -189,9 +254,7 @@ The server seeds a default account on first boot:
 | **Password** | `danialdev`                   |
 
 
-Set by `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD`. The account is only created when that email is unused, so restarting never resets a password you have changed — and **changing the password means editing it in the database, not in `.env`.** Change it before exposing the server.
-
-Once in, the sidebar shell loads with the live connection badge; creating a project streams events into the log panel.
+Set by `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD`. The account is only created when that email is unused, so restarting never resets a password you have changed — and **changing it in `.env` later has no effect.** Change the password under **Settings → Account** before exposing the server.
 
 There are three ways to authenticate, and the server refuses to start unless at least one is configured — a server nobody can enter is a startup error, not a runtime surprise:
 
@@ -215,11 +278,11 @@ For an end-to-end check against the built image, see `scripts/smoke-container.sh
 
 ### About previews
 
-Two different things share the word "preview":
+Three different things share the word "preview":
 
 - **Previewing your work on UCCH itself** — that's the local run above.
 - **The live preview** (`p{port}-{hash}.ucch.danialirfan.dev`) of a dev server you started in a project's terminal — described above, and working.
-- **Published previews** (`pv-{hash}.ucch.danialirfan.dev`), where UCCH builds a project from a specific commit into a frozen container you can share. Not implemented yet; see [`documentation/spec.md` Open work](documentation/spec.md#open-work).
+- **Published previews** (`pv-{hash}.ucch.danialirfan.dev`), where UCCH builds a project from a specific commit into a frozen copy you can share. Not implemented yet; see [`documentation/spec.md` Open work](documentation/spec.md#open-work).
 
 ---
 
@@ -499,18 +562,47 @@ Whatever your overlay and OMP config say, each call adds its own overlay last (`
 ## Layout
 
 ```
-apps/server         Fastify API, /ws gateway, event engine, reactors, terminals, preview proxy, collab service
-apps/web            Next.js UI (Tailwind v4 + shadcn/ui)
-packages/protocol   zod schemas: commands, events, RPC frames, hostnames, roles, permissions
-packages/db         Drizzle schema + migrations
-packages/agent      the built-in agent loop, tool registry, tools, document kit
-packages/providers  Claude Code, Codex and OMP adapters, process host
-packages/omp-bridge MCP server lending OMP's tools to Claude Code and Codex
-deploy/             the single container's s6 services, init and backup scripts
-scripts/            dev setup, load-test kit, OMP spike tooling, smoke test
-documentation/      architecture.md, spec.md, solutions.md, reference.md
+apps/server            Fastify API, /ws gateway, event engine, reactors, terminals, preview proxy, collab service
+apps/web               Next.js UI (Tailwind v4 + shadcn/ui)
+apps/headless          the worker server: runs projects and agents on another machine
+apps/desktop           UCCH Native, the desktop app
+packages/protocol      zod schemas: commands, events, RPC frames, hostnames, roles, permissions
+packages/db            Drizzle schema + migrations
+packages/agent         the built-in agent loop, tool registry, tools, document kit
+packages/providers     Claude Code, Codex, OMP and Antigravity adapters, process host
+packages/omp-bridge    MCP server lending OMP's tools to Claude Code and Codex
+packages/browser       the headless browser that agents share
+packages/node-link     the connection between main and a worker server
+packages/sync          file sync for desktop projects
+packages/workspace-fs  file access for local and remote projects
+deploy/                the single container's s6 services, init and backup scripts
+scripts/               dev setup, load-test kit, OMP spike tooling, smoke test
+tests/                 tests that span several packages
+documentation/         the developer guide, architecture, specification and reference
 ```
 
 ## Further reading
 
-[`documentation/architecture.md`](documentation/architecture.md) · [`documentation/spec.md`](documentation/spec.md) · [`documentation/solutions.md`](documentation/solutions.md) · [`documentation/reference.md`](documentation/reference.md)
+**Start here**
+
+- [Developer guide](documentation/guide/README.md): what each feature does, how it works and where its code is.
+- [Architecture](documentation/architecture.md): the stack, structure, data model and every setting.
+- [Specification](documentation/spec.md): every feature in detail, and what is unfinished.
+- [Reference](documentation/reference.md): routes, commands, events and modules.
+- [Solutions](documentation/solutions.md): problems met, and how they were solved.
+
+**Using and running UCCH**
+
+- [Public API and webhooks](documentation/api.md)
+- [Worker servers](documentation/nodes.md): installing, placement, backups and failover.
+- [Desktop app](documentation/native.md) and [remote access](documentation/connect.md) (remote access is turned off for now)
+- [Deployment runbook](deploy.md)
+- [Live metrics](documentation/metrics.md)
+
+**Single subjects**
+
+- [Agent coordination](documentation/agent-coordination.md): agents and messages across harnesses.
+- [Workspace knowledge](documentation/workspace-knowledge.md): shared notes, search and what agents can read.
+- [Agent browser](documentation/agent-browser.md) and [agent storage](documentation/agent-storage.md)
+- [Subsystem notes](documentation/agent-reference.md): written for agents, useful to people too.
+- [Code index comparison](documentation/code-index-comparison.md) and [type checking](documentation/type-checking.md)

@@ -14,7 +14,11 @@ import {
   type ServerResourceSettings,
   type ServerConsumer,
   type ServerResourcesView,
+  parseServerAddress,
+  type ServerAddressView,
 } from "@ucch/protocol";
+import { z } from "zod";
+import type { AddressProbes, ServerAddressStore } from "./server-address.js";
 
 /**
  * The server's own settings (plan6 §1), kept in memory and written through:
@@ -124,6 +128,10 @@ export interface ServerSettingsRouteDeps {
   consumers?(): Promise<ServerConsumer[]>;
   /** Stops one `background` consumer; false when it is no longer there. */
   stopBackground?(id: string, userId: string): Promise<boolean>;
+  address: ServerAddressStore;
+  probes: AddressProbes;
+  /** The port previews are served on, when it is not the address's own. */
+  previewPort?(): number | undefined;
   /** `COLLABORA_URL`: the Collabora server used while the setting is empty. */
   collaboraEnvUrl?: string;
 }
@@ -241,5 +249,53 @@ export function registerServerSettingsRoutes(app: FastifyInstance, deps: ServerS
     }
     await deps.store.setIntegrations(parsed.data);
     return integrations(principal.userId);
+  });
+
+  /*
+   * `GET` and `PATCH /api/server/address`, and a check of one before it is
+   * saved. Admins only, and read-only while the environment sets it.
+   */
+  const addressView = (): ServerAddressView => ({
+    origin: deps.address.origin,
+    source: deps.address.source,
+    canEdit: deps.address.source !== "environment",
+  });
+  /** The admin asking, or null once refused. */
+  const admin = async (cookies: Record<string, string | undefined>): Promise<401 | 403 | null> => {
+    const principal = await deps.principalFor(cookies);
+    if (!principal) return 401;
+    return (await canEdit(principal.userId)) ? null : 403;
+  };
+  const refusal = (code: 401 | 403) => ({ error: code === 401 ? "unauthorized" : "only a server admin can see or change the server's address" });
+  const Body = z.object({ origin: z.string().max(400) }).strict();
+
+  app.get("/api/server/address", async (request, reply) => {
+    const refused = await admin(request.cookies);
+    if (refused) return reply.code(refused).send(refusal(refused));
+    return addressView();
+  });
+
+  app.post("/api/server/address/check", async (request, reply) => {
+    const refused = await admin(request.cookies);
+    if (refused) return reply.code(refused).send(refusal(refused));
+    const body = Body.safeParse(request.body);
+    const parsed = parseServerAddress(body.success ? body.data.origin : "");
+    if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+    const current = parsed.address.origin === deps.address.origin;
+    return deps.probes.check(parsed.address, (current ? deps.previewPort?.() : null) ?? parsed.address.port);
+  });
+
+  app.patch("/api/server/address", async (request, reply) => {
+    const refused = await admin(request.cookies);
+    if (refused) return reply.code(refused).send(refusal(refused));
+    const body = Body.safeParse(request.body);
+    const parsed = parseServerAddress(body.success ? body.data.origin : "");
+    if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+    if (deps.address.source === "environment") {
+      return reply.code(409).send({ error: "ROOT_DOMAIN or PUBLIC_WEB_ORIGIN in the server's environment sets the address" });
+    }
+    await deps.address.write(deps.db, parsed.address);
+    deps.address.applied(parsed.address);
+    return addressView();
   });
 }

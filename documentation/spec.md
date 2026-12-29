@@ -324,6 +324,8 @@ The server caches reads per working tree (`git-cache.ts`) and invalidates them o
 
 **Settings → Git Provider** (`/setting/git-provider`): any number of named GitHub, GitLab and Gitea accounts (`git_accounts`, `/api/account/git-accounts`). GitLab and Gitea take a server URL: https anywhere, http only where every address is loopback or private, checked on each connection. A token is checked live before saving, encrypted, never shown again, and tied to its server; only the name and the token can change.
 
+**Settings → API access** (`/setting/api-access`): how another application works as the person. It shows the API URL (`https://<host>/api/v1`, the same for everyone), personal API keys (read only, or read & write; shown once, stored as a hash) and webhooks (`webhooks.ts`: signed notices of what happened, never of what was said). A key does all project work and reads AI usage; it cannot change the account, read stored secrets, manage keys or webhooks, or run the server (`apiKeyRefusal`). It stops at once when it is revoked, expires or its account is suspended, and its sockets and streams close. See [`api.md`](./api.md).
+
 **Settings → API keys** (`/setting/api`): a Resend key (and the older OpenRouter one), each encrypted and checked live against the provider before saving (`PUT /api/account/keys/:provider`). A stored key can be revealed or copied for 30 seconds after a password step-up (`POST /api/account/reauth`, then `POST /api/account/keys/:provider/reveal`); every reveal and copy is recorded in Activity.
 
 ---
@@ -471,6 +473,7 @@ The Gantt timeline was removed; planning is done on the Tasks board (§17). Its 
 | `account` | name, email, password, avatar (§1) |
 | `preferences` | default model, agent permission mode, chat view, widget follow-ups, modal keybindings, editor and file-tree font sizes |
 | `api` (API keys) | Resend key (§12) |
+| `api-access` (API access) | API URL, personal API keys, webhooks (§12) |
 | `skills` | the person's skills: trigger word, Auto or Permission use, audit findings and approval, the session skills are built in (below) |
 | `ai-provider` (AI Provider) | Claude Code, Codex and Custom cards: install state, sign-in, token, sign-out (§5) |
 | `git-provider` (Git Provider) | GitHub, GitLab and Gitea accounts (§12) |

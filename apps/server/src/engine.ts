@@ -238,6 +238,11 @@ export class OrchestrationEngine {
       return { ok: false, code: "forbidden", message: `requires ${required} scope` };
     }
 
+    // A terminal where a provider's CLI signs in changes the account's credentials.
+    if (principal.apiKey && command.type === "terminal.create" && (!command.projectId || command.program?.endsWith("-login"))) {
+      return { ok: false, code: "forbidden", message: "API keys cannot open sign-in terminals; use a shell in a project" };
+    }
+
     if (command.type === "thread.send" && !principal.internal && this.options.checkCredentials) {
       const refusal = await this.options.checkCredentials(principal, command.threadId);
       if (refusal) return { ok: false, code: "forbidden", message: refusal };

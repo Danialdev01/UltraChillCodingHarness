@@ -9,6 +9,8 @@
 const PUBLIC = [
   /^\/login(?:\/|$)/,
   /^\/register\/?$/,
+  // First setup of a new server: there is no account yet.
+  /^\/setup\/?$/,
   // A file share link and an email invite: whoever holds one may not have an account yet.
   /^\/s\/[^/]+\/?$/,
   /^\/join\/[^/]+\/?$/,

@@ -63,6 +63,15 @@ describe("settings", () => {
     expect((await loadSettings(file, "x")).device?.nodeId).toBe("n1");
   });
 
+  it("keeps the server an older version saved, and has none before one is chosen", async () => {
+    const file = join(await tmp(), "settings.json");
+    expect((await loadSettings(file)).mainUrl).toBeNull();
+    await writeFile(file, JSON.stringify({ mainUrl: "https://ucch.example.com", owner: "ada", signedInAs: "ada", device: { nodeId: "n1", name: "PC", wsUrl: "wss://ucch.example.com/api/nodes/ws" }, view: "local" }));
+    expect(await loadSettings(file)).toMatchObject({ mainUrl: "https://ucch.example.com", owner: "ada", signedInAs: "ada", device: { nodeId: "n1" }, view: "local" });
+    await writeFile(file, JSON.stringify({ mainUrl: "http://old.example.com/" }));
+    expect((await loadSettings(file)).mainUrl).toBe("http://old.example.com");
+  });
+
   it("ignores junk", async () => {
     expect(parseSettings({ mainUrl: "javascript:alert(1)", autostart: "yes", device: { nodeId: 3 } }, "https://m")).toEqual({ mainUrl: "https://m", device: null, autostart: true, projectsDir: null, view: "account", owner: null, signedInAs: null, linkPaused: false });
     const file = join(await tmp(), "settings.json");

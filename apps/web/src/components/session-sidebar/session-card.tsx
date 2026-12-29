@@ -4,10 +4,11 @@ import * as React from "react"
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import {
   CheckIcon,
+  ClockIcon,
   CloudIcon,
+  CoinsIcon,
   FolderIcon,
   GitBranchIcon,
-  HardDriveIcon,
   LaptopIcon,
   MonitorCloudIcon,
   HourglassIcon,
@@ -20,6 +21,7 @@ import { HarnessIcon } from "@/components/harness-icon"
 import { ServerBadge } from "@/components/server-badge"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,7 +29,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { branchLine, describePause, deviceChip, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
+import { useSessionTokens } from "@/lib/queries/workspace-sessions"
+import { activeFor, branchLine, describePause, deviceChip, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
+import { compactNumber } from "@/lib/stats-format"
 import { cn } from "@/lib/utils"
 import { saveData } from "@/components/prefetch"
 import { TransitionLink } from "@/lib/view-transitions"
@@ -55,7 +59,8 @@ export const HOVER_DELAY_MS = 300
  * and the harness's mark. The open session's card is raised: a
  * tint and an edge. The others only tint on hover.
  *
- * Its details -- project, where it runs, branch, model -- open beside it
+ * Its details -- project, branch, how long it has been active, tokens spent,
+ * model -- open beside it
  * after a short rest, or at once on keyboard focus (`role="tooltip"`). Its
  * actions are behind ⋯ and on right-click, the same list in both.
  */
@@ -68,7 +73,8 @@ export function SessionCard({
   query = "",
   time,
   modelLabel,
-  hostName,
+  workspaceId,
+  now,
   actions,
   onNavigate,
   onIntent,
@@ -85,8 +91,9 @@ export function SessionCard({
   /** "6h": since its last activity. */
   time: string
   modelLabel: string
-  /** The workspace (or host) it runs in, for the details. */
-  hostName: string | null
+  workspaceId: string
+  /** The sidebar's clock; null until mounted. */
+  now: number | null
   actions: readonly (SessionAction | "separator")[]
   onNavigate?: React.MouseEventHandler<HTMLAnchorElement>
   /** The pointer or focus has rested here: a click likely follows. */
@@ -204,7 +211,7 @@ export function SessionCard({
                 role="tooltip"
                 className="bg-popover text-popover-foreground ring-foreground/10 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 z-50 flex w-64 flex-col gap-1.5 rounded-lg p-3 text-xs shadow-md ring-1"
               >
-                <SessionDetails session={session} status={status} branch={branch} modelLabel={modelLabel} hostName={hostName} />
+                <SessionDetails session={session} status={status} branch={branch} modelLabel={modelLabel} workspaceId={workspaceId} now={now} />
               </TooltipPrimitive.Popup>
             </TooltipPrimitive.Positioner>
           </TooltipPrimitive.Portal>
@@ -346,20 +353,24 @@ function StatusDot({ status }: { status: SessionStatus }) {
 }
 
 /** The hover card: title, then a row per fact, the model with its harness's mark. */
-function SessionDetails({
+export function SessionDetails({
   session,
   branch,
   modelLabel,
-  hostName,
+  workspaceId,
+  now,
   status,
 }: {
   session: SidebarSession
   status: SessionStatus
   branch: string
   modelLabel: string
-  hostName: string | null
+  workspaceId: string
+  now: number | null
 }) {
   const agentsOut = session.activeAgents ?? 0
+  const active = activeFor(session, status, now)
+  const { data: tokens, isError } = useSessionTokens(workspaceId, session.id)
   const row = "text-muted-foreground flex min-w-0 items-center gap-2"
   return (
     <>
@@ -369,19 +380,33 @@ function SessionDetails({
           {session.project.stack ? <ProjectStackIcon stack={session.project.stack} /> : <FolderIcon />}
         </span>
         <span className="truncate">
-          {session.project.name}
- · {session.project.repo ?? "local repository"}
+          {session.project.name} · {session.project.repo ?? "local repository"}
         </span>
       </span>
-      {hostName && (
+      {branch && (
         <span className={row}>
-          <HardDriveIcon className="size-3.5 shrink-0" aria-hidden />
-          <span className="truncate">{hostName}</span>
+          <GitBranchIcon className="size-3.5 shrink-0" aria-hidden />
+          <span className="truncate font-mono">{branch}</span>
+        </span>
+      )}
+      {active && (
+        <span className={row}>
+          <ClockIcon className="size-3.5 shrink-0" aria-hidden />
+          <span className="truncate">Active for {active}</span>
         </span>
       )}
       <span className={row}>
-        <GitBranchIcon className="size-3.5 shrink-0" aria-hidden />
-        <span className="truncate font-mono">{branch}</span>
+        <CoinsIcon className="size-3.5 shrink-0" aria-hidden />
+        <span className="flex min-w-0 items-center gap-1 tabular-nums">
+          Tokens spent
+          {tokens !== undefined ? (
+            <span>{compactNumber(tokens)}</span>
+          ) : isError ? (
+            <span>unavailable</span>
+          ) : (
+            <Skeleton className="h-3 w-10" />
+          )}
+        </span>
       </span>
       {status === "paused" && <span className="text-warning">{describePause(session.pausedFor, session.status === "paused")}</span>}
       {agentsOut > 0 && (

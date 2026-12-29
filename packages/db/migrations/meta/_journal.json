@@ -701,6 +701,13 @@
       "when": 1798282893354,
       "tag": "0099_skill_folders",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1798424034121,
+      "tag": "0100_api_webhooks",
+      "breakpoints": true
     }
   ]
 }

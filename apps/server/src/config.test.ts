@@ -204,6 +204,15 @@ describe("preview configuration", () => {
   });
 });
 
+describe("the server's address", () => {
+  it("is the environment's only when it names a domain or an origin", () => {
+    expect(load().ADDRESS_FROM_ENV).toBe(false);
+    expect(load({ ROOT_DOMAIN: "", PUBLIC_WEB_ORIGIN: "", PUBLIC_SCHEME: "https" }).ADDRESS_FROM_ENV).toBe(false);
+    expect(load({ ROOT_DOMAIN: "ucch.example.com" }).ADDRESS_FROM_ENV).toBe(true);
+    expect(load({ PUBLIC_WEB_ORIGIN: "http://localhost:3000" }).ADDRESS_FROM_ENV).toBe(true);
+  });
+});
+
 describe("DEV_AUTH_BYPASS", () => {
   it("is refused unless the environment says development or test", () => {
     const { NODE_ENV: _, ...withoutEnv } = base;

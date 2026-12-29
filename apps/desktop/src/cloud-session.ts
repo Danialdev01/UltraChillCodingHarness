@@ -37,6 +37,8 @@ export class CloudSession {
   online = false;
   profile: CloudProfile | null = null;
   #running: Promise<void> | null = null;
+  /** Counts the servers used, so a late answer from the last one is dropped. */
+  #server = 0;
 
   constructor(
     private readonly fetch: CloudFetch,
@@ -52,20 +54,31 @@ export class CloudSession {
 
   /** Asks the server who is signed in. Callers at the same moment share one answer. */
   refresh(): Promise<void> {
-    this.#running ??= this.#refresh().finally(() => {
-      this.#running = null;
+    if (this.#running) return this.#running;
+    const run: Promise<void> = this.#refresh(this.#server).finally(() => {
+      if (this.#running === run) this.#running = null;
     });
-    return this.#running;
+    this.#running = run;
+    return run;
   }
 
-  async #refresh(): Promise<void> {
+  /** The app now uses another server: what is known, or still being asked, is about the old one. */
+  reset(): void {
+    this.#server++;
+    this.#running = null;
+    this.online = false;
+    this.profile = null;
+  }
+
+  async #refresh(server: number): Promise<void> {
     let me: CloudResponse;
     try {
       me = await this.fetch("/api/me");
     } catch {
-      this.online = false;
+      if (server === this.#server) this.online = false;
       return;
     }
+    if (server !== this.#server) return;
     if (me.status === 401) {
       this.online = true;
       this.profile = null;
@@ -81,6 +94,7 @@ export class CloudSession {
     const settings = await this.fetch("/api/settings")
       .then(async (r) => (r.ok ? ((await r.json()) as { sessionBranches?: unknown }) : null))
       .catch(() => null);
+    if (server !== this.#server) return;
     const avatar = text(body.avatarUrl);
     this.profile = {
       userId,

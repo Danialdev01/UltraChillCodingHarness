@@ -8,9 +8,21 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (0)
+## Planned (1)
 
-_Nothing here._
+### inside the sidebar session item preview, add more information
+
+<!-- task:c9495e8c-58a1-4a0f-9583-24b527ecc79a -->
+- stage: planned · status: idle · updated: 2026-12-28T07:38:09.478Z
+
+- add session creation dueration(how long have the session been active
+- remove the "{icon} Personal"
+- add "Token spent {token spent}"
+- make sure all of the other info is correct and not placeholder
+
+References:
+
+- ![ArcoLinux_2026-12-28_15-33-27.png](references/todo/c9495e8c-58a1-4a0f-9583-24b527ecc79a/ArcoLinux_2026-12-28_15-33-27.png)
 
 ## In progress (3)
 

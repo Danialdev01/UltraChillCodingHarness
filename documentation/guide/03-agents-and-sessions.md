@@ -1,0 +1,148 @@
+# 3. Agents and sessions
+
+Previous: [How it fits together](02-how-it-fits-together.md) · [Guide contents](README.md) · Next: [Code, Git, terminal and preview](04-code-git-terminal-preview.md)
+
+## What it does
+
+A **session** is a conversation with an agent about one project. The agent can read and edit files and run commands. You see its answer as it is written, with each tool call and changed file.
+
+![A session: the request, the agent's answer, and a note that its checks passed](../images/session-chat.png)
+
+You can choose the harness, model and reasoning effort for each prompt. While the agent works you can stop it or send it more instructions.
+
+The same page works on a phone:
+
+<img src="../images/phone-session-chat.png" alt="The same session on a phone" width="300">
+
+## How a turn runs
+
+A **turn** is one prompt and all the work it causes.
+
+```mermaid
+sequenceDiagram
+  participant You
+  participant E as Engine
+  participant A as agent.ts
+  participant S as Turn scheduler
+  participant H as Harness
+
+  You->>E: thread.send
+  E->>E: store user.message, mark the thread queued
+  E-->>A: user.message
+  A->>S: ask for a slot
+  alt all slots are busy
+    S-->>You: agent.queued, with your place in line
+  end
+  S-->>A: slot granted
+  A->>H: start, with the prompt and project context
+  loop until the agent finishes
+    H-->>A: text, tool calls and results
+    A-->>You: the same events, live
+  end
+  A->>E: agent.turn_completed or agent.turn_failed
+  E-->>You: the session is idle, or shows an error
+```
+
+Every harness is translated into the same events, so the chat has one set of components. The harness is what differs:
+
+| Harness | Id | How it runs |
+|---|---|---|
+| Built-in | `native` | inside the server, through OpenRouter or AnonRouter |
+| Claude Code | `claude` | a child process |
+| Codex | `codex` | a child process |
+| OMP | `omp` | a child process, when `OMP_ENABLED` is on |
+| Antigravity | `antigravity` | a child process; it runs chat turns only, not tasks |
+
+## Permission requests
+
+The person's **agent permission mode** decides when an agent must ask:
+
+| Mode | The agent asks before |
+|---|---|
+| Strict | every edit and command |
+| Normal (default) | commands that can destroy work or reach outside the project |
+| Allow all | nothing |
+
+One rule ignores the mode: SQL that may change data always asks.
+
+![A card showing an SQL update the agent wants to run, with Deny and Run SQL buttons](../images/permission-request.png)
+
+```mermaid
+stateDiagram-v2
+  [*] --> Checked: the agent calls a tool
+  Checked --> Runs: the mode allows it
+  Checked --> Waiting: a person must decide
+  Waiting --> Runs: allowed
+  Waiting --> Refused: denied, or the turn was stopped
+  Runs --> [*]: the result goes to the agent
+  Refused --> [*]: the reason goes to the agent
+```
+
+The request and the answer are the events `agent.permission_requested` and `agent.permission_resolved`. The answer arrives as the command `thread.permission_reply`. The rules are in [`permissions.ts`](../../packages/protocol/src/permissions.ts).
+
+With the built-in harness, a database request nobody answers fails after about 3 minutes, and the turn continues without it.
+
+## Branches and worktrees
+
+By default, a session works directly in the project's folder. Two sessions in one project then share the same files.
+
+Turn on **Settings → Preferences → New branch for every session** to separate them. Each new session then gets a branch named `ucch/{hash}` and a worktree of its own. The setting belongs to the person, and open sessions keep what they have.
+
+```mermaid
+flowchart LR
+  main["main<br/>project folder"] -->|"new session"| tree["ucch/{hash}<br/>its own worktree"]
+  tree --> work["The agent edits,<br/>you review"]
+  work --> settle{"Settle"}
+  settle -->|"merges cleanly"| merged["Merged into the base branch,<br/>worktree removed"]
+  settle -->|"conflict"| keep["Nothing is removed,<br/>conflicting files are listed"]
+  merged --> main
+```
+
+Settling commits whatever is left, merges the branch and removes the worktree. The conversation is kept.
+
+## The life of a session
+
+```mermaid
+stateDiagram-v2
+  [*] --> idle: thread.create
+  idle --> queued: thread.send
+  queued --> running: a slot is free
+  queued --> idle: cancelled while waiting
+  running --> idle: turn completed
+  running --> error: turn failed
+  running --> cancelling: thread.cancel
+  cancelling --> idle: the agent has stopped
+  error --> queued: thread.send
+```
+
+This leaves out `paused`, which the server uses when it holds a turn to protect itself from running out of memory.
+
+## Main files
+
+| File | Role |
+|---|---|
+| [`agent.ts`](../../apps/server/src/agent.ts) | runs turns for every harness. It is large, so search it. |
+| [`turn-scheduler.ts`](../../apps/server/src/turn-scheduler.ts) | limits how many turns run at once |
+| [`worktrees.ts`](../../apps/server/src/worktrees.ts) | creates a session's branch and worktree |
+| [`session-lifecycle.ts`](../../apps/server/src/session-lifecycle.ts) | settles and removes sessions |
+| [`resource-governor.ts`](../../apps/server/src/resource-governor.ts) | pauses turns when the server is short of memory |
+| [`packages/agent/src/loop.ts`](../../packages/agent/src/loop.ts) | the built-in agent loop |
+| [`packages/providers/src/claude.ts`](../../packages/providers/src/claude.ts) | reads Claude Code's output. The other CLIs have files beside it. |
+| [`project-chat.tsx`](../../apps/web/src/components/project-chat.tsx), [`chat-message.tsx`](../../apps/web/src/components/chat-message.tsx) | draw the conversation |
+| [`permission-prompt.tsx`](../../apps/web/src/components/permission-prompt.tsx) | draws the permission card |
+
+## Tests
+
+```bash
+pnpm exec vitest run apps/server/src/agent.test.ts apps/server/src/turn-scheduler.test.ts
+pnpm exec vitest run packages/agent packages/providers packages/protocol/src/permissions.test.ts
+```
+
+To run turns without paying for a model, use `scripts/load/mock-openrouter.mjs` for the built-in harness or `scripts/load/fake-claude.mjs` for Claude Code. Each file's header explains how.
+
+## Limits
+
+- Reverting to an earlier turn and copying a conversation into a new session (fork) are defined in the protocol but do not work.
+- Agents have no push tool. A person pushes.
+
+More detail: [spec §4](../spec.md#4-sessions-and-chat) and [architecture §7](../architecture.md#7-agent-providers).

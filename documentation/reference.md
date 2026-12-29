@@ -54,6 +54,33 @@ Every `/api` route except `auth/*`, `public/*` (rate-limited per address), `inte
 | DELETE | `/api/account/skills/:id` | delete a skill | `skills-routes.ts` |
 | POST | `/api/ws-ticket` | single-use ticket for the `/ws` upgrade | `index.ts:1230` |
 
+### Public API, API keys and webhooks
+
+Another application's way in: [`api.md`](./api.md). `/api/v1/<path>` is `/api/<path>` (`public-api/rewrite.ts`), except for these, which it answers itself. `GET /api/v1/openapi.json` describes them.
+
+| Method | Path | Purpose | Source |
+|---|---|---|---|
+| GET | `/api/v1/status` | running, queued and waiting sessions, today's usage | `public-api/routes.ts` |
+| GET | `/api/v1/events` | live events (Server-Sent Events); `?session=`, `?project=`, `?workspace=`, `?types=` | `public-api/event-stream.ts` |
+| GET | `/api/v1/openapi.json` | the API's description; no key | `public-api/openapi.ts` |
+| GET | `/api/v1/sessions` | sessions in every workspace, filtered and paged | `public-api/routes.ts` |
+| POST | `/api/v1/projects/:hash/sessions` | start a session, with a first prompt | `public-api/routes.ts` |
+| GET | `/api/v1/sessions/:id` | one session: state, latest turn, cost, open questions | `public-api/routes.ts` |
+| GET, POST | `/api/v1/sessions/:id/messages` | read what was said / send a prompt | `public-api/routes.ts` |
+| GET | `/api/v1/sessions/:id/events` | the stored history | `public-api/routes.ts` |
+| POST | `/api/v1/sessions/:id/cancel` | stop the turn | `public-api/routes.ts` |
+| POST | `/api/v1/sessions/:id/permissions/:requestId` | allow or deny | `public-api/routes.ts` |
+| POST | `/api/v1/sessions/:id/choices/:requestId` | answer a choice | `public-api/routes.ts` |
+| POST | `/api/v1/commands` | run any [command](#commands) the key's scope allows | `public-api/routes.ts` |
+| GET, POST | `/api/api-keys` | list / make personal API keys (signed in only) | `api-keys-routes.ts` |
+| DELETE | `/api/api-keys/:id` | revoke one | `api-keys-routes.ts` |
+| GET, POST | `/api/webhooks` | list / add webhooks (signed in only) | `webhooks-routes.ts` |
+| PATCH, DELETE | `/api/webhooks/:id` | change, turn on or off / delete | `webhooks-routes.ts` |
+| POST | `/api/webhooks/:id/secret` | a new signing secret | `webhooks-routes.ts` |
+| POST | `/api/webhooks/:id/test` | send a test now | `webhooks-routes.ts` |
+| GET | `/api/webhooks/:id/deliveries` | the last 50 | `webhooks-routes.ts` |
+| POST | `/api/webhooks/:id/deliveries/:deliveryId/resend` | send one again | `webhooks-routes.ts` |
+
 ### Workspaces and members
 
 | Method | Path | Purpose | Source |

@@ -866,3 +866,22 @@ export function DesignViewSkeleton() {
     </div>
   )
 }
+
+/** First setup: a heading, four labelled fields and a button. */
+export function SetupSkeleton() {
+  return (
+    <div className="flex flex-col gap-7" aria-busy="true">
+      <div className="flex flex-col gap-3">
+        <Skeleton className="size-9 rounded-md" />
+        <Skeleton className="h-7 w-56" />
+      </div>
+      {Array.from({ length: 4 }, (_, i) => (
+        <div key={i} className="flex flex-col gap-3">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-9 w-full" />
+        </div>
+      ))}
+      <Skeleton className="h-9 w-full" />
+    </div>
+  )
+}

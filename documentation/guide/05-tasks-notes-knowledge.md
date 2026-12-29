@@ -1,0 +1,119 @@
+# 5. Tasks, notes and knowledge
+
+Previous: [Code, Git, terminal and preview](04-code-git-terminal-preview.md) · [Guide contents](README.md) · Next: [Databases and servers](06-databases-and-servers.md)
+
+This is where people plan work and write things down. Agents read it too.
+
+## Tasks
+
+### What it does
+
+A task starts as an idea in your **Inbox**. Give it a workspace, a project, a plan and an assignee, and it can move to the board.
+
+![The task board with Planned, In progress, In review and Done columns](../images/tasks-board.png)
+
+The assignee can be a person or an agent. For a person, **Start session** opens a session from the card.
+
+<img src="../images/phone-tasks-board.png" alt="The task board on a phone" width="300">
+
+### How it works
+
+```mermaid
+stateDiagram-v2
+  state "Inbox" as inbox
+  state "Planned" as planned
+  state "In progress" as progress
+  state "In review" as review
+  state "Done" as done
+
+  [*] --> inbox: write an idea
+  inbox --> planned: it has a workspace, project, plan and assignee
+  planned --> progress: a person or agent starts
+  progress --> review: the work is finished
+  review --> done: a person accepts it
+```
+
+A task can also be canceled.
+
+When an agent has the task, [`task-pipeline.ts`](../../apps/server/src/task-pipeline.ts) runs two turns. The first does the work. The second checks it in a separate session, so that the checker does not judge its own reasoning.
+
+- If the check fails, the task's status becomes `needs_input` and it waits for your answer.
+- Agents never mark a task Done. Only a person can.
+- One agent task runs at a time in each project.
+- Tool calls in these sessions run **without asking**, because nobody is waiting to answer.
+
+`task-scheduler.ts` starts tasks that have a schedule. Tasks that have been Done for 7 days leave the board.
+
+> Section 17 of [`spec.md`](../spec.md#17-tasks-board) describes an older board, with the columns Idea, Research, Ongoing and Verification. The stages above come from [`tasks.ts`](../../packages/protocol/src/tasks.ts), which the app uses.
+
+## Notes
+
+### What it does
+
+Each project has a tree of pages with a rich text editor. Several people can edit a page together.
+
+![A note called Release checklist, with its page tree on the right](../images/note.png)
+
+### How it works
+
+```mermaid
+flowchart LR
+  a["Person A"] <-->|"live edits"| collab["collab service"]
+  b["Person B"] <-->|"live edits"| collab
+  collab -->|"saves after a short pause"| ydocs[("note_ydocs<br/>shared editing state")]
+  collab --> notes[("notes<br/>content and search text")]
+  api["API or agent edit"] -->|"applied to the open page"| collab
+  notes <-->|"kept in step"| files[".agent/notes/*.md<br/>in the project"]
+```
+
+Notes are also Markdown files in the project's `.agent/notes` folder, so agents can read and edit them. When you edit those files by hand, keep the `ucch` block at the top and the fenced `ucch-node` blocks. They connect the file to its page.
+
+## Diagrams
+
+**Documentation → Diagrams** has one Mermaid diagram of each kind: database, architecture, system flow and user flow. You can edit the source or ask an agent to update it.
+
+![An entity diagram of the demo shop, beside its Mermaid source](../images/diagram.png)
+
+The files are in `.agent/diagrams`. `mermaid-repair.ts` fixes common mistakes in labels that a model wrote.
+
+## Workspace knowledge
+
+**Knowledge** holds what the whole workspace shares: notes, a graph of the links between them, search, and knowledge bases made from uploaded documents.
+
+![The workspace's shared notes, with links to three pages](../images/knowledge.png)
+
+Agents get a short index of this content and read an item only when a task needs it. [`workspace-knowledge.md`](../workspace-knowledge.md) explains the index, search and access rules.
+
+## The `.agent` folder
+
+UCCH keeps a project's information for agents in its repository:
+
+| Path in the project | Holds | Edit by hand? |
+|---|---|---|
+| `.agent/index.md` | what the project is and how to work on it | yes |
+| `.agent/notes/` | project notes | yes, keeping the `ucch` parts |
+| `.agent/diagrams/` | Mermaid diagrams | yes |
+| `.agent/commands.json` | the buttons in the header | yes |
+| `.agent/todo.md` | a copy of the project's tasks | no, it is generated |
+| `.agent/env.val` | encrypted environment variables | no, use the app |
+
+## Main files
+
+| Area | Server | Web |
+|---|---|---|
+| Tasks | [`tasks.ts`](../../apps/server/src/tasks.ts), [`tasks-routes.ts`](../../apps/server/src/tasks-routes.ts), [`task-pipeline.ts`](../../apps/server/src/task-pipeline.ts) | [`components/tasks`](../../apps/web/src/components/tasks) |
+| Project notes | [`notes.ts`](../../apps/server/src/notes.ts), [`notes-routes.ts`](../../apps/server/src/notes-routes.ts), [`note-files.ts`](../../apps/server/src/note-files.ts) | [`components/notes`](../../apps/web/src/components/notes) |
+| Workspace notes | [`workspace-notes-routes.ts`](../../apps/server/src/workspace-notes-routes.ts) | [`components/knowledge`](../../apps/web/src/components/knowledge) |
+| Knowledge | [`knowledge.ts`](../../apps/server/src/knowledge.ts), [`knowledge-catalog.ts`](../../apps/server/src/knowledge-catalog.ts) | [`components/knowledge`](../../apps/web/src/components/knowledge) |
+| Diagrams | [`diagrams.ts`](../../apps/server/src/diagrams.ts), [`mermaid-repair.ts`](../../apps/server/src/mermaid-repair.ts) | [`components/diagrams`](../../apps/web/src/components/diagrams) |
+
+## Tests
+
+```bash
+pnpm exec vitest run apps/server/src/task-pipeline.test.ts apps/server/src/task-scheduler.test.ts
+pnpm exec vitest run apps/server/src/notes.test.ts apps/server/src/note-files.test.ts apps/server/src/collab
+```
+
+## Limits
+
+- The **References** tab in a project's documentation is a placeholder.

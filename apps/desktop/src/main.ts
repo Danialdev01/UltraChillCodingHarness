@@ -5,7 +5,8 @@ import { arch, hostname, release } from "node:os";
 import { join } from "node:path";
 import { app, BaseWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, session, shell, Tray, WebContentsView } from "electron";
 import electronUpdater from "electron-updater";
-import { accountErrorPage, accountNavigation, accountPermission, openLocalUrl } from "./account.js";
+import { accountErrorPage, accountNavigation, accountPermission, changeServerUrl, openLocalUrl } from "./account.js";
+import { checkServer, connectPage } from "./connect.js";
 import { nativeSync } from "./native-sync.js";
 import { CloudImports, type ImportInput } from "./cloud-import.js";
 import { CloudSession, type CloudFetch } from "./cloud-session.js";
@@ -30,7 +31,7 @@ import type { UpdateStatus } from "./update/status.js";
  * in, and this computer's projects, served by the local runtime. The local
  * page opens only for the account that owns this computer's projects.
  *
- * Build-time constants (esbuild `define`): the default main URL, the release
+ * Build-time constants (esbuild `define`): the suggested main URL, the release
  * repository, the release public key and the link protocol.
  */
 
@@ -39,7 +40,8 @@ declare const __UCCH_RELEASE_REPO__: string;
 declare const __UCCH_RELEASE_PUBLIC_KEY__: string;
 declare const __UCCH_PROTOCOL__: number;
 
-const DEFAULT_MAIN = typeof __UCCH_DEFAULT_MAIN__ === "string" ? __UCCH_DEFAULT_MAIN__ : "https://ucch.danialirfan.dev";
+/** Only pre-fills the "which server?" screen; the person chooses. */
+const SUGGESTED_MAIN = typeof __UCCH_DEFAULT_MAIN__ === "string" ? __UCCH_DEFAULT_MAIN__ : "";
 const RELEASE_REPO = typeof __UCCH_RELEASE_REPO__ === "string" ? __UCCH_RELEASE_REPO__ : DEFAULT_RELEASE_REPO;
 const RELEASE_KEY = typeof __UCCH_RELEASE_PUBLIC_KEY__ === "string" ? __UCCH_RELEASE_PUBLIC_KEY__ : "";
 const PROTOCOL = typeof __UCCH_PROTOCOL__ === "number" ? __UCCH_PROTOCOL__ : 1;
@@ -56,6 +58,8 @@ let window: BaseWindow | null = null;
 let localView: WebContentsView | null = null;
 /** The cloud account: a remote site, so a small preload and cookies of its own. */
 let cloudView: WebContentsView | null = null;
+/** "Which server?" (connect.ts), over the other two while it is open. */
+let connectView: WebContentsView | null = null;
 let tray: Tray | null = null;
 let quitting = false;
 /** Set once the runtime has been started; a second launch can ask for the window before that. */
@@ -88,7 +92,7 @@ let linkState: { online: boolean; queuedUsage: number; outboxFull: boolean } | n
 const runtime = new UtilityRuntime({
   layout,
   shellVersion: app.getVersion(),
-  device: () => (settings?.device && secureDeviceKey() ? { nodeId: settings.device.nodeId, keyPem: deviceKey.privateKeyPem, mainUrl: settings.mainUrl } : null),
+  device: () => (settings?.device && settings.mainUrl && secureDeviceKey() ? { nodeId: settings.device.nodeId, keyPem: deviceKey.privateKeyPem, mainUrl: settings.mainUrl } : null),
   onMessage: (message) => {
     idle.onMessage(message);
     const m = message as { type?: string; protocol?: number; online?: unknown; queuedUsage?: unknown; outboxFull?: unknown };
@@ -124,7 +128,7 @@ const layers = new AppLayerManager({
 });
 
 async function boot(): Promise<void> {
-  settings = await loadSettings(layout.settings, DEFAULT_MAIN);
+  settings = await loadSettings(layout.settings);
   deviceKey = await loadOrCreateDeviceKey(layout.keys, safeStorage);
   if (!deviceKey.protected) log("no OS keychain: the device key is kept in a 0600 file");
   app.setLoginItemSettings({ openAtLogin: settings.autostart, args: ["--hidden"] });
@@ -224,7 +228,10 @@ async function restartForUpdate(): Promise<void> {
 
 // -- The cloud account ---------------------------------------------------------
 
-const mainOrigin = () => new URL(settings.mainUrl).origin;
+const mainOrigin = () => {
+  if (!settings.mainUrl) throw new Error("Choose a server first");
+  return new URL(settings.mainUrl).origin;
+};
 const accountSession = () => session.fromPartition("persist:account");
 let cookieTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -274,27 +281,32 @@ const getJson = (request: (path: string) => Promise<{ ok: boolean; status: numbe
 
 const cloud = new CloudSession(cloudFetch, () => settings, () => saveSettings(layout.settings, settings));
 
-runtime.routerSession = () => cloud.access === "owner" && settings.owner
+runtime.routerSession = () => cloud.access === "owner" && settings.owner && settings.mainUrl
   ? { session: accountSession(), origin: mainOrigin(), owner: settings.owner } : null;
 
 /** Learns who is signed in, then follows: the local page's name and lock, and this computer's link. */
 async function syncAccount(): Promise<void> {
+  if (!settings.mainUrl || changingServer) return;
   await cloud.refresh();
+  if (changingServer) return;
   if (cloud.access !== "owner") {
     cloudProjects = [];
     places.cloud.clear();
     places.local.clear();
-    if (localView) {
-      window?.contentView.removeChildView(localView);
-      localView.webContents.close();
-      localView = null;
-    }
+    closeLocal();
     // Hidden in the tray, the next opening checks for itself (showLastView).
     if (settings.view === "local" && window?.isVisible()) showCloud();
     return;
   }
   if (cloud.profile) runtime.setProfile(cloud.profile);
   if (cloud.online && cloud.profile) await linkDevice().catch((error: unknown) => log(`linking failed: ${String(error)}`));
+}
+
+function closeLocal(): void {
+  if (!localView) return;
+  window?.contentView.removeChildView(localView);
+  localView.webContents.close();
+  localView = null;
 }
 
 let linkChecked = false;
@@ -325,7 +337,7 @@ async function linkDevice(): Promise<void> {
 /** Opens what was open last; a launch still in progress shows it once the runtime is up. */
 function showLastView(): void {
   if (!runtimeStarted) showWhenStarted = true;
-  else if (settings.view === "local" && cloud.access === "owner") showLocal();
+  else if (settings.view === "local" && settings.mainUrl && cloud.access === "owner") showLocal();
   else showCloud();
 }
 
@@ -357,9 +369,10 @@ function ensureWindow(): BaseWindow {
   made.on("closed", () => {
     window = null;
     // A BaseWindow does not close its views' pages itself.
-    for (const view of [localView, cloudView]) view?.webContents.close();
+    for (const view of [localView, cloudView, connectView]) view?.webContents.close();
     localView = null;
     cloudView = null;
+    connectView = null;
     idle.setHidden(true);
   });
   return made;
@@ -368,11 +381,12 @@ function ensureWindow(): BaseWindow {
 function fitViews(): void {
   if (!window) return;
   const [width = 0, height = 0] = window.getContentSize();
-  for (const view of [localView, cloudView]) view?.setBounds({ x: 0, y: 0, width, height });
+  for (const view of [localView, cloudView, connectView]) view?.setBounds({ x: 0, y: 0, width, height });
 }
 
 function showSide(view: ShellSettings["view"]): void {
   const target = ensureWindow();
+  closeConnect();
   cloudView?.setVisible(view === "account");
   localView?.setVisible(view === "local");
   fitViews();
@@ -392,6 +406,7 @@ function showSide(view: ShellSettings["view"]): void {
  * or the launch secret; `account-preload.ts` is all it can ask of the shell.
  */
 function showCloud(path?: string): void {
+  if (!settings.mainUrl) return showConnect();
   const origin = mainOrigin();
   if (cloudView) {
     if (path) void cloudView.webContents.loadURL(origin + path).catch(() => {});
@@ -415,6 +430,11 @@ function showCloud(path?: string): void {
     if (url === openLocalUrl(origin) && contents.getURL().startsWith("data:")) {
       event.preventDefault();
       if (cloud.access === "owner") showLocal();
+      return;
+    }
+    if (url === changeServerUrl(origin) && contents.getURL().startsWith("data:")) {
+      event.preventDefault();
+      showConnect();
       return;
     }
     const where = accountNavigation(url, origin);
@@ -442,6 +462,106 @@ function showCloud(path?: string): void {
   // did-fail-load shows the failure.
   contents.loadURL(origin + (path ?? "/")).catch(() => {});
   showSide("account");
+}
+
+// -- Which server ------------------------------------------------------------------
+
+let changingServer = false;
+
+function closeConnect(): void {
+  if (!connectView) return;
+  window?.contentView.removeChildView(connectView);
+  connectView.webContents.close();
+  connectView = null;
+}
+
+/** Asks for the server: the first thing on a new install, and from Change server after that. */
+function showConnect(): void {
+  const target = ensureWindow();
+  if (!connectView) {
+    const view = new WebContentsView({
+      webPreferences: { preload: join(__dirname, "connect-preload.cjs"), partition: "connect", contextIsolation: true, sandbox: true, nodeIntegration: false },
+    });
+    connectView = view;
+    view.setBackgroundColor("#0b0b0c");
+    target.contentView.addChildView(view);
+    view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    view.webContents.on("will-navigate", (event) => event.preventDefault());
+    void view.webContents.loadURL(connectPage({ value: settings.mainUrl ?? SUGGESTED_MAIN, canCancel: settings.mainUrl !== null })).catch(() => {});
+  }
+  cloudView?.setVisible(false);
+  localView?.setVisible(false);
+  fitViews();
+  if (target.isMinimized()) target.restore();
+  target.show();
+  target.focus();
+  connectView.webContents.focus();
+}
+
+/** The address entered on that page. An error is shown there; "" means the person thought better of it. */
+async function connectTo(input: unknown): Promise<{ error?: string }> {
+  const asked = connectView;
+  const result = await checkServer(input, (url) =>
+    accountSession().fetch(url, { credentials: "omit", redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) }),
+  );
+  // Closed or cancelled while the server was being asked.
+  if (!asked || connectView !== asked || changingServer) return {};
+  if (!result.ok) return { error: result.error };
+  if (!settings.mainUrl) {
+    settings.mainUrl = result.origin;
+    await saveSettings(layout.settings, settings);
+    refreshTray();
+  } else if (mainOrigin() !== result.origin) {
+    if (imports.running) return { error: "A project is still being imported to the cloud. Wait for it to finish, then change server." };
+    const { response } = await dialog.showMessageBox(ensureWindow(), {
+      type: "warning",
+      message: `Change server to ${new URL(result.origin).host}?`,
+      detail:
+        `You will be signed out of ${new URL(mainOrigin()).host}, and this computer will be unlinked from it.\n\n` +
+        "Projects on this computer stay where they are, and will belong to the first account that signs in on the new server. File sync with the old server stops.",
+      buttons: ["Change server", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    if (response !== 0 || connectView !== asked) return {};
+    if (imports.running) return { error: "A project is being imported to the cloud. Wait for it to finish, then change server." };
+    await changeServer(result.origin);
+  }
+  showCloud();
+  void syncAccount();
+  return {};
+}
+
+/** Leaves the old server for good, and starts on the new one as a fresh install would. Local files are not touched. */
+async function changeServer(origin: string): Promise<void> {
+  changingServer = true;
+  try {
+    const device = settings.device;
+    await forgetDevice(false);
+    // Tells the old server too, if it can still be reached; it lists the computer until then.
+    if (device) await cloudFetch(`/api/account/device-nodes/${encodeURIComponent(device.nodeId)}`, { method: "DELETE", timeoutMs: 5_000 }).catch(() => {});
+    if (cloudView) {
+      window?.contentView.removeChildView(cloudView);
+      cloudView.webContents.close();
+      cloudView = null;
+    }
+    closeLocal();
+    await accountSession().clearStorageData();
+    await accountSession().clearCache();
+    cloud.reset();
+    imports.clear();
+    cloudProjects = [];
+    places.cloud.clear();
+    places.local.clear();
+    linkChecked = false;
+    keychainWarned = false;
+    linkState = null;
+    Object.assign(settings, { mainUrl: origin, owner: null, signedInAs: null, view: "account", linkPaused: false } satisfies Partial<ShellSettings>);
+    await saveSettings(layout.settings, settings);
+    refreshTray();
+  } finally {
+    changingServer = false;
+  }
 }
 
 async function loadLocal(path: string): Promise<void> {
@@ -548,6 +668,7 @@ function refreshTray(): void {
       { label: "Open UCCH", click: () => showLastView() },
       { type: "separator" },
       { label: settings.device ? `Linked as ${settings.device.name}` : "Link this computer…", enabled: !settings.device, click: () => void linkFromTray() },
+      { label: settings.mainUrl ? "Change server…" : "Choose server…", click: () => showConnect() },
       { label: "Check for updates", click: () => checkForUpdates() },
       { type: "separator" },
       {
@@ -591,7 +712,7 @@ async function startSignIn(): Promise<{ ok: boolean; error?: string }> {
   if (!secureDeviceKey()) return { ok: false, error: "Unlock your OS keychain and restart UCCH before signing in" };
   if (settings.device) return { ok: false, error: "Sign out before changing accounts" };
   if (cloud.access !== "owner") return { ok: false, error: "Sign in to your cloud account first" };
-  const origin = settings.mainUrl;
+  const origin = mainOrigin();
   try {
     const result = await signIn({
       mainUrl: origin,
@@ -734,6 +855,19 @@ function registerIpc(): void {
   ipcMain.handle("ucch:restart-for-update", (event) => {
     sideOf(event);
     return restartForUpdate();
+  });
+
+  // The "which server?" page only.
+  const fromConnect = (event: Electron.IpcMainInvokeEvent) => {
+    if (!connectView || event.sender !== connectView.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Invalid sender");
+  };
+  ipcMain.handle("ucch:connect", (event, url: unknown) => {
+    fromConnect(event);
+    return connectTo(url);
+  });
+  ipcMain.handle("ucch:connect-cancel", (event) => {
+    fromConnect(event);
+    if (settings.mainUrl) showLastView();
   });
 
   // This computer's page only.

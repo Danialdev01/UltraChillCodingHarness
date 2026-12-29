@@ -407,7 +407,7 @@ Heartbeats can include an optional `gpus` array. Each entry reports the name, ut
 
 The Desktop workflow builds the shell and app layer after CI succeeds on main. Configure GitHub Actions before publishing.
 
-- Set `UCCH_DEFAULT_MAIN` to the public HTTPS server origin.
+- Optional: set `UCCH_DEFAULT_MAIN` to a server's HTTPS address to pre-fill the app's first question. Without it the person types their own.
 - Run `pnpm exec tsx scripts/desktop/sign-manifest.ts --keygen` in a private terminal. Store the private key as the `DESKTOP_RELEASE_KEY` secret and the public key as the `DESKTOP_RELEASE_PUBLIC_KEY` variable. Keep the same key across releases.
 - Give the signing identity access to the Azure signing certificate profile. Configure secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. Set variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` and `AZURE_SIGNING_PUBLISHER` to match the profile.
 - Check both platform jobs before distributing installers. Windows requires valid Authenticode signatures on the installer and UCCH.exe. Both jobs run the packaged app with `--smoke`. The publish job depends on both succeeding.

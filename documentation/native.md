@@ -21,7 +21,9 @@ bash scripts/arch.sh uninstall --purge   # deletes them too, after asking
 
 If no release is published, `install` builds the app from source. Run `install` again to update a source build.
 
-Sign in to your UCCH account in the window, as you do in a browser. There is no separate local account. The first account to sign in owns the projects on this computer, and signing in also links the computer to that account. Check **Settings → Account → Desktop apps** to see linked devices, rename a computer or sign it out. A computer signed out there is not linked again until you choose **Link this computer** in the tray menu.
+On the first start, enter your **server URL**: the address you open UCCH at in a browser, such as `https://ucch.example.com`. The app checks that a UCCH server answers there. Plain `http://` works only for a server on your own network. An app that was already signed in keeps its server and is not asked.
+
+Then sign in to your UCCH account in the window, as you do in a browser. There is no separate local account. The first account to sign in owns the projects on this computer, and signing in also links the computer to that account. Check **Settings → Account → Desktop apps** to see linked devices, rename a computer or sign it out. A computer signed out there is not linked again until you choose **Link this computer** in the tray menu.
 
 The sidebar lists your cloud projects and the projects on this computer together. Use **+** beside either to start a session. Use the dashboard’s **All**, **Local** and **Cloud** filters to narrow the list. In **New project**, choose **This device**, then open an existing folder, create an empty folder, enter a GitHub repository as `owner/repository`, or paste an HTTPS or SSH Git URL. Clones use local Git authentication. For a new folder or clone, select its parent directory.
 
@@ -31,6 +33,7 @@ File sync is optional. Select a cloud workspace during creation or in the projec
 
 - **Offline:** after the first sign-in, projects on this computer open without a connection. Cloud projects show as unavailable.
 - **Log out:** this hides the projects on this computer until their owner signs in again. The files stay where they are.
+- **Change server:** choose **Change server…** in the tray menu, or on the page shown when the server cannot be reached. After you confirm, you are signed out and this computer is unlinked from the old server. Local projects stay in place, and belong to the first account that signs in on the new server. File sync with the old server stops.
 - **In a browser:** the website does not list the projects on your computers. Inside the app, the cloud page receives their names and session titles, not their files.
 
 To build the Linux app from source instead, run `bash scripts/desktop/build-linux.sh` in a checkout. That build does not update itself: pull and run the script again.

@@ -385,6 +385,26 @@ export function relativeTime(iso: string | null | undefined, now: number | null)
 }
 
 /**
+ * "5m", "2h 15m", "3d 4h": how long a session has been active, from when it
+ * was created until now -- or until it was archived or settled, unless it is
+ * working again. Empty before the clock is known.
+ */
+export function activeFor(session: SidebarSession, status: SessionStatus, now: number | null): string {
+  const from = time(session.createdAt)
+  if (now === null || !from) return ""
+  const working = status === "queued" || status === "running" || status === "paused" || status === "waiting_input"
+  const ended = working ? 0 : time(session.archivedAt) || (session.settleState === "settled" ? time(session.settledAt) : 0)
+  const minutes = Math.max(0, Math.floor(((ended || now) - from) / 60_000))
+  if (minutes < 1) return "less than a minute"
+  if (minutes < 60) return `${minutes}m`
+  const pair = (big: number, unit: string, small: number, smallUnit: string) =>
+    small ? `${big}${unit} ${small}${smallUnit}` : `${big}${unit}`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return pair(hours, "h", minutes % 60, "m")
+  return pair(Math.floor(hours / 24), "d", hours % 24, "h")
+}
+
+/**
  * The branch line for a session: where its work is and where it goes.
  * `ucch/x → main` while it works; `merged into main @ abc1234` once
  * settled; just the project's base for a session in the main checkout.

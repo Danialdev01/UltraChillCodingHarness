@@ -47,8 +47,8 @@ const SECRET_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] = [
   ],
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/g, (_match, bearer) => `${bearer}<redacted>`],
   [/\b(?:sk-(?:or-|ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|sess-)[A-Za-z0-9_-]{8,}/g, () => "<redacted>"],
-  // UCCH's own API keys, a password inside a URL (`postgres://user:pass@host`), and a private key's block.
-  [/\bucch_pat_[A-Za-z0-9_-]{8,}/g, () => "<redacted>"],
+  // UCCH's own API keys and webhook secrets, a password inside a URL (`postgres://user:pass@host`), and a private key's block.
+  [/\b(?:ucch_pat_|whsec_)[A-Za-z0-9_-]{8,}/g, () => "<redacted>"],
   [/\b([a-z][a-z0-9+.-]{0,20}:\/\/[^\s:@/"']{0,200}):[^\s@/"']{1,500}@/gi, (_match, before) => `${before}:<redacted>@`],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, () => "<redacted private key>"],
   // The live-metrics URL's secret (metrics-url-routes.ts): the path is the credential.

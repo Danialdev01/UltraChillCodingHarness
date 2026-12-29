@@ -151,7 +151,7 @@ export interface GatewayOptions {
   contextReading?: (threadId: string) => Promise<ContextReading | null>;
   /** This server's build, told to every socket in `ready` so an outdated tab can know it is. */
   buildId?: string;
-  /** After a command from a socket was handled, for the activity log. */
+  /** After a person's command was handled, for the activity log. */
   onDispatched?: (principal: Principal, clientId: string, command: Command, result: EngineResult) => void | Promise<void>;
   onComposerActivity?: (threadId: string) => Promise<void>;
   /** A socket was accepted: work the person's first send would otherwise wait on can start now. */
@@ -195,6 +195,25 @@ export class WebSocketGateway {
       }
     }, HEARTBEAT_MS);
     heartbeat.unref();
+  }
+
+  /**
+   * Runs a person's command as every client's is run, whether it came over
+   * a socket or the public API: decided by the engine, its message cleared
+   * from the prompt box, and written to the activity log.
+   */
+  async dispatch(principal: Principal, clientId: string, command: Command, key?: string): Promise<EngineResult> {
+    const result = await this.engine.dispatch(principal, command, key);
+    if (result.ok && (command.type === "thread.send" || command.type === "thread.steer")) {
+      // The message has left the prompt box, in every window at once.
+      this.#composerChanged(command.threadId, this.options.composer.clear(command.threadId));
+    }
+    try {
+      await this.options.onDispatched?.(principal, clientId, command, result);
+    } catch {
+      // The log is a record of what happened, never a reason it did not.
+    }
+    return result;
   }
 
   /** Handles the HTTP upgrade, redeeming the single-use ticket from the query. */
@@ -313,7 +332,7 @@ export class WebSocketGateway {
       case "dispatch": {
         const queued = conn.order.then(async () => {
           const key = await this.engine.keyOf(frame.command);
-          return { result: this.engine.dispatch(conn.principal, frame.command, key) };
+          return { result: this.dispatch(conn.principal, conn.clientId, frame.command, key) };
         });
         // The next command waits for this one to be queued, not handled:
         // commands for different projects still run side by side.
@@ -322,15 +341,6 @@ export class WebSocketGateway {
           () => {},
         );
         const result = await (await queued).result;
-        if (result.ok && (frame.command.type === "thread.send" || frame.command.type === "thread.steer")) {
-          // The message has left the prompt box, in every window at once.
-          this.#composerChanged(frame.command.threadId, this.options.composer.clear(frame.command.threadId));
-        }
-        try {
-          await this.options.onDispatched?.(conn.principal, conn.clientId, frame.command, result);
-        } catch {
-          // The log is a record of what happened, never a reason it did not.
-        }
         if (result.ok) {
           send(conn.socket, { kind: "ack", id: frame.id, events: result.events });
         } else {

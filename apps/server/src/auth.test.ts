@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { AuthService, DEV_USER_ID, type Principal } from "./auth.js";
-import { loadConfig, type Config } from "./config.js";
+import { hasSignInMethod, loadConfig, type Config } from "./config.js";
 
 /**
  * Ticket semantics are tested with the bypass OFF -- that is the only mode
@@ -102,18 +102,16 @@ describe("configuration guards", () => {
     ).toThrow(/DEV_AUTH_BYPASS is only allowed/);
   });
 
-  it("requires GitHub credentials unless the bypass is on", () => {
-    expect(() =>
-      loadConfig({ DATABASE_URL: "postgres://localhost/test" } as NodeJS.ProcessEnv),
-    ).toThrow(/GITHUB_CLIENT_ID/);
-
-    expect(() =>
-      loadConfig({
-        DATABASE_URL: "postgres://localhost/test",
-        NODE_ENV: "test",
-        DEV_AUTH_BYPASS: "true",
-      } as NodeJS.ProcessEnv),
-    ).not.toThrow();
+  // index.ts refuses to start without one, unless first setup is what will make it.
+  it("knows whether the environment gives anybody a way in", () => {
+    const url = { DATABASE_URL: "postgres://localhost/test" };
+    const method = (env: Record<string, string>) => hasSignInMethod(loadConfig({ ...url, ...env } as NodeJS.ProcessEnv));
+    expect(method({})).toBe(false);
+    expect(method({ GITHUB_CLIENT_ID: "id" })).toBe(false);
+    expect(method({ DEFAULT_USER_EMAIL: "me@example.com" })).toBe(false);
+    expect(method({ GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret" })).toBe(true);
+    expect(method({ DEFAULT_USER_EMAIL: "me@example.com", DEFAULT_USER_PASSWORD: "long-password" })).toBe(true);
+    expect(method({ NODE_ENV: "test", DEV_AUTH_BYPASS: "true" })).toBe(true);
   });
 
   it("rejects a malformed DATABASE_URL", () => {

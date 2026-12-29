@@ -7,8 +7,8 @@ import { dirname } from "node:path";
  * preferences, comes from the account once the device is signed in (plan14 §1).
  */
 export interface ShellSettings {
-  /** Main's origin; the build's `UCCH_DEFAULT_MAIN` until changed on the sign-in screen. */
-  mainUrl: string;
+  /** Main's origin, as the person entered it (connect.ts); null until they have. */
+  mainUrl: string | null;
   /** Set once a sign-in is approved. */
   device: { nodeId: string; name: string; wsUrl: string } | null;
   /** Start at login, minimised to the tray. */
@@ -25,11 +25,11 @@ export interface ShellSettings {
   linkPaused: boolean;
 }
 
-export function defaultSettings(mainUrl: string): ShellSettings {
+export function defaultSettings(mainUrl: string | null = null): ShellSettings {
   return { mainUrl, device: null, autostart: true, projectsDir: null, view: "account", owner: null, signedInAs: null, linkPaused: false };
 }
 
-export function parseSettings(value: unknown, fallbackMain: string): ShellSettings {
+export function parseSettings(value: unknown, fallbackMain: string | null = null): ShellSettings {
   const v = (value ?? {}) as Partial<ShellSettings>;
   const d = v.device as ShellSettings["device"] | undefined;
   return {
@@ -44,7 +44,7 @@ export function parseSettings(value: unknown, fallbackMain: string): ShellSettin
   };
 }
 
-export async function loadSettings(file: string, fallbackMain: string): Promise<ShellSettings> {
+export async function loadSettings(file: string, fallbackMain: string | null = null): Promise<ShellSettings> {
   try {
     return parseSettings(JSON.parse(await readFile(file, "utf8")), fallbackMain);
   } catch {

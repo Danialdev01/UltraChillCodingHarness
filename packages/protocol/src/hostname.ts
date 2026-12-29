@@ -1,14 +1,14 @@
 /**
  * The public hostname grammar.
  *
- * Every request to `*.ucch.danialirfan.dev` arrives at the gateway through a
+ * Every request to `*.ucch.example.com` arrives at the gateway through a
  * single Traefik router, and this function decides where it goes. It is a pure
  * string function with no I/O so it can be exhaustively tested, including
  * against hostile input -- it runs before any authentication.
  *
- *   ucch.danialirfan.dev              -> the web app
- *   www.ucch.danialirfan.dev          -> the web app
- *   api.ucch.danialirfan.dev          -> the API server
+ *   ucch.example.com                  -> the web app
+ *   www.ucch.example.com              -> the web app
+ *   api.ucch.example.com              -> the API server
  *   p3000-a1b2c3d4e5f6.ucch...        -> project a1b2c3d4e5f6, port 3000
  *   pv-9f8e7d6c5b4a.ucch...           -> published preview 9f8e7d6c5b4a
  */

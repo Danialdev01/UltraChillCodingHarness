@@ -19,6 +19,7 @@ export * from "./media.js";
 export * from "./generation.js";
 export * from "./avatar.js";
 export * from "./hostname.js";
+export * from "./server-address.js";
 export * from "./notes.js";
 export * from "./knowledge-limits.js";
 export * from "./note-text.js";

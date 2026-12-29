@@ -227,7 +227,8 @@ export function SessionSidebar({
           hideProject={hideProject}
           time={relativeTime(session.lastActivityAt, now)}
           modelLabel={sessionModelLabel(session.provider, session.model)}
-          hostName={data?.workspaceName ?? workspace.name}
+          workspaceId={workspace.id}
+          now={now}
           actions={actionsFor(session, status)}
           onNavigate={(event) => {
             onNavigate?.()

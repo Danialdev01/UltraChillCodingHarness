@@ -32,6 +32,22 @@ export function useWorkspaceSessions(workspaceId: string, archived: boolean) {
   })
 }
 
+/**
+ * The tokens a session has spent, its subagents' included. Asked for when its
+ * preview opens; under `sessions.all`, so a turn's end has it read again.
+ */
+export function useSessionTokens(workspaceId: string, threadId: string) {
+  return useQuery({
+    queryKey: qk.sessions.usage(threadId),
+    queryFn: async (): Promise<number> => {
+      const response = await fetch(`/api/workspaces/${workspaceId}/sessions/${threadId}/usage`, { credentials: "include" })
+      if (!response.ok) throw new Error("Could not read the session's usage.")
+      return ((await response.json()) as { tokens: number }).tokens
+    },
+    staleTime: 10_000,
+  })
+}
+
 /** Which session each live `project.activity` last said something about, and what. */
 export interface LiveTurns {
   states: ReadonlyMap<string, { state: LiveTurnState; at: number }>

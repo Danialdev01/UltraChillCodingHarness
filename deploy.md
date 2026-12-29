@@ -29,7 +29,9 @@ In the application's **General** tab:
 
 ## 3. Set the environment
 
-In the **Environment** tab, paste [`.env.example`](.env.example) and change:
+In the **Environment** tab, paste [`.env.example`](.env.example) and save. A new server asks for its domain and first account when you open it (step 8).
+
+To set them here instead, change:
 
 ```env
 ROOT_DOMAIN=ucch.example.com
@@ -85,7 +87,12 @@ curl -s https://ucch.example.com/health
 
 ## 8. Sign in
 
-Open `https://ucch.example.com` and sign in with `DEFAULT_USER_EMAIL` and `DEFAULT_USER_PASSWORD`.
+Open `https://ucch.example.com`.
+
+- **You left `ROOT_DOMAIN` empty:** the setup page asks for a setup code, your domain, and the admin's email and password. The code is at the end of the application's **Logs**, and changes on every restart. UCCH checks the domain, and lets you save it even if DNS is not ready.
+- **You set `ROOT_DOMAIN`:** sign in with `DEFAULT_USER_EMAIL` and `DEFAULT_USER_PASSWORD`.
+
+Change the domain later in **Settings → Admin → Integrations → Server address**, or with `ROOT_DOMAIN`, which always wins. If a wrong domain locks you out, set `ROOT_DOMAIN` and redeploy.
 
 ## 9. Auto deploy (optional)
 
@@ -125,6 +132,7 @@ To reach the server from a phone or another computer without a domain of its own
 
 ## Don't
 
+- Paste a new `.env.example` over a working server's environment. Its `ROOT_DOMAIN` is empty.
 - Remove or rename the `ucch-data` volume, or run `docker volume prune` on the VPS. That deletes all your data.
 - Change `SECRET_KEY` after the first start. Saved API keys stop working.
 - Use `start-first` as the update order.

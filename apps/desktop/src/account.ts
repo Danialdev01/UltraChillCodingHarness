@@ -25,6 +25,9 @@ export function accountPermission(permission: string, requestingUrl: string, ori
 /** The error page's link to the local view, never loaded: main.ts acts on it, from that page only. */
 export const openLocalUrl = (origin: string) => `${origin}/?ucch-open-local`;
 
+/** The same, for choosing another server. */
+export const changeServerUrl = (origin: string) => `${origin}/?ucch-change-server`;
+
 /** Shown instead of an empty window when the server cannot be reached. */
 export function accountErrorPage(origin: string, reason: string, local = false): string {
   const safe = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -32,6 +35,7 @@ export function accountErrorPage(origin: string, reason: string, local = false):
 <body style="font:16px system-ui;background:#0b0b0c;color:#eee;display:grid;place-content:center;height:100vh;margin:0;text-align:center">
 <h1 style="font-size:20px">Could not reach ${safe(new URL(origin).host)}</h1>
 <p>${safe(reason)}</p><p><a style="color:#5cc" href="${safe(origin)}/">Try again</a></p>
-${local ? `<p><a style="color:#5cc" href="${safe(openLocalUrl(origin))}">Work on this computer's projects</a></p>` : ""}`;
+${local ? `<p><a style="color:#5cc" href="${safe(openLocalUrl(origin))}">Work on this computer's projects</a></p>` : ""}
+<p><a style="color:#5cc" href="${safe(changeServerUrl(origin))}">Change server</a></p>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(page)}`;
 }

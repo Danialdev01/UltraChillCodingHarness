@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
 import type { Database } from "@ucch/db";
+import { AddressProbes, type ServerAddressStore } from "./server-address.js";
 import { registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
 
 /** Every query resolves to `rows`; writes are recorded. */
@@ -31,6 +32,8 @@ async function app(options: { member: boolean; adminEmails?: string[]; email?: s
   registerServerSettingsRoutes(server, {
     db,
     store,
+    address: { origin: "https://ucch.test", source: "environment" } as ServerAddressStore,
+    probes: new AddressProbes(),
     principalFor: async () => (options.signedOut ? null : { userId: "u1" }),
     stopBackground: options.stopBackground,
     adminEmails: options.adminEmails ?? [],

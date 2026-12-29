@@ -1893,6 +1893,62 @@ export const apiKeys = pgTable(
 );
 
 /**
+ * Addresses of another application, told when something happens in the
+ * person's sessions (documentation/api.md). The signing secret is encrypted
+ * with `SECRET_KEY`: it signs every delivery, so a hash would not do.
+ */
+export const webhooks = pgTable(
+  "webhooks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    url: text("url").notNull(),
+    secretEncrypted: text("secret_encrypted").notNull(),
+    /** What it is told about; see `WEBHOOK_EVENTS`. */
+    events: jsonb("events").$type<string[]>().notNull(),
+    /** Null: every workspace the person belongs to. */
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
+    enabled: boolean("enabled").notNull().default(true),
+    /** Deliveries in a row that ran out of tries; at the limit it is paused, and `pausedReason` says why. */
+    failures: integer("failures").notNull().default(0),
+    pausedReason: text("paused_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("webhooks_user_idx").on(t.userId)],
+);
+
+/** One notice to one webhook: what is still to be sent, and for two weeks what was. */
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    webhookId: uuid("webhook_id")
+      .notNull()
+      .references(() => webhooks.id, { onDelete: "cascade" }),
+    event: text("event").notNull(),
+    /** Where it happened, asked again before each try. Null for a test. */
+    projectId: uuid("project_id"),
+    /** The body as it is signed and sent. */
+    payload: text("payload").notNull(),
+    status: text("status").$type<"pending" | "delivered" | "failed">().notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    /** The last answer's HTTP status, or why there was none. */
+    responseStatus: integer("response_status"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("webhook_deliveries_webhook_idx").on(t.webhookId, t.createdAt),
+    index("webhook_deliveries_due_idx").on(t.nextAttemptAt).where(sql`${t.status} = 'pending'`),
+  ],
+);
+
+/**
  * One-time links that sign another device in to the account (plan9 §D):
  * shown as a QR code, spent once, gone in five minutes. Only the token's
  * hash is kept.

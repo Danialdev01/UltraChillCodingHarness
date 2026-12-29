@@ -3,7 +3,7 @@
 #   bash scripts/desktop/build-linux.sh
 # The steps of .github/workflows/desktop.yml for one Linux machine, without a
 # release key, so the result does not update itself: pull and run this again.
-# UCCH_DEFAULT_MAIN=https://... builds for another server.
+# The app asks which server to use; UCCH_DEFAULT_MAIN=https://... pre-fills the answer.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 sha=$(git rev-parse HEAD)

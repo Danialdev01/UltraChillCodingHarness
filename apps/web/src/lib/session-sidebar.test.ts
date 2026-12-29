@@ -12,6 +12,7 @@ import {
   matchSession,
   NO_FILTERS,
   passesFilters,
+  activeFor,
   relativeTime,
   sortSessions,
   describePause,
@@ -277,5 +278,25 @@ describe("deviceChip", () => {
     expect(deviceChip({ mode: "sync", homeNodeName: null })).toEqual({ kind: "hybrid", label: "Hybrid" })
     expect(deviceChip({ mode: "native", homeNodeName: "dbot" })).toEqual({ kind: "native", label: "dbot" })
     expect(deviceChip({ mode: "native", homeNodeName: null })).toEqual({ kind: "native", label: "Device" })
+  })
+})
+
+describe("activeFor", () => {
+  const now = Date.parse("2026-11-10T13:00:00Z")
+  const at = (createdAt: string, over: Partial<SidebarSession> = {}) => session({ createdAt, ...over })
+
+  it("counts from the session's creation", () => {
+    expect(activeFor(at("2026-11-10T12:59:40Z"), "idle", now)).toBe("less than a minute")
+    expect(activeFor(at("2026-11-10T12:55:00Z"), "idle", now)).toBe("5m")
+    expect(activeFor(at("2026-11-10T10:45:00Z"), "idle", now)).toBe("2h 15m")
+    expect(activeFor(at("2026-11-07T09:00:00Z"), "idle", now)).toBe("3d 4h")
+    expect(activeFor(at("2026-11-07T09:00:00Z"), "idle", null)).toBe("")
+  })
+
+  it("stops at the settle or archive, unless it is working again", () => {
+    const settled = at("2026-11-07T09:00:00Z", { settleState: "settled", settledAt: "2026-11-07T10:00:00Z" })
+    expect(activeFor(settled, "settled", now)).toBe("1h")
+    expect(activeFor(settled, "running", now)).toBe("3d 4h")
+    expect(activeFor(at("2026-11-07T09:00:00Z", { archivedAt: "2026-11-07T09:30:00Z" }), "archived", now)).toBe("30m")
   })
 })

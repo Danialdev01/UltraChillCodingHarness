@@ -3,12 +3,12 @@ import { hashPassword, verifyPassword } from "./password.js";
 
 describe("password hashing", () => {
   it("verifies a correct password", async () => {
-    const hash = await hashPassword("danialdev");
-    expect(await verifyPassword("danialdev", hash)).toBe(true);
+    const hash = await hashPassword("ucch-dev-password");
+    expect(await verifyPassword("ucch-dev-password", hash)).toBe(true);
   });
 
   it("rejects a wrong password", async () => {
-    const hash = await hashPassword("danialdev");
+    const hash = await hashPassword("ucch-dev-password");
     expect(await verifyPassword("danialdeV", hash)).toBe(false);
     expect(await verifyPassword("", hash)).toBe(false);
   });

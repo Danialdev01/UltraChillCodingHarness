@@ -6,6 +6,7 @@ This document covers the tech stack, how the pieces fit together inside the one 
 
 Companion documents:
 
+- [`guide/`](./guide/README.md): the developer guide. Start there if you are new to the code.
 - [`spec.md`](./spec.md): what each feature does and how it works end to end.
 - [`solutions.md`](./solutions.md): the problems that shaped the design, and the solution built for each.
 - [`reference.md`](./reference.md): routes, WebSocket frames, commands, events, modules and scripts.
@@ -95,7 +96,7 @@ apps/server         Fastify API, /ws gateway, engine, reactors, terminals, previ
 apps/web            Next.js UI
 packages/protocol   zod schemas shared by both sides: commands, events, RPC frames, hostnames,
                     roles, permissions; `@ucch/protocol/plain` is the zod-free subset for the browser
-packages/db         Drizzle schema, 59 SQL migrations, bootstrap (migrate on boot)
+packages/db         Drizzle schema, SQL migrations, bootstrap (migrate on boot)
 packages/agent      the native agent loop, tool registry, tools, executor, doc kit (doc-kit/)
 packages/providers  the provider boundary: Claude Code, Codex and OMP adapters, process host
 packages/omp-bridge MCP server that lends OMP's tools (and the code_* and browser_* tools)
@@ -281,7 +282,7 @@ Pictures and documents the person asks for are drawn in the chat as cards, not f
 | `code_index_projects`  | table         | one project's code index (plan7): CBM name `ucch_<projectId>`, checkout path, state (`none`/`queued`/`indexing`/`ready`/`stale`/`error`/`disabled`), indexed commit and time, node/edge counts, size, CBM's last error as it came |
 | `code_index_workspaces` | table        | a workspace's cross-project linking run: state, when it ran, how many links, outcome |
 
-Migrations live in `packages/db/migrations` (59 of them, up to `0058_turn_lookup_calls.sql`) and run on every server boot (`packages/db/src/bootstrap.ts`).
+Migrations live in `packages/db/migrations` (101 of them, up to `0100_api_webhooks.sql`) and run on every server boot (`packages/db/src/bootstrap.ts`).
 
 **Disk layout** (in production everything is under `/data`):
 

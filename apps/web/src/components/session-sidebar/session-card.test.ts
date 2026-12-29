@@ -14,7 +14,10 @@ vi.mock("@/lib/view-transitions", () => ({
 let server: { id: string; name: string; local: boolean; online: boolean } | null = null
 vi.mock("@/lib/project-server", () => ({ useServerOf: () => server }))
 
-const { SessionCard } = await import("./session-card")
+let usage: { data?: number; isError: boolean } = { isError: false }
+vi.mock("@/lib/queries/workspace-sessions", () => ({ useSessionTokens: () => usage }))
+
+const { SessionCard, SessionDetails } = await import("./session-card")
 const { HarnessIcon } = await import("@/components/harness-icon")
 
 const session = (provider: string | null): SidebarSession => ({
@@ -44,7 +47,8 @@ const render = (provider: string | null, hideProject = false) =>
       href: "/ws/p/bakery000001/abcdefabcdef",
       time: "6h",
       modelLabel: "Opus 5.5",
-      hostName: "dbot",
+      workspaceId: "w1",
+      now: Date.parse("2026-11-07T07:15:00Z"),
       hideProject,
       actions: [{ label: "Rename", onSelect: () => {} }],
     }),
@@ -88,6 +92,35 @@ describe("SessionCard", () => {
 
   it("leaves the project out inside its group", () => {
     expect(render("codex", true)).not.toContain("BakeryShop")
+  })
+})
+
+describe("SessionDetails", () => {
+  const details = (over: Partial<SidebarSession> = {}) =>
+    renderToStaticMarkup(
+      React.createElement(SessionDetails, {
+        session: { ...session("claude"), ...over },
+        status: "idle",
+        branch: "main",
+        modelLabel: "Opus 5.5",
+        workspaceId: "w1",
+        now: Date.parse("2026-11-07T07:15:00Z"),
+      }),
+    ).replace(/<[^>]+>/g, "")
+
+  it("says the project, how long it has been active and what it spent", () => {
+    usage = { data: 1_234_567, isError: false }
+    const text = details()
+    expect(text).toContain("BakeryShop · local repository")
+    expect(text).toContain("Active for 2h 15m")
+    expect(text).toContain("Tokens spent1.2M")
+  })
+
+  it("never shows a made-up count while loading or after a failure", () => {
+    usage = { isError: false }
+    expect(details()).not.toMatch(/Tokens spent\d/)
+    usage = { isError: true }
+    expect(details()).toContain("Tokens spentunavailable")
   })
 })
 

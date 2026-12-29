@@ -444,12 +444,13 @@ export const Message = memo(function Message({
   );
 });
 
-/** "Sonnet 5.6 - 2 Sub agents Used"; the harness's name when the turn recorded no model. */
+/** "Sonnet 5.6 - 2 Sub agents Used", or the model alone when there were none; the harness's name when the turn recorded no model. */
 function turnSummary(message: ChatMessage, delegated: readonly ToolPart[]): string | null {
   if (!message.provider && !message.model) return null;
   const model = sessionModelLabel(message.provider, message.model).replace(/^Default · /, "");
   // Counted as `SubagentGroup` counts them, so the two numbers agree.
   const count = delegated.reduce((sum, call) => sum + (call.subagents?.length || 1), 0);
+  if (count === 0) return model;
   return `${model} - ${count} Sub ${count === 1 ? "agent" : "agents"} Used`;
 }
 

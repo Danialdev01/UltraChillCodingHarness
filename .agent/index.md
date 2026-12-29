@@ -7,7 +7,9 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 ## Where to look
 
 - `documentation/agent-reference.md`: notes per subsystem (replay, done gate, usage limits, runs, sync and desktop, previews, Office files, live metrics). Search it for the area you are changing; do not read it whole.
+- `documentation/guide/`: the developer guide, one page per area with diagrams. Its screenshots are in `documentation/images/`; `guide/README.md` says how to retake them. Update the page when you change what it shows.
 - `documentation/spec.md`: how the product behaves. `documentation/architecture.md`: how it is built. `documentation/plan/`: plans.
+- `documentation/api.md`: the public API (`/api/v1`), API keys, live events and webhooks. A new route a key must not reach goes in `apiKeyRefusal` (`apps/server/src/api-keys.ts`).
 - `documentation/nodes.md`: worker servers: placing workspaces, projects, sessions and delegated tasks on them.
 - `apps/web/CLAUDE.md`: rules for any change under `apps/web`.
 

@@ -495,6 +495,16 @@ const TABLE: Record<string, Describe> = {
   "PUT /api/settings/default-provider": () => account("settings.provider", "Changed the default provider"),
   "POST /api/admin/harness-update": () => account("settings.harness_update", "Updated the agent harness CLIs"),
   "DELETE /api/providers/:id/credentials": (p) => account("settings.credentials", `Signed out of ${p.id ?? "a provider"}`),
+  "POST /api/api-keys": (_p, b) => account("api_access.key", `Made the API key ${quoted(b?.name, "")}`.trim()),
+  "DELETE /api/api-keys/:id": () => account("api_access.key", "Revoked an API key"),
+  // Named, never by address: some receivers put a token in it.
+  "POST /api/webhooks": (_p, b) => account("api_access.webhook", `Added the webhook ${quoted(b?.name, "")}`.trim()),
+  "PATCH /api/webhooks/:id": (_p, b) =>
+    account("api_access.webhook", b?.enabled === false ? "Turned a webhook off" : b?.enabled === true ? "Turned a webhook on" : "Changed a webhook"),
+  "DELETE /api/webhooks/:id": () => account("api_access.webhook", "Deleted a webhook"),
+  "POST /api/webhooks/:id/secret": () => account("api_access.webhook", "Replaced a webhook's signing secret"),
+  "POST /api/webhooks/:id/test": () => account("api_access.webhook", "Sent a test to a webhook"),
+  "POST /api/webhooks/:id/deliveries/:deliveryId/resend": () => account("api_access.webhook", "Sent a webhook delivery again"),
   "POST /api/agent-profiles": (_p, b) => account("settings.profiles", `Added ${str(b?.provider) ?? "a"} account ${quoted(b?.label, "")}`.trim()),
   "PATCH /api/agent-profiles/:id": () => account("settings.profiles", "Changed a subscription account"),
   "DELETE /api/agent-profiles/:id": () => account("settings.profiles", "Deleted a subscription account"),
@@ -617,6 +627,8 @@ export function describeRoute(
   if (!url || !["POST", "PUT", "PATCH", "DELETE"].includes(method)) return null;
   const key = `${method} ${url}`;
   if (SELF_AUDITED.has(key) || IGNORED.has(key)) return null;
+  // The public API's own writes are commands, logged as the same command from a tab is.
+  if (url.startsWith("/api/v1/")) return null;
   const record = body && typeof body === "object" && !Buffer.isBuffer(body) ? (body as Body) : undefined;
   const described = TABLE[key]?.(params, record, query) ?? describeDbManager(method, url, params);
   if (described) {

@@ -132,6 +132,6 @@ what was left running in projects. It is found through s6, so only in the contai
 Docker (Admin → Servers → Docker containers, and the session sidebar) is off in `dev:nested`: there is no
 Docker here, so both show "not connected". The gateway is tested in `apps/server/src/docker/*.test.ts`.
 
-Sign in with `danialirfan@danialirfan.dev` / `danialdev` (DEV_AUTH_BYPASS is also on).
+Sign in with `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD` from `.env` (DEV_AUTH_BYPASS is also on).
 Set `PUBLIC_WEB_ORIGIN` in `.env` to the preview's origin (`https://p4001-<hash>.<domain>`),
 or the API rejects POSTs (sign-in included) from it with 403.

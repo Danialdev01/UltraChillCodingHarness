@@ -2,8 +2,9 @@
 
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { CheckIcon, CopyIcon, KeyRoundIcon, Loader2Icon, PlusIcon, TerminalIcon, TrashIcon } from "lucide-react"
+import { KeyRoundIcon, LinkIcon, Loader2Icon, PlusIcon, TerminalIcon, TrashIcon } from "lucide-react"
 
+import { CopyField } from "@/components/copy-field"
 import { InlineError } from "@/components/layout/inline-error"
 import { SettingsSection } from "@/components/layout/settings-section"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
@@ -21,6 +22,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { WebhookSettings } from "@/components/webhook-settings"
 import { fullDate, relativeWhen } from "@/lib/api-keys"
 import {
   createPersonalApiKey,
@@ -30,13 +32,45 @@ import {
 } from "@/lib/personal-api-keys"
 import { qk } from "@/lib/query-keys"
 
-/** Settings -> API access: personal API keys for other apps. */
+/** Settings -> API access: the API's address, personal keys for other apps, and webhooks. */
 export function ApiAccessSettings() {
   return (
     <div className="flex flex-col gap-8">
+      <ApiUrlSection />
       <ApiKeysSection />
+      <WebhookSettings />
       <UsageSection />
     </div>
+  )
+}
+
+/** Where another app calls: the address this page is open at, which is known only in the browser. */
+function useApiUrl(): string {
+  const origin = React.useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin,
+    () => "https://your-ucch-host",
+  )
+  return `${origin}/api/v1`
+}
+
+function ApiUrlSection() {
+  const url = useApiUrl()
+  return (
+    <SettingsSection
+      icon={LinkIcon}
+      title="API URL"
+      description="The address other apps call. It is the same for everyone: your key says who you are."
+      bare
+    >
+      <CopyField label="API URL" value={url} />
+      <p className="text-muted-foreground mt-2 text-xs">
+        <a href="/api/v1/openapi.json" target="_blank" rel="noopener noreferrer" className="hover:text-foreground underline underline-offset-2">
+          OpenAPI file
+        </a>{" "}
+        for generating a client.
+      </p>
+    </SettingsSection>
   )
 }
 
@@ -54,7 +88,7 @@ function ApiKeysSection() {
       <SettingsSection
         icon={KeyRoundIcon}
         title="API keys"
-        description="Let another app read and change your workspaces, projects, files, tasks and notes through the REST API, as you. A key cannot manage your account or the server."
+        description="Let another app work as you: projects, files, git, tasks, agents and terminals, and your AI usage. A key cannot change your account, read stored secrets or manage the server."
         action={
           <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
             <PlusIcon />
@@ -178,7 +212,7 @@ function CreateKeyDialog({
   const [error, setError] = React.useState<string | null>(null)
   /** The new token: held here only while the dialog is open. */
   const [token, setToken] = React.useState<string | null>(null)
-  const [copied, setCopied] = React.useState(false)
+  const apiUrl = useApiUrl()
 
   function close(next: boolean) {
     if (next) return onOpenChange(true)
@@ -189,7 +223,6 @@ function CreateKeyDialog({
     setAccess("write")
     setExpiry("90")
     setError(null)
-    setCopied(false)
   }
 
   async function submit(event: React.FormEvent) {
@@ -211,15 +244,6 @@ function CreateKeyDialog({
     }
   }
 
-  async function copy() {
-    if (!token) return
-    try {
-      await navigator.clipboard.writeText(token)
-      setCopied(true)
-    } catch {
-      setError("Copy failed; select the key and copy it by hand.")
-    }
-  }
 
   return (
     <Dialog open={open} onOpenChange={close}>
@@ -233,11 +257,15 @@ function CreateKeyDialog({
                 and make a new one.
               </DialogDescription>
             </DialogHeader>
-            <div className="flex items-center gap-2">
-              <Input readOnly value={token} className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
-              <Button type="button" variant="outline" size="icon" aria-label="Copy API key" onClick={() => void copy()}>
-                {copied ? <CheckIcon /> : <CopyIcon />}
-              </Button>
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-sm font-medium">API key</span>
+                <CopyField label="API key" value={token} />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-sm font-medium">API URL</span>
+                <CopyField label="API URL" value={apiUrl} />
+              </div>
             </div>
             {error && <InlineError>{error}</InlineError>}
             <DialogFooter>
@@ -248,7 +276,10 @@ function CreateKeyDialog({
           <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
             <DialogHeader>
               <DialogTitle>New API key</DialogTitle>
-              <DialogDescription>The app that holds this key acts as you.</DialogDescription>
+              <DialogDescription>
+                The app that holds this key acts as you. With read &amp; write it can run agents and terminals, so it
+                reaches whatever your projects&apos; code can.
+              </DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="api-key-name">Name</Label>
@@ -303,24 +334,31 @@ function CreateKeyDialog({
 }
 
 function UsageSection() {
-  const [origin, setOrigin] = React.useState("https://your-ucch-host")
-  React.useEffect(() => setOrigin(window.location.origin), [])
-  const example = [
-    `# List your workspaces`,
-    `curl -H "Authorization: Bearer $UCCH_API_KEY" \\`,
-    `  ${origin}/api/workspaces`,
-    ``,
-    `# Any route the app itself uses works the same way: GET to read,`,
-    `# POST / PUT / PATCH / DELETE to change (read & write keys only).`,
-  ].join("\n")
+  const url = useApiUrl()
+  const auth = `-H "Authorization: Bearer $UCCH_API_KEY"`
+  const examples = [
+    { title: "List your sessions", code: `curl ${auth} \\\n  ${url}/sessions` },
+    {
+      title: "Send a prompt",
+      code: `curl -X POST ${auth} \\\n  -H "Content-Type: application/json" \\\n  -d '{"text": "Fix the failing test"}' \\\n  ${url}/sessions/SESSION_ID/messages`,
+    },
+    { title: "Follow what happens, live", code: `curl -N ${auth} \\\n  ${url}/events` },
+  ]
   return (
     <SettingsSection
       icon={TerminalIcon}
       title="Using a key"
-      description="Send it as a bearer token. Requests made with a key are not subject to the browser's same-origin check, so call the API from your app's server, never from a page where the key would be visible."
+      description="Send it as a bearer token, from your app's server and never from a page where the key would be visible. A key may make 600 requests a minute."
       bare
     >
-      <pre className="bg-muted overflow-x-auto rounded-md p-3 font-mono text-xs leading-relaxed">{example}</pre>
+      <div className="flex flex-col gap-4">
+        {examples.map(({ title, code }) => (
+          <div key={title} className="min-w-0">
+            <h3 className="mb-1.5 text-xs font-medium">{title}</h3>
+            <pre className="bg-muted overflow-x-auto rounded-md p-3 font-mono text-xs leading-relaxed">{code}</pre>
+          </div>
+        ))}
+      </div>
     </SettingsSection>
   )
 }

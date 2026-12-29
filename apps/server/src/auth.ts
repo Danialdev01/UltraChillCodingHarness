@@ -107,6 +107,8 @@ export class AuthService {
     private readonly config: Config,
     private readonly apiKeys?: ApiKeyStore,
   ) {
+    // What a key holds open -- tickets, sockets, streams -- goes with it.
+    this.apiKeys?.onEnded((ids) => this.#end(ids.map((id) => API_KEY_SESSION + id)));
     // Expired tickets and cached sessions are also rejected on use; this
     // sweep only bounds memory.
     setInterval(() => this.#sweep(), 60_000).unref();
@@ -325,7 +327,10 @@ export class AuthService {
       .where(eq(users.id, userId))
       .returning({ id: users.id });
     if (updated.length === 0) return false;
-    if (suspended) await this.endAllSessions(userId);
+    if (suspended) {
+      await this.endAllSessions(userId);
+      await this.apiKeys?.accountSuspended(userId);
+    }
     return true;
   }
 
@@ -889,6 +894,7 @@ export class AuthService {
   }
 
   #sweep(): void {
+    this.apiKeys?.sweepExpired();
     const now = Date.now();
     for (const [ticket, entry] of this.#tickets) {
       if (entry.expiresAt < now) this.#tickets.delete(ticket);

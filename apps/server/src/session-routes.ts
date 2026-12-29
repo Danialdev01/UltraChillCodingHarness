@@ -170,6 +170,35 @@ export async function listWorkspaceSessions(
   };
 }
 
+/**
+ * Every token a session's turns were billed for -- input, output and both
+ * cache kinds, as `project_stats.tokens` counts them -- its subagents'
+ * sessions included, at any depth. A turn's usage arrives when it ends, so
+ * one under way is not in it yet. Null when the workspace has no such session.
+ */
+export async function sessionTokens(db: Database, workspaceId: string, threadId: string): Promise<number | null> {
+  const [row] = await db.execute<{ found: boolean; tokens: number | string }>(sql`
+    with recursive tree as (
+      select th.id from threads th join projects p on p.id = th.project_id
+      where th.id = ${threadId} and p.workspace_id = ${workspaceId}
+      union
+      select c.id from threads c join tree on c.parent_thread_id = tree.id
+    )
+    select
+      exists (select 1 from tree) as found,
+      (
+        select coalesce(sum(
+          (tu.usage ->> 'inputTokens')::double precision
+          + (tu.usage ->> 'outputTokens')::double precision
+          + (tu.usage ->> 'cacheReadInputTokens')::double precision
+          + (tu.usage ->> 'cacheCreationInputTokens')::double precision
+        ), 0)
+        from turns tu join tree on tree.id = tu.thread_id
+      ) as tokens
+  `);
+  return row?.found ? Number(row.tokens) : null;
+}
+
 export interface SessionRouteDeps {
   db: Database;
   principal: (request: FastifyRequest) => Promise<{ userId: string } | null>;
@@ -212,6 +241,23 @@ export function registerSessionRoutes(app: FastifyInstance, deps: SessionRouteDe
         ? listed.sessions.map((session) => (session.status === "running" && held(session.id) ? { ...session, status: "queued" } : session))
         : listed.sessions;
       return { workspaceName: workspace?.name ?? null, ...listed, sessions };
+    },
+  );
+
+  // Apart from the list, which is read again at every turn's end: the sum
+  // over a session's turns is only made when its preview is opened.
+  app.get<{ Params: { id: string; threadId: string } }>(
+    "/api/workspaces/:id/sessions/:threadId/usage",
+    async (request, reply) => {
+      const principal = await deps.principal(request);
+      if (!principal) return reply.code(401).send({ error: "unauthorized" });
+      const params = z.object({ id: z.string().uuid(), threadId: z.string().uuid() }).safeParse(request.params);
+      if (!params.success || !(await deps.canView(params.data.id, principal.userId))) {
+        return reply.code(404).send({ error: "session not found" });
+      }
+      const tokens = await sessionTokens(deps.db, params.data.id, params.data.threadId);
+      if (tokens === null) return reply.code(404).send({ error: "session not found" });
+      return { tokens };
     },
   );
 

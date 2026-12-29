@@ -21,7 +21,7 @@ const HIDDEN_COLUMN = /(_encrypted|password_hash|token_hash|_code_hash|approval_
 /** ...except the ones the pattern catches that are not: a CLI's own conversation id. */
 const SHOWN_ANYWAY = new Set(["threads.provider_session_id"]);
 /** `sessions.id` is the hash of the cookie. */
-const HIDDEN_EXACT = new Set(["sessions.id"]);
+const HIDDEN_EXACT = new Set(["webhooks.url", "sessions.id"]);
 /** Binary and search-index columns: large, and unreadable. */
 const HIDDEN_TYPES = new Set(["bytea", "tsvector"]);
 

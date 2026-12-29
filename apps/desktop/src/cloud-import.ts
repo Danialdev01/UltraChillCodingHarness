@@ -128,6 +128,16 @@ export class CloudImports {
     return view(job);
   }
 
+  /** Whether any import is under way. */
+  get running(): boolean {
+    return [...this.#jobs.values()].some((job) => job.running);
+  }
+
+  /** Forgets every import: they belong to the server being left. */
+  clear(): void {
+    this.#jobs.clear();
+  }
+
   /** Forgets an import that is not running: the next one starts afresh. */
   async reset(project: string): Promise<void> {
     const job = this.#jobs.get(project);
