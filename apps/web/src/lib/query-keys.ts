@@ -77,7 +77,7 @@ export const qk = {
   /** The account's UCCH Native desktops (Settings → Account → Desktop apps). */
   deviceNodes: { all: ["device-nodes"] as const, grants: (id: string) => ["device-nodes", id, "grants"] as const },
   /** Work between this server and a person's computer (plan17 D5). */
-  delegation: { all: ["delegation"] as const, computer: ["delegation", "computer"] as const, computers: ["delegation", "computers"] as const, session: (hash: string) => ["delegation", "session", hash] as const, leave: (hash: string) => ["delegation", "leave", hash] as const },
+  delegation: { all: ["delegation"] as const, computer: ["delegation", "computer"] as const, computers: ["delegation", "computers"] as const, here: (project: string) => ["delegation", "here", project] as const, folders: ["delegation", "folders"] as const, session: (hash: string) => ["delegation", "session", hash] as const, leave: (hash: string) => ["delegation", "leave", hash] as const },
   /** The account's personal API keys (Settings → API access). */
   personalApiKeys: { all: ["personal-api-keys"] as const },
   /** The account's webhooks (Settings → API access), and one's recent deliveries. */

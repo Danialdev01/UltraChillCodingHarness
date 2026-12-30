@@ -12,25 +12,15 @@ _Nothing here._
 
 _Nothing here._
 
-## In progress (1)
+## In progress (0)
 
-### minor polish
-
-<!-- task:4d477243-dc43-4a92-b912-60f75881ee54 -->
-- stage: in_progress · status: idle · updated: 2026-12-30T05:45:04.717Z
-
-Remove the bottom "View new created task" and at the reference, add function to preview the image. display the images, document files, urls into cards view at the reference. for video urls like youtube, tiktok, fb or instagram when the user click on the link it will open a preview sidebar for the content.
-
-References:
-
-- ![ArcoLinux_2026-12-30_08-19-40.png](references/todo/4d477243-dc43-4a92-b912-60f75881ee54/ArcoLinux_2026-12-30_08-19-40.png)
-- ![ArcoLinux_2026-12-30_08-20-07.png](references/todo/4d477243-dc43-4a92-b912-60f75881ee54/ArcoLinux_2026-12-30_08-20-07.png)
+_Nothing here._
 
 ## In review (0)
 
 _Nothing here._
 
-## Done (17)
+## Done (18)
 
 ### Update the sidebar item
 
@@ -389,6 +379,18 @@ If a session needs user input for approving plan, answering question or any othe
 References:
 
 - ![ArcoLinux_2026-12-30_08-17-02.png](references/todo/d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50/ArcoLinux_2026-12-30_08-17-02.png)
+
+### minor polish
+
+<!-- task:4d477243-dc43-4a92-b912-60f75881ee54 -->
+- stage: done · status: idle · updated: 2026-12-30T10:06:10.597Z
+
+Remove the bottom "View new created task" and at the reference, add function to preview the image. display the images, document files, urls into cards view at the reference. for video urls like youtube, tiktok, fb or instagram when the user click on the link it will open a preview sidebar for the content.
+
+References:
+
+- ![ArcoLinux_2026-12-30_08-19-40.png](references/todo/4d477243-dc43-4a92-b912-60f75881ee54/ArcoLinux_2026-12-30_08-19-40.png)
+- ![ArcoLinux_2026-12-30_08-20-07.png](references/todo/4d477243-dc43-4a92-b912-60f75881ee54/ArcoLinux_2026-12-30_08-20-07.png)
 
 ## Canceled (0)
 
