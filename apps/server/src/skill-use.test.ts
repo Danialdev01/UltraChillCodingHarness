@@ -113,6 +113,18 @@ describe("/word and trigger words", () => {
     expect(await t.use.match("u", "shipits and /compact")).toBeNull();
   });
 
+  it("finds a /name anywhere in a task's prompt, but not in a path, in code or in a chat message", async () => {
+    const { use } = await setup();
+    const names = async (text: string) => (await use.match("u", text))?.skills.map((s) => s.name) ?? [];
+    const task = "# Task: Release it\n\n## Plan\n";
+    expect(await names(`${task}Build, then /deploy, then check.`)).toEqual(["deploy"]);
+    expect(await names("# Tasks (2)\n\n## 1. One\n\n/deploy")).toEqual(["deploy"]);
+    // Asked for twice over, given once; the prompt itself is left as written.
+    expect((await use.match("u", `${task}/shipit and /deploy`))).toMatchObject({ skills: [{ name: "deploy" }], text: `${task}/shipit and /deploy` });
+    expect(await names(`${task}Edit src/deploy, /deploy/run.sh and \`/deploy\``)).toEqual([]);
+    expect(await names("then /deploy it")).toEqual([]);
+  });
+
   it("counts as permission for the turn", async () => {
     const t = await setup({ behavior: "deny" });
     await t.store.setUserMode("u", "permission");

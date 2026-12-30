@@ -755,8 +755,8 @@ function atEnd(el: HTMLTextAreaElement): boolean {
 }
 
 /**
- * The plan, in the documentation editor: `/` for blocks, Markdown in and
- * out. Saved 800 ms after the last change and on leaving; a change still
+ * The plan, in the documentation editor: `/` for skills and blocks, `@` for
+ * the project's files, Markdown in and out. Saved 800 ms after the last change and on leaving; a change still
  * waiting goes out when the panel closes.
  */
 const PlanField = React.forwardRef<
@@ -789,6 +789,8 @@ const PlanField = React.forwardRef<
       <TaskPlanEditor
         ref={ref}
         value={task.description}
+        skills
+        filesOf={task.project?.hash ?? null}
         placeholder="Add a plan — what to do, the context it needs, and how to tell it is done…"
         onChange={(markdown) => {
           latest.current = markdown

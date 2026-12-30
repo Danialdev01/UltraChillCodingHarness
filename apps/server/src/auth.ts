@@ -55,6 +55,12 @@ export interface Principal {
    */
   internal?: true;
   /**
+   * Set only by the task pipeline, on a coding turn: the part of its prompt
+   * a person wrote (the task's title and plan). Skills are looked for there,
+   * and not in the documentation and agents' words around it.
+   */
+  skillText?: string;
+  /**
    * A new device waiting for approval (plan9 §E): it may only ask whether it
    * has been let in, or sign out. Every route but those refuses it.
    */

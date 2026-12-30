@@ -27,6 +27,7 @@ export * from "./note-links.js";
 export * from "./note-query.js";
 export * from "./tasks.js";
 export * from "./keys.js";
+export * from "./env-ref.js";
 export * from "./text-replacement.js";
 export * from "./stop-reasons.js";
 export * from "./project-command-limits.js";

@@ -104,6 +104,13 @@ describe("statusOf", () => {
     expect(statusOf(session({ status: "paused" }), "running")).toBe("running")
   })
 
+  it("waits for a person when the list says so, in a turn or after one, but not over a pause", () => {
+    expect(statusOf(session({ status: "running", awaiting: true }))).toBe("waiting_input")
+    expect(statusOf(session({ lastTurn: "done", awaiting: true }))).toBe("waiting_input")
+    expect(statusOf(session({ status: "paused", awaiting: true }))).toBe("paused")
+    expect(statusOf(session({ status: "running", awaiting: true }), "running")).toBe("running")
+  })
+
   it("prefers what it heard live", () => {
     const s = session({ lastTurn: "done" })
     expect(statusOf(s, "running")).toBe("running")

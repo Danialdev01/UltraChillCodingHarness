@@ -46,6 +46,7 @@ import {
   XIcon,
   RepeatIcon,
   FolderIcon,
+  KeyRoundIcon,
 } from "lucide-react";
 
 import { DRAG_TYPE as TREE_DRAG_TYPE, useFilesPanel } from "@/components/files-panel";
@@ -100,8 +101,11 @@ import { PullRefsProvider } from "@/components/pull-ref";
 import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";
 import { fetchHarnessSettings, resumeSessionNow } from "@/lib/workspace-api";
 import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults";
-import { cliContextWindow } from "@ucch/protocol/plain";
+import { cliContextWindow, isEnvUseTool } from "@ucch/protocol/plain";
+import { projectQueries } from "@/lib/queries/project-data";
+import { useLiveResource } from "@/lib/realtime";
 import { AgentsProgress, TurnProgress } from "@/components/turn-progress";
+import { EnvPermissionCard } from "@/components/env/env-permission-card";
 import { PermissionPromptCard } from "@/components/permission-prompt";
 import { subagentConversation, subagentParentRequest } from "@/lib/subagent-chat";
 import { type ReviewModelChoice } from "@/components/peer-review-card";
@@ -168,6 +172,8 @@ import { readRatings, writeRating, type Rating } from "@/lib/chat-feedback";
 import { codeChatPrompt, type CodeReference } from "@/lib/code-chat";
 import { basename, dirname } from "@/lib/files-api";
 import { flattenEntries } from "@/lib/file-tree";
+import { envQueryOf, envVarProblem, insertEnvMention, matchEnvVars, matchesEnvEntry, openEnvList } from "@/lib/env-mention";
+import { fetchEnvUse } from "@/lib/env-api";
 import { insertDroppedMentions, insertMention, mentionAt, rankEntries, type Mention } from "@/lib/file-mention";
 import {
   AGENT_MENTION_MAX,
@@ -1555,6 +1561,14 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     () => (menu?.kind === "mention" ? rankEntries(mentionEntries, menu.mention.query) : []),
     [menu, mentionEntries],
   );
+  // `@`: the project's environment variables, by name, read once the menu first opens.
+  const [varsWanted, setVarsWanted] = useState(false);
+  useEffect(() => {
+    if (menu?.kind === "mention") setVarsWanted(true);
+  }, [menu]);
+  const envList = projectQueries.env(project.hash);
+  const envQuery = useQuery({ queryKey: envList.queryKey, queryFn: envList.queryFn, enabled: varsWanted });
+  const envVars = envQuery.data?.vars ?? [];
   // `#`: the project's pull requests, read once the menu first opens.
   const [pullsWanted, setPullsWanted] = useState(false);
   useEffect(() => {
@@ -1609,6 +1623,18 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // window -- is a chance the caret has left the menu's word.
   useEffect(trackMenus, [draft, trackMenus]);
   useEffect(() => setMenuIndex(0), [menu]);
+
+  // An agent's use of an environment variable has its own card, read from the
+  // server rather than the log: it outlives the turn that asked.
+  const toolPrompt = prompts.find((prompt) => !isEnvUseTool(prompt.toolName));
+  const envPrompts = prompts.length - (toolPrompt ? 1 : 0);
+  const envUseQuery = useQuery({ queryKey: qk.keys.use(project.hash), queryFn: () => fetchEnvUse(project.hash), enabled: Boolean(threadId) });
+  const refetchEnvUse = envUseQuery.refetch;
+  useEffect(() => {
+    if (envPrompts > 0) void refetchEnvUse();
+  }, [envPrompts, refetchEnvUse]);
+  useLiveResource("keys", () => void refetchEnvUse(), project.id);
+  const envRequest = threadId ? envUseQuery.data?.requests.find((request) => request.threadId === threadId) : undefined;
 
   // The turn a next prompt is guessed after: one that ended by itself, with
   // nothing waiting on an answer. A subagent's session is its parent's to lead.
@@ -2682,6 +2708,41 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     }
     if (menu.kind === "mention") {
       const { mention } = menu;
+      const varRows = (query: string) => matchEnvVars(envVars, query).map((variable) => {
+        const problem = envVarProblem(variable, envVars);
+        return {
+          row: {
+            key: `env:${variable.id}`,
+            icon: <KeyRoundIcon className="text-muted-foreground size-4 shrink-0" />,
+            label: variable.name,
+            detail: problem ?? variable.tags.join(", "),
+            disabled: problem !== null,
+          },
+          pick: () => {
+            const el = draftRef.current;
+            if (!el || problem) return;
+            const next = insertEnvMention(draft, mention, el.selectionStart, variable.name);
+            replaceDraft(next.text, next.caret);
+          },
+        };
+      });
+      const envName = envQueryOf(mention);
+      if (envName !== null) return varRows(envName);
+      const envEntry = envVars.length > 0 && matchesEnvEntry(mention.query) ? [{
+        row: {
+          key: "env",
+          icon: <KeyRoundIcon className="text-muted-foreground size-4 shrink-0" />,
+          label: "Environment variables",
+          detail: "Let the AI use a saved key without seeing it",
+        },
+        pick: () => {
+          const el = draftRef.current;
+          if (!el) return;
+          const next = openEnvList(draft, mention, el.selectionStart);
+          replaceDraft(next.text, next.caret);
+        },
+      }] : [];
+      const namedVars = mention.query.length >= 2 ? varRows(mention.query).slice(0, 5) : [];
       const agents = matchAgentMentions(mention.query).map((agent) => ({
         row: {
           key: `agent:${agent.name}`,
@@ -2696,7 +2757,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           replaceDraft(next.text, next.caret);
         },
       }));
-      return [...agents, ...mentionResults.map((entry) => ({
+      return [...agents, ...envEntry, ...namedVars, ...mentionResults.map((entry) => ({
         row: {
           key: entry.path,
           icon: <FileTypeIcon name={entry.name} kind={entry.kind} />,
@@ -3285,10 +3346,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               when it appears and goes. */}
           {/* One at a time, oldest first: the CLI blocks on each in turn,
               so answering the first is what unblocks the rest. */}
-          {prompts[0] && (
+          {envRequest && (
+            <EnvPermissionCard key={envRequest.id} request={envRequest} projectHash={project.hash} onAnswered={() => void envUseQuery.refetch()} />
+          )}
+          {toolPrompt && (
             <PermissionPromptCard
-              key={prompts[0].requestId}
-              prompt={prompts[0]}
+              key={toolPrompt.requestId}
+              prompt={toolPrompt}
               onReply={replyPermission}
             />
           )}
@@ -3492,7 +3556,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 selected={menuIndex}
                 empty={
                   menu.kind === "mention"
-                    ? "No matching files"
+                    ? envQueryOf(menu.mention) !== null ? "No matching environment variables" : "No matching files"
                     : menu.kind === "agent"
                       ? "No matching models"
                     : "No matching commands — Enter sends this as a message"

@@ -11,6 +11,8 @@ import {
 } from "@ucch/protocol";
 import { UnreadableVault, WrongProjectKey } from "./env-vault.js";
 import { AlreadyConfigured, NotConfigured, NotReady, TooManyVars, type EnvVarService } from "./env-vars.js";
+import { EnvSpecError } from "./env-request.js";
+import type { EnvUseService } from "./env-use.js";
 import { SlidingWindow } from "./step-up.js";
 import type { ProjectSummary } from "./workspaces.js";
 
@@ -22,6 +24,8 @@ export interface EnvRouteDeps {
   /** Who is asking, for the wrong-key limit; null falls back to the project alone. */
   userFor(request: ProjectRequest): Promise<string | null>;
   env: EnvVarService;
+  /** The agents' uses waiting for a person, and the approvals that hold. */
+  use: Pick<EnvUseService, "pending" | "grants" | "approve" | "deny" | "revoke">;
   now?: () => number;
 }
 
@@ -51,6 +55,8 @@ const Setup = z.object({ projectKey: ProjectKey });
 const Change = z.object({ oldKey: GivenKey, newKey: ProjectKey });
 const Unlock = z.object({ projectKey: GivenKey });
 const VarCreate = z.object({ projectKey: GivenKey, name: Name, value: Value, tags: Tags.optional(), url: Url.optional() });
+const Approve = z.object({ projectKey: GivenKey, scope: z.enum(["once", "session"]) });
+const Deny = z.object({ message: z.string().trim().max(2_000).optional() });
 const VarPatch = z
   .object({ projectKey: GivenKey, name: Name.optional(), value: Value.optional(), tags: Tags.optional(), url: Url.optional() })
   .refine(({ projectKey: _k, ...p }) => Object.values(p).some((v) => v !== undefined), { message: "nothing to change" });
@@ -104,6 +110,7 @@ export function registerEnvRoutes(app: FastifyInstance, deps: EnvRouteDeps): voi
       if (error instanceof AlreadyConfigured) return reply.code(409).send({ error: error.message, code: "already_configured" });
       if (error instanceof NotReady) return reply.code(409).send({ error: error.message, code: "not_ready" });
       if (error instanceof TooManyVars) return reply.code(409).send({ error: error.message });
+      if (error instanceof EnvSpecError) return reply.code(409).send({ error: error.message });
       if (error instanceof UnreadableVault) return reply.code(409).send({ error: error.message, code: "unreadable" });
       throw error;
     }
@@ -220,6 +227,50 @@ export function registerEnvRoutes(app: FastifyInstance, deps: EnvRouteDeps): voi
       reply.header("cache-control", "no-store");
       return { value };
     });
+  });
+
+  // The agents' uses of these variables. The project key arrives here, in
+  // the body, and nowhere else: never as a chat command or an event.
+  const noRequest = { error: "this request was already answered or is gone" };
+
+  app.get<{ Params: Hash }>("/api/projects/:hash/env/requests", async (request, reply) => {
+    const project = await projectFor(request);
+    if (!project) return reply.code(404).send(notFound);
+    return guarded(request, reply, project, async () => ({ requests: await deps.use.pending(project.id), grants: await deps.use.grants(project.id) }));
+  });
+
+  type HashAndId = { hash: string; id: string };
+  app.post<{ Params: HashAndId }>("/api/projects/:hash/env/requests/:id/approve", async (request, reply) => {
+    const project = await projectFor(request);
+    const userId = await deps.userFor(request);
+    if (!project || !userId) return reply.code(404).send(notFound);
+    if (!VarId.safeParse(request.params.id).success) return reply.code(404).send(noRequest);
+    const body = parse(Approve, request.body, reply);
+    if (!body) return reply;
+    return guarded(request, reply, project, async () => {
+      const done = await deps.use.approve({ projectId: project.id, id: request.params.id, userId, ...body });
+      if (!done) return reply.code(409).send(noRequest);
+      wrongKeys.clear(await limitKey(request, project));
+      return done;
+    });
+  });
+
+  app.post<{ Params: HashAndId }>("/api/projects/:hash/env/requests/:id/deny", async (request, reply) => {
+    const project = await projectFor(request);
+    const userId = await deps.userFor(request);
+    if (!project || !userId) return reply.code(404).send(notFound);
+    if (!VarId.safeParse(request.params.id).success) return reply.code(404).send(noRequest);
+    const body = parse(Deny, request.body ?? {}, reply);
+    if (!body) return reply;
+    const denied = await deps.use.deny({ projectId: project.id, id: request.params.id, userId, message: body.message || undefined });
+    return denied ? reply.code(204).send() : reply.code(409).send(noRequest);
+  });
+
+  app.delete<{ Params: HashAndId }>("/api/projects/:hash/env/grants/:id", async (request, reply) => {
+    const project = await projectFor(request);
+    const userId = await deps.userFor(request);
+    if (!project || !userId) return reply.code(404).send(notFound);
+    return deps.use.revoke(project.id, request.params.id, userId) ? reply.code(204).send() : reply.code(404).send({ error: "this approval has already ended" });
   });
 }
 

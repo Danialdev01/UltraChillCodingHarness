@@ -74,9 +74,14 @@ export function triggerProblem(word: string): string | null {
   return null;
 }
 
+/** How a message opened from a task begins (`describeTask` on the server, `tasksPrompt` in the browser). */
+const TASK_PROMPT = /^# Task(?:: |s \(\d+\)\n)/;
+
 /**
  * The skills a person's message asks for: a leading `/word` (a trigger or a
- * name), and every trigger word written whole anywhere in it.
+ * name), and every trigger word written whole anywhere in it. A task's
+ * prompt opens with its title, so there a `/word` counts wherever the plan
+ * has it; one inside a path or in code quotes does not.
  */
 export function matchSkillTriggers(
   text: string,
@@ -90,7 +95,17 @@ export function matchSkillTriggers(
     if (skill) command = { name: skill.name, rest: text.slice(slash[0].length).trim() };
   }
   const words = new Set(text.toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []);
-  const mentioned = skills.filter((s) => s.trigger && words.has(s.trigger) && s.name !== command?.name).map((s) => s.name);
+  const picked = new Set<string>();
+  if (TASK_PROMPT.test(text)) {
+    for (const match of text.matchAll(/(?<=^|[\s(])\/([a-z0-9][a-z0-9-]*)(?=[\s).,;:!?]|$)/gi)) {
+      const word = match[1]!.toLowerCase();
+      const skill = skills.find((s) => s.trigger === word) ?? skills.find((s) => s.name === word);
+      if (skill && !(BUILTIN_SLASH_NAMES as readonly string[]).includes(word)) picked.add(skill.name);
+    }
+  }
+  const mentioned = skills
+    .filter((s) => (picked.has(s.name) || (s.trigger && words.has(s.trigger))) && s.name !== command?.name)
+    .map((s) => s.name);
   return { command, mentioned };
 }
 

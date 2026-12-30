@@ -1962,7 +1962,9 @@ const PresenceChanged = z.object({
  *
  * `failed` is a turn that failed or was cut off by a limit; `idle` one that
  * was stopped, or a message that never became a turn. `waiting` is a running
- * turn held on a permission prompt; `running` follows once it is answered.
+ * turn held on a prompt; `running` follows once it is answered. With `ended`,
+ * no turn is open: the session waits for the person between turns (a plan to
+ * approve, questions, a choice card).
  * `paused` is a turn frozen for server resources, or one stopped for them
  * (or by a restart) that continues by itself (plan6).
  */
@@ -1974,6 +1976,7 @@ const ProjectActivity = z.object({
   projectId: z.string().uuid(),
   threadId: z.string().uuid(),
   state: ProjectActivityState,
+  ended: z.literal(true).optional(),
 });
 
 export const LiveResource = z.enum([

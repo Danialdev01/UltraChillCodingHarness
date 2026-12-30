@@ -9,7 +9,7 @@ import type { Task } from "@/lib/tasks-api"
  * A session's task queue (`/api/threads/:id/queue`): planned tasks the
  * server sends one after the other in that session, each once the turn
  * before it has ended. Kept on the server, so it carries on with the tab
- * closed; a server restart ends it.
+ * closed, and after a server restart.
  */
 export type QueueItemState = "waiting" | "running" | "done" | "failed" | "cancelled" | "skipped"
 export type QueueStatus = "running" | "stopping" | "stopped" | "done" | "failed"
@@ -28,6 +28,8 @@ export interface SessionQueueView {
   startedBy: string
   startedAt: string
   endedAt: string | null
+  /** Why it stopped before its end, when nobody asked it to. */
+  reason?: string
 }
 
 export interface QueueAgent {
@@ -40,6 +42,26 @@ export const queueKey = (threadId: string) => ["session-queue", threadId] as con
 
 export function queueActive(queue: SessionQueueView | null | undefined): boolean {
   return queue?.status === "running" || queue?.status === "stopping"
+}
+
+/** How far the queue has got, in a line: "3 of 4 done · 1 failed". */
+export function queueSummary(queue: SessionQueueView): string {
+  const count = (state: QueueItemState) => queue.items.filter((i) => i.state === state).length
+  const failed = count("failed")
+  const total = queue.items.length
+  const progress = `${count("done")} of ${total} done${failed ? ` · ${failed} failed` : ""}`
+  switch (queue.status) {
+    case "running":
+      return progress
+    case "stopping":
+      return `stopping after the current task · ${progress}`
+    case "stopped":
+      return `stopped · ${progress}`
+    case "failed":
+      return `stopped: ${queue.reason ?? "a task failed"} · ${progress}`
+    case "done":
+      return count("done") === total ? `all ${total} done` : `finished · ${progress}`
+  }
 }
 
 async function call(threadId: string, method: string, body?: unknown): Promise<SessionQueueView | null> {

@@ -55,6 +55,8 @@ function recorder({ claimed = true }: { claimed?: boolean } = {}) {
   };
 
   const tx = {
+    // The thread's open asks (`projectAsks`): no row, so nothing to write.
+    select: () => ({ from: () => ({ where: () => ({ for: () => Promise.resolve([]) }) }) }),
     insert: (table: unknown) => ({
       values: (values: Record<string, unknown>) => {
         const statement: Statement = { op: "insert", table: name(table), values };

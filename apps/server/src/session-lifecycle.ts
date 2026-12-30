@@ -73,6 +73,11 @@ export interface SessionLifecycleDeps {
   deleteThread(threadId: string, onlyIfEmpty?: boolean): Promise<void | boolean>;
   /** The token for origin (null when it does not apply) and whose name commits carry. */
   credentials(projectId: string): Promise<{ auth: GitAuth | null; author: GitAuthor }>;
+  /**
+   * A settle is about to delete the session's row (it had nothing of its own
+   * to merge). What it returns runs once the row is gone. Never throws.
+   */
+  onSettleRemoves?(session: SessionRecord): Promise<() => Promise<void>>;
   /** Tells the project's open views. Never throws. */
   announce(projectId: string, event: DomainEvent): Promise<void>;
   onCleanupError?(error: unknown, session: SessionRecord): void;
@@ -207,7 +212,9 @@ export class SessionLifecycle {
       return outcome;
     }
     if (!tree || !session.branch || inspection.sharers.count > 0) {
+      const removed = await this.deps.onSettleRemoves?.(session);
       await this.#remove(session, null, inspection.sharers.count > 0);
+      await removed?.();
       return { state: "removed" };
     }
 

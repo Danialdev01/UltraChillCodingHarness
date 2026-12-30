@@ -21,6 +21,8 @@ export interface SidebarSession {
   provider: string | null
   model: string | null
   lastTurn: "done" | "failed" | "stopped" | null
+  /** It waits for a person: an approval, questions, a plan, a choice. */
+  awaiting?: boolean
   /** Its subagents still running; background ones outlive its turn. */
   activeAgents?: number
   branch: string | null
@@ -110,6 +112,7 @@ export function statusOf(session: SidebarSession, live?: LiveTurnState): Session
   }
   // Frozen for the server's limits, or waiting to continue after them or a restart.
   if (session.status === "paused" || session.pausedFor) return "paused"
+  if (session.awaiting) return "waiting_input"
   if (session.status === "queued") return "queued"
   if (session.status === "running" || session.status === "cancelling") return "running"
   if (agentsOut) return "running"

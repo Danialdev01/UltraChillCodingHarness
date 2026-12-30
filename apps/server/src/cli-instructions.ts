@@ -25,6 +25,7 @@ import {
   type ReasoningEffort,
   skillCatalogUpdate,
   type SessionPrefix,
+  ENV_TOOLS_GUIDE,
 } from "@ucch/protocol";
 import { ompBridgeGuide } from "@ucch/providers";
 import { COLLABORATION_GUIDE } from "./agent-messaging.js";
@@ -153,6 +154,8 @@ export interface CliInstructionsInput {
   imageTools?: boolean;
   /** The browser tools are on the turn: on the bridge (Claude Code, Codex), or OMP's host tools. */
   browserTools?: boolean;
+  /** The `env_*` tools are on the turn: on the bridge (Claude Code, Codex), or OMP's host tools. */
+  envTools?: boolean;
   /** `use_skill` is on the turn: on the bridge (Claude Code, Codex), or OMP's host tools. */
   skillTools?: boolean;
   /** `output_search` / `output_read` are on the turn (plan12): the instructions explain the hidden-output marker. */
@@ -223,6 +226,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       input.codeIndexTools ? CODE_INDEX_RULES : null,
       input.codeIndexTools ? (input.codeIndexMap ?? null) : null,
       input.imageTools ? IMAGE_TOOL_GUIDE : null,
+      input.envTools ? ENV_TOOLS_GUIDE : null,
       outputGuide,
       input.skillTools ? (input.skills ?? null) : null,
       input.skillChat ? SKILL_CHAT_RULES : null,
@@ -259,6 +263,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
         input.knowledgeTools ? KNOWLEDGE_TOOLS_GUIDE : null,
         input.codeIndexTools ? CODE_INDEX_RULES : null,
         input.imageTools ? IMAGE_TOOL_GUIDE : null,
+        input.envTools ? ENV_TOOLS_GUIDE : null,
         outputGuide,
       ]
         .filter((part): part is string => Boolean(part))

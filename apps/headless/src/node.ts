@@ -201,7 +201,7 @@ export class HeadlessNode {
       log: this.log,
       credentials: this.options.credentials ? this.options.credentials(this) : this.creds,
     }));
-    const ptys = (this.ptys = ptyHandlers({ root: this.config.workspaceRoot, consoleCwd: this.config.dataDir, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }));
+    const ptys = (this.ptys = ptyHandlers({ root: this.config.workspaceRoot, consoleCwd: this.config.dataDir, scopeClear: proc.scopeClear, paths: { root: this.config.workspaceRoot, bridge: this.bridgeSocket }, ...(this.options.ptySpawn ? { spawn: this.options.ptySpawn } : {}) }));
     return {
       ...fsHandlers(this.config.workspaceRoot, { ...(this.options.onFsChange ? { onChange: this.options.onFsChange } : {}) }),
       ...watches,

@@ -71,6 +71,12 @@ export interface ToolContext {
    * Bound by the server to the turn's owner. Absent withholds the tool.
    */
   skills?: (name: string) => Promise<string | null | { error: string }>;
+  /**
+   * The project's environment variables, for `env_*`. Bound by the server,
+   * which holds the values and asks a person before every use. Absent
+   * withholds the tools.
+   */
+  env?: (name: string, args: Record<string, unknown>, context: Pick<ToolContext, "threadId" | "turnId" | "toolUseId" | "signal">) => Promise<ToolResult>;
   projectId: string;
   threadId: string;
   turnId: string;

@@ -137,3 +137,11 @@ Docker here, so both show "not connected". The gateway is tested in `apps/server
 Sign in with `DEFAULT_USER_EMAIL` / `DEFAULT_USER_PASSWORD` from `.env` (DEV_AUTH_BYPASS is also on).
 Set `PUBLIC_WEB_ORIGIN` in `.env` to the preview's origin (`https://p4001-<hash>.<domain>`),
 or the API rejects POSTs (sign-in included) from it with 403.
+
+## Environment variables in the agent's hands
+
+- The flow: `env_*` tool, `AgentTurnReactor.#useEnv`, `EnvUseService.call` (`apps/server/src/env-use.ts`), card, `POST /api/projects/:hash/env/requests/:id/approve`. The card reads `GET .../env/requests`, not the log, since it outlives its turn; `agent.permission_requested` is recorded only so the session shows as waiting.
+- Never add a way to answer through `thread.permission_reply`: the project key would travel in a command.
+- A value is compared by its ciphertext (`Held.cipher`), so any change to the variable or project key ends approvals.
+- Anything new that returns output from a use goes through `EnvMasker` before it is cut or stored. `env-use.pg.test.ts` searches the whole database for a planted value.
+- Known limits: an approved command can leak on purpose; processes of the same user can read a running command's environment; an agent that edits `env.val` could swap two variables' ciphertexts under their names.

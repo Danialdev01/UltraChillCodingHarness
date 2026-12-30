@@ -19,6 +19,8 @@ import { useWidgetHost } from "@/lib/widget-host"
 import { streamingCut } from "@/lib/streaming-markdown"
 import { isWidgetLanguage, parseWidgetFence } from "@ucch/protocol/plain"
 import { PullRef } from "@/components/pull-ref"
+import { EnvRefChip } from "@/components/env/env-ref"
+import { ENV_HREF, remarkEnvRefs } from "@/lib/remark-env-refs"
 import { PULL_HREF, remarkPullRefs } from "@/lib/remark-pull-refs"
 
 /**
@@ -41,7 +43,7 @@ import { PULL_HREF, remarkPullRefs } from "@/lib/remark-pull-refs"
  * with the app's own colour tokens, which a generic prose stylesheet sized
  * for an article does not.
  */
-const REMARK_PLUGINS = [remarkGfm, remarkBreaks, remarkPullRefs]
+const REMARK_PLUGINS = [remarkGfm, remarkBreaks, remarkPullRefs, remarkEnvRefs]
 
 const COMPONENTS: Components = {
   h1: ({ children }) => (
@@ -74,6 +76,7 @@ const COMPONENTS: Components = {
   a: ({ href, children }) => {
     // `#123` in prose: a pull request, with its card on hover.
     if (href?.startsWith(PULL_HREF)) return <PullRef number={Number(href.slice(PULL_HREF.length))} />
+    if (href?.startsWith(ENV_HREF)) return <EnvRefChip name={href.slice(ENV_HREF.length)} />
     // A citation of a project file opens it here; it is not a URL.
     const file = parseFileHref(href)
     if (file) {
@@ -210,7 +213,7 @@ export function FileLink({
  * scheme and drop it), anything else through the default filter.
  */
 function urlTransform(url: string): string {
-  if (/^ucch-pull:\d+$/.test(url)) return url
+  if (/^ucch-pull:\d+$/.test(url) || /^ucch-env:[\w.-]+$/.test(url)) return url
   return parseFileHref(url) ? url : defaultUrlTransform(url)
 }
 

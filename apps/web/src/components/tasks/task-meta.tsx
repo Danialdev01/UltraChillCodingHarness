@@ -100,6 +100,15 @@ export function readableReason(reason: string): string {
   })
 }
 
+/** "Starts Dec 29, 6:00 PM" for a task held only by its start time: short, so a narrow card does not cut the time off. */
+function startsAt(task: Task): string | null {
+  if (task.runSchedule?.kind !== "at") return null
+  const at = new Date(task.runSchedule.at)
+  if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) return null
+  const year = at.getFullYear() === new Date().getFullYear() ? undefined : "numeric"
+  return `Starts ${at.toLocaleString(undefined, { month: "short", day: "numeric", year, hour: "numeric", minute: "2-digit" })}`
+}
+
 /** What is happening to a task now, in a few words, or null when there is nothing to say. */
 export function TaskStatusLine({ task, className }: { task: Task; className?: string }) {
   const base = cn("inline-flex min-w-0 items-center gap-1 text-xs", className)
@@ -115,7 +124,7 @@ export function TaskStatusLine({ task, className }: { task: Task; className?: st
       return (
         <span className={cn(base, "text-muted-foreground")} title={task.waitingReason ? readableReason(task.waitingReason) : undefined}>
           <ClockIcon className="size-3 shrink-0" />
-          <span className="truncate">{task.waitingReason ? readableReason(task.waitingReason) : "Waiting"}</span>
+          <span className="truncate">{startsAt(task) ?? (task.waitingReason ? readableReason(task.waitingReason) : "Waiting")}</span>
         </span>
       )
     case "needs_input":

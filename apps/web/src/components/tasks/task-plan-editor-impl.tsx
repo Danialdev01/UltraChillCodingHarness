@@ -1,12 +1,19 @@
 "use client"
 
 import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
 import { EditorContent, useEditor, type Editor } from "@tiptap/react"
 
 import { BlockHandles, type BlockHover } from "@/components/notes/extensions/block-handle"
 import { NoteBubbleMenu } from "@/components/notes/extensions/bubble-menu"
 import { buildExtensions } from "@/components/notes/extensions"
 import { SlashMenu, type SlashMenuState } from "@/components/notes/extensions/slash-command"
+import { flattenEntries, type TreeEntry } from "@/lib/file-tree"
+import { projectQueries } from "@/lib/queries/project-data"
+import { qk } from "@/lib/query-keys"
+import { fetchSkills } from "@/lib/skills-api"
+import { skillCommands } from "@/lib/slash-commands"
+import { FileMention, skillItems } from "./plan-mentions"
 
 /** What the panel can ask of the plan editor. */
 export interface TaskPlanEditorHandle {
@@ -26,6 +33,10 @@ export interface TaskPlanEditorProps {
   onExitTop?(): void
   /** The drag handles beside each block; off where there is no room for them. */
   blockHandles?: boolean
+  /** The person's skills in the `/` menu: `/word` in a task's plan loads that skill when the task runs. */
+  skills?: boolean
+  /** `@` tags this project's files and folders; null while no project is chosen, left out for no `@` menu. */
+  filesOf?: string | null
 }
 
 /**
@@ -37,10 +48,11 @@ const NOT_IN_A_TASK = ["page", "image", "whiteboard", "drawio", "columns2", "col
 /**
  * A task's plan, written in the same editor as the documentation pages:
  * the `/` block menu, the bubble menu, block handles, Markdown paste. It
- * is kept as Markdown, which is what the agent reads.
+ * is kept as Markdown, which is what the agent reads. A task's own plan also
+ * offers skills under `/` and the project's files under `@`.
  */
 export const TaskPlanEditorImpl = React.forwardRef<TaskPlanEditorHandle, TaskPlanEditorProps>(function TaskPlanEditorImpl(
-  { value, onChange, onBlur, placeholder, readOnly, onExitTop, blockHandles = true },
+  { value, onChange, onBlur, placeholder, readOnly, onExitTop, blockHandles = true, skills = false, filesOf },
   ref,
 ) {
   const [slash, setSlash] = React.useState<SlashMenuState | null>(null)
@@ -57,22 +69,54 @@ export const TaskPlanEditorImpl = React.forwardRef<TaskPlanEditorHandle, TaskPla
   /** The Markdown this editor last sent or was given: an echo of it is not a change. */
   const known = React.useRef(value)
 
+  const skillsQuery = useQuery({ queryKey: qk.skills.all, queryFn: fetchSkills, enabled: skills && !readOnly })
+  const extra = React.useMemo(() => (skills ? skillItems(skillCommands(skillsQuery.data?.skills ?? [])) : []), [skills, skillsQuery.data])
+  const extraRef = React.useRef(extra)
+  extraRef.current = extra
+
+  const tree = projectQueries.filesTree(filesOf ?? "")
+  const treeQuery = useQuery({ queryKey: tree.queryKey, queryFn: tree.queryFn, enabled: !!filesOf && !readOnly })
+  const entries = React.useMemo<readonly TreeEntry[]>(() => (filesOf && treeQuery.data ? flattenEntries(treeQuery.data.tree) : []), [filesOf, treeQuery.data])
+  const files = React.useRef({ entries, empty: "" })
+  files.current = {
+    entries,
+    empty: !filesOf
+      ? "Choose a project to tag its files"
+      : treeQuery.isPending
+        ? "Loading the project’s files…"
+        : treeQuery.isError
+          ? "Could not load the project’s files"
+          : "No matching file or folder",
+  }
+  const tagsFiles = filesOf !== undefined
+
   // Built once: a new list on every render would reconfigure the view per keystroke.
   const extensions = React.useMemo(
-    () =>
-      buildExtensions(
+    () => [
+      ...buildExtensions(
         {
           context: { pickImage: () => {}, createPage: async () => "" },
           onState: setSlash,
           onKeyDown: (event) => slashKeydown.current(event),
           exclude: NOT_IN_A_TASK,
+          extra: () => extraRef.current,
         },
         { onHover: setHover },
         undefined,
         undefined,
         placeholder,
       ),
-    [placeholder],
+      ...(tagsFiles
+        ? [
+            FileMention.configure({
+              files: () => files.current,
+              onState: setSlash,
+              onKeyDown: (event) => slashKeydown.current(event),
+            }),
+          ]
+        : []),
+    ],
+    [placeholder, tagsFiles],
   )
 
   const editor = useEditor(

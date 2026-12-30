@@ -20,7 +20,7 @@ This is for a UCCH server. The desktop app's own local server answers only its w
 | Read only | every `GET`, live events included |
 | Read & write | also change projects, files, git, tasks and notes, and run agents and terminals |
 
-A key has your role in each workspace, and no more. No key can change your account, sign devices in, read stored secrets (such as the values of a project's environment variables), manage keys or webhooks, or manage the server. Sign in for those.
+A key has your role in each workspace, and no more. No key can change your account, sign devices in, read stored secrets (such as the values of a project's environment variables), approve an agent's use of one, manage keys or webhooks, or manage the server. Sign in for those.
 
 **Treat a read & write key like a password.** It can run agents and terminals, so it reaches whatever your projects' code can, including secrets that code is given. Keep it on your app's server, never in a web page.
 

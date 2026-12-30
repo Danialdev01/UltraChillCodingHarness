@@ -2774,3 +2774,30 @@ export const delegationGrants = pgTable(
   },
   (t) => [index("delegation_grants_node_idx").on(t.nodeId)],
 );
+
+/**
+ * An agent's uses of the project's environment variables that a person is
+ * asked about (`apps/server/src/env-use.ts`). `spec` is the exact request
+ * or command, with `@{ENV-NAME}` where a value goes: no value and no
+ * project key is ever kept here.
+ */
+export const envUseRequests = pgTable(
+  "env_use_requests",
+  {
+    id: uuid("id").primaryKey(),
+    projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+    turnId: uuid("turn_id"),
+    /** `EnvUseSpec`. */
+    spec: jsonb("spec").$type<Record<string, unknown>>().notNull(),
+    /** sha256 of `spec` and the variables' ids: the same use asked again finds its open request. */
+    fingerprint: text("fingerprint").notNull(),
+    variables: jsonb("variables").$type<{ id: string; name: string }[]>().notNull(),
+    /** `pending`, `approved` (not used yet), `used`, `denied` or `cancelled`. */
+    status: text("status").notNull().default("pending"),
+    answeredByUserId: uuid("answered_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("env_use_requests_thread_idx").on(t.threadId, t.status), index("env_use_requests_project_idx").on(t.projectId, t.status)],
+);

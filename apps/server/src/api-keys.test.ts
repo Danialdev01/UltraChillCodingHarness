@@ -56,6 +56,9 @@ describe("apiKeyRefusal", () => {
   it("refuses stored secrets to every key", () => {
     const refused = [
       ["POST", "/api/projects/:hash/env/vars/:varId/reveal"],
+      ["POST", "/api/projects/:hash/env/requests/:id/approve"],
+      ["POST", "/api/projects/:hash/env/requests/:id/deny"],
+      ["DELETE", "/api/projects/:hash/env/grants/:id"],
       ["POST", "/api/projects/:hash/env/unlock"],
       ["PUT", "/api/projects/:hash/env/project-key"],
       ["PUT", "/api/settings/github"],

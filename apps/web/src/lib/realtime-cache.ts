@@ -126,7 +126,7 @@ export function cacheEffect(event: DomainEvent): CacheEffect {
     // the sidebar's counts and dots. A project open here hears the turn's
     // own events too; the sink folds the two into one refetch.
     case "project.activity":
-      if (event.state === "queued" || event.state === "running" || event.state === "waiting") return NONE
+      if (event.state === "queued" || event.state === "running" || (event.state === "waiting" && !event.ended)) return NONE
       return { invalidate: [qk.sessions.all], deferred: [qk.bootstrap()] }
     // A message that never became a turn: the session's status is idle again.
     case "turn.dequeued":

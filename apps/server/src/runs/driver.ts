@@ -89,6 +89,8 @@ export interface RunAgent {
   ): Promise<boolean>;
 }
 
+const ENV_WAITING = "The use of an environment variable is waiting for approval.";
+
 export interface RunDriverOptions {
   db: Database;
   store: EventStore;
@@ -103,6 +105,8 @@ export interface RunDriverOptions {
    * for everything but `windows`, `gpu` and `signing`.
    */
   capabilities?: ((run: { projectId: string; createdByUserId: string | null }) => Promise<Set<string>>) | undefined;
+  /** Whether a session has a use of an environment variable nobody has answered (`env-use.ts`): it outlives its turn. */
+  envWaits?: ((threadId: string) => Promise<boolean>) | undefined;
   onError: (error: unknown) => void;
   now?: () => Date;
   /** How often runs nobody woke are looked at again. */
@@ -399,6 +403,8 @@ export class RunDriver implements Reactors {
         return;
       }
       if (current.status === "paused") return;
+      // Ended to wait for a person: their answer carries the same session on.
+      if (await this.options.envWaits?.(threadId)) return this.#wait(current, "question", null, ENV_WAITING);
       if (current.sessionOpen) {
         // The provider let it down, not the work: no strike towards `no_progress`.
         await this.#endSession(current, end.failed ? "failed" : "completed", end.category ? isRetryableFailure(end.category) : false);
@@ -510,6 +516,7 @@ export class RunDriver implements Reactors {
       if (thread.resume.reason !== "run") await this.#wait(run, waitReasonOf(thread.resume.reason), thread.resume.at);
       return;
     }
+    if (await this.options.envWaits?.(run.threadId)) return this.#wait(run, "question", null, ENV_WAITING);
     // A session with no turn left in it: closed before anything else is decided.
     if (run.sessionOpen) {
       await this.#endSession(run, "interrupted", await this.#continueLost(run));

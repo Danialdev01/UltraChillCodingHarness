@@ -1,0 +1,1 @@
+ALTER TABLE "threads" ADD COLUMN "open_asks" jsonb;

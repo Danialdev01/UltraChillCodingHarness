@@ -138,6 +138,7 @@ export class RoutedExecutor implements Executor {
       TERM: "dumb",
     };
     for (const [k, v] of Object.entries(this.options.extraEnv?.() ?? {})) if (typeof v === "string") env[k] = toNodePaths(v, mainRoot);
+    Object.assign(env, options.env);
     const cap = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
     const stdout = new Capture(cap);
     const stderr = new Capture(cap);

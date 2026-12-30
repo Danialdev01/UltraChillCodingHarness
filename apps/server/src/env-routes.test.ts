@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
 import type { Database } from "@ucch/db";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "./crypto.js";
-import { registerEnvRoutes, WRONG_KEY_LIMIT } from "./env-routes.js";
+import { registerEnvRoutes, WRONG_KEY_LIMIT, type EnvRouteDeps } from "./env-routes.js";
 import { EnvVarService } from "./env-vars.js";
 import { decryptValue, readVault, unlockVault, WrongProjectKey } from "./env-vault.js";
 import type { ProjectSummary } from "./workspaces.js";
@@ -51,12 +51,13 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function app(now = () => Date.now()) {
+function app(now = () => Date.now(), use: Partial<EnvRouteDeps["use"]> = {}) {
   const server = Fastify();
   registerEnvRoutes(server, {
     projectFor: async (request) => (request.params.hash === HASH ? PROJECT : null),
     userFor: async () => "u1",
     env: new EnvVarService(fakeDb(legacy), (id) => join(root, id), SECRET),
+    use: { pending: async () => [], grants: async () => [], approve: async () => null, deny: async () => false, revoke: () => false, ...use },
     now,
   });
   return server;
@@ -154,10 +155,10 @@ describe("environment variable routes", () => {
     await server.inject({ method: "POST", url: `${base}/project-key`, payload: { projectKey: KEY } });
     const id = (await server.inject({ method: "POST", url: `${base}/vars`, payload: { projectKey: KEY, name: "A", value: "1" } })).json().var.id;
 
-    expect((await server.inject({ method: "PUT", url: `${base}/project-key`, payload: { oldKey: "nope", newKey: "another key" } })).statusCode).toBe(403);
-    expect((await server.inject({ method: "PUT", url: `${base}/project-key`, payload: { oldKey: KEY, newKey: "another key" } })).statusCode).toBe(204);
+    expect((await server.inject({ method: "PUT", url: `${base}/project-key`, payload: { oldKey: "nope", newKey: "another long key" } })).statusCode).toBe(403);
+    expect((await server.inject({ method: "PUT", url: `${base}/project-key`, payload: { oldKey: KEY, newKey: "another long key" } })).statusCode).toBe(204);
     expect((await server.inject({ method: "POST", url: `${base}/unlock`, payload: { projectKey: KEY } })).statusCode).toBe(403);
-    expect((await server.inject({ method: "POST", url: `${base}/vars/${id}/reveal`, payload: { projectKey: "another key" } })).json().value).toBe("1");
+    expect((await server.inject({ method: "POST", url: `${base}/vars/${id}/reveal`, payload: { projectKey: "another long key" } })).json().value).toBe("1");
 
     expect((await server.inject({ method: "DELETE", url: `${base}/project-key` })).statusCode).toBe(204);
     await expect(stat(join(root, PROJECT.id, ".agent", "env.val"))).rejects.toThrow();
@@ -190,5 +191,21 @@ describe("environment variable routes", () => {
   it("is a 404 for a project the caller cannot see", async () => {
     const server = app();
     expect((await server.inject({ url: "/api/projects/zzzzzzzzzzzz/env" })).statusCode).toBe(404);
+  });
+
+  it("takes the project key in the body of an approval, and counts wrong ones", async () => {
+    const id = "00000000-0000-4000-8000-0000000000aa";
+    const approve = vi.fn<EnvRouteDeps["use"]["approve"]>(async ({ projectKey }) => {
+      if (projectKey !== KEY) throw new WrongProjectKey();
+      return { warning: null };
+    });
+    const server = app(undefined, { approve });
+    const post = (payload: object) => server.inject({ method: "POST", url: `${base}/requests/${id}/approve`, payload });
+    expect((await post({ scope: "once" })).statusCode).toBe(400);
+    expect((await post({ projectKey: KEY, scope: "always" })).statusCode).toBe(400);
+    expect((await post({ projectKey: KEY, scope: "session" })).json()).toEqual({ warning: null });
+    expect(approve).toHaveBeenLastCalledWith({ projectId: PROJECT.id, id, userId: "u1", projectKey: KEY, scope: "session" });
+    for (let i = 0; i < 10; i++) expect((await post({ projectKey: "nope", scope: "once" })).statusCode).toBe(403);
+    expect((await post({ projectKey: KEY, scope: "once" })).statusCode).toBe(429);
   });
 });

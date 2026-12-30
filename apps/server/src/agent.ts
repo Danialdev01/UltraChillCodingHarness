@@ -110,6 +110,10 @@ import {
   DELEGATION_PARENT,
   routeSubagent,
   wantsOpenRouter,
+  ENV_TOOL_NAMES,
+  ENV_TOOLS_GUIDE,
+  envRefsOf,
+  formatEnvRef,
 } from "@ucch/protocol";
 import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, isRemoteSshTool, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog, type RemoteSshTool } from "@ucch/protocol/plain";
 import type { RemoteCliTurnRunner } from "./remote-chat.js";
@@ -188,6 +192,7 @@ import { decideRetry, lastTurnWorked, recentlyFailed, type RetryDecision } from 
 import type { AgentKnowledge } from "./agent-knowledge.js";
 import type { AgentOutputs } from "./agent-outputs.js";
 import type { AgentDatabase, DbWriteRequest } from "./agent-database.js";
+import type { EnvUseService } from "./env-use.js";
 import { KNOWLEDGE_TOOLS_GUIDE, type KnowledgeCatalog } from "./knowledge-catalog.js";
 import { SKILL_CHAT_RULES } from "./skill-chat.js";
 import { SkillUse, type MatchedSkills, type SkillReply } from "./skill-use.js";
@@ -279,6 +284,8 @@ export interface AgentOptions {
    * Offered beside the knowledge tools, whose catalog lists them.
    */
   databaseTools?: AgentDatabase;
+  /** The project's environment variables, for the `env_*` tools: each use waits for a person (`env-use.ts`). */
+  envUse?: EnvUseService;
   /**
    * The code index (plan7): the `code_*` tools on every harness, for a
    * session whose project has a serving index. Absent, no turn is offered them.
@@ -504,6 +511,8 @@ interface TurnOptions {
   moderator?: string | undefined;
   /** A person wrote the message: its `/word` and trigger words bring skills with them. */
   person?: boolean | undefined;
+  /** Where to look for skills when the message is not a person's as a whole: the plan in a task's prompt. */
+  skillText?: string | undefined;
 }
 
 /** A steering message waiting to be read. */
@@ -1324,6 +1333,10 @@ export class AgentTurnReactor {
       );
       return outcome.isError ? { error: outcome.content } : { text: outcome.content };
     }
+    if ((ENV_TOOL_NAMES as readonly string[]).includes(name)) {
+      const outcome = await this.#useEnv({ threadId: holder.threadId, turnId: holder.turnId ?? null, toolUseId: null, signal }, name, args);
+      return outcome.isError ? { error: outcome.content } : { text: outcome.content };
+    }
     if (KNOWLEDGE_TOOL_NAMES.includes(name)) {
       if (!this.options.knowledgeTools) return { error: "workspace knowledge is unavailable" };
       const outcome = await this.options.knowledgeTools.call(holder.threadId, name, args);
@@ -1522,6 +1535,66 @@ export class AgentTurnReactor {
       tools.call(ctx.threadId, name, args, (request) =>
         this.#approveDatabaseWrite({ threadId: ctx.threadId, turnId: ctx.turnId, toolUseId: ctx.toolUseId, request, signal: ctx.signal }),
       );
+  }
+
+  /**
+   * Whether a turn gets the `env_*` tools: its project has variables, and
+   * someone here can approve a use. Work from another machine has no one
+   * who holds this project's key.
+   */
+  async #envOffered(projectId: string, threadId: string): Promise<boolean> {
+    if (!this.options.envUse || this.options.delegation?.modeOf(threadId)) return false;
+    return this.options.envUse.offered(projectId);
+  }
+
+  /** The environment variable tools' callback, bound for the registry. */
+  get #env(): RegistryOptions["env"] {
+    return this.options.envUse ? (name, args, ctx) => this.#useEnv(ctx, name, args) : undefined;
+  }
+
+  /**
+   * One `env_*` call. The question shows as `agent.permission_requested`,
+   * which marks the session as waiting everywhere; its answer comes through
+   * the approval route alone, which takes the project key, and never from
+   * a permission mode, "Allow All" or `thread.permission_reply`.
+   */
+  async #useEnv(
+    context: { threadId: string; turnId: string | null; toolUseId: string | null; signal: AbortSignal },
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<{ content: string; isError: boolean }> {
+    const { threadId, turnId } = context;
+    const running = this.#running.get(threadId)?.signal;
+    const [thread] = await this.db.select({ projectId: threads.projectId, readOnly: threads.readOnly }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!this.options.envUse || !running || !thread || thread.readOnly || !(await this.#envOffered(thread.projectId, threadId))) {
+      return { content: "Environment variables are not available in this session.", isError: true };
+    }
+    return this.options.envUse.call(
+      {
+        threadId,
+        turnId,
+        signal: running,
+        gone: context.signal,
+        requested: async (requestId, toolName, input, description) => {
+          if (turnId) await this.#appendTo(threadId, [{ type: "agent.permission_requested", threadId, turnId, requestId, toolUseId: context.toolUseId, toolName, input, description }]);
+        },
+        resolved: async (requestId, behavior) => {
+          if (turnId) await this.#appendTo(threadId, [{ type: "agent.permission_resolved", threadId, turnId, requestId, behavior }]);
+        },
+      },
+      name,
+      args,
+    );
+  }
+
+  /** What a turn is told about the variables its message names, or null. */
+  async #envNote(projectId: string, threadId: string, text: string, able: boolean): Promise<string | null> {
+    const names = envRefsOf(text);
+    if (!names.length) return null;
+    const refs = names.slice(0, 20).map(formatEnvRef).join(", ");
+    return able && (await this.#envOffered(projectId, threadId))
+      ? `<environment-variables>\nThe message names ${refs}: saved secrets you see by name only. Naming one is not an approval. Use it with env_request (an API call) or env_run (a command); the person is then asked. If one is unknown, env_list gives the names.\n</environment-variables>`
+      : `<environment-variables>\nThe message names ${refs}: saved secrets, which cannot be used here (this harness or mode has no tools for them, or the project has no variables). Say so rather than asking for the value.\n</environment-variables>`;
   }
 
   /**
@@ -1821,6 +1894,7 @@ export class AgentTurnReactor {
           followup: followupOf(principal),
           directives: event.directives,
           person: personAuthored(principal) && !event.agentMessageIds && !event.peerReviewId,
+          skillText: principal?.skillText,
           ...(session?.type === "run.session_started" ? { turnId: session.turnId } : {}),
         },
         principal,
@@ -2093,6 +2167,7 @@ export class AgentTurnReactor {
     for (const timer of this.#resumeTimers.values()) clearTimeout(timer);
     this.#resumeTimers.clear();
     this.messaging?.shutdown();
+    this.options.envUse?.shutdown();
     this.#reviewer?.running.shutdown();
     this.#council?.running.shutdown();
     this.#subagents?.shutdown();
@@ -3640,7 +3715,7 @@ export class AgentTurnReactor {
     report: TurnReport = {},
     userId?: string,
   ): Promise<LimitHit | undefined> {
-    const { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, followup, turnId: namedTurnId, moderator, person } = asked;
+    const { model, effort, provider: requestedProvider, mode, plan, subagentId, subagentHandle, images, knowledge, unattended, followup, turnId: namedTurnId, moderator, person, skillText } = asked;
     const turnBegan = performance.now();
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
     // Nothing to release: the thread, and its status, went with it.
@@ -4035,6 +4110,8 @@ export class AgentTurnReactor {
             })
           : null;
 
+      const turnEnv = await this.#envNote(thread.projectId, threadId, text, provider !== "antigravity" && !thread.readOnly && plan !== "draft" && mode !== "research");
+
       const [tree, turnKnowledge, turnPulls] = await Promise.all([treeReady, knowledgeReady, pullsReady]);
       const pictures = tree.placed;
       snapshot = tree.captured;
@@ -4091,6 +4168,7 @@ export class AgentTurnReactor {
       const turnContext = [
         ...(turnKnowledge ? [{ type: "context.injected" as const, threadId, source: "knowledge" as const, content: turnKnowledge.prompt }] : []),
         ...(turnPulls ? [{ type: "context.injected" as const, threadId, source: "project_context" as const, content: turnPulls }] : []),
+        ...(turnEnv ? [{ type: "context.injected" as const, threadId, source: "project_context" as const, content: turnEnv }] : []),
       ];
       if (turnContext.length > 0) await append(turnContext);
       observePhase(provider, "pre_turn", preTurnBegan);
@@ -4102,15 +4180,16 @@ export class AgentTurnReactor {
       const skillChat = await this.#isSkillsProject(thread.projectId);
       if (!thread.readOnly && !skillChat) {
         this.#skillTurns.set(threadId, { turnId, userId: owner.id, dedupe: provider !== "native" });
-        if (person) {
-          matched = await this.#skillUse.match(owner.id, text).catch((error: unknown) => {
+        const asked = person ? text : skillText;
+        if (asked) {
+          matched = await this.#skillUse.match(owner.id, asked).catch((error: unknown) => {
             this.onError(error);
             return null;
           });
         }
       }
       // The message as a CLI is given it; the chat keeps what was typed.
-      const said = matched?.text ?? text;
+      const said = (person ? matched?.text : undefined) ?? text;
 
       if (provider !== "native") {
         // A CLI provider names its own models; the OpenRouter defaults are
@@ -4199,6 +4278,7 @@ export class AgentTurnReactor {
 
         if (turnKnowledge) prompt = `${turnKnowledge.prompt}\n\n${prompt}`;
         if (turnPulls) prompt = `${turnPulls}\n\n${prompt}`;
+        if (turnEnv) prompt = `${turnEnv}\n\n${prompt}`;
 
         // A message asking for a visual is told, right there, to answer with
         // a widget: the standing prompt alone loses to a history of building
@@ -4466,6 +4546,7 @@ export class AgentTurnReactor {
       // through `use_skill`. Not for a sealed session, which answers its
       // brief and nothing else.
       const skills = thread.readOnly || skillChat ? null : await this.#skillsFor(owner.id, threadId, turnId);
+      const envTools = !thread.readOnly && plan !== "draft" && mode !== "research" && (await this.#envOffered(thread.projectId, threadId));
       // The message's skills ride in the system prompt, as plan mode's rules
       // do: the history is the log, which does not hold them.
       const attachment = matched ? await this.#attachSkills(threadId, turnId, owner.id, matched, false) : "";
@@ -4489,6 +4570,7 @@ export class AgentTurnReactor {
           ...(this.#knowledge ? [KNOWLEDGE_TOOLS_GUIDE, catalog?.system ?? "", catalog?.note ?? ""] : []),
           ...(code.on ? [CODE_INDEX_RULES, code.map ?? ""] : []),
           ...(skills ? [skills.catalog] : []),
+          ...(envTools ? [ENV_TOOLS_GUIDE] : []),
           ...(skillChat ? [SKILL_CHAT_RULES] : []),
           ...(attachment ? [attachment] : []),
           // A subagent's own session reports to its parent (plan1 §2.2).
@@ -4497,6 +4579,7 @@ export class AgentTurnReactor {
           ...(plan ? [(await this.#planPrompt(threadId, plan, "")).trim()] : []),
           ...(turnKnowledge ? [turnKnowledge.prompt] : []),
           ...(turnPulls ? [turnPulls] : []),
+          ...(turnEnv ? [turnEnv] : []),
           ...(moderator ? [moderator] : []),
           // Designer mode: no tools of its own -- files, browser and images
           // are the standard set -- so only its rules.
@@ -4526,6 +4609,7 @@ export class AgentTurnReactor {
           ...(this.options.outputs ? { outputs: this.options.outputs } : {}),
           ...(this.#images && !thread.readOnly ? { images: this.#images } : {}),
           ...(skills ? { skills: skills.load } : {}),
+          ...(envTools && this.#env ? { env: this.#env } : {}),
         },
         contextLength,
         supportsImages: canSeeImages,
@@ -5759,9 +5843,12 @@ export class AgentTurnReactor {
       // Hidden output (plan12): the tools on the bridge, with the hook that
       // fills the store. A session from before them stays without both.
       const outputTools = bridged && Boolean(this.options.outputs) && !input.sealed && (stored ? stored.tools.outputs === true : true);
+      // The project's variables: offered whenever it has some, whatever the
+      // session started with, since they may be added in the middle of one.
+      const envTools = provider !== "antigravity" && !input.sealed && !input.readOnly && input.mode !== "research" && (await this.#envOffered(input.projectId, input.threadId));
       const checkHooks = bridged && this.#checks.has(input.turnId);
-      if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools || runTools || evaluatorTools)) {
-        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools, runs: runTools, evaluator: evaluatorTools });
+      if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools || runTools || evaluatorTools || envTools)) {
+        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools, runs: runTools, evaluator: evaluatorTools, env: envTools });
       }
       // Where no hook stores the CLI's large output, the model is told of the
       // wrapper that does. Kept with the session, as its instructions are.
@@ -5796,6 +5883,7 @@ export class AgentTurnReactor {
         // OMP has `use_skill` among its host tools; Claude Code and Codex on the bridge.
         skillTools: provider === "omp" ? skills !== null : skillTools && Boolean(bridge),
         skills: skills?.catalog ?? null,
+        envTools: envTools && (provider === "omp" || Boolean(bridge)),
         ...(skillChat ? { skillChat: true } : {}),
         outputTools: outputTools && Boolean(bridge),
         captureWrapper,
@@ -5849,7 +5937,7 @@ export class AgentTurnReactor {
         const providers = this.options.providers;
         const browserOn = !input.sealed && this.#browserOn(input.agentSettings);
         const hostTools = input.sealed ? [] : [
-          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(this.#database ? { database: this.#database } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}), ...(skills ? { skills: skills.load } : {}) }),
+          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(this.#database ? { database: this.#database } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}), ...(skills ? { skills: skills.load } : {}), ...(envTools && this.#env ? { env: this.#env } : {}) }),
           ...(offersSubagents ? [UCCH_AGENT_HOST_TOOL] : []),
         ];
         // The session's bank and the ones it may recall, under the subject that pays.
@@ -6197,7 +6285,7 @@ export class AgentTurnReactor {
       trusted?: boolean;
     },
     /** What the bridge carries: OMP's tools (the workspace's bridge), `ucch_agent`, `show_widget`, in any mix. */
-    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean; outputs?: boolean; runs?: boolean; evaluator?: boolean },
+    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean; outputs?: boolean; runs?: boolean; evaluator?: boolean; env?: boolean },
   ): Promise<(Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "captureHook"> & { doneHook?: { command: string }; captureEnv?: Record<string, string>; omp: boolean; dispose(): Promise<void> }) | null> {
     const options = this.options.ompBridge;
     const providers = this.options.providers;
@@ -6265,6 +6353,7 @@ export class AgentTurnReactor {
         codeIndex: offer.codeIndex === true,
         images: offer.images === true,
         skills: offer.skills === true,
+        env: offer.env === true,
         outputs: offer.outputs === true,
         runs: offer.runs === true,
         evaluator: offer.evaluator === true,
@@ -6395,6 +6484,7 @@ export class AgentTurnReactor {
           ...(this.#codeIndex ? { codeIndex: this.#codeIndex } : {}),
           ...(this.#images ? { images: this.#images } : {}),
           ...(input.skills ? { skills: input.skills } : {}),
+          ...(this.#env ? { env: this.#env } : {}),
         },
         ...(input.browser ? { browser: this.#browserFor(input.projectId, input.threadId, input.workspace) } : {}),
         executor: new RoutedExecutor(input.workspace, {

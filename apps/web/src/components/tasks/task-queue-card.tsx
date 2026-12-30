@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button"
 import {
   moveItem,
   queueActive,
+  queueSummary,
   reorderQueue,
   startQueue,
   stopQueue,
@@ -80,7 +81,7 @@ export function TaskQueueCard({
       <div className="text-muted-foreground flex items-center gap-1.5 pr-6 text-xs">
         <ListOrderedIcon className="size-3.5 shrink-0" />
         <span className="font-medium">Queue</span>
-        {showQueue ? <span>· {summary(queue)}</span> : <span>· run planned tasks one after the other in this session</span>}
+        {showQueue ? <span>· {queueSummary(queue)}</span> : <span>· run planned tasks one after the other in this session</span>}
       </div>
       {!(showQueue && queueActive(queue)) && (
         <button
@@ -114,23 +115,6 @@ export function TaskQueueCard({
       )}
     </div>
   )
-}
-
-function summary(queue: SessionQueueView): string {
-  const done = queue.items.filter((i) => i.state === "done").length
-  const total = queue.items.length
-  switch (queue.status) {
-    case "running":
-      return `${done} of ${total} done`
-    case "stopping":
-      return `stopping after the current task · ${done} of ${total} done`
-    case "stopped":
-      return `stopped · ${done} of ${total} done`
-    case "failed":
-      return `stopped on a failed task · ${done} of ${total} done`
-    case "done":
-      return `all ${total} done`
-  }
 }
 
 /** The project's planned tasks, all picked, in the board's order, to reorder before starting. */
@@ -204,7 +188,7 @@ function QueueSetup({
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-muted-foreground min-w-0 flex-1 text-xs">
           {blocked ??
-            "Each task is sent as its own message once the one before it is answered. Runs on the server, so you can close the tab."}
+            "Each task is sent as its own message once the one before it is answered. A failed task is passed over; two in a row stop the queue. You can close the tab."}
         </p>
         <Button size="sm" disabled={busy || picked.length === 0 || blocked !== null} onClick={() => onStart(picked)}>
           {busy ? <Loader2Icon className="animate-spin" /> : <PlayIcon />}

@@ -219,7 +219,8 @@ describe("what a server may not go on with", () => {
     const channel = h.registry.channel(vps.id)!;
     void channel.open("proc.spawn", { argv: [node, "-e", "setInterval(()=>{},1000)"], cwd: P, env, runId: "from-before", detachMs: 60_000 }, { deadlineMs: 0, workspaceId: W });
     await vi.waitFor(async () => expect((await runs()).map((r) => r.runId)).toContain("from-before"), 10_000);
-    expect(await markedProcesses(RUN_ENV, ["from-before"])).toHaveLength(1);
+    // Its environment reads empty for a moment while it is being started.
+    await vi.waitFor(async () => expect(await markedProcesses(RUN_ENV, ["from-before"])).toHaveLength(1), 10_000);
     vps.disconnect();
     await wait(50);
     expect(await markedProcesses(RUN_ENV, ["from-before"])).toHaveLength(1);
@@ -252,6 +253,27 @@ describe("what a server may not go on with", () => {
     await child.exited;
     await h.registry.channel(vps.id)!.call("proc.fence", { fences: [] });
   });
+
+  it("but goes on with what main starts while the old work is still being stopped", async () => {
+    const { child, pids } = await spawnTree();
+    let now = 0;
+    vps.node.watchFences(() => 0, () => now);
+    await h.registry.channel(vps.id)!.call("proc.fence", { fences: [{ workspaceId: W, ms: 25_000 }] });
+    now = 25_001;
+    // The command goes at once; what it left in the background holds out for the grace.
+    await vi.waitFor(() => expect(alive(pids[0]!)).toBe(false), 8_000);
+    expect(alive(pids[1]!)).toBe(true);
+    await h.registry.channel(vps.id)!.call("proc.fence", { fences: [] });
+    const next = await spawnTree();
+    expect(pids.some(alive)).toBe(false);
+    await wait(300);
+    expect(next.pids.every(alive)).toBe(true);
+    await child.exited;
+    vps.disconnect();
+    await vps.node.stopWork();
+    await vps.connect();
+    await next.child.exited;
+  }, 20_000);
 
   it("anything, once it is revoked or disabled", async () => {
     const { child, pids } = await spawnTree();

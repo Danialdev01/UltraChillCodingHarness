@@ -41,6 +41,7 @@ import type { EventStore } from "./eventstore.js";
 import type { Principal } from "./auth.js";
 import { decide, type DecisionContext, type DecisionState } from "./decide.js";
 import { LATENCY_BUCKETS, registry } from "./metrics.js";
+import { reduceAsks, touchesAsks } from "./open-asks.js";
 import { turnFailed } from "./project-stats.js";
 import { KeyedWorker } from "./worker.js";
 import { applyRunProjection, isRunEvent } from "./runs/projection.js";
@@ -588,6 +589,14 @@ export interface ProjectionActor {
   userId: string;
 }
 
+/** Keeps `threads.open_asks`. Read under a lock: the engine and the agent reactor both append to a thread. */
+async function projectAsks(tx: Transaction, threadId: string, event: DomainEvent): Promise<void> {
+  const [row] = await tx.select({ asks: threads.openAsks }).from(threads).where(eq(threads.id, threadId)).for("update");
+  if (!row) return;
+  const asks = reduceAsks(row.asks, event);
+  if (asks !== row.asks) await tx.update(threads).set({ openAsks: asks }).where(eq(threads.id, threadId));
+}
+
 /**
  * Applies events to the read model inside the append transaction, so the
  * projections can never durably disagree with the log.
@@ -605,6 +614,7 @@ export async function applyProjection(
   actor: ProjectionActor | null,
 ): Promise<void> {
   for (const event of batch) {
+    if ("threadId" in event && event.threadId && touchesAsks(event)) await projectAsks(tx, event.threadId, event);
     switch (event.type) {
       case "project.created":
         // Only reachable through a command, which always has a principal.

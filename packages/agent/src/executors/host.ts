@@ -250,6 +250,7 @@ export class HostExecutor implements Executor {
     const env = { ...(this.options.extraEnv?.() ?? {}), ...safeEnv() };
     const prefix = this.options.pathPrefix?.();
     if (prefix) env.PATH = `${prefix}:${env.PATH}`;
+    Object.assign(env, options.env);
     const [file, ...rest] = this.options.wrapArgv?.([command, ...args], env, cwd) ?? [command, ...args];
 
     return new Promise<ExecResult>((settle, fail) => {

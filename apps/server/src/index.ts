@@ -81,6 +81,7 @@ import { projectIdOfPath, projectOf, projectRoot, sessionTree, treeFor, worktree
 import { removeSessionArtifacts, sessionArtifactPaths } from "./session-artifacts.js";
 import {
   ConflictError,
+  isSecretPath,
   PathError,
   StaleWriteError,
   WorkspaceFiles,
@@ -235,6 +236,7 @@ import { DbStepUpStore } from "./step-up.js";
 import { LoginThrottle } from "./login-throttle.js";
 import { LOG_REDACT, LOG_SCRUB } from "./log-redact.js";
 import { EnvVarService } from "./env-vars.js";
+import { ENV_GRANT_MS, EnvUseService } from "./env-use.js";
 import { TasksService } from "./tasks.js";
 import { TodoMirror } from "./agent-todo.js";
 import { NotesMirror, type MirroredNote } from "./agent-notes.js";
@@ -1249,6 +1251,8 @@ let agentKnowledge: AgentKnowledge | undefined;
 let knowledgeCatalog: KnowledgeCatalog | undefined;
 /** The agents' `db_*` tools over the workspace's saved connections; built with the knowledge tools. */
 let agentDatabase: AgentDatabase | undefined;
+/** The agents' use of environment variables; built below, once the files and the project's variables exist. */
+let envUse: EnvUseService | undefined;
 /** Large tool output kept out of the context (plan12), searched by its own thread alone. */
 /** Sync mode's lease for the agent's turns; set once `syncService` exists below. */
 let syncTurnGate: SyncTurnGate | undefined;
@@ -1287,6 +1291,7 @@ const runDriver = new RunDriver({
   dispatch: (principal, command) => engine.dispatch(principal, command),
   evaluator: runEvaluator,
   capabilities: (run) => nodeCapabilities(db, run),
+  envWaits: async (threadId) => (await envUse?.waits(threadId)) ?? false,
   onError: (error) => app.log.error({ err: error }, "run driver failed"),
 });
 const agentTurns: AgentTurnReactor = new AgentTurnReactor(
@@ -1314,6 +1319,9 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     ...(agentOutputs ? { outputs: agentOutputs } : {}),
     get databaseTools(): AgentDatabase | undefined {
       return agentDatabase;
+    },
+    get envUse(): EnvUseService | undefined {
+      return envUse;
     },
     codeIndex: {
       call: (threadId, name, args, signal) => codeIndexTools.call(threadId, name, args, signal),
@@ -5543,19 +5551,81 @@ registerSessionQueueRoutes(app, {
   task: (taskId) => tasksService.get(taskId),
 });
 
+const envVars = new EnvVarService(
+  db,
+  (projectId) => projectRoot(config.WORKSPACE_ROOT, projectId),
+  config.SECRET_KEY ?? null,
+  async (dir) => {
+    await refreshIndexFiles(dir);
+    const projectId = projectIdOfPath(config.WORKSPACE_ROOT, dir);
+    if (projectId) await sharedAgentFiles.fromProject(projectId);
+  },
+);
+envUse = new EnvUseService({
+  db,
+  env: envVars,
+  session: async (threadId) => {
+    const [thread] = await db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread) return null;
+    const root = treeFor(config.WORKSPACE_ROOT, thread.projectId, thread);
+    return {
+      projectId: thread.projectId,
+      executor: new RoutedExecutor(root, {
+        wrapArgv: wrapChild,
+        pathPrefix: () => runtimes.pathFor(root),
+        extraEnv: () => projectEnv(root, threadId),
+      }),
+      save: async (path, bytes) => {
+        await workspaceFiles.writeBytes({ projectId: thread.projectId, tree: root }, path, bytes);
+      },
+    };
+  },
+  changed: (projectId) => bus.publish({ seq: null, projectId, threadId: null, event: { type: "resource.changed", projectId, resource: "keys" } }),
+  audit: (entry) => void audit.record(entry),
+  followUp: (threadId, userId, text) => sendWhenFree(threadId, userId, text),
+  onError: (error) => app.log.error({ err: error }, "environment variable use failed"),
+});
+await envUse.restore().catch((error: unknown) => app.log.error({ err: error }, "reopening environment variable approvals failed"));
+bus.tap(({ event }) => {
+  const ended = event.type === "thread.removed" || (event.type === "thread.updated" && event.archived === true) ? event.threadId : null;
+  if (ended) void envUse?.endSession(ended).catch((error: unknown) => app.log.error({ err: error }, "ending a session's environment variable approvals failed"));
+});
+
+/**
+ * Sends a session its next message on behalf of whoever it runs as, once no
+ * turn has it. Null when it went or waits its turn; else why it cannot go.
+ */
+async function sendWhenFree(threadId: string, userId: string, text: string): Promise<string | null> {
+  const giveUpAt = Date.now() + ENV_GRANT_MS;
+  const attempt = async (): Promise<string | null | "busy"> => {
+    const [thread] = await db.select({ owner: threads.credentialUserId }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread) return "The session is gone.";
+    const [last] = await db.select({ model: turns.model }).from(turns).where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1);
+    const principal = { userId: thread.owner ?? userId, sessionId: "env-approval", scopes: ["exec" as const], internal: true as const };
+    const result = await engine.dispatch(principal, { type: "thread.send", threadId, text, ...(last?.model ? { model: last.model } : {}) });
+    if (result.ok) return null;
+    return result.code === "conflict" ? "busy" : result.message;
+  };
+  const first = await attempt();
+  if (first !== "busy") return first;
+  const again = async (): Promise<void> => {
+    while (Date.now() < giveUpAt) {
+      await new Promise((resolve) => setTimeout(resolve, 5_000).unref());
+      const outcome = await attempt();
+      if (outcome === "busy") continue;
+      if (outcome) app.log.warn({ threadId, reason: outcome }, "an environment variable answer could not be sent to its session");
+      return;
+    }
+  };
+  void again().catch((error: unknown) => app.log.error({ err: error }, "an environment variable answer could not be sent"));
+  return null;
+}
+
 registerEnvRoutes(app, {
   projectFor,
   userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null,
-  env: new EnvVarService(
-    db,
-    (projectId) => projectRoot(config.WORKSPACE_ROOT, projectId),
-    config.SECRET_KEY ?? null,
-    async (dir) => {
-      await refreshIndexFiles(dir);
-      const projectId = projectIdOfPath(config.WORKSPACE_ROOT, dir);
-      if (projectId) await sharedAgentFiles.fromProject(projectId);
-    },
-  ),
+  env: envVars,
+  use: envUse,
 });
 
 registerSessionRoutes(app, {

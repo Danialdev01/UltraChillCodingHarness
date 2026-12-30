@@ -26,6 +26,8 @@ import type { ServerResourceSettings } from "@ucch/protocol";
  *      every turn has a call open, the stop waits up to `toolWaitMs` for one
  *      to finish.
  *   Under the resume line again, memory-frozen turns thaw, oldest first.
+ *   With no agent running, or none left unfrozen, waiting frees nothing: up to
+ *   `idleMemoryLine` one goes on all the same, or the server would stand still.
  * - **Admission** (`cpuAdmission`, on by default, whatever `enabled` says):
  *   while CPU stays at its limit for `sustainSeconds` and an agent turn is
  *   running, new turns wait (`holding`, `holdReason` "cpu") until CPU is
@@ -164,6 +166,23 @@ export class ResourceGovernor {
   }
 
   /**
+   * `holding`, for a start that would be the server's only agent (`idle`):
+   * what keeps memory over its limit is then not an agent that will end, so
+   * only a real shortage holds it.
+   */
+  holdsStart(idle: boolean): boolean {
+    return idle ? this.#options.settings().enabled && this.#short() : this.holding;
+  }
+
+  /** Memory too short for even one agent. */
+  #short(): boolean {
+    const settings = this.#options.settings();
+    const percent = this.#memoryPercent();
+    const pressure = this.#pressure();
+    return (percent !== null && percent >= idleMemoryLine(settings)) || (pressure !== null && pressure >= settings.memoryPressurePercent);
+  }
+
+  /**
    * Why new turns are held, for the queued thread's message: memory when it
    * is over, CPU when CPU holds them or a turn is frozen for it, otherwise
    * memory.
@@ -183,11 +202,13 @@ export class ResourceGovernor {
   /**
    * Whether a turn stopped for resources (or by a restart) may continue now:
    * both figures under their resume line, and nothing frozen waiting ahead
-   * of it. With limits off, always.
+   * of it; with no turn open, only a real shortage of memory keeps it waiting.
+   * With limits off, always.
    */
   roomToContinue(): boolean {
     const settings = this.#options.settings();
     if (!settings.enabled) return true;
+    if (this.#turns.size === 0) return !this.#short();
     if (this.#holding || this.#frozen().length > 0) return false;
     const cpu = this.#fresh(this.#options.readings.cpu());
     if (cpu && cpu.percent >= resumeThreshold(settings.cpuLimitPercent, settings.resumeMarginPercent)) return false;
@@ -214,6 +235,11 @@ export class ResourceGovernor {
     }
     this.#memory(settings, now);
     this.#cpu(settings, now);
+    // The turn left running has ended: another takes its place.
+    if (this.#active().every((entry) => entry.frozenAt !== null) && !this.#short()) {
+      const [oldest] = this.#frozen().filter((entry) => !entry.stopping).sort((a, b) => a.frozenAt! - b.frozenAt!);
+      if (oldest) this.#thaw(oldest, "no other agent is running");
+    }
     // Frozen too long: stopped and continued later, rather than held open.
     for (const entry of this.#frozen()) {
       if (!entry.stopping && now - entry.frozenAt! >= (this.#options.maxFrozenMs ?? 10 * 60_000)) {
@@ -296,6 +322,7 @@ export class ResourceGovernor {
     }
     const why = `memory at ${percent === null ? "?" : Math.round(percent)}%${pressure ? `, ${Math.round(pressure)}% stalled` : ""}`;
     // 1. Hold new turns, and free what costs no turn anything.
+    if (!this.#holding) this.#options.log?.("holding new agent turns: memory at its limit", { why, limit: settings.memoryLimitPercent });
     this.#holding = true;
     this.#memoryOverSince ??= now;
     const step = this.#options.memoryStepMs ?? 15_000;
@@ -379,6 +406,11 @@ export class ResourceGovernor {
 
 function newestFirst(a: Entry, b: Entry): number {
   return b.turn.startedAt - a.turn.startedAt;
+}
+
+/** Percent of memory under which one agent may run whatever the limit: short of the hard limit, and never below the limit itself. */
+export function idleMemoryLine(settings: Pick<ServerResourceSettings, "memoryLimitPercent" | "memoryHardLimitPercent" | "resumeMarginPercent">): number {
+  return Math.max(settings.memoryLimitPercent, settings.memoryHardLimitPercent - settings.resumeMarginPercent);
 }
 
 /** Even the lowest limit must have a reachable resume threshold. */

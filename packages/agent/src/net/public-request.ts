@@ -12,8 +12,9 @@ export class BlockedAddressError extends Error {}
 export interface PublicRequestOptions {
   signal: AbortSignal;
   headers: OutgoingHttpHeaders;
-  /** Sent as a POST; a GET without it. */
+  /** Sent as a POST unless `method` says otherwise; a GET without it. */
   body?: string | undefined;
+  method?: string | undefined;
   /** For tests: resolve names without DNS. */
   resolve?: ((host: string) => Promise<string[]>) | undefined;
   /** For tests: which addresses are refused. Defaults to every non-public one. */
@@ -36,7 +37,7 @@ export async function publicRequest(url: URL, options: PublicRequestOptions): Pr
     const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
       url,
       {
-        method: options.body === undefined ? "GET" : "POST",
+        method: options.method ?? (options.body === undefined ? "GET" : "POST"),
         signal: options.signal,
         lookup: guardedLookup(blocked, options.resolve),
         headers: options.headers,

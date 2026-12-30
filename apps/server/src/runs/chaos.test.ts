@@ -113,6 +113,8 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE || SEEDS.length === 0)("a run that surv
     const trigger: { armed: Kind | null; fire?: () => void } = { armed: kind };
     let limited = false;
     let outages = 0;
+    /** The feature the last session was given: its message is still in the conversation a continue resumes. */
+    let given: string | undefined;
     const errors: unknown[] = [];
 
     interface Server {
@@ -164,7 +166,9 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE || SEEDS.length === 0)("a run that surv
               const named = /This session: (f-\d+)/.exec(prompt)?.[1];
               const status = await tool("run_status");
               // A session's own feature, or on a continue the one it had in hand: one feature a session.
-              const id = named ?? /- (f-\d+) \[in_progress\]/.exec(status)?.[1];
+              // Killed before it claimed that one, the feature is still open.
+              if (named) given = named;
+              const id = named ?? /- (f-\d+) \[in_progress\]/.exec(status)?.[1] ?? (given && status.includes(`- ${given} [open]`) ? given : undefined);
               if (!id) {
                 yield { type: "agent.turn_completed", threadId: input.threadId, turnId, stopReason: "end_turn", usage: ZERO, costUsd: 0.01 };
                 return;

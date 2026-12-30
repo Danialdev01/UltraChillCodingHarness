@@ -39,6 +39,13 @@ travel with the repository, and anyone who knows the project key can open them.
 It is never served by the public site (`isSecretPath`). The values are not put
 into terminals or command runs.
 
+
+Agents use a variable by name, `@{ENV-NAME}`, and a person approves each use
+(`documentation/spec.md`, "Agents and environment variables"). The file is
+committed, so its names are readable and its values can be guessed at offline:
+a new project key has at least 12 characters. If the key may have leaked,
+replace the API keys themselves, since old copies stay in Git's history.
+
 ## In sessions
 
 `commands.json` and `env.val` belong to the project, not to a branch. They are

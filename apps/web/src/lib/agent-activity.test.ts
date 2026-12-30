@@ -51,6 +51,11 @@ describe("agent activity", () => {
     expect(agentStatus(reduceActivity(state, completed(A), 1_000)[P], false, 1_000)).toBe("done")
   })
 
+  it("stops working when the turn ended on a question for the person", () => {
+    const asked: DomainEvent = { type: "project.activity", projectId: P, threadId: A, state: "waiting", ended: true }
+    expect(agentStatus(fold([started(A), asked])[P], false, 1_000)).toBe("idle")
+  })
+
   it("is not marked done when the turn failed or was stopped", () => {
     expect(agentStatus(fold([started(A), failed(A)])[P], false, 1_000)).toBe("error");
     expect(agentStatus(fold([started(A), stopped(A)])[P], false, 1_000)).toBe("idle");

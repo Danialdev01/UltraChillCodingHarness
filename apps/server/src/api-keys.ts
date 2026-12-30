@@ -97,7 +97,7 @@ const under = (path: string, prefix: string): boolean => path === prefix || path
 export function apiKeyRefusal(method: string, route: string, access: ApiKeyAccess): string | null {
   const reading = READ_METHODS.has(method.toUpperCase());
   if (!(reading && ACCOUNT_READS.has(route)) && ACCOUNT_PREFIXES.some((prefix) => under(route, prefix))) return ACCOUNT_REFUSAL;
-  if (/^\/api\/projects\/:hash\/env\/(project-key|unlock|vars\/:varId\/reveal)$/.test(route)) return SECRET_REFUSAL;
+  if (/^\/api\/projects\/:hash\/env\/(project-key|unlock|vars\/:varId\/reveal|requests\/:id\/(approve|deny)|grants\/:id)$/.test(route)) return SECRET_REFUSAL;
   if (!reading) {
     if (under(route, "/api/settings") && !SETTINGS_WRITES.has(route)) return SECRET_REFUSAL;
     if (under(route, "/api/providers") && route !== "/api/providers/refresh") return SECRET_REFUSAL;

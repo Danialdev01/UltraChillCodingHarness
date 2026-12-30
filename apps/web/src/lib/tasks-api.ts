@@ -16,6 +16,8 @@ import type {
   TaskStage,
 } from "@ucch/protocol"
 
+import { planForAgent } from "@ucch/protocol/plain"
+
 import { FieldConflictError } from "./field-edit"
 import { qk } from "./query-keys"
 
@@ -200,7 +202,7 @@ export function taskPrompt(task: Task): string {
 
 function taskSection(task: Task, heading: string, sub: string): string {
   const parts = [heading]
-  if (task.description.trim()) parts.push(task.description.trim())
+  if (task.description.trim()) parts.push(planForAgent(task.description))
   if (task.research?.trim()) parts.push(`${sub} Draft plan from research\n${task.research.trim()}`)
   const refs = task.references.map((ref) =>
     ref.kind === "url" ? `- ${ref.url}` : ref.kind === "file" ? `- @${ref.path}` : `- Attached: ${ref.name}`,

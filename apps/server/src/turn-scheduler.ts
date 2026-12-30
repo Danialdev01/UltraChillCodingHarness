@@ -78,6 +78,11 @@ export interface MemoryPressure {
   read(): MemoryReading | null;
   pauseRatio: number;
   resumeRatio: number;
+  /**
+   * With no turn running, nothing that waits here will free memory: one starts
+   * while it fits under this share instead, paused or not. Absent, none does.
+   */
+  idleRatio?: number;
   staleMs: number;
   estimatesMb: Record<TurnKind, number>;
   /**
@@ -128,7 +133,7 @@ export class TurnScheduler {
   readonly #cliByOwner = new Map<string, number>();
   #pressure: MemoryPressure | null = null;
   /** The resource governor's say (plan6 §3): false holds every new start back. */
-  #gate: (() => boolean) | null = null;
+  #gate: ((idle: boolean) => boolean) | null = null;
   /** Why the gate holds, when it does: the governor's CPU or memory. */
   #gateReason: (() => WaitReason) | null = null;
   /** Under pressure: starts stay paused until use drops below `resumeRatio`. */
@@ -214,9 +219,10 @@ export class TurnScheduler {
   /**
    * One more condition on every start, beside the counts and the memory:
    * the resource governor holds new turns back while agents are paused for
-   * the server's limits, so they are not overtaken. Null removes it.
+   * the server's limits, so they are not overtaken. It is told whether no
+   * turn runs at all (`idle`). Null removes it.
    */
-  setAdmissionGate(gate: (() => boolean) | null, reason?: () => WaitReason): void {
+  setAdmissionGate(gate: ((idle: boolean) => boolean) | null, reason?: () => WaitReason): void {
     this.#gate = gate;
     this.#gateReason = gate ? (reason ?? null) : null;
     this.#pump();
@@ -230,6 +236,11 @@ export class TurnScheduler {
   /** Whether new starts are held back by measured memory right now. */
   get pressurePaused(): boolean {
     return this.#pressurePaused;
+  }
+
+  /** No turn holds a slot. */
+  get #idle(): boolean {
+    return this.#running.cli + this.#running.native + this.#running.omp === 0;
   }
 
   /** How many turns are ahead of the thread's waiting turn; null when it has none waiting. */
@@ -257,7 +268,7 @@ export class TurnScheduler {
    * kind, which wait for the server's slots.
    */
   #reasonOf(entry: Waiting): WaitReason {
-    if (this.#gate && !this.#gate()) return this.#gateReason?.() ?? "memory";
+    if (this.#gate && !this.#gate(this.#idle)) return this.#gateReason?.() ?? "memory";
     const memory = this.#limits.memory;
     if (memory && this.reservedMemoryMb() + memory.estimatesMb[entry.kind] > memory.budgetMb) return "memory";
     if (entry.kind === "cli" && (this.#cliByOwner.get(entry.ownerId) ?? 0) >= this.#limits.cliPerUser) return "account";
@@ -277,7 +288,7 @@ export class TurnScheduler {
     for (;;) {
       let started = false;
       if (this.#waiting.size === 0) break;
-      if (this.#gate && !this.#gate()) break;
+      if (this.#gate && !this.#gate(this.#idle)) break;
       for (const [ownerId, queue] of this.#waiting) {
         const at = queue.findIndex((entry) => this.#fits(entry) && this.#pressureAllows(entry.kind));
         if (at < 0) continue;
@@ -328,6 +339,7 @@ export class TurnScheduler {
     this.#recentStarts = this.#recentStarts.filter((start) => start.at + (pressure.settleMs ?? 30_000) > reading.at);
     const pending = this.#recentStarts.reduce((sum, start) => sum + start.bytes, 0);
     const share = (reading.usedBytes + pending) / reading.limitBytes;
+    if (this.#idle && pressure.idleRatio !== undefined && share + (pressure.estimatesMb[kind] * MB) / reading.limitBytes < pressure.idleRatio) return true;
     if (this.#pressurePaused) {
       if (share >= pressure.resumeRatio) return false;
       this.#pressurePaused = false;

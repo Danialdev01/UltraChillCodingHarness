@@ -1,5 +1,7 @@
 import { stoppedShort, titleFromPrompt, type DomainEvent, type ProjectActivityState } from "@ucch/protocol";
+import type { OpenAsks } from "@ucch/db";
 import type { EventBus, Publication } from "./bus.js";
+import { awaitsPerson, reduceAsks, touchesAsks } from "./open-asks.js";
 
 /**
  * What a turn's own event says about its project's agent, for the sidebars;
@@ -74,10 +76,17 @@ const SESSION_ROWS: ReadonlySet<DomainEvent["type"]> = new Set([
   "thread.arrived",
 ]);
 
+type ProjectActivityEvent = Extract<DomainEvent, { type: "project.activity" }>;
+
+/** `waiting` on its own is a prompt heard with no turn known: one is open. */
+const isInTurn = (state: ProjectActivityState | null) => state === "queued" || state === "running" || state === "paused" || state === "waiting";
+
 export class ProjectActivityPublisher {
   /** Subagents with a session of their own that are out now; see `#agentsChanged`. */
   #agents = new Set<string>();
   #workspaces = new Map<string, Promise<string | null>>();
+  /** Threads with a turn open or something asked: how the turn stands, and what is asked. */
+  #threads = new Map<string, { state: ProjectActivityState | null; asks: OpenAsks | null }>();
 
   constructor(
     private readonly bus: EventBus,
@@ -91,7 +100,7 @@ export class ProjectActivityPublisher {
   }
 
   #onPublication({ projectId, event }: Publication): void {
-    const activity = activityOf(event);
+    const { activity, asksChanged } = this.#follow(event);
     const stack = event.type === "project.stack_detected";
     // A session coming or going is a row in every sidebar listing the
     // workspace's sessions, not only in the open project's.
@@ -101,6 +110,7 @@ export class ProjectActivityPublisher {
     const sessions =
       SESSION_ROWS.has(event.type) ||
       this.#agentsChanged(event) ||
+      asksChanged ||
       (event.type === "user.message" && titleFromPrompt(event.text) !== null);
     if (!activity && !stack && !sessions) return;
 
@@ -115,6 +125,36 @@ export class ProjectActivityPublisher {
         this.bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId, resource: "projects" });
       }
     });
+  }
+
+  /**
+   * The activity to announce for an event: its own, or `waiting` while the
+   * session has something open for its person. An answer to one of two
+   * prompts leaves it waiting, and so does a turn that ended on a plan.
+   *
+   * `asksChanged` when that began or stopped between turns: the row says it
+   * too, and a session last heard of before a restart has only the row.
+   */
+  #follow(event: DomainEvent): { activity: Pick<ProjectActivityEvent, "threadId" | "state" | "ended"> | null; asksChanged: boolean } {
+    const own = activityOf(event);
+    if (event.type === "thread.removed") this.#threads.delete(event.threadId);
+    if (!own && !touchesAsks(event)) return { activity: null, asksChanged: false };
+    const threadId = (event as { threadId: string }).threadId;
+    const before = this.#threads.get(threadId) ?? { state: null, asks: null };
+    // A prompt opening or closing leaves the turn as it was.
+    const state = own && own.state !== "waiting" ? own.state : (before.state ?? own?.state ?? null);
+    const asks = reduceAsks(before.asks, event);
+    const inTurn = isInTurn(state);
+    if (inTurn || asks) this.#threads.set(threadId, { state, asks });
+    else this.#threads.delete(threadId);
+
+    const waited = awaitsPerson(before.asks, isInTurn(before.state));
+    const waiting = state !== "paused" && awaitsPerson(asks, inTurn);
+    const between = !inTurn || !isInTurn(before.state);
+    const asksChanged = between && (waited !== waiting || event.type === "agent.choice_resolved");
+    if (waiting) return { activity: { threadId, state: "waiting", ...(inTurn ? {} : { ended: true as const }) }, asksChanged };
+    if (own) return { activity: own, asksChanged };
+    return { activity: waited && state ? { threadId, state } : null, asksChanged };
   }
 
   /**

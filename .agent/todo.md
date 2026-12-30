@@ -4,12 +4,16 @@
 
 Every task of this project, by stage. Attachments are in `.agent/references/todo/<task id>/`.
 
-## Inbox (1)
+## Inbox (0)
+
+_Nothing here._
+
+## Planned (4)
 
 ### Make sure to prevent this error.
 
 <!-- task:1dd09d55-b069-428d-b432-2d3181cc475a -->
-- stage: inbox · status: idle · updated: 2026-12-29T03:26:33.341Z
+- stage: planned · status: idle · updated: 2026-12-29T16:22:43.495Z
 
 the application is using too much ram and the handover is stuck.
 
@@ -17,56 +21,75 @@ References:
 
 - ![Capture.PNG](references/todo/1dd09d55-b069-428d-b432-2d3181cc475a/Capture.PNG)
 
-## Planned (0)
+### Make sure the tasks inside the tasks kanban is moved automaticly to the done section if the session that ran them is settled.
+
+<!-- task:6bdac723-2e26-42d3-adff-697a6e678cf0 -->
+- stage: planned · status: idle · updated: 2026-12-29T16:24:15.376Z
+
+.
+
+### Make it so that in mobile view the items select option at the top right is not too big
+
+<!-- task:0c55319f-ae09-413d-a83f-c8afc37d5c70 -->
+- stage: planned · status: idle · updated: 2026-12-29T16:31:27.501Z
+
+Make the select option look professional and modern like the others.
+
+References:
+
+- ![Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
+- ![Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
+
+### Input prompt
+
+<!-- task:d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50 -->
+- stage: planned · status: idle · updated: 2026-12-30T00:23:21.109Z
+
+If a session needs user input for approving plan, answering question or any other user related task, it will change running to "Enquiry" yellow text
+
+References:
+
+- ![ArcoLinux_2026-12-30_08-17-02.png](references/todo/d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50/ArcoLinux_2026-12-30_08-17-02.png)
+
+## In progress (2)
+
+### inside the /task/planned page, for the planned item, make it so that i can multi select items then i can set when will they start create new session and complete the tasks.
+
+<!-- task:5adbfcc4-41cc-4f31-a99b-61142debbefd -->
+- stage: in_progress · status: idle · updated: 2026-12-29T16:24:41.550Z
+
+.
+
+### Make it so that i can add tags and skills commands in the planning phase before the tasks is running inside the new task modal.
+
+<!-- task:dfd996af-1980-4e58-a014-7435776225e9 -->
+- stage: in_progress · status: idle · updated: 2026-12-29T23:48:08.577Z
+
+.
+
+## In review (0)
 
 _Nothing here._
 
-## In progress (5)
+## Done (11)
 
-### I want the ability to preview videos inside the code editor section.
+### Update the sidebar item
 
-<!-- task:6e358947-56e1-49a3-8fe8-8cfa69b6862f -->
-- stage: in_progress · status: idle · updated: 2026-12-24T09:37:18.112Z
+<!-- task:3d40e979-728e-4c14-bf32-50ccf67ab93c -->
+- stage: done · status: idle · updated: 2026-12-24T09:06:23.791Z
 
-.
-
-### I want the ability to download any files.
-
-<!-- task:cb62edbc-0094-489d-81b8-00b903069c2b -->
-- stage: in_progress · status: idle · updated: 2026-12-24T10:07:40.816Z
-
-.
+Remove the CC/CX/{harnness type} beside the icon.  
+replace the branch indicator into device indicator. there is 3 types. Cloud, Hybrid, or {Device name}(Native). refer the example.
 
 References:
 
-- ![ArcoLinux_2026-12-24_17-35-43.png](references/todo/cb62edbc-0094-489d-81b8-00b903069c2b/ArcoLinux_2026-12-24_17-35-43.png)
-- ![ArcoLinux_2026-12-24_17-35-30.png](references/todo/cb62edbc-0094-489d-81b8-00b903069c2b/ArcoLinux_2026-12-24_17-35-30.png)
-
-### Improve chat output.
-
-<!-- task:593c1d47-76da-40df-888a-2d6a1421ecfb -->
-- stage: in_progress · status: idle · updated: 2026-12-27T12:19:31.421Z
-
-for the chat section remember to "Write in plain langguage (ISO 24495-1:2023): main point first, short sentences, familiar words, easy-to-find structure, technical choices explain concretely, and no detail the user doesn't need."
-
-### inside the sidebar session item preview, add more information
-
-<!-- task:c9495e8c-58a1-4a0f-9583-24b527ecc79a -->
-- stage: in_progress · status: idle · updated: 2026-12-28T11:27:14.038Z
-
-- add session creation dueration(how long have the session been active
-- remove the "{icon} Personal"
-- add "Token spent {token spent}"
-- make sure all of the other info is correct and not placeholder
-
-References:
-
-- ![ArcoLinux_2026-12-28_15-33-27.png](references/todo/c9495e8c-58a1-4a0f-9583-24b527ecc79a/ArcoLinux_2026-12-28_15-33-27.png)
+- ![ArcoLinux_2026-12-22_19-13-48.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-13-48.png)
+- ![ArcoLinux_2026-12-22_19-16-09.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-16-09.png)
 
 ### Performance increase
 
 <!-- task:1050a364-2fc5-46c0-9da5-25bec502c21b -->
-- stage: in_progress · status: idle · updated: 2026-12-29T01:42:17.829Z
+- stage: done · status: idle · updated: 2026-12-29T16:23:00.944Z
 
 "T3 Code across machines: ELI5 and technical guide
 
@@ -270,24 +293,45 @@ Based on t3code and t3code connect, make my integration with other vps and nativ
 
 I want to create a docmentation/plan/[plan17.md](http://plan17.md) to improve the connection and deligation integration between the machines.
 
-## In review (0)
+### inside the sidebar session item preview, add more information
 
-_Nothing here._
+<!-- task:c9495e8c-58a1-4a0f-9583-24b527ecc79a -->
+- stage: done · status: idle · updated: 2026-12-29T16:22:59.637Z
 
-## Done (6)
-
-### Update the sidebar item
-
-<!-- task:3d40e979-728e-4c14-bf32-50ccf67ab93c -->
-- stage: done · status: idle · updated: 2026-12-24T09:06:23.791Z
-
-Remove the CC/CX/{harnness type} beside the icon.  
-replace the branch indicator into device indicator. there is 3 types. Cloud, Hybrid, or {Device name}(Native). refer the example.
+- add session creation dueration(how long have the session been active
+- remove the "{icon} Personal"
+- add "Token spent {token spent}"
+- make sure all of the other info is correct and not placeholder
 
 References:
 
-- ![ArcoLinux_2026-12-22_19-13-48.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-13-48.png)
-- ![ArcoLinux_2026-12-22_19-16-09.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-16-09.png)
+- ![ArcoLinux_2026-12-28_15-33-27.png](references/todo/c9495e8c-58a1-4a0f-9583-24b527ecc79a/ArcoLinux_2026-12-28_15-33-27.png)
+
+### Improve chat output.
+
+<!-- task:593c1d47-76da-40df-888a-2d6a1421ecfb -->
+- stage: done · status: idle · updated: 2026-12-29T16:22:56.595Z
+
+for the chat section remember to "Write in plain langguage (ISO 24495-1:2023): main point first, short sentences, familiar words, easy-to-find structure, technical choices explain concretely, and no detail the user doesn't need."
+
+### I want the ability to preview videos inside the code editor section.
+
+<!-- task:6e358947-56e1-49a3-8fe8-8cfa69b6862f -->
+- stage: done · status: idle · updated: 2026-12-29T16:22:48.188Z
+
+.
+
+### I want the ability to download any files.
+
+<!-- task:cb62edbc-0094-489d-81b8-00b903069c2b -->
+- stage: done · status: idle · updated: 2026-12-29T16:22:49.578Z
+
+.
+
+References:
+
+- ![ArcoLinux_2026-12-24_17-35-43.png](references/todo/cb62edbc-0094-489d-81b8-00b903069c2b/ArcoLinux_2026-12-24_17-35-43.png)
+- ![ArcoLinux_2026-12-24_17-35-30.png](references/todo/cb62edbc-0094-489d-81b8-00b903069c2b/ArcoLinux_2026-12-24_17-35-30.png)
 
 ### Remove the workspace ai sub for team.
 

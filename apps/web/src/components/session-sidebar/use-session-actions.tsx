@@ -199,7 +199,9 @@ export function useSessionActions({
   }
 
   function actionsFor(session: SidebarSession, status: SessionStatus): (SessionAction | "separator")[] {
-    const working = status === "queued" || status === "running" || status === "waiting_input"
+    // Asking between turns (a plan to approve): nothing runs, so it can be settled or archived.
+    const asking = Boolean(session.awaiting) && (session.status === "idle" || session.status === "error")
+    const working = status === "queued" || status === "running" || (status === "waiting_input" && !asking)
     const archived = Boolean(session.archivedAt)
     const out: (SessionAction | "separator")[] = []
     if (canWrite) {

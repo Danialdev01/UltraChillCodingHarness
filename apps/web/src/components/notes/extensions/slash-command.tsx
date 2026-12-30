@@ -46,6 +46,8 @@ export interface SlashItem {
   description: string
   icon: LucideIcon
   keywords: string[]
+  /** A heading over the first item of each group, in a menu that has groups. */
+  group?: string
   run(editor: Editor, range: Range, context: SlashContext): void
 }
 
@@ -263,6 +265,24 @@ export interface SlashCommandOptions {
   onKeyDown(event: KeyboardEvent): boolean
   /** Item ids this editor does not offer, e.g. "page" outside the notes workspace. */
   exclude?: readonly string[]
+  /** More items than the blocks, e.g. a task plan's skills; read each time the menu is filtered. */
+  extra?(): readonly SlashItem[]
+}
+
+/** How many of the extra items an untyped `/` shows, so the blocks stay in reach. */
+const EXTRA_SHOWN = 6
+
+/**
+ * What the menu lists for `query`: before anything is typed, the first extra
+ * items over the blocks, under headings; after, the best matches of both.
+ */
+export function slashMenuItems(query: string, blocks: readonly SlashItem[], extra: readonly SlashItem[]): SlashItem[] {
+  if (extra.length === 0 || query.trim()) return filterSlashItems(query, [...blocks, ...extra])
+  const more = extra.length > EXTRA_SHOWN
+  return [
+    ...extra.slice(0, EXTRA_SHOWN).map((item) => (more && item.group ? { ...item, group: `${item.group} · type to find more` } : item)),
+    ...blocks.map((item) => ({ ...item, group: "Blocks" })),
+  ]
 }
 
 /**
@@ -292,9 +312,10 @@ export const SlashCommand = Extension.create<SlashCommandOptions>({
         allowSpaces: false,
         startOfLine: false,
         items: ({ query }) =>
-          filterSlashItems(
+          slashMenuItems(
             query,
             options.exclude?.length ? SLASH_ITEMS.filter((item) => !options.exclude!.includes(item.id)) : SLASH_ITEMS,
+            options.extra?.() ?? [],
           ),
         command: ({ editor, range, props }) => props.run(editor, range, options.context),
         allow: ({ state, range }) => {
@@ -400,30 +421,36 @@ export function SlashMenu({
         <p className="text-muted-foreground px-2 py-1.5 text-xs">{state.empty ?? "No matching block"}</p>
       ) : (
         items.map((item, i) => (
-          <button
-            key={item.id}
-            type="button"
-            role="option"
-            aria-selected={i === index}
-            data-index={i}
-            onMouseEnter={() => setIndex(i)}
-            onMouseDown={(event) => {
-              event.preventDefault()
-              state.command(item)
-            }}
-            className={cn(
-              "flex w-full items-center gap-2.5 rounded-sm px-2 py-1.5 text-left text-sm",
-              i === index && "bg-muted",
+          <React.Fragment key={item.id}>
+            {item.group && item.group !== items[i - 1]?.group && (
+              <p role="presentation" className="text-muted-foreground px-2 pt-1.5 pb-1 text-xs font-medium">
+                {item.group}
+              </p>
             )}
-          >
-            <span className="bg-background flex size-8 shrink-0 items-center justify-center rounded border">
-              <item.icon className="text-muted-foreground size-4" />
-            </span>
-            <span className="min-w-0">
-              <span className="block truncate">{item.title}</span>
-              <span className="text-muted-foreground block truncate text-xs">{item.description}</span>
-            </span>
-          </button>
+            <button
+              type="button"
+              role="option"
+              aria-selected={i === index}
+              data-index={i}
+              onMouseEnter={() => setIndex(i)}
+              onMouseDown={(event) => {
+                event.preventDefault()
+                state.command(item)
+              }}
+              className={cn(
+                "flex w-full items-center gap-2.5 rounded-sm px-2 py-1.5 text-left text-sm",
+                i === index && "bg-muted",
+              )}
+            >
+              <span className="bg-background flex size-8 shrink-0 items-center justify-center rounded border">
+                <item.icon className="text-muted-foreground size-4" />
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate">{item.title}</span>
+                {item.description && <span className="text-muted-foreground block truncate text-xs">{item.description}</span>}
+              </span>
+            </button>
+          </React.Fragment>
         ))
       )}
     </div>

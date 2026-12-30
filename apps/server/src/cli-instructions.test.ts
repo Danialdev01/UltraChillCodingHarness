@@ -20,7 +20,7 @@ import { HARNESS_RULES } from "@ucch/agent";
 import { ompBridgeGuide } from "@ucch/providers";
 import { asidePrompt } from "./agent.js";
 import { COLLABORATION_GUIDE } from "./agent-messaging.js";
-import { assembleCliInstructions, planSessionPrefix, sessionTools, type CliInstructionsInput } from "./cli-instructions.js";
+import { BACKGROUND_COMMANDS_RULE, assembleCliInstructions, planSessionPrefix, sessionTools, type CliInstructionsInput } from "./cli-instructions.js";
 
 /** A fixed turn: every test varies one thing from here. */
 const BASE: CliInstructionsInput = {
@@ -48,7 +48,7 @@ describe("assembleCliInstructions", () => {
       expect(instructions).toBe(
         [
           "<project-knowledge>\n# Project\nUses pnpm.\n</project-knowledge>",
-          `${UCCH_WORKING_RULES}\n\n${DEFAULT_MODE_RULES}\n\n${LONG_TASK_RULES}\n\n${TOKEN_RULES}\n\n${DESIGN_QUALITY_RULES}`,
+          `${UCCH_WORKING_RULES}\n\n${DEFAULT_MODE_RULES}\n\n${LONG_TASK_RULES}\n\n${provider === "claude" ? `${BACKGROUND_COMMANDS_RULE}\n\n` : ""}${TOKEN_RULES}\n\n${DESIGN_QUALITY_RULES}`,
           injected.at(-1)!.content,
         ].join("\n\n"),
       );

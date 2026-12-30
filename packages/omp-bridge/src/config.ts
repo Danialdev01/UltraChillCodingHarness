@@ -76,6 +76,8 @@ export interface BridgeConfig {
   images?: boolean;
   /** `use_skill` is offered (`UCCH_BRIDGE_SKILLS=1`): answered by the server, from the turn owner's skills. */
   skills?: boolean;
+  /** The `env_*` tools are offered (`UCCH_BRIDGE_ENV=1`): answered by the server, which asks the person and holds the values. */
+  env?: boolean;
   /** A run's `run_*` tools are offered (`UCCH_BRIDGE_RUNS=1`, plan15 L2): answered by the server. */
   runs?: boolean;
   /** A run evaluator's tools are offered (`UCCH_BRIDGE_EVALUATOR=1`, plan15 L5b). */
@@ -152,6 +154,7 @@ export function readBridgeConfig(env: NodeJS.ProcessEnv, cwd: string = process.c
     codeIndex: env.UCCH_BRIDGE_CODE_INDEX === "1",
     images: env.UCCH_BRIDGE_IMAGES === "1",
     skills: env.UCCH_BRIDGE_SKILLS === "1",
+    env: env.UCCH_BRIDGE_ENV === "1",
     runs: env.UCCH_BRIDGE_RUNS === "1",
     evaluator: env.UCCH_BRIDGE_EVALUATOR === "1",
     ssh: env.UCCH_BRIDGE_SSH === "1",

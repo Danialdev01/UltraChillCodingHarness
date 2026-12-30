@@ -184,6 +184,49 @@ describe("ProjectActivityPublisher", () => {
     expect(heard.filter((h) => h.topic === "workspace").map((h) => h.event)).toEqual([changed, changed]);
   });
 
+  describe("a session that needs its person", () => {
+    const said = (text: string): DomainEvent => ({ type: "agent.message", threadId: THREAD, turnId: TURN, content: [{ type: "text", text }] });
+    const ask = (requestId: string): DomainEvent => ({ type: "agent.permission_requested", threadId: THREAD, turnId: TURN, requestId, toolUseId: null, toolName: "Bash", input: {}, description: null });
+    const answer = (requestId: string): DomainEvent => ({ type: "agent.permission_resolved", threadId: THREAD, turnId: TURN, requestId, behavior: "allow" });
+    const states = async (events: DomainEvent[]) => {
+      const { heard, publish } = setup(async () => WORKSPACE);
+      for (const event of events) publish(event);
+      await flush();
+      return heard.flatMap(({ event }) => (event.type === "project.activity" ? [event.ended ? `${event.state} (ended)` : event.state] : []));
+    };
+
+    it("waits until the last of its prompts is answered", async () => {
+      expect(await states([started, ask("a"), ask("b"), answer("a"), answer("b"), completed("end_turn")])).toEqual([
+        "running", "waiting", "waiting", "waiting", "running", "done",
+      ]);
+    });
+
+    it("waits after a turn that ended on a plan, until the person writes", async () => {
+      expect(await states([started, said("<proposed_plan>Do it</proposed_plan>"), completed("end_turn"), { type: "user.message", threadId: THREAD, text: "```x```" }])).toEqual([
+        "running", "waiting (ended)", "queued",
+      ]);
+    });
+
+    it("waits on a choice card after a failed turn, and has the lists read again once it is dismissed", async () => {
+      const { heard, publish } = setup(async () => WORKSPACE);
+      const news = async (event: DomainEvent) => {
+        heard.length = 0;
+        publish(event);
+        await flush();
+        return heard.flatMap(({ topic, event: said }) => (topic === "workspace" ? [said] : []));
+      };
+      await news(started);
+      await news({ type: "agent.turn_failed", threadId: THREAD, turnId: TURN, error: "limit" });
+      const changed = { type: "resource.changed", projectId: PROJECT, resource: "sessions" };
+      expect(await news({ type: "agent.choice_requested", threadId: THREAD, requestId: "c", kind: "harness_limit", title: "Limit", options: [] })).toEqual([
+        { type: "project.activity", projectId: PROJECT, threadId: THREAD, state: "waiting", ended: true },
+        changed,
+      ]);
+      // How the turn ended is the row's to say.
+      expect(await news({ type: "agent.choice_resolved", threadId: THREAD, requestId: "c", optionId: null })).toEqual([changed]);
+    });
+  });
+
   it("stops listening when told", async () => {
     const { heard, publish, stop } = setup(async () => WORKSPACE);
     stop();

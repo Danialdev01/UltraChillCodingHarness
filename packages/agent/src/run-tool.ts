@@ -151,6 +151,7 @@ export async function runTool(call: ToolCall, input: ToolRunInput): Promise<Tool
     ...(input.registry?.outputs ? { outputs: input.registry.outputs } : {}),
     ...(input.registry?.codeIndex ? { codeIndex: input.registry.codeIndex } : {}),
     ...(input.registry?.database ? { database: input.registry.database } : {}),
+    ...(input.registry?.env ? { env: input.registry.env } : {}),
     ...(input.registry?.images ? { images: input.registry.images } : {}),
     ...(input.registry?.skills ? { skills: input.registry.skills } : {}),
     projectId: input.projectId,

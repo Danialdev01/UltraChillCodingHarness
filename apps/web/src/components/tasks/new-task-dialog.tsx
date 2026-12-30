@@ -380,7 +380,7 @@ function NewTaskBody({
     />
   )
 
-  // The same editor as the task panel's plan: `/` for blocks, Markdown in and out.
+  // The same editor as the task panel's plan: `/` for skills and blocks, `@` for files, Markdown in and out.
   const planField = (
     <div
       className={cn(
@@ -393,7 +393,9 @@ function NewTaskBody({
       <TaskPlanEditor
         ref={planRef}
         value={draft.plan}
-        placeholder="Add a plan…"
+        placeholder="Add a plan… / for skills and blocks, @ to tag files"
+        skills
+        filesOf={draft.values.project?.hash ?? null}
         onChange={(markdown) => setDraft((d) => ({ ...d, plan: markdown.slice(0, TASK_DESCRIPTION_MAX) }))}
         onExitTop={() => titleRef.current?.focus()}
         blockHandles={expanded}

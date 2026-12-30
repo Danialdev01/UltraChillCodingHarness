@@ -17,7 +17,7 @@ vi.mock("@/lib/project-server", () => ({ useServerOf: () => server }))
 let usage: { data?: number; isError: boolean } = { isError: false }
 vi.mock("@/lib/queries/workspace-sessions", () => ({ useSessionTokens: () => usage }))
 
-const { SessionCard, SessionDetails } = await import("./session-card")
+const { SessionCard, SessionDetails, StatusBadge } = await import("./session-card")
 const { HarnessIcon } = await import("@/components/harness-icon")
 
 const session = (provider: string | null): SidebarSession => ({
@@ -53,6 +53,14 @@ const render = (provider: string | null, hideProject = false) =>
       actions: [{ label: "Rename", onSelect: () => {} }],
     }),
   )
+
+describe("StatusBadge", () => {
+  it("says Enquiry, in the warning colour, for a session that waits for its person", () => {
+    const html = renderToStaticMarkup(React.createElement(StatusBadge, { status: "waiting_input" }))
+    expect(html).toContain("Enquiry")
+    expect(html).toContain("text-warning")
+  })
+})
 
 describe("SessionCard", () => {
   it.each([

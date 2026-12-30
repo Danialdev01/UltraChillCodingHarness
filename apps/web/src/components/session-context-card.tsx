@@ -423,11 +423,11 @@ function DoneLineage({
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        title={open ? "Hide previous agents" : "Show previous agents"}
+        title={open ? "Hide history" : "Show history"}
         className="hover:bg-muted focus-visible:ring-ring flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left outline-none focus-visible:ring-2"
       >
         <BotIcon className="text-muted-foreground size-4 shrink-0" />
-        <span className="truncate">Previous agents</span>
+        <span className="truncate">History</span>
         {failed > 0 && <span className="text-destructive ml-auto shrink-0 text-2xs tabular-nums">{failed} failed</span>}
         <span className={cn("text-muted-foreground shrink-0 text-2xs tabular-nums", failed === 0 && "ml-auto")}>{entries.length}</span>
         <ChevronRightIcon className={cn("text-muted-foreground size-3.5 shrink-0 transition-transform", open && "rotate-90")} />

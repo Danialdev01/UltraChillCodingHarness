@@ -26,6 +26,7 @@ import { HarnessCards } from "@/components/new-session-dialog"
 import { useProviders } from "@/components/provider-picker"
 import { Button } from "@/components/ui/button"
 import type { ProviderId } from "@/lib/providers-api"
+import { defaultWindow, toLocalInput } from "@/lib/task-schedule"
 import { taskThreadHref, type TaskPatch } from "@/lib/tasks-api"
 import { cn } from "@/lib/utils"
 import { TransitionLink } from "@/lib/view-transitions"
@@ -248,14 +249,7 @@ export function AgentSettings({
             if (kind === schedule?.kind) return
             if (kind === "now" || kind === "when_available") setSchedule({ kind })
             else if (kind === "at") setSchedule({ kind, at: new Date(Date.now() + 60 * 60_000).toISOString() })
-            else
-              setSchedule({
-                kind: "window",
-                days: [1, 2, 3, 4, 5],
-                from: "22:00",
-                to: "06:00",
-                timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-              })
+            else setSchedule(defaultWindow())
           }}
           icon={CalendarClockIcon}
           placeholder="Choose when"
@@ -295,15 +289,21 @@ export function AgentSettings({
   )
 }
 
-function WindowEditor({
+/** A recurring window's days and hours. `live` reports each edit as it is typed; otherwise on leaving a field. */
+export function WindowEditor({
   schedule,
   disabled,
   onChange,
+  live = false,
 }: {
   schedule: Extract<TaskRunSchedule, { kind: "window" }>
   disabled: boolean
-  onChange: (schedule: TaskRunSchedule) => void
+  onChange: (schedule: Extract<TaskRunSchedule, { kind: "window" }>) => void
+  live?: boolean
 }) {
+  const setTime = (key: "from" | "to", value: string) => {
+    if (value && value !== schedule[key]) onChange({ ...schedule, [key]: value })
+  }
   return (
     <div className="mt-1.5 grid gap-2">
       <div className="flex gap-1" role="group" aria-label="Days">
@@ -337,7 +337,8 @@ function WindowEditor({
           aria-label="From"
           defaultValue={schedule.from}
           disabled={disabled}
-          onBlur={(e) => e.target.value && e.target.value !== schedule.from && onChange({ ...schedule, from: e.target.value })}
+          onChange={(e) => live && setTime("from", e.target.value)}
+          onBlur={(e) => setTime("from", e.target.value)}
           className={cn(FIELD, "text-xs")}
         />
         <span className="text-muted-foreground">to</span>
@@ -346,19 +347,12 @@ function WindowEditor({
           aria-label="To"
           defaultValue={schedule.to}
           disabled={disabled}
-          onBlur={(e) => e.target.value && e.target.value !== schedule.to && onChange({ ...schedule, to: e.target.value })}
+          onChange={(e) => live && setTime("to", e.target.value)}
+          onBlur={(e) => setTime("to", e.target.value)}
           className={cn(FIELD, "text-xs")}
         />
       </div>
       <span className="text-muted-foreground text-[11px]">In {schedule.timezone}. A window that ends before it starts runs overnight.</span>
     </div>
   )
-}
-
-/** An ISO time as a `datetime-local` input's value, in the reader's zone. */
-function toLocalInput(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return ""
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-  return local.toISOString().slice(0, 16)
 }

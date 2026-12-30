@@ -1,3 +1,5 @@
+import type { EnvUseGrant, EnvUseRequest } from "@ucch/protocol/plain"
+
 /**
  * A project's environment variables and its project key, over the API.
  *
@@ -143,4 +145,24 @@ export async function revealEnvVar(hash: string, projectKey: string, id: string)
 /** "openai, prod , billing" -> ["openai", "prod", "billing"], blanks and repeats dropped. */
 export function parseTags(text: string): string[] {
   return [...new Set(text.split(",").map((t) => t.trim()).filter(Boolean))]
+}
+
+/** The agents' uses waiting for an answer in a project, and the approvals that hold for a session. */
+export async function fetchEnvUse(hash: string): Promise<{ requests: EnvUseRequest[]; grants: EnvUseGrant[] }> {
+  const response = await call(`${base(hash)}/requests`, {}, "Could not load what is waiting for approval.")
+  return (await response.json()) as { requests: EnvUseRequest[]; grants: EnvUseGrant[] }
+}
+
+/** `warning`: allowed, but the session could not be started again to use it. */
+export async function approveEnvUse(hash: string, id: string, projectKey: string, scope: "once" | "session"): Promise<{ warning: string | null }> {
+  const response = await call(`${base(hash)}/requests/${id}/approve`, { method: "POST", body: JSON.stringify({ projectKey, scope }) }, "Could not allow this.")
+  return (await response.json()) as { warning: string | null }
+}
+
+export async function denyEnvUse(hash: string, id: string): Promise<void> {
+  await call(`${base(hash)}/requests/${id}/deny`, { method: "POST", body: "{}" }, "Could not deny this.")
+}
+
+export async function revokeEnvGrant(hash: string, id: string): Promise<void> {
+  await call(`${base(hash)}/grants/${id}`, { method: "DELETE" }, "Could not revoke this.")
 }

@@ -65,6 +65,8 @@ export const qk = {
     all: ["keys"] as const,
     // "env": the list is `{ configured, vars }` now, not the array cached as "list" before.
     list: (projectHash: string) => ["keys", "env", projectHash] as const,
+    /** What agents ask to use, and what they may for a session. */
+    use: (projectHash: string) => ["keys", "use", projectHash] as const,
   },
   activity: { all: ["activity"] as const },
   adminUsers: { all: ["admin-users"] as const },

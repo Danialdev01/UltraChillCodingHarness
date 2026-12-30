@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import { threads, turns } from "@ucch/db";
+import type { DomainEvent } from "@ucch/protocol";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { openTestDatabase, seedThread, TEST_DATABASE_AVAILABLE, type TestDatabase } from "./runs/test-db.js";
-import { registerSessionRoutes } from "./session-routes.js";
+import { applyProjection } from "./engine.js";
+import { listWorkspaceSessions, registerSessionRoutes } from "./session-routes.js";
 
 const usage = (n: number) => ({ inputTokens: n, outputTokens: n, cacheReadInputTokens: n, cacheCreationInputTokens: n });
 
@@ -53,5 +56,44 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE)("GET /api/workspaces/:id/sessions/:thr
     expect((await read(mine.workspaceId, other.threadId)).statusCode).toBe(404);
     expect((await read(other.workspaceId, other.threadId)).statusCode).toBe(404);
     expect((await read(mine.workspaceId, "nope")).statusCode).toBe(404);
+  });
+});
+
+describe.skipIf(!TEST_DATABASE_AVAILABLE)("a session that waits for its person", () => {
+  let test: TestDatabase;
+  beforeAll(async () => {
+    test = await openTestDatabase();
+  }, 120_000);
+  afterAll(() => test?.close());
+
+  it("is listed as awaiting from the question to the answer, unless it was put away", async () => {
+    const { workspaceId, threadId } = await seedThread(test.db);
+    const turnId = randomUUID();
+    const awaiting = async () => (await listWorkspaceSessions(test.db, workspaceId, { archived: true })).sessions[0]!.awaiting;
+    const project = (...events: DomainEvent[]) => test.db.transaction((tx) => applyProjection(tx, events, null));
+    const usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
+
+    await project({ type: "user.message", threadId, text: "plan it", plan: "draft" }, { type: "turn.started", threadId, turnId });
+    expect(await awaiting()).toBe(false);
+    await project({ type: "agent.permission_requested", threadId, turnId, requestId: "r", toolUseId: null, toolName: "Bash", input: {}, description: null });
+    expect(await awaiting()).toBe(true);
+    await project({ type: "agent.permission_resolved", threadId, turnId, requestId: "r", behavior: "allow" });
+    expect(await awaiting()).toBe(false);
+
+    // Still writing its plan: not asked yet.
+    await project({ type: "agent.message", threadId, turnId, content: [{ type: "text", text: "<proposed_plan>Do it</proposed_plan>" }] });
+    expect(await awaiting()).toBe(false);
+    await project({ type: "agent.turn_completed", threadId, turnId, stopReason: "end_turn", usage, costUsd: 0 });
+    expect(await awaiting()).toBe(true);
+
+    await test.db.update(threads).set({ settleState: "settled" }).where(eq(threads.id, threadId));
+    expect(await awaiting()).toBe(false);
+    await test.db.update(threads).set({ settleState: null, archivedAt: new Date() }).where(eq(threads.id, threadId));
+    expect(await awaiting()).toBe(false);
+    await test.db.update(threads).set({ archivedAt: null }).where(eq(threads.id, threadId));
+    expect(await awaiting()).toBe(true);
+
+    await project({ type: "user.message", threadId, text: "run it", plan: "run" });
+    expect(await awaiting()).toBe(false);
   });
 });

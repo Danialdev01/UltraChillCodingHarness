@@ -268,7 +268,7 @@ function ActionItems({ actions }: { actions: readonly (SessionAction | "separato
 
 /**
  * The card's right-hand status. A live state is spelled out (running,
- * needs input, failed); a session at rest shows how long ago it last did
+ * enquiry -- it waits for a person's answer -- failed); a session at rest shows how long ago it last did
  * anything, with a tick when its last turn finished. On hover the ⋯ button
  * takes this corner, so the status steps aside rather than sitting under it.
  */
@@ -300,7 +300,7 @@ const STATUS_TEXT: Record<SessionStatus, string> = {
   queued: "Queued",
   running: "Running",
   paused: "Paused",
-  waiting_input: "Needs input",
+  waiting_input: "Enquiry",
   settled: "Settled",
   error: "Failed",
   archived: "Archived",

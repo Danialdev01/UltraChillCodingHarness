@@ -102,9 +102,9 @@ export function claudeShowsThinking(version: string): boolean {
  * "Allow All" nothing does. The database tools are here too: reads only
  * read, and `db_query` asks the person itself, in the chat, before any
  * statement that may write -- a second question from Claude Code would
- * only repeat it.
+ * only repeat it. So do `env_request` and `env_run`, before every use.
  */
-export const OMP_BRIDGE_READ_TOOLS = ["omp_symbols", "omp_recall", "omp_review", "omp_task", "ucch_agent", "ucch_sessions", "ucch_session_read", "ucch_inbox", "ucch_message", "ucch_agent_status", "ucch_agent_cancel", "show_widget", "knowledge_list", "knowledge_search", "knowledge_read", "code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links", "use_skill", "db_connections", "db_schema", "db_query", "output_search", "output_read"] as const;
+export const OMP_BRIDGE_READ_TOOLS = ["omp_symbols", "omp_recall", "omp_review", "omp_task", "ucch_agent", "ucch_sessions", "ucch_session_read", "ucch_inbox", "ucch_message", "ucch_agent_status", "ucch_agent_cancel", "show_widget", "knowledge_list", "knowledge_search", "knowledge_read", "code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links", "use_skill", "db_connections", "db_schema", "db_query", "output_search", "output_read", "env_list", "env_request", "env_run"] as const;
 
 /**
  * How long Claude Code waits on one MCP tool call (`MCP_TOOL_TIMEOUT`, ms):

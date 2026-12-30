@@ -269,24 +269,25 @@ function ViewModeSelect({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
+          // Drawn to fit inside the bar; `after:` makes the whole height of the bar tappable.
           <button
             type="button"
             role="combobox"
             aria-expanded={open}
             aria-label={`Project view: ${current.label}${notable ? `, ${notable.command.label} ${runWord(notable.state)}` : ""}`}
-            className="bg-muted/60 light:bg-sidebar border-border light:border-border-strong text-foreground aria-expanded:bg-muted focus-visible:ring-focus-ring/60 relative flex h-[44px] shrink-0 items-center gap-2 rounded-[10px] border px-3 text-[13.5px] font-medium outline-none focus-visible:ring-2 @xl:hidden"
+            className="bg-muted/60 light:bg-sidebar border-border light:border-border-strong text-foreground aria-expanded:bg-muted focus-visible:ring-focus-ring/60 relative flex h-[30px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition-colors duration-150 outline-none after:absolute after:-inset-x-1 after:-inset-y-[7px] focus-visible:ring-2 @xl:hidden"
           />
         }
       >
-        <CurrentIcon className="size-4 shrink-0" />
+        <CurrentIcon className="text-muted-foreground size-3.5 shrink-0" />
         {current.label}
-        <ChevronsUpDownIcon className="text-text-subtle size-3.5 shrink-0" />
+        <ChevronsUpDownIcon className="text-text-subtle size-3 shrink-0" />
         {(notable || changed) && (
           <span aria-hidden className={cn("absolute -top-0.5 -right-0.5 size-2 rounded-full", notable ? DOT[notable.state] : "bg-warning")} />
         )}
       </PopoverTrigger>
 
-      <PopoverContent className="w-60 p-0">
+      <PopoverContent align="end" sideOffset={8} className="w-56 p-0">
         <ViewModeList
           modes={modes}
           mode={mode}

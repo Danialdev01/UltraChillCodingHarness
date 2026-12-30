@@ -200,6 +200,15 @@ export function taskReadiness(task: ReadinessInput): string[] {
   );
 }
 
+/**
+ * A plan as an agent is given it: its `@path` tags as the paths they are.
+ * The plan editor writes Markdown, where `my_file[id].ts` becomes
+ * `my\_file\[id\].ts`.
+ */
+export function planForAgent(plan: string): string {
+  return plan.trim().replace(/(?<=^|[\s(])@\S+/g, (tag) => tag.replace(/\\([!-/:-@[-`{-~])/g, "$1"));
+}
+
 /** A schedule in a few words, for a card. */
 export function describeSchedule(schedule: TaskRunSchedule | null): string {
   if (!schedule) return "No schedule";

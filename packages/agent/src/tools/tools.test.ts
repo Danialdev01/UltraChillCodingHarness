@@ -976,6 +976,9 @@ describe("the tool surface", () => {
       "run_feature_contract",
       "run_feature_verdict",
       "run_evidence_command",
+      "env_list",
+      "env_request",
+      "env_run",
     ]);
   });
 
@@ -1125,6 +1128,8 @@ describe("the tool surface", () => {
           n !== "use_skill" &&
           // Bound by the server (`RegistryOptions.outputs`) where it has a database.
           !n.startsWith("output_") &&
+          // Bound by the server (`RegistryOptions.env`) where the project has variables.
+          !n.startsWith("env_") &&
           // Offered on a run's turns alone (`RegistryOptions.runs`).
           !n.startsWith("run_"),
       ),

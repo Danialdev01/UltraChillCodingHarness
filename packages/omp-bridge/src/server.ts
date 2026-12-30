@@ -8,6 +8,7 @@ import { coordinationTools } from "./tools/coordination.js";
 import { knowledgeTools } from "./tools/knowledge.js";
 import { outputTools } from "./tools/outputs.js";
 import { databaseTools } from "./tools/database.js";
+import { envTools } from "./tools/env.js";
 import { codeIndexTools } from "./tools/code-index.js";
 import { ucchAgent } from "./tools/agent.js";
 import { BRIDGE_TOOLS } from "./tools/index.js";
@@ -52,6 +53,7 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
     ...(config.skills ? [useSkill] : []),
     ...(config.runs ? runTools : []),
     ...(config.evaluator ? evaluatorTools : []),
+    ...(config.env ? envTools : []),
   ];
 
   if (config.ompTools && !ssh) server.registerTool(

@@ -7,6 +7,14 @@ import {
   type RunContext,
 } from "./types.js";
 
+/** The child, as its stream reader may act on it. */
+export interface CliIo {
+  write(line: string): void;
+  endStdin(): void;
+  /** SIGTERM, for a CLI that does not exit once its turn is over. */
+  terminate?(): void;
+}
+
 /**
  * What a provider's stream reader looks like from the driver's side.
  *
@@ -23,7 +31,7 @@ export interface Normaliser {
    * first line is read, so a prompt arriving on the first line has
    * somewhere to send its answer.
    */
-  bind?(io: { write(line: string): void; endStdin(): void }): void;
+  bind?(io: CliIo): void;
   /** A person's answer to a prompt this stream raised. See `AgentRun`. */
   answerPermission?(requestId: string, reply: PermissionReply): DomainEvent[];
   /**
@@ -32,6 +40,8 @@ export interface Normaliser {
    * and that result is a cancellation, not a failure.
    */
   noteInterrupt?(): void;
+  /** The process was frozen, or thawed: a frozen one's silence is not its own. */
+  noteSuspended?(suspended: boolean): void;
   /** A steering message for the turn in flight. See `AgentRun.steer`. */
   steer?(text: string): boolean;
   /**
@@ -79,7 +89,11 @@ export function runCli(input: {
   let interruptTimer: NodeJS.Timeout | undefined;
   let stderrTail = "";
 
-  input.normaliser.bind?.({ write: (line) => child.write(line), endStdin: () => child.endStdin() });
+  input.normaliser.bind?.({
+    write: (line) => child.write(line),
+    endStdin: () => child.endStdin(),
+    terminate: () => child.signal("SIGTERM"),
+  });
 
   // An answer produces events of its own -- the prompt's resolution -- and
   // they must reach the consumer in order with the stream, so they queue
@@ -148,10 +162,13 @@ export function runCli(input: {
     },
     pid: child.pid ?? null,
     suspend() {
-      if (!interrupted) child.signal("SIGSTOP");
+      if (interrupted) return;
+      input.normaliser.noteSuspended?.(true);
+      child.signal("SIGSTOP");
     },
     resume() {
       child.signal("SIGCONT");
+      input.normaliser.noteSuspended?.(false);
     },
   };
 }

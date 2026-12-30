@@ -321,6 +321,34 @@ describe("memory pressure admission", () => {
     expect(scheduler.pressurePaused).toBe(false);
   });
 
+  it("starts one turn between the lines when none is running, and only one", async () => {
+    // 11.7 GB with 7 in use, the limit at 65 % and the resume line at 55 %: use never falls by itself.
+    const { scheduler, state, sample } = pressured({ pauseRatio: 0.65, resumeRatio: 0.55, idleRatio: 0.85 });
+    state.reading!.usedBytes = 7 * GB;
+    const first = ask(scheduler, "a", "cli", "t1");
+    const second = ask(scheduler, "b", "cli", "t2");
+    await settle();
+    expect(first.started).toBe(true);
+    expect(second.started).toBe(false);
+    sample(6);
+    await settle();
+    expect(second.started).toBe(false);
+    first.release();
+    await settle();
+    expect(second.started).toBe(true);
+  });
+
+  it("holds even the only turn when memory is really short", async () => {
+    const { scheduler, state, sample } = pressured({ idleRatio: 0.85 });
+    state.reading!.usedBytes = 8.4 * GB;
+    const turn = ask(scheduler, "a", "cli", "t");
+    await settle();
+    expect(turn.started).toBe(false);
+    sample(7.9);
+    await settle();
+    expect(turn.started).toBe(true);
+  });
+
   it("counts turns started since the last reading on top of it", async () => {
     const { scheduler, state } = pressured({ settleMs: 30_000 });
     state.reading!.usedBytes = 6 * GB;

@@ -14,6 +14,16 @@ A task starts as an idea in your **Inbox**. Give it a workspace, a project, a pl
 
 The assignee can be a person or an agent. For a person, **Start session** opens a session from the card.
 
+While writing a task's plan, in **New task** or in the task's panel:
+
+- Type `/` to pick one of your skills. The plan keeps it as `/skill-name`, and the agent gets that skill's instructions when the task runs. Naming it counts as permission to use it.
+- Type `@` to tag a file or folder of the task's project. Choose the project first.
+
+To set several tasks going at once, tick their checkboxes in the Planned column (Shift for a range, or the column's own checkbox for all). Then:
+
+- **Schedule** sets when they start: at a date and time, now, or in a recurring window. An agent then opens a new session for each task and works on it. Tasks assigned to you are handed to the agent you choose; tasks that already have an agent keep it. They may be of different projects.
+- **Run in one session** opens a single session for them now. They must be assigned to you and in the same project.
+
 <img src="../images/phone-tasks-board.png" alt="The task board on a phone" width="300">
 
 ### How it works
@@ -95,7 +105,7 @@ UCCH keeps a project's information for agents in its repository:
 | `.agent/diagrams/` | Mermaid diagrams | yes |
 | `.agent/commands.json` | the buttons in the header | yes |
 | `.agent/todo.md` | a copy of the project's tasks | no, it is generated |
-| `.agent/env.val` | encrypted environment variables | no, use the app |
+| `.agent/env.val` | encrypted environment variables; refer to one as `@{ENV-NAME}` | no, use the app |
 
 ## Main files
 

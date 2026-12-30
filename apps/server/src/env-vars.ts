@@ -215,6 +215,22 @@ export class EnvVarService {
     return variable ? decryptValue(variable, key) : null;
   }
 
+  /**
+   * The stored variables, values still encrypted: for the uses a person is
+   * asked about (`env-use.ts`), which compare what they were shown with
+   * what is there now.
+   */
+  async stored(projectId: string): Promise<readonly VaultVar[]> {
+    return (await readVault(this.dirOf(projectId)))?.vars ?? [];
+  }
+
+  /** The named variables decrypted, and only those; a missing one is left out. Throws `WrongProjectKey`. */
+  async open(projectId: string, projectKey: string, ids: readonly string[]): Promise<{ stored: VaultVar; value: string }[]> {
+    const vault = await this.#vault(projectId);
+    const key = await unlockVault(vault, projectKey);
+    return vault.vars.filter((v) => ids.includes(v.id)).map((stored) => ({ stored, value: decryptValue(stored, key) }));
+  }
+
   /** Re-encrypts every value under `newKey`. */
   async changeKey(projectId: string, oldKey: string, newKey: string): Promise<void> {
     await this.#serial(projectId, async () => {

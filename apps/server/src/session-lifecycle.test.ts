@@ -253,6 +253,36 @@ describe("settle", () => {
   });
 });
 
+describe("a settle that removes the session", () => {
+  const withHook = (steps: string[]) =>
+    new SessionLifecycle({
+      git: new GitService(root),
+      workspaceRoot: root,
+      projectSettings: async () => settings,
+      markSettled: async () => {},
+      turnCount: async () => turns,
+      sharers: async () => sharers,
+      deleteThread: async () => void steps.push("deleted"),
+      onSettleRemoves: async () => {
+        steps.push("before");
+        return async () => void steps.push("after");
+      },
+      credentials: async () => ({ auth: null, author: AUTHOR }),
+      announce: async () => {},
+    });
+
+  it("tells before the row goes and after, but not for a discard", async () => {
+    sharers = { count: 1, running: false };
+    const steps: string[] = [];
+    expect(await withHook(steps).settle(session())).toEqual({ state: "removed" });
+    expect(steps).toEqual(["before", "deleted", "after"]);
+
+    const discarded: string[] = [];
+    await withHook(discarded).discard(session());
+    expect(discarded).toEqual(["deleted"]);
+  });
+});
+
 describe("discard", () => {
   it("drops the session's edits and commits, with its worktree and branch, and pushes nothing", async () => {
     const origin = await addOrigin();

@@ -36,7 +36,7 @@ import {
   TruckIcon,
 } from "lucide-react";
 import type { MessageMode } from "@ucch/protocol";
-import { isShowWidgetTool } from "@ucch/protocol/plain";
+import { isShowWidgetTool, splitEnvRefs } from "@ucch/protocol/plain";
 import { AttachmentThumb, thumbKindOf } from "@/components/attachment-thumb";
 import type { PreviewableAttachment } from "@/components/attachment-preview";
 import { ToolMedia } from "@/components/chat-image";
@@ -45,6 +45,7 @@ import { CouncilCard } from "@/components/council-card";
 import { GenerationCard } from "@/components/generation-card";
 import { Markdown, StreamingMarkdown } from "@/components/markdown";
 import { PeerReviewCard, type ReviewModelChoice } from "@/components/peer-review-card";
+import { EnvRefChip } from "@/components/env/env-ref";
 import { PullRefText } from "@/components/pull-ref";
 import { AgentSessionMessage, SubagentCard, SubagentGroup } from "@/components/subagent-card";
 import { ToolWidget } from "@/components/widget-frame";
@@ -189,7 +190,9 @@ export const Message = memo(function Message({
             </div>
           ) : (
             <p className="bg-ucch-active-bg text-foreground max-w-[92%] rounded-lg px-3 py-2 text-sm wrap-anywhere whitespace-pre-wrap @md:max-w-[85%]">
-              <PullRefText text={message.text} />
+              {splitEnvRefs(message.text).map((part, i) =>
+                "name" in part ? <EnvRefChip key={i} name={part.name} /> : <PullRefText key={i} text={part.text} />,
+              )}
             </p>
           ))}
 

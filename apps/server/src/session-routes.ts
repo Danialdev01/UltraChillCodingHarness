@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { nodes, projects, threads, turns, users, workspaces, type Database } from "@ucch/db";
+import { nodes, projects, threads, turns, users, workspaces, type Database, type OpenAsks } from "@ucch/db";
 import { LIMIT_STOP_REASONS } from "@ucch/protocol";
+import { awaitsPerson } from "./open-asks.js";
 
 /** One session as the sidebar lists it, with its project. */
 export interface WorkspaceSessionRow {
@@ -18,6 +19,8 @@ export interface WorkspaceSessionRow {
    * limit), `stopped` (cancelled); null before its first turn.
    */
   lastTurn: "done" | "failed" | "stopped" | null;
+  /** It waits for a person: an approval, questions, a plan, a choice. */
+  awaiting: boolean;
   /** Its subagents still running, which may outlive its turn. */
   activeAgents: number;
   branch: string | null;
@@ -74,6 +77,7 @@ export async function listWorkspaceSessions(
       status: threads.status,
       /** Why it waits to continue by itself (plan6): the server's memory or CPU, a restart, or a provider that failed. Null for none. */
       pausedFor: sql<"memory" | "cpu" | "restart" | "provider" | null>`case when ${threads.scheduledResume} ->> 'reason' in ('memory', 'cpu', 'restart', 'provider') then ${threads.scheduledResume} ->> 'reason' end`,
+      openAsks: threads.openAsks,
       provider: threads.provider,
       profileId: threads.profileId,
       model: latestModel,
@@ -155,8 +159,9 @@ export async function listWorkspaceSessions(
     // sessions auto-titled from a first message like "# Task: …", so a
     // running session could drop out of the sidebar mid-turn.
     sessions: rows
-      .map(({ projectId, projectHash, projectName, projectMode, projectHomeNodeId, projectHomeNodeName, projectStack, projectBaseBranch, projectRepoUrl, ...row }) => ({
+      .map(({ projectId, projectHash, projectName, projectMode, projectHomeNodeId, projectHomeNodeName, projectStack, projectBaseBranch, projectRepoUrl, openAsks, ...row }) => ({
         ...row,
+        awaiting: isAwaiting(row, openAsks),
         project: {
           id: projectId,
           hash: projectHash,
@@ -171,6 +176,12 @@ export async function listWorkspaceSessions(
       })),
     projects: projectRows.map(({ repoUrl, ...row }) => ({ ...row, repo: repoLabel(repoUrl) })),
   };
+}
+
+/** A settled or archived session left with an unanswered plan is done with: nobody is asked any more. */
+function isAwaiting(row: { status: string; settleState: string | null; archivedAt: Date | null }, asks: OpenAsks | null): boolean {
+  const inTurn = ["queued", "running", "paused", "cancelling"].includes(row.status);
+  return (inTurn || (row.settleState !== "settled" && !row.archivedAt)) && awaitsPerson(asks, inTurn);
 }
 
 /**

@@ -10,7 +10,7 @@ const PROJECT = randomUUID();
 const THREAD = randomUUID();
 const USER = randomUUID();
 
-type Outcome = "end_turn" | "cancelled" | "failed" | "busy" | "retried" | "paused" | "retry_cancelled";
+type Outcome = "end_turn" | "cancelled" | "failed" | "busy" | "retried" | "paused" | "retry_cancelled" | "limit" | "supervised" | "gave_up" | "supervised_dropped";
 
 /**
  * A session whose turns end as `outcomes` says, one per send, on the next
@@ -28,7 +28,24 @@ function harness(outcomes: Outcome[]) {
     if (outcome === "busy") return { ok: false, code: "conflict", message: "this thread already has a turn in progress" };
     sent.push(command.text);
     setTimeout(() => {
+      const turnId = randomUUID();
+      const supervised = (action: string) => {
+        emit({ type: "agent.supervised", turnId, problem: "quiet", action, detail: "" });
+        emit({ type: "agent.turn_completed", turnId, stopReason: "cancelled", usage: {}, costUsd: 0 });
+      };
       if (outcome === "failed") emit({ type: "agent.turn_failed", error: "boom" });
+      else if (outcome === "limit") emit({ type: "agent.turn_failed", error: "You've hit your limit", limit: true });
+      else if (outcome === "gave_up") supervised("gave_up");
+      else if (outcome === "supervised_dropped") {
+        supervised("stopped");
+        emit({ type: "steer.delivered", messageIds: [randomUUID()], mode: "dropped" });
+      } else if (outcome === "supervised") {
+        supervised("stopped");
+        setTimeout(() => {
+          emit({ type: "user.message", text: "Automatic follow-up" });
+          emit({ type: "agent.turn_completed", stopReason: "end_turn", usage: {}, costUsd: 0 });
+        }, 5);
+      }
       else if (outcome === "retried" || outcome === "retry_cancelled") {
         emit({ type: "agent.turn_failed", error: "529", willRetry: true });
         setTimeout(() => emit(outcome === "retried" ? { type: "agent.turn_completed", stopReason: "end_turn", usage: {}, costUsd: 0 } : { type: "thread.resume_cancelled", resumeId: randomUUID() }), 5);
@@ -112,20 +129,51 @@ describe("SessionQueue", () => {
     expect(view.items[0]!.error).toMatch(/settled/);
   });
 
-  it("stops at a cancelled turn and a failed one; the rest are skipped and never started", async () => {
-    const cancelled = harness(["end_turn", "cancelled"]);
-    cancelled.queue.start(THREAD, USER, [task(1), task(2), task(3)], { provider: "claude" });
-    const a = await settled(cancelled.queue);
-    expect(a.status).toBe("stopped");
-    expect(a.items.map((i) => i.state)).toEqual(["done", "cancelled", "skipped"]);
-    expect(cancelled.started).toEqual(["t1", "t2"]);
+  it("stops at a cancelled turn; the rest are skipped and never started", async () => {
+    const { queue, started } = harness(["end_turn", "cancelled"]);
+    queue.start(THREAD, USER, [task(1), task(2), task(3)], { provider: "claude" });
+    const view = await settled(queue);
+    expect(view.status).toBe("stopped");
+    expect(view.items.map((i) => i.state)).toEqual(["done", "cancelled", "skipped"]);
+    expect(started).toEqual(["t1", "t2"]);
+  });
 
-    const failed = harness(["failed"]);
-    failed.queue.start(THREAD, USER, [task(1), task(2)], { provider: "claude" });
-    const b = await settled(failed.queue);
-    expect(b.status).toBe("failed");
-    expect(b.items[0]).toMatchObject({ state: "failed", error: "boom" });
-    expect(b.items[1]!.state).toBe("skipped");
+  it("goes on past a failed task, and counts afresh after one that works", async () => {
+    const { queue, sent } = harness(["failed", "end_turn", "failed", "end_turn"]);
+    queue.start(THREAD, USER, [task(1), task(2), task(3), task(4)], { provider: "claude" });
+    const view = await settled(queue);
+    expect(view.status).toBe("done");
+    expect(view.items.map((i) => i.state)).toEqual(["failed", "done", "failed", "done"]);
+    expect(view.items[0]!.error).toBe("boom");
+    expect(sent).toHaveLength(4);
+  });
+
+  it("stops after two failures in a row, and says so", async () => {
+    const { queue, sent } = harness(["end_turn", "failed", "failed"]);
+    queue.start(THREAD, USER, [task(1), task(2), task(3), task(4)], { provider: "claude" });
+    const view = await settled(queue);
+    expect(view).toMatchObject({ status: "failed", reason: "2 tasks failed in a row" });
+    expect(view.items.map((i) => i.state)).toEqual(["done", "failed", "failed", "skipped"]);
+    expect(sent).toHaveLength(3);
+  });
+
+  it("stops at once on a usage limit", async () => {
+    const { queue, sent } = harness(["limit"]);
+    queue.start(THREAD, USER, [task(1), task(2)], { provider: "claude" });
+    expect(await settled(queue)).toMatchObject({ status: "failed", reason: "the usage limit was reached", items: [{ state: "failed" }, { state: "skipped" }] });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("waits for the follow-up to a turn the supervisor stopped, and fails the task when there is none", async () => {
+    const followed = harness(["supervised", "end_turn"]);
+    followed.queue.start(THREAD, USER, [task(1), task(2)], { provider: "claude" });
+    expect((await settled(followed.queue)).items.map((i) => i.state)).toEqual(["done", "done"]);
+    for (const outcome of ["gave_up", "supervised_dropped"] as const) {
+      const lost = harness([outcome, "end_turn"]);
+      lost.queue.start(THREAD, USER, [task(1), task(2)], { provider: "claude" });
+      const view = await settled(lost.queue);
+      expect(view.items).toMatchObject([{ state: "failed", error: expect.stringContaining("stuck") }, { state: "done" }]);
+    }
   });
 
   it("reorders and drops waiting tasks, and refuses to move settled ones", async () => {

@@ -28,7 +28,9 @@ export function mentionAt(text: string, caret: number): Mention | null {
   while (i >= 0 && !/\s/.test(text[i]!)) {
     if (text[i] === "@") {
       if (i > 0 && !/\s/.test(text[i - 1]!)) return null;
-      return { start: i, query: text.slice(i + 1, caret) };
+      const query = text.slice(i + 1, caret);
+      // A finished `@{ENV-NAME}` has nothing left to pick.
+      return /^\{ENV-[^}]*\}/.test(query) ? null : { start: i, query };
     }
     i--;
   }

@@ -384,7 +384,7 @@ describe("steering a turn", () => {
    * A CLI turn that runs until `finish` is called, against a database that
    * answers the turn's selects in order and every later one with the thread.
    */
-  async function steerable(options: { takesInput: boolean; governor?: unknown; finishesAnyway?: boolean; tool?: Promise<void>; skillStore?: AgentOptions["skillStore"]; prompts?: string[] }) {
+  async function steerable(options: { takesInput: boolean; governor?: unknown; finishesAnyway?: boolean; tool?: Promise<void>; skillStore?: AgentOptions["skillStore"]; prompts?: string[]; envUse?: AgentOptions["envUse"] }) {
     const root = await mkdtemp(join(tmpdir(), "ucch-agent-"));
     const steered: string[] = [];
     let finish = () => {};
@@ -436,7 +436,7 @@ describe("steering a turn", () => {
       threadHistory: async () => [],
     } as unknown as EventStore;
     const errors: unknown[] = [];
-    const agent = new AgentTurnReactor(db, store, { cliEnabled: true, workspaceRoot: root, providers, dispatch, governor: options.governor, skillStore: options.skillStore } as unknown as AgentOptions, (error) => errors.push(error));
+    const agent = new AgentTurnReactor(db, store, { cliEnabled: true, workspaceRoot: root, providers, dispatch, governor: options.governor, skillStore: options.skillStore, envUse: options.envUse } as unknown as AgentOptions, (error) => errors.push(error));
     const until = async (seen: (events: DomainEvent[]) => boolean) => {
       const deadline = Date.now() + 2_000;
       while (!seen(appended.flat()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -520,6 +520,30 @@ describe("steering a turn", () => {
     }
   });
 
+  it("finds a task's skills in the plan the pipeline hands over, and not in the rest of its prompt", async () => {
+    const { store } = memorySkillStore();
+    for (const name of ["deploy", "review"]) {
+      const fields = { name, description: name, body: `${name} body` };
+      await store.insert(USER, { ...fields, trigger: null, auditStatus: "passed", contentHash: hashSkill(fields, []) }, []);
+    }
+    const prompts: string[] = [];
+    const t = await steerable({ takesInput: true, skillStore: store, prompts });
+    const plan = "# Task: Ship\n\n## Plan\nBuild it, then /deploy";
+    const pipeline = { userId: USER, sessionId: "task-pipeline", scopes: ["exec" as const], skillText: plan };
+    try {
+      t.agent.react(claude, [{ type: "user.message", threadId: THREAD, text: `${plan}\n\n## Project documentation\nAlways /review` }], pipeline);
+      await t.until((events) => events.some((event) => event.type === "turn.started"));
+      for (let i = 0; i < 50 && !prompts.length; i++) await settle();
+      expect(prompts[0]).toContain("deploy body");
+      expect(prompts[0]).not.toContain("review body");
+      expect(prompts[0]).toContain("Build it, then /deploy\n\n## Project documentation");
+    } finally {
+      t.finish();
+      await t.agent.killAll();
+      await t.cleanup();
+    }
+  });
+
   it("answers a skill's card without allowing anything else", async () => {
     const { store, grants } = memorySkillStore();
     const fields = { name: "deploy", description: "d", body: "deploy body" };
@@ -535,6 +559,42 @@ describe("steering a turn", () => {
     built.agent.react({ type: "thread.permission_reply", threadId: THREAD, requestId, behavior: "allow", scope: "session" }, []);
     expect(await call).toEqual({ text: "deploy body" });
     expect(grants.size).toBe(1);
+  });
+
+  it("lets no chat reply or Allow All answer for an environment variable", async () => {
+    type EnvUse = NonNullable<AgentOptions["envUse"]>;
+    let answer!: (result: { content: string; isError: boolean }) => void;
+    const calls: string[] = [];
+    const envUse = {
+      offered: async () => true,
+      shutdown: () => {},
+      call: async (call: Parameters<EnvUse["call"]>[0], name: string) => {
+        calls.push(name);
+        await call.requested("99999999-9999-4999-8999-999999999999", "env_request", { kind: "request", method: "GET", url: "https://a.example/?k=@{ENV-A}", headers: [], body: null, basicAuth: null, saveTo: null }, "Use A");
+        return new Promise<{ content: string; isError: boolean }>((resolve) => (answer = resolve));
+      },
+    } as unknown as EnvUse;
+    const t = await steerable({ takesInput: true, envUse });
+    try {
+      t.agent.react(claude, [message]);
+      await t.until((events) => events.some((event) => event.type === "turn.started"));
+      const started = t.appended.flat().find((event) => event.type === "turn.started") as { turnId: string };
+      let settled = false;
+      const call = t.agent.collaboration({ threadId: THREAD, turnId: started.turnId, ownerId: USER }, "env_request", { url: "https://a.example/?k=@{ENV-A}" }).finally(() => (settled = true));
+      await t.until((events) => events.some((event) => event.type === "agent.permission_requested"));
+      for (const scope of ["once", "session"] as const) {
+        t.agent.react({ type: "thread.permission_reply", threadId: THREAD, requestId: "99999999-9999-4999-8999-999999999999", behavior: "allow", scope }, []);
+      }
+      t.agent.allowAllFor(THREAD);
+      await settle();
+      expect(settled).toBe(false);
+      answer({ content: "done", isError: false });
+      expect(await call).toEqual({ text: "done" });
+      expect(calls).toEqual(["env_request"]);
+    } finally {
+      t.finish();
+      await t.cleanup();
+    }
   });
 
   it("hands it to a CLI run that takes input, and records it read", async () => {

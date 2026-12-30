@@ -1,9 +1,11 @@
 import type { DomainEvent } from "@ucch/protocol";
+import { ENV_TOOL_NAMES } from "@ucch/protocol/plain";
 import { toJsonSchema, type ToolSchema } from "./schema.js";
 import { coordinationTools } from "./tools/coordination.js";
 import { KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_WRITE_TOOLS, knowledgeTools } from "./tools/knowledge.js";
 import { CODE_INDEX_TOOL_NAMES, codeIndexTools } from "./tools/code-index.js";
 import { DB_TOOL_NAMES, databaseTools } from "./tools/database.js";
+import { envTools } from "./tools/env.js";
 import { OUTPUT_TOOL_NAMES, outputTools } from "./tools/outputs.js";
 import type { OutputStore, ToolContext } from "./tool.js";
 import type { AnyTool } from "./tool.js";
@@ -111,6 +113,9 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // A run evaluator's verdict and evidence (plan15 L5b): only in its session
   // (`RegistryOptions.evaluator`).
   ...evaluatorTools,
+  // The project's environment variables. At the end for the reason above;
+  // offered only where the server binds them (`RegistryOptions.env`).
+  ...envTools,
 ]);
 
 /**
@@ -192,7 +197,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}:${Boolean(options.runs)}:${Boolean(options.evaluator)}:${deferredGroups(options).map((group) => group.name).join()}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}:${Boolean(options.runs)}:${Boolean(options.evaluator)}:${Boolean(options.env)}:${deferredGroups(options).map((group) => group.name).join()}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -384,6 +389,12 @@ export interface RegistryOptions {
    */
   skills?: ToolContext["skills"];
   /**
+   * The project's environment variables, bound by the server when it has
+   * any and a person can be asked. Absent withholds `env_*`. Only on the
+   * presets that may change something.
+   */
+  env?: ToolContext["env"];
+  /**
    * The hidden-output store (plan12), bound by the server where it has a
    * database. Absent withholds `output_search` and `output_read`, and the
    * loop then clamps large results as it always did -- headless runs and
@@ -414,6 +425,8 @@ export interface RegistryOptions {
 export function browserToolset(options: Pick<RegistryOptions, "browser">): BrowserToolset {
   return options.browser === true ? "full" : (options.browser ?? false);
 }
+
+const ENV_TOOLS: readonly string[] = ENV_TOOL_NAMES;
 
 /** The browser tools, every one of them. */
 const BROWSER: readonly string[] = BROWSER_TOOL_NAMES;
@@ -453,6 +466,7 @@ export function selectPreset(
       }
       if (CODE_INDEX_TOOL_NAMES.includes(tool.name)) return Boolean(options.codeIndex) && preset !== "minimal";
       if (DB_TOOL_NAMES.includes(tool.name)) return Boolean(options.database) && preset !== "minimal";
+      if (ENV_TOOLS.includes(tool.name)) return Boolean(options.env) && (preset === "standard" || preset === "ptc" || preset === "documentation");
       // A read that only the person's own instructions answer: every preset but `minimal`.
       if (tool.name === useSkill.name) return Boolean(options.skills) && preset !== "minimal";
       if (tool.name === imageGenerate.name) {
@@ -587,6 +601,8 @@ const HOST_TOOLS: readonly string[] = [
   ...CODE_INDEX_TOOL_NAMES,
   // Nor the workspace's databases: the server holds their credentials.
   ...DB_TOOL_NAMES,
+  // Nor its environment variables: the server holds the values.
+  ...ENV_TOOLS,
   // OMP's own generate_image is denied (omp-overlay.ts): one image path,
   // one folder, one card in the chat.
   "image_generate",

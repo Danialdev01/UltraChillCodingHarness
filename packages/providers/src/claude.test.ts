@@ -217,6 +217,9 @@ describe("claudeArgv", () => {
         "mcp__omp__db_query",
         "mcp__omp__output_search",
         "mcp__omp__output_read",
+        "mcp__omp__env_list",
+        "mcp__omp__env_request",
+        "mcp__omp__env_run",
       ]);
       // `--allowedTools` takes every word up to the next flag: whatever follows it is one.
       const resumed = claudeArgv({ bin: "claude", caps, mcpConfigPath: "/x", model: "opus", resumeToken: "s1" });

@@ -40,6 +40,8 @@ export function ptyHandlers(options: {
   maxTerminals?: number;
   /** The server console's folder (plan10 C8): the node's `DATA_DIR`. Without it, consoles are refused. */
   consoleCwd?: string;
+  /** Waits while a placement's work is being stopped (`ProcService.scopeClear`). */
+  scopeClear?: (scope: string) => Promise<void>;
 }): Handlers & PtyService {
   interface Terminal {
     term: PtyLike;
@@ -123,6 +125,7 @@ export function ptyHandlers(options: {
       try {
         const cwd = p.console ? options.consoleCwd! : await jail(options.root, relativeCwd(p.cwd));
         const spawn = options.spawn ?? (await defaultSpawn());
+        if (ctx.workspaceId && !p.console) await options.scopeClear?.(ctx.workspaceId);
         term = spawn(argv[0]!, argv.slice(1), { name: "xterm-256color", cols: early.size?.cols ?? p.cols, rows: early.size?.rows ?? p.rows, cwd, env });
       } finally {
         opening.delete(p.ptyId);

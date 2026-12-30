@@ -213,6 +213,18 @@ There is deliberately no push tool: agents may commit, only people push.
 
 **Environment variables.** Kept in `.agent/env.val`, committed with the project. Values are encrypted under a key derived from the project key, which is optional, set up in the new project dialog or under Manage, and never stored. The section is enabled once a key exists, and a value is only shown to someone who enters the key in the app. Names, tags and urls stay readable in the file, so anyone who can read the repository can read them. A public site never serves the file.
 
+**Agents and environment variables.** A variable is referred to as `@{ENV-NAME}`, typed by hand or picked from the composer's `@` menu. A reference carries the name only: no value enters the chat, the event log or a model's context. When the project has variables, the turn has three tools (built-in agent, Claude Code, Codex and OMP; not Antigravity, read-only sessions, plan drafts, research turns or work from another computer):
+
+- `env_list`: names, tags and links.
+- `env_request`: one HTTPS request to a public website. References may stand in a header's value, the body, the path or query, or a login. The server puts the values in and sends it. Redirects are reported, not followed. Files are saved in the project.
+- `env_run`: one shell command with the values in its environment. A reference in the command's text is refused, and so are names that change how programs load (`PATH`, `LD_PRELOAD`, `NODE_OPTIONS`, …).
+
+Every use is asked on its own card, which shows the variables and the website or the whole command. No permission mode, "Allow All", API key or chat command answers it. If the project is locked in the browser, the card asks for the project key. **Allow once** covers that exact use. **Allow for this session** covers the same variables with the same website, or the exact same command, for up to 12 hours; it ends when it is revoked (Docs → Environment Variables), the session is archived, the variable or project key changes, or the server restarts.
+
+A tool call waits 25 minutes. After that the turn ends and the question stays; answering it starts a new turn, which carries out exactly what was shown. A run waits meanwhile.
+
+Values, and their common encodings, are replaced by their reference in everything that comes back. A value under 8 characters cannot be told from ordinary text, so results that may hold one are withheld. Hiding catches accidents: an approved command can read the value and could send it elsewhere.
+
 **Quota rail.** The sidebar shows a bar each for Claude Code, Codex and OpenRouter: percent used and when it resets, read from the vendors, cached for a minute (`GET /api/account/quotas`, `/api/account/openrouter/quota`). Claude Code and Codex readings are kept per provider and account. They are read again as soon as a window resets, after a turn is refused for its limit, and as a running turn reports its usage (Claude's `rate_limit_event`, the `rate_limits` in Codex's rollout). A window past its reset reads 0%, and a reading kept from before a failed ask says when it was checked. The bar shows the session window, or the weekly one when that is over 90% and fuller. A limit noted on an account is lifted early when its CLI says there is room.
 
 ---

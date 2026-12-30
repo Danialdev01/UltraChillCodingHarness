@@ -203,6 +203,17 @@ describe("TaskPipeline", () => {
     for (const [principal] of turns) expect(principal).toMatchObject({ userId: requestedBy });
   });
 
+  it("hands the coding turn the plan to look for skills in, never the documentation or the verifier", async () => {
+    const task = card({ title: "Ship", description: "Build it, then /deploy", research: "Try /other" });
+    const h = harness(task, (text) => text.includes("verification step") ? '{"passed": true, "reason": "Verified."}' : "Done.");
+    h.pipeline.enqueue(PROJECT, task.id);
+    await h.pipeline.drain();
+
+    const [coding, verifying] = h.dispatch.mock.calls.filter(([, command]) => command.type === "thread.send");
+    expect(coding![0]).toHaveProperty("skillText", "# Task: Ship\n\n## Plan\nBuild it, then /deploy");
+    expect(verifying![0]).not.toHaveProperty("skillText");
+  });
+
   it("codes, verifies, and leaves a verified task In review for a person", async () => {
     const task = card({ research: "Brief: edit header.tsx" });
     const h = harness(task, (text) =>

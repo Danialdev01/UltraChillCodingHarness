@@ -27,6 +27,11 @@ export interface ExecOptions {
   signal?: AbortSignal;
   /** Bytes captured per stream before the rest is read and discarded. */
   maxOutputBytes?: number;
+  /**
+   * Variables for this command alone, over the executor's own: how an
+   * approved secret reaches a process without being in its arguments.
+   */
+  env?: Record<string, string>;
 }
 
 export interface Executor {

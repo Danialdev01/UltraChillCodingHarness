@@ -19,6 +19,7 @@ import {
 } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
+import { EnvGrants } from "@/components/env/env-grants"
 import { EnvVarDialog, type EnvVarDialogState } from "@/components/env/env-var-dialog"
 import { UnlockDialog } from "@/components/env/unlock-dialog"
 import { KeysRowsSkeleton } from "@/components/page-skeletons"
@@ -134,8 +135,8 @@ export function EnvWorkspace({ project }: { project: Project }) {
         <ShieldIcon className="size-8 opacity-50" />
         <p className="text-foreground font-medium">Set up a project key to enable environment variables</p>
         <p className="max-w-sm">
-          Values are encrypted with the project key and kept in <code>.agent/env.val</code>. Nobody
-          can read them without it, including the agents.
+          Values are encrypted with the project key and kept in <code>.agent/env.val</code>. Agents
+          see the names only, and ask you before each use.
         </p>
         <Button size="sm" render={<TransitionLink href={manageHref} />} nativeButton={false}>
           <KeyRoundIcon data-icon="inline-start" />
@@ -181,6 +182,8 @@ export function EnvWorkspace({ project }: { project: Project }) {
           {error}
         </p>
       )}
+
+      <EnvGrants projectHash={project.hash} />
 
       {vars === null ? (
         <KeysRowsSkeleton />

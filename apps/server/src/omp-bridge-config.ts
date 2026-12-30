@@ -45,6 +45,8 @@ export interface BridgeServerInput {
   images?: boolean;
   /** `use_skill`, answered by the server the same way, from the turn owner's skills. */
   skills?: boolean;
+  /** The project's environment variables (`env_*`), answered by the server the same way. */
+  env?: boolean;
   /** `output_search` and `output_read` (plan12), answered by the server the same way. */
   outputs?: boolean;
   /** A run's `run_*` tools (plan15 L2), answered by the server the same way. */
@@ -105,6 +107,7 @@ export function bridgeServer(input: BridgeServerInput): BridgeServer {
       ...(input.codeIndex ? { UCCH_BRIDGE_CODE_INDEX: "1" } : {}),
       ...(input.images ? { UCCH_BRIDGE_IMAGES: "1" } : {}),
       ...(input.skills ? { UCCH_BRIDGE_SKILLS: "1" } : {}),
+      ...(input.env ? { UCCH_BRIDGE_ENV: "1" } : {}),
       ...(input.outputs ? { UCCH_BRIDGE_OUTPUTS: "1" } : {}),
       ...(input.runs ? { UCCH_BRIDGE_RUNS: "1" } : {}),
       ...(input.evaluator ? { UCCH_BRIDGE_EVALUATOR: "1" } : {}),
@@ -160,10 +163,10 @@ export async function writeCodexBridge(
       args: server.args,
       env: { UCCH_BRIDGE_ENV_FILE: path },
       // A subagent runs a whole turn, and `db_query` (with the knowledge
-      // tools), `use_skill` and every ssh tool may wait on a person's
+      // tools), `use_skill`, `env_*` and every ssh tool may wait on a person's
       // approval: all get the long wait.
       toolTimeoutSec:
-        subagents || server.env.UCCH_BRIDGE_KNOWLEDGE === "1" || server.env.UCCH_BRIDGE_SKILLS === "1" || server.env.UCCH_BRIDGE_SSH === "1"
+        subagents || server.env.UCCH_BRIDGE_KNOWLEDGE === "1" || server.env.UCCH_BRIDGE_SKILLS === "1" || server.env.UCCH_BRIDGE_ENV === "1" || server.env.UCCH_BRIDGE_SSH === "1"
           ? Math.max(SUBAGENT_WAIT_SEC, maxSeconds + BRIDGE_CALL_OVERHEAD_SEC)
           : Math.max(server.env.UCCH_BROWSER ? VIDEO_READ_WAIT_SEC : 0, maxSeconds + BRIDGE_CALL_OVERHEAD_SEC),
       // `codex exec` asks no one: unapproved, every tool not marked

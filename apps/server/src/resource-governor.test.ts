@@ -262,6 +262,49 @@ describe("ResourceGovernor", () => {
     expect(g.governor.holding).toBe(false);
   });
 
+  it("does not hold the only agent for memory no agent uses, unless it is really short", () => {
+    const h = setup({ memoryLimitPercent: 65, memoryHardLimitPercent: 95, resumeMarginPercent: 10 });
+    h.memory(66);
+    h.governor.tick();
+    h.memory(60);
+    h.governor.tick();
+    // Between the lines: held for others, not for one that would run alone.
+    expect(h.governor.holding).toBe(true);
+    expect(h.governor.holdsStart(false)).toBe(true);
+    expect(h.governor.holdsStart(true)).toBe(false);
+    expect(h.governor.roomToContinue()).toBe(true);
+    const end = h.governor.register(h.turn("a", 1));
+    expect(h.governor.roomToContinue()).toBe(false);
+    end();
+    h.memory(86);
+    expect(h.governor.holdsStart(true)).toBe(true);
+    expect(h.governor.roomToContinue()).toBe(false);
+    h.memory(60);
+    h.pressure(50);
+    expect(h.governor.holdsStart(true)).toBe(true);
+  });
+
+  it("thaws a frozen turn when the one left running ends", () => {
+    const h = setup({ memoryLimitPercent: 65 });
+    const old = h.turn("old", 1);
+    const newer = h.turn("newer", 2);
+    const end = h.governor.register(old);
+    h.governor.register(newer);
+    h.memory(70);
+    h.at(0);
+    h.governor.tick();
+    h.at(20_000);
+    h.governor.tick();
+    expect(newer.calls).toEqual(["freeze:memory"]);
+    end();
+    h.at(25_000);
+    h.governor.tick();
+    expect(newer.calls).toEqual(["freeze:memory", "thaw"]);
+    h.at(60_000);
+    h.governor.tick();
+    expect(newer.calls).toEqual(["freeze:memory", "thaw"]);
+  });
+
   it("CPU going quiet does not thaw a turn frozen for memory", () => {
     const g = setup();
     const a = g.turn("a", 1);

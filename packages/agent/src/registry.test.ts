@@ -241,8 +241,8 @@ describe("use_skill", () => {
   });
 
   it("sits after every tool before it, so adding it moved no other tool", () => {
-    // Only the output tools (plan12), a run's tools (plan15 L2, L5c) and the evaluator's (L5b) have been appended since.
-    expect(ALL.at(-12)?.name).toBe("use_skill");
+    // Only the output tools (plan12), a run's tools (plan15 L2, L5c) the evaluator's (L5b) and the environment variable tools have been appended since.
+    expect(ALL.at(-15)?.name).toBe("use_skill");
   });
 
   it("answers with the skill, and refuses one that is not enabled", async () => {
@@ -285,5 +285,16 @@ describe("output_search and output_read", () => {
 
   it("are not OMP host tools: the bridge has its own", () => {
     expect(hostToolsFor("standard", { outputs }).map((t) => t.name)).not.toContain("output_search");
+  });
+});
+
+describe("the environment variable tools", () => {
+  const env = async () => ({ content: "ok" });
+  const names = (preset: Parameters<typeof toolsFor>[0], options = {}) => toolsFor(preset, options).map((t) => t.name).filter((n) => n.startsWith("env_"));
+
+  it("are offered where the server binds them, on presets that may change something", () => {
+    expect(names("standard")).toEqual([]);
+    expect(names("standard", { env })).toEqual(["env_list", "env_request", "env_run"]);
+    for (const preset of ["readonly", "minimal", "research"] as const) expect(names(preset, { env })).toEqual([]);
   });
 });

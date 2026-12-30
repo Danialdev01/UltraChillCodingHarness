@@ -321,6 +321,9 @@ export class TasksService {
       }
       if (patch.projectId !== undefined) set.projectId = patch.projectId;
       if (patch.assignee !== undefined) Object.assign(set, assigneeColumns(patch.assignee, actorId));
+      // An agent taking over from a person opens its own session: in theirs,
+      // its tools would wait for an approval nobody is there to give.
+      if (patch.assignee?.kind === "agent" && locked.assigneeKind !== "agent") set.threadId = null;
       if (patch.runSchedule !== undefined) set.runSchedule = patch.runSchedule;
       // Who does it or when changed: whatever the scheduler last decided is
       // stale, so it looks again at once.

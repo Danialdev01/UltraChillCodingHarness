@@ -1,6 +1,7 @@
 import {
   ProviderId,
   ReasoningEffort,
+  planForAgent,
   type Command,
   type ProjectTask,
   type TaskFinding,
@@ -175,7 +176,7 @@ export class TaskPipeline {
               task.threadId ?? (await this.#thread(run, projectId, `Task: ${task.title}`));
             if (!task.threadId) await write({ threadId });
             const docs = await this.deps.tasks.docsDigest(projectId);
-            output = await this.#turn(run, threadId, codingPrompt(task, docs), agent);
+            output = await this.#turn(run, threadId, codingPrompt(task, docs), { ...agent, skillText: planText(task) });
             await write({ stage: "in_review" });
             break;
           }
@@ -238,7 +239,7 @@ export class TaskPipeline {
     run: Running,
     threadId: string,
     text: string,
-    options: Agent & { mode?: "research" },
+    options: Agent & { mode?: "research"; skillText?: string },
     workers?: string[],
   ): Promise<string> {
     const { signal } = run.controller;
@@ -275,7 +276,8 @@ export class TaskPipeline {
 
     run.threadId = threadId;
     try {
-      const sent = await this.deps.dispatch(run.principal, {
+      const principal = options.skillText ? { ...run.principal, skillText: options.skillText } : run.principal;
+      const sent = await this.deps.dispatch(principal, {
         type: "thread.send",
         threadId,
         text,
@@ -314,9 +316,14 @@ export function agentOf(task: ProjectTask, defaultProvider: string | null): Agen
 
 // -- Prompts -----------------------------------------------------------------
 
+/** What the person wrote: the title and the plan, where `/skill` asks for a skill. */
+function planText(task: ProjectTask): string {
+  const heading = `# Task: ${task.title}`;
+  return task.description.trim() ? `${heading}\n\n## Plan\n${planForAgent(task.description)}` : heading;
+}
+
 function describeTask(task: ProjectTask): string {
-  const parts = [`# Task: ${task.title}`];
-  if (task.description.trim()) parts.push(`## Plan\n${task.description.trim()}`);
+  const parts = [planText(task)];
   if (task.references.length > 0) {
     parts.push(`## References\n${task.references.map(describeReference).join("\n")}`);
   }

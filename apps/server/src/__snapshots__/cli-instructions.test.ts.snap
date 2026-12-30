@@ -29,6 +29,8 @@ For a task with more than about three steps, or one likely to outlast this turn,
 - Keep it current: it is how the next turn, or the next model, picks up.
 Short tasks need no file.
 
+Background commands are stopped after your final answer: a dev server within seconds, the rest within five minutes. Wait for a test run or build to finish before you answer.
+
 ## Spend context carefully
 
 Every tool call re-reads the whole conversation, so everything you put in it is paid for again on every later call.
@@ -121,6 +123,8 @@ For a task with more than about three steps, or one likely to outlast this turn,
 - Keep it current: it is how the next turn, or the next model, picks up.
 Short tasks need no file.
 
+Background commands are stopped after your final answer: a dev server within seconds, the rest within five minutes. Wait for a test run or build to finish before you answer.
+
 ## You are a subagent
 
 - Do the work yourself. Start no subagents unless your task says to.
@@ -178,6 +182,8 @@ For a task with more than about three steps, or one likely to outlast this turn,
 - If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.
 - Keep it current: it is how the next turn, or the next model, picks up.
 Short tasks need no file.
+
+Background commands are stopped after your final answer: a dev server within seconds, the rest within five minutes. Wait for a test run or build to finish before you answer.
 
 ## Spend context carefully
 
@@ -280,6 +286,8 @@ For a task with more than about three steps, or one likely to outlast this turn,
 - If the file already exists when you start (after a pause, a restart or a model change), read it first and continue from the first unticked step. Do not redo ticked work.
 - Keep it current: it is how the next turn, or the next model, picks up.
 Short tasks need no file.
+
+Background commands are stopped after your final answer: a dev server within seconds, the rest within five minutes. Wait for a test run or build to finish before you answer.
 
 ## Spend context carefully
 

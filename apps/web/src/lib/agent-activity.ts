@@ -43,7 +43,8 @@ export function reduceActivity(state: ActivityState, event: DomainEvent, at: num
   const listed = current.running.includes(threadId);
   const running = listed ? current.running : [...current.running, threadId];
 
-  switch (event.state) {
+  // Waiting between turns, on a plan or a card: nothing is in flight.
+  switch (event.state === "waiting" && event.ended ? "idle" : event.state) {
     // Picked up but not started: working already, as the session list has
     // it, but an earlier failure stands until the turn really starts -- a
     // message that never becomes a turn changes nothing about it.

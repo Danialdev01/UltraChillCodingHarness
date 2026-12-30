@@ -27,15 +27,15 @@ export function ViewModeList({
   /** Shuts the popover once a command is picked. */
   onDone: () => void
 }) {
-  // Rows tall enough for a thumb.
-  const row = "min-h-[44px] gap-2.5"
+  // Compact, but still an easy tap: the rows touch, so a near miss lands on one.
+  const row = "min-h-[36px] gap-2.5 rounded-md py-1 text-[13px]"
   return (
     <Command>
       <CommandList className="max-h-[min(70dvh,32rem)]">
         <CommandGroup heading="View">
           {modes.map(({ id, label, icon: Icon }) => (
             <CommandItem key={id} value={id} data-checked={id === mode} onSelect={() => onSelect(id)} className={row}>
-              <Icon className="size-4" />
+              <Icon className="text-muted-foreground size-4" />
               {label}
             </CommandItem>
           ))}

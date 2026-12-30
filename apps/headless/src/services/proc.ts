@@ -127,6 +127,8 @@ export interface ProcService {
   fences(): ReadonlyMap<string, number>;
   /** Stops what a placement's runs and terminals started, wherever it is now. */
   killScope(scope: string): Promise<void>;
+  /** Resolves once no `killScope` of the placement is at work: what starts sooner carries its mark and is stopped too. */
+  scopeClear(scope: string | null | undefined): Promise<void>;
 }
 
 const linkLost = (signal: AbortSignal) => (signal.reason as { code?: string } | undefined)?.code === "ENODE_DOWN";
@@ -139,6 +141,8 @@ export function procHandlers(options: ProcOptions): Handlers & ProcService {
   /** Runs still being set up: they count, and their id is taken. */
   const starting = new Map<string, Promise<unknown>>();
   let fences = new Map<string, number>();
+  /** Placements being stopped (`killScope`). */
+  const stopping = new Map<string, Promise<void>>();
   const running = () => starting.size + [...runs.values()].filter((r) => !r.done).length;
   const changed = () => options.onRunsChanged?.(running());
 
@@ -273,6 +277,7 @@ export function procHandlers(options: ProcOptions): Handlers & ProcService {
           if (token) throw new NodeCallError("EINVAL", `nothing on this node fills ${token}`);
         }
         const cwd = await jail(options.root, relativeCwd(p.cwd));
+        await service.scopeClear(ctx.workspaceId);
         // Stopped, or cut off with nobody to come back to, before it began.
         if (ctx.signal.aborted && (p.detachMs === undefined || !linkLost(ctx.signal))) throw new NodeCallError("ECANCELLED", "cancelled before it started");
 
@@ -386,10 +391,19 @@ export function procHandlers(options: ProcOptions): Handlers & ProcService {
     async killAll() {
       await Promise.all([...runs.values()].map(killRun));
     },
-    async killScope(scope) {
-      for (const run of runs.values()) if (run.scope === scope && !run.done) run.child.signal("SIGTERM");
-      const left = await killMarked(SCOPE_ENV, [scopeMark(options.root, scope)]);
-      if (left.length) log(`could not stop ${left.length} process(es) of ${scope}`);
+    killScope(scope) {
+      const under = stopping.get(scope);
+      if (under) return under;
+      const stop = (async () => {
+        for (const run of runs.values()) if (run.scope === scope && !run.done) run.child.signal("SIGTERM");
+        const left = await killMarked(SCOPE_ENV, [scopeMark(options.root, scope)]);
+        if (left.length) log(`could not stop ${left.length} process(es) of ${scope}`);
+      })().finally(() => stopping.delete(scope));
+      stopping.set(scope, stop);
+      return stop;
+    },
+    async scopeClear(scope) {
+      for (let stop; scope && (stop = stopping.get(scope)); ) await stop.catch(() => {});
     },
   };
   return Object.assign(handlers, service);
