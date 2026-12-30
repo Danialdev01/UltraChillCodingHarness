@@ -4,6 +4,7 @@ import {
   notes,
   projects,
   projectTasks,
+  threads,
   users,
   workspaceMembers,
   workspaces,
@@ -390,6 +391,36 @@ export class TasksService {
       .where(eq(projectTasks.id, taskId))
       .returning({ id: projectTasks.id });
     return rows.length > 0 ? this.get(taskId) : null;
+  }
+
+  /** The started tasks a session ran, in the board's order. */
+  async startedIn(threadId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({ id: projectTasks.id })
+      .from(projectTasks)
+      .where(and(eq(projectTasks.threadId, threadId), inArray(projectTasks.stage, ["in_progress", "in_review"])))
+      .orderBy(asc(projectTasks.position));
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * Started tasks whose session is settled already. One changed since the
+   * settle was put back by a person, and is left where they put it.
+   */
+  async startedInSettled(): Promise<string[]> {
+    const rows = await this.db
+      .select({ id: projectTasks.id })
+      .from(projectTasks)
+      .innerJoin(threads, eq(threads.id, projectTasks.threadId))
+      .where(
+        and(
+          eq(threads.settleState, "settled"),
+          inArray(projectTasks.stage, ["in_progress", "in_review"]),
+          lte(projectTasks.updatedAt, threads.settledAt),
+        ),
+      )
+      .orderBy(asc(projectTasks.position));
+    return rows.map((row) => row.id);
   }
 
   async remove(taskId: string): Promise<Task | false> {

@@ -1646,7 +1646,7 @@ describe("an OMP turn", () => {
      * the thread's log in the store and the engine's answers to the new
      * thread and its message recorded.
      */
-    async function handoffReactor(threadRow: Row, log: DomainEvent[], options: { refuseSend?: string } = {}) {
+    async function handoffReactor(threadRow: Row, log: DomainEvent[], options: { refuseSend?: string; briefWaitMs?: number } = {}) {
       // The project's checkout, which the brief's process runs in.
       await mkdir(join(root, "workspaces", PROJECT), { recursive: true });
       const creds = join(root, "creds");
@@ -1684,6 +1684,7 @@ describe("an OMP turn", () => {
           cliEnabled: true,
           providers,
           scheduler,
+          ...(options.briefWaitMs !== undefined ? { briefWaitMs: options.briefWaitMs } : {}),
           dispatch: async (_principal: unknown, command: Command) => {
             dispatched.push(command);
             if (command.type === "thread.create") {
@@ -1806,6 +1807,22 @@ describe("an OMP turn", () => {
         if (saved === undefined) delete process.env.FAKE_OMP_PRINT_FAIL;
         else process.env.FAKE_OMP_PRINT_FAIL = saved;
       }
+    });
+
+    it("does not wait for ever for room to write the brief: it says what it waits for, then hands the conversation over as it was said", async () => {
+      const { agent, dispatched, appendedTo, scheduler } = await handoffReactor({ ...thread, title: "t", provider: "claude" }, history("claude"), { briefWaitMs: 50 });
+      scheduler.setAdmissionGate(() => false, () => "memory");
+      agent.react({ type: "thread.handoff_to", threadId: THREAD, targetProvider: "codex" }, [
+        { type: "thread.handoff_requested", threadId: THREAD, targetProvider: "codex" },
+      ], principal);
+      const own = () => appendedTo.filter((entry) => entry.threadId === THREAD).flatMap((entry) => entry.batch);
+      const deadline = Date.now() + 10_000;
+      while (!own().some(ended) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+      expect(own()[0]).toEqual({ type: "agent.queued", threadId: THREAD, ahead: 0, reason: "memory" });
+      expect(own().at(-2)).toEqual({ type: "agent.admitted", threadId: THREAD });
+      expect(own().at(-1)).toMatchObject({ type: "thread.handed_off", briefNote: expect.stringContaining("the server had no room for it in time") });
+      expect(dispatched.find((command) => command.type === "thread.send")).toMatchObject({ text: expect.stringContaining("Fix the parser bug (on claude).") });
+      expect(scheduler.stats().waiting).toEqual({ cli: 0, native: 0, omp: 0 });
     });
 
     it("says why when the new thread's message is refused", async () => {

@@ -20,6 +20,7 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type {
+  MessageImage,
   ContextReading,
   ScheduledResume,
   InflightText,
@@ -594,6 +595,19 @@ export const projects = pgTable(
   ],
 );
 
+/** One thing a session waits on its person for; `plan` is a draft's questions or its plan, `id` then the turn. */
+export interface OpenAsk {
+  id: string;
+  kind: "permission" | "choice" | "limit" | "plan" | "run";
+}
+
+/** `threads.open_asks`: see `open-asks.ts` in the server. */
+export interface OpenAsks {
+  open: OpenAsk[];
+  /** The newest message runs an approved plan: an answer repeating it proposes nothing. */
+  runningPlan?: boolean;
+}
+
 export const threads = pgTable(
   "threads",
   {
@@ -649,6 +663,8 @@ export const threads = pgTable(
      * cleared when it ends; a restart turns what is left into a partial message.
      */
     inflight: jsonb("inflight").$type<InflightText>(),
+    /** What the session waits on its person for (approvals, questions, a plan), for the sidebar's "Enquiry". Null: nothing. */
+    openAsks: jsonb("open_asks").$type<OpenAsks>(),
     /** "Don't ask again" on the offer to compact a stale session before it resumes (plan2 §3.7). */
     resumeCompactPromptOff: boolean("resume_compact_prompt_off").notNull().default(false),
     /** Designer mode (`/design`): on until turned off, every message a design turn. */
@@ -2801,3 +2817,28 @@ export const envUseRequests = pgTable(
   },
   (t) => [index("env_use_requests_thread_idx").on(t.threadId, t.status), index("env_use_requests_project_idx").on(t.projectId, t.status)],
 );
+
+/**
+ * A session's task queue (`apps/server/src/session-queue.ts`), kept so that
+ * a restart carries it on. One per session: a new queue replaces the last.
+ */
+export const sessionQueues = pgTable("session_queues", {
+  threadId: uuid("thread_id").primaryKey().references(() => threads.id, { onDelete: "cascade" }),
+  /** `running`, `stopping`, `stopped`, `done` or `failed`. */
+  status: text("status").notNull(),
+  /** `QueueItem[]`, in order. */
+  items: jsonb("items").$type<Record<string, unknown>[]>().notNull(),
+  /** What each task is sent as, by task id; null once the queue has ended. */
+  messages: jsonb("messages").$type<Record<string, { text: string; images?: MessageImage[] }>>(),
+  /** `QueueAgent`: the harness, model and effort. */
+  agent: jsonb("agent").$type<Record<string, unknown>>().notNull(),
+  startedByUserId: uuid("started_by_user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  /** Tasks that failed in a row, up to now. */
+  failures: integer("failures").notNull().default(0),
+  /** The session's last event before the running task's message went; null when it was not tried yet. */
+  sentAfter: integer("sent_after"),
+  /** Why it stopped before its end, when nobody asked it to. */
+  reason: text("reason"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+});

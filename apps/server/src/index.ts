@@ -124,7 +124,7 @@ import { isMirror } from "./delegation/store.js";
 import { endedByCrash, keepBoot, recordBoot } from "./boot-record.js";
 import { alertOnNeed, registerReliabilityRoutes, Reliability, sessionLink } from "./reliability.js";
 import { ProcessGuard, runSteps } from "./process-guard.js";
-import { ResourceGovernor } from "./resource-governor.js";
+import { idleMemoryLine, ResourceGovernor } from "./resource-governor.js";
 import { isServerAdmin, registerServerSettingsRoutes, ServerSettingsStore } from "./server-settings-routes.js";
 import { AddressProbes, ServerAddressStore } from "./server-address.js";
 import { FirstSetup, registerSetupRoutes } from "./setup-routes.js";
@@ -237,12 +237,14 @@ import { LoginThrottle } from "./login-throttle.js";
 import { LOG_REDACT, LOG_SCRUB } from "./log-redact.js";
 import { EnvVarService } from "./env-vars.js";
 import { ENV_GRANT_MS, EnvUseService } from "./env-use.js";
+import { SettledTasks } from "./settled-tasks.js";
 import { TasksService } from "./tasks.js";
 import { TodoMirror } from "./agent-todo.js";
 import { NotesMirror, type MirroredNote } from "./agent-notes.js";
 import { TaskArchiver } from "./task-archive.js";
 import { registerTaskRoutes } from "./tasks-routes.js";
 import { SessionQueue } from "./session-queue.js";
+import { sessionQueueStore } from "./session-queue-store.js";
 import { createGateQueue, runDoneGate } from "./done-gate.js";
 import { diagnose } from "./edit-diagnostics.js";
 import { registerSessionQueueRoutes } from "./session-queue-routes.js";
@@ -2761,7 +2763,7 @@ resourceReadings = { cpu: () => resources.cpuReading, memory: () => resources.me
 // running long (loops it sees as the events come): every half minute.
 setInterval(() => agentTurns.superviseTick(), 30_000).unref();
 // New turns wait while agents are paused for the limits, rather than overtake them.
-turnScheduler.setAdmissionGate(() => !governor.holding, () => governor.holdReason);
+turnScheduler.setAdmissionGate((idle) => !governor.holdsStart(idle), () => governor.holdReason);
 resources
   .start()
   .then((started) => {
@@ -2789,6 +2791,7 @@ resources
         read: () => resources.memoryReading,
         pauseRatio: pause / 100,
         resumeRatio: Math.max(1, Math.min(resume, pause)) / 100,
+        idleRatio: Math.max(pause, idleMemoryLine(settings)) / 100,
         staleMs: config.AGENT_MEMORY_STALE_MS,
         estimatesMb: { cli: config.AGENT_CLI_MEMORY_MB, omp: config.AGENT_OMP_MEMORY_MB, native: config.AGENT_NATIVE_MEMORY_MB },
       });
@@ -4574,6 +4577,7 @@ const sessionLifecycle = new SessionLifecycle({
   // totals are summed again in the same transaction. So do its subagent
   // sessions, and every file any of them left on disk.
   deleteThread: (threadId, onlyIfEmpty) => deleteThreadsCompletely(threadId, onlyIfEmpty),
+  onSettleRemoves: (session) => settledTasks.removing(session.id),
   // The same token the push route uses: the owner's, and only for a host it
   // belongs to.
   credentials: async (projectId) => {
@@ -5417,6 +5421,19 @@ const taskPipeline = new TaskPipeline({
   onError: (error, context) => app.log.error({ err: error }, context),
 });
 
+/** A settled session's tasks go to Done. A settle that deletes the session calls it from `sessionLifecycle`. */
+const settledTasks = new SettledTasks({
+  tasks: tasksService,
+  cancel: (taskId) => taskPipeline.cancel(taskId),
+  announce: announceTask,
+  onError: (err, threadId) => app.log.error({ err, threadId }, "could not move a settled session's tasks to Done"),
+});
+bus.tap(({ event }) => {
+  // A settle that failed (a merge conflict) left the work unmerged.
+  if (event.type === "thread.settled" && event.state === "settled") void settledTasks.settled(event.threadId);
+});
+void settledTasks.catchUp();
+
 registerRuntimeRoutes(app, {
   projectFor,
   rootOf: (projectId) => projectRoot(config.WORKSPACE_ROOT, projectId),
@@ -5523,6 +5540,13 @@ registerTaskRoutes(app, {
   },
 });
 
+async function canRunTasks(userId: string, projectId: string): Promise<boolean> {
+  const workspaceId = await tasksService.workspaceOfProject(projectId);
+  if (!workspaceId) return false;
+  const membership = await workspaceService.membership(workspaceId, userId);
+  return Boolean(membership && can(membership, "project.write"));
+}
+
 // Planned tasks run one after the other in one session (`/queue`).
 const sessionQueue = new SessionQueue({
   dispatch: (principal, command) => engine.dispatch(principal, command),
@@ -5536,18 +5560,28 @@ const sessionQueue = new SessionQueue({
     return null;
   },
   onError: (error, context) => app.log.error({ err: error }, context),
+  store: sessionQueueStore(db),
+  recheck: async (threadId, taskId, userId) => {
+    const projectId = await access.threadProject(userId, threadId);
+    if (!projectId || !(await canRunTasks(userId, projectId))) return { stop: "whoever started the queue can no longer run tasks here" };
+    const task = await tasksService.get(taskId);
+    if (!task) return { skip: "the task was deleted" };
+    return task.stage === "planned" ? null : { skip: "the task is not Planned any more" };
+  },
+});
+// The queues the last process had, on show before anyone asks; they go on
+// once the turns it was cut off in are scheduled to.
+await sessionQueue.load().catch((error: unknown) => app.log.error({ err: error }, "could not load the session queues"));
+void Promise.allSettled(continuing).then(() => {
+  const queues = sessionQueue.resume();
+  if (queues > 0) app.log.info({ queues }, "carrying on task queues from before the restart");
 });
 
 registerSessionQueueRoutes(app, {
   queue: sessionQueue,
   userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null,
   threadProject: (userId, threadId) => access.threadProject(userId, threadId),
-  canWrite: async (userId, projectId) => {
-    const workspaceId = await tasksService.workspaceOfProject(projectId);
-    if (!workspaceId) return false;
-    const membership = await workspaceService.membership(workspaceId, userId);
-    return Boolean(membership && can(membership, "project.write"));
-  },
+  canWrite: canRunTasks,
   task: (taskId) => tasksService.get(taskId),
 });
 
@@ -9341,6 +9375,8 @@ const shutdown = async (signal: string, crash?: string) => {
   }, SHUTDOWN_LIMIT_MS).unref();
   await runSteps(
     [
+      // First: a turn cut off below must not read as a task someone cancelled.
+      ["session queues", () => Promise.race([sessionQueue.freeze(), new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())])],
       // No new turns from here on (plan15 L3d): the queued ones wait for the next process.
       ["admission", () => turnScheduler.setAdmissionGate(() => false, () => "memory")],
       ["fleet", () => fleet.hold()],

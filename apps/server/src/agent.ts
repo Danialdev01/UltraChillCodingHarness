@@ -387,6 +387,8 @@ export interface AgentOptions {
   providerRetryMs?: readonly number[];
   /** How often a turn's end is stored again while the database is away (`SAVE_RETRY_MS`). */
   saveRetryMs?: number;
+  /** How long a handover's brief waits for room to be written before the conversation goes over as it is. Default `BRIEF_WAIT_MS`. */
+  briefWaitMs?: number;
   /** How long a restart's continues are spaced apart, so a recovered server is not stampeded. 5 s when absent. */
   continueSpacingMs?: number;
   /** How long streamed tokens are held to be sent together; see `DeltaCoalescer`. 40 ms when absent. */
@@ -590,6 +592,11 @@ const CONTINUE_RETRY_MS = 15_000;
 
 /** How often what ended while the database was away is stored again. */
 const SAVE_RETRY_MS = 15_000;
+
+/** How long a handover's brief waits for room on the server to be written. */
+const BRIEF_WAIT_MS = 60_000;
+/** A place for one of a brief's writers, or an error when none came free in time. */
+type BriefSlot = (request: Pick<Parameters<TurnSlots["acquire"]>[0], "ownerId" | "kind" | "nodeId">) => Promise<() => void>;
 
 /** The most of a turn's streamed text kept in `threads.inflight`. */
 const MAX_INFLIGHT_CHARS = 200_000;
@@ -5181,10 +5188,11 @@ export class AgentTurnReactor {
     // Held to the budget with the notice inside it, in UTF-8 bytes.
     const clip = (text: string) => clipToBytes(text, chars, "\n\n[… the brief ran past its budget and was cut]");
     const failures: string[] = [];
+    const slot = this.#briefSlots(thread, signal);
     const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
     try {
-      return { brief: clip(await this.#ompBrief(thread, events, focus, signal, tokens, userId)) };
+      return { brief: clip(await this.#ompBrief(thread, events, focus, signal, slot, tokens, userId)) };
     } catch (error) {
       if (signal.aborted) throw new Error("Stopped.");
       failures.push(`OMP could not write it: ${reason(error)}`);
@@ -5193,7 +5201,7 @@ export class AgentTurnReactor {
     if (own === "claude" || own === "codex") {
       const onTarget = target.provider === own && target.profileId ? target.profileId : undefined;
       try {
-        const brief = await this.#harnessBrief(thread, own, events, focus, signal, tokens, userId, onTarget);
+        const brief = await this.#harnessBrief(thread, own, events, focus, signal, slot, tokens, userId, onTarget);
         const by = onTarget ? `${harnessLabel(own)}, on the account taking over,` : harnessLabel(own);
         return { brief: clip(brief), note: `${by} wrote this brief: ${failures.join("; ")}.` };
       } catch (error) {
@@ -5209,12 +5217,45 @@ export class AgentTurnReactor {
     };
   }
 
+  /**
+   * Slots for a brief's writers. The thread is told what it waits for, as for
+   * a turn, but it waits `briefWaitMs` in all and no longer: a full server
+   * would hold the whole handover up, and `#writeBrief` can do without a writer.
+   */
+  #briefSlots(thread: typeof threads.$inferSelect, signal: AbortSignal): BriefSlot {
+    let left = this.options.briefWaitMs ?? BRIEF_WAIT_MS;
+    return async (request) => {
+      const began = Date.now();
+      const timeout = AbortSignal.timeout(Math.max(0, left));
+      let told = false;
+      const tell = (event: DomainEvent) => void this.store.append({ projectId: thread.projectId, threadId: thread.id }, [event]).catch(this.onError);
+      try {
+        return await this.#scheduler.acquire({
+          ...request,
+          threadId: thread.id,
+          signal: AbortSignal.any([signal, timeout]),
+          onAhead: (ahead, reason) => {
+            told = true;
+            tell({ type: "agent.queued", threadId: thread.id, ahead, reason });
+          },
+        });
+      } catch (error) {
+        if (timeout.aborted && !signal.aborted) throw new Error("the server had no room for it in time");
+        throw error;
+      } finally {
+        left -= Date.now() - began;
+        if (told) tell({ type: "agent.admitted", threadId: thread.id });
+      }
+    };
+  }
+
   /** The brief as OMP writes it: the first way `#writeBrief` tries. */
   async #ompBrief(
     thread: typeof threads.$inferSelect,
     events: readonly DomainEvent[],
     focus: string | undefined,
     signal: AbortSignal,
+    slot: BriefSlot,
     tokens: number,
     userId?: string,
   ): Promise<string> {
@@ -5224,7 +5265,7 @@ export class AgentTurnReactor {
     if (!providers || !this.options.cliEnabled) throw new Error("OMP is disabled on this server");
     // The key first: a missing one says where to add it.
     const openrouterKey = this.#decryptKey(owner.openrouterKeyEncrypted);
-    const release = await this.#scheduler.acquire({ ownerId: owner.id, kind: "omp", threadId: thread.id, signal });
+    const release = await slot({ ownerId: owner.id, kind: "omp" });
     let overlay: { dispose(): Promise<void> } | undefined;
     try {
       if (signal.aborted) throw new Error("Stopped.");
@@ -5271,6 +5312,7 @@ export class AgentTurnReactor {
     events: readonly DomainEvent[],
     focus: string | undefined,
     signal: AbortSignal,
+    slot: BriefSlot,
     tokens: number,
     userId?: string,
     profileId?: string,
@@ -5284,7 +5326,7 @@ export class AgentTurnReactor {
     const account = await this.#profileFor(thread.projectId, owner, profileId ?? thread.profileId, provider);
     if (profileId && account?.id !== profileId) throw new Error("the account taking over is not one of this subject's");
     const profile = account ? toRef(account) : null;
-    const release = await this.#scheduler.acquire({ ownerId: owner.id, kind: turnKindOf(provider), threadId: thread.id, nodeId: await this.#serverOf(thread), signal });
+    const release = await slot({ ownerId: owner.id, kind: turnKindOf(provider), nodeId: await this.#serverOf(thread) });
     try {
       if (signal.aborted) throw new Error("Stopped.");
       const resolved = await providers.resolve(owner.id, provider, profile ? { profile } : {});

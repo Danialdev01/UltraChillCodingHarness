@@ -145,3 +145,9 @@ or the API rejects POSTs (sign-in included) from it with 403.
 - A value is compared by its ciphertext (`Held.cipher`), so any change to the variable or project key ends approvals.
 - Anything new that returns output from a use goes through `EnvMasker` before it is cut or stored. `env-use.pg.test.ts` searches the whole database for a planted value.
 - Known limits: an approved command can leak on purpose; processes of the same user can read a running command's environment; an agent that edits `env.val` could swap two variables' ciphertexts under their names.
+
+## Session queues and background commands
+
+- A Claude turn whose `result` came while only background shell commands ran is ended by `ClaudeNormaliser.#release`: `stop_task` for each, stdin closed, SIGTERM after 10 s. Checked with Claude Code 2.1.355: after `stop_task` it prints no second `result` and exits 0, so the turn ends in `finish`. Without `stop_task` it waits for the command.
+- `SessionQueue` reads how a task went with `TaskWatch`, both live and from the log after a restart. A new way for a turn to go on by itself must be known there, or a queue takes the pause for an end.
+- `sent_after` is saved before a task's message goes; a `user.message` after it means the message was sent. `freeze()` is the first shutdown step, so turns the shutdown kills are not saved as cancelled.

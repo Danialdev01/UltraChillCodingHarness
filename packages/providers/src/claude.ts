@@ -12,9 +12,10 @@ import {
   type ReasoningEffort,
   type TokenUsage,
 } from "@ucch/protocol";
+import { isDevServerCommand } from "./dev-server.js";
 import { claudeFileDiff, fileDiffEvent } from "./file-diff.js";
 import type { ExitStatus } from "./process.js";
-import { exitedBySignal, runCli, type Normaliser } from "./run.js";
+import { exitedBySignal, runCli, type CliIo, type Normaliser } from "./run.js";
 import type {
   AgentProvider,
   AgentRun,
@@ -498,8 +499,19 @@ interface Line {
   /** `result`: per model the turn ran, what it cost and the window it has. */
   modelUsage?: Record<string, { contextWindow?: number; canonicalModel?: string }>;
   /** `system` `background_tasks_changed`: every background task still running. */
-  tasks?: { task_id?: string }[];
+  tasks?: { task_id?: string; task_type?: string }[];
 }
+
+/**
+ * How long a finished answer waits for the shell commands its agent left in
+ * the background: a dev server never ends, so only long enough to be sure the
+ * answer was the last; anything else, a build or a test run, long enough to
+ * finish and be read. Then they are stopped and the turn ends.
+ */
+const DEV_SERVER_WAIT_MS = 10_000;
+const BACKGROUND_WAIT_MS = 5 * 60_000;
+/** How long the CLI gets to stop them and exit before SIGTERM. */
+const RELEASE_GRACE_MS = 10_000;
 
 /**
  * Turns Claude Code's stream into the harness's events.
@@ -517,7 +529,7 @@ export class ClaudeNormaliser implements Normaliser {
   #pending = new Map<string, PendingCall>();
   /** Permission prompts raised and not yet answered, with the input each gates. */
   #prompts = new Map<string, unknown>();
-  #io: { write(line: string): void; endStdin(): void } | null = null;
+  #io: CliIo | null = null;
   /** The response being assembled: blocks so far, keyed by message id. */
   #message: { id: string; content: unknown[] } | null = null;
   /** The turn met a usage limit: a refused `rate_limit_event`, or a response the API refused for one. */
@@ -541,6 +553,19 @@ export class ClaudeNormaliser implements Normaliser {
    * and prints another `result` then.
    */
   #backgroundTasks = new Set<string>();
+  /** Those that are shell commands, with the call that started each once it is known. */
+  #shellTasks = new Map<string, string | null>();
+  /** Every shell command asked for, by tool use id. */
+  #commands = new Map<string, string>();
+  /** The model has answered and not started again: what is left is only the background's. */
+  #idle = false;
+  #suspended = false;
+  /** Running while only shell commands hold the turn open; then `#release`. */
+  #waitTimer: NodeJS.Timeout | undefined;
+  /** Which tasks the timer is for: a change among them starts it again. */
+  #waitingFor: string | null = null;
+  /** The commands were told to stop and stdin is closed: the held answer is the turn's, however the CLI exits. */
+  #releasing = false;
   /**
    * Steering messages written to stdin mid-turn that the CLI has not echoed
    * back yet. It reads one at its next tool boundary; one that arrives after
@@ -631,17 +656,24 @@ export class ClaudeNormaliser implements Normaliser {
 
   noteInterrupt(): void {
     this.#interrupted = true;
+    this.#watchBackground();
   }
 
-  bind(io: { write(line: string): void; endStdin(): void }): void {
+  noteSuspended(suspended: boolean): void {
+    this.#suspended = suspended;
+    this.#watchBackground();
+  }
+
+  bind(io: CliIo): void {
     this.#io = io;
   }
 
   /** Writes a steering message as another user line. See `AgentRun.steer`. */
   steer(text: string): boolean {
-    if (this.#closed || this.#interrupted || !this.#io) return false;
+    if (this.#closed || this.#interrupted || this.#releasing || !this.#io) return false;
     this.#io.write(`${JSON.stringify(userLine(text))}\n`);
     this.#steers.push(text);
+    this.#watchBackground();
     return true;
   }
 
@@ -664,6 +696,7 @@ export class ClaudeNormaliser implements Normaliser {
         response: { subtype: "success", request_id: requestId, response },
       }),
     );
+    this.#watchBackground();
     return [
       {
         type: "agent.permission_resolved",
@@ -787,6 +820,56 @@ export class ClaudeNormaliser implements Normaliser {
   }
 
   push(raw: string): DomainEvent[] {
+    const events = this.#read(raw);
+    this.#watchBackground();
+    return events;
+  }
+
+  /**
+   * Starts, keeps or drops the timer that ends a turn only background shell
+   * commands hold open. Nothing else is cut short: a subagent, or a task of a
+   * kind this does not know, is waited for however long it takes, and so is a
+   * person with a question open.
+   */
+  #watchBackground(): void {
+    const tasks = [...this.#backgroundTasks];
+    const waiting =
+      this.#idle && this.#heldResult !== null && !this.#closed && !this.#interrupted && !this.#releasing && !this.#suspended &&
+      this.#prompts.size === 0 && this.#steers.length === 0 && this.#promptTaken &&
+      tasks.length > 0 && tasks.every((id) => this.#shellTasks.has(id));
+    const key = waiting ? tasks.toSorted().join(" ") : null;
+    if (key === this.#waitingFor) return;
+    this.#waitingFor = key;
+    clearTimeout(this.#waitTimer);
+    if (!waiting) return;
+    const servers = tasks.every((id) => isDevServerCommand(this.#commands.get(this.#shellTasks.get(id) ?? "") ?? ""));
+    this.#waitTimer = setTimeout(() => this.#release(tasks), servers ? DEV_SERVER_WAIT_MS : BACKGROUND_WAIT_MS);
+    this.#waitTimer.unref();
+  }
+
+  /**
+   * Stops the commands left running and lets the CLI go. It exits by itself
+   * once they are stopped (2.1.355), printing no further `result`, so the
+   * turn ends in `finish` with the answer held here.
+   */
+  #release(tasks: readonly string[]): void {
+    this.#releasing = true;
+    this.#waitingFor = null;
+    for (const id of tasks) {
+      this.#io?.write(JSON.stringify({ type: "control_request", request_id: `stop-${id}`, request: { subtype: "stop_task", task_id: id } }));
+    }
+    this.#io?.endStdin();
+    this.#waitTimer = setTimeout(() => this.#io?.terminate?.(), RELEASE_GRACE_MS);
+    this.#waitTimer.unref();
+  }
+
+  /** Keeps a shell call's command, to tell later what a background task runs. */
+  #noteCommand(block: Block): void {
+    const command = (block.input as { command?: unknown } | null | undefined)?.command;
+    if (block.id && block.name === "Bash" && typeof command === "string") this.#commands.set(block.id, command);
+  }
+
+  #read(raw: string): DomainEvent[] {
     // After the turn's end nothing more is the turn's: a stray line must not
     // end it twice.
     if (this.#closed || !raw.trim().startsWith("{")) return [];
@@ -797,6 +880,11 @@ export class ClaudeNormaliser implements Normaliser {
       return [];
     }
     const ids = { threadId: this.ctx.threadId, turnId: this.ctx.turnId };
+
+    // The model is at work again, on a finished task's result or a message.
+    if ((line.type === "system" && line.subtype === "init") || line.type === "assistant" || line.type === "stream_event" || line.type === "user") {
+      this.#idle = false;
+    }
 
     switch (line.type) {
       case "system": {
@@ -818,6 +906,7 @@ export class ClaudeNormaliser implements Normaliser {
         // A subagent's own task lines (2.1.316): `Agent` calls run in the
         // background, so these, not the call's tool_result, say how it went.
         if (line.subtype === "task_started" || line.subtype === "task_progress" || line.subtype === "task_notification") {
+          if (line.task_id && line.tool_use_id && line.task_type === "local_bash") this.#shellTasks.set(line.task_id, line.tool_use_id);
           return this.#taskLine(line);
         }
         // The CLI folded the context: its own auto-compact mid-turn, or the
@@ -841,6 +930,9 @@ export class ClaudeNormaliser implements Normaliser {
         }
         if (line.subtype === "background_tasks_changed" && Array.isArray(line.tasks)) {
           this.#backgroundTasks = new Set(line.tasks.map((task) => task.task_id).filter((id): id is string => !!id));
+          for (const task of line.tasks) {
+            if (task.task_id && task.task_type === "local_bash" && !this.#shellTasks.has(task.task_id)) this.#shellTasks.set(task.task_id, null);
+          }
           return [];
         }
         if (line.subtype === "api_retry") {
@@ -919,6 +1011,7 @@ export class ClaudeNormaliser implements Normaliser {
         for (const block of blocks) {
           this.#message.content.push(block);
           if (block.type !== "tool_use" || !block.id) continue;
+          this.#noteCommand(block);
           this.#pending.set(block.id, {
             startedAt: this.#now(),
             name: block.name ?? "tool",
@@ -1032,11 +1125,14 @@ export class ClaudeNormaliser implements Normaliser {
         // on the `result` that follows them. So does a result from before
         // the prompt was read (`#promptTaken`).
         this.#learnWindow(line.modelUsage);
+        // Cut off after its answer, by us: the answer stands (`finish`).
+        if (line.is_error && this.#releasing && !this.#interrupted) return [];
         if (!line.is_error && !this.#interrupted && (this.#backgroundTasks.size > 0 || this.#steers.length > 0 || !this.#promptTaken)) {
           const events = [...this.#compactionDivider(""), ...this.#flushMessage()];
           if (this.#usedTokens !== null) events.push(...this.#contextEvent(this.#usedTokens));
           this.#usage = addUsage(this.#usage, mapUsage(line.usage));
           this.#heldResult = { costUsd: Math.max(0, line.total_cost_usd ?? 0) };
+          this.#idle = true;
           if (line.session_id) this.#sessionId = line.session_id;
           return events;
         }
@@ -1097,14 +1193,15 @@ export class ClaudeNormaliser implements Normaliser {
   }
 
   finish(exit: ExitStatus & { interrupted: boolean; stderrTail: string }): DomainEvent[] {
+    clearTimeout(this.#waitTimer);
     if (this.#closed) return [];
     this.#closed = true;
     const ids = { threadId: this.ctx.threadId, turnId: this.ctx.turnId };
     const events = [...this.#compactionDivider(""), ...this.#flushMessage()];
     events.push(...this.#closePrompts());
     // It answered, then waited on background tasks and exited cleanly
-    // without a second result: the answer stands.
-    if (this.#heldResult && !exit.interrupted && exit.code === 0) {
+    // without a second result, or was let go: the answer stands.
+    if (this.#heldResult && !exit.interrupted && (exit.code === 0 || this.#releasing)) {
       events.push(...this.#closeSubagents("aborted"));
       events.push({
         type: "agent.turn_completed",
@@ -1188,6 +1285,7 @@ export class ClaudeNormaliser implements Normaliser {
       } else if (block.type === "thinking" && block.thinking?.trim()) {
         events.push(subagentOutput(ids, parent, "thinking", block.thinking));
       } else if (block.type === "tool_use" && block.id) {
+        this.#noteCommand(block);
         this.#pending.set(block.id, { startedAt: this.#now(), name: block.name ?? "tool", path: this.#pathOf(block) });
         events.push({
           type: "agent.tool_use",

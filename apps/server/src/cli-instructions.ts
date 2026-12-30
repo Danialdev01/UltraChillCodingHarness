@@ -62,6 +62,11 @@ export function outputToolsGuide(captureWrapper: boolean): string {
   ].join("\n");
 }
 
+/** Claude Code only: it alone holds a turn open for background commands (`ClaudeNormaliser`), and then ends them. */
+export const BACKGROUND_COMMANDS_RULE =
+  "Background commands are stopped after your final answer: a dev server within seconds, the rest within five minutes. " +
+  "Wait for a test run or build to finish before you answer.";
+
 /** How an OMP turn reaches UCCH's own tools: they are host tools, mounted as devices. */
 const OMP_HOST_TOOLS_NOTE =
   "UCCH's own tools named below are xd:// devices: call one by writing its JSON arguments to xd://<name> " +
@@ -252,7 +257,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
   }
 
   const knowledge = input.knowledge ? limitSection(input.knowledge.trimEnd(), MAX_CLI_KNOWLEDGE_BYTES) : null;
-  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.subagent ? UCCH_SUBAGENT_RULES : null, tokenRules, DESIGN_QUALITY_RULES, visualCheck]
+  const rules = [UCCH_WORKING_RULES, input.planDraft ? null : DEFAULT_MODE_RULES, longTask, input.provider === "claude" && !input.planDraft ? BACKGROUND_COMMANDS_RULE : null, input.subagent ? UCCH_SUBAGENT_RULES : null, tokenRules, DESIGN_QUALITY_RULES, visualCheck]
     .filter((part): part is string => Boolean(part))
     .join("\n\n");
   const guide = bridge

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DomainEvent } from "@ucch/protocol";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ClaudeNormaliser,
   ClaudeProvider,
@@ -610,6 +610,152 @@ describe("ClaudeNormaliser on a turn that waits on a background subagent", () =>
     const events = normaliser.finish({ code: 0, signal: null, interrupted: false, stderrTail: "" });
     expect(events.find((e) => e.type === "agent.turn_completed")).toMatchObject({ stopReason: "end_turn", costUsd: 0.01 });
     expect(events.some((e) => e.type === "agent.turn_failed")).toBe(false);
+  });
+});
+
+describe("ClaudeNormaliser on a turn that left shell commands running", () => {
+  // The line order Claude Code 2.1.355 prints around a background command.
+  const SESSION = "2187ccd0-0d90-4409-8fb5-f987eeb5841a";
+  const usage = (output: number) => ({ input_tokens: 2, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+  const init = { type: "system", subtype: "init", session_id: SESSION };
+  const say = (id: string, text: string) => ({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
+  const result = (cost: number, output: number) => ({ type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: cost, usage: usage(output) });
+  const changed = (...tasks: [id: string, type: string][]) => ({
+    type: "system", subtype: "background_tasks_changed", tasks: tasks.map(([task_id, task_type]) => ({ task_id, task_type })),
+  });
+  const launch = (id: string, command: string, running: [string, string][] = [[id, "local_bash"]]) => [
+    { type: "assistant", message: { id: `m-${id}`, content: [{ type: "tool_use", id: `toolu_${id}`, name: "Bash", input: { command, run_in_background: true } }] } },
+    changed(...running),
+    { type: "system", subtype: "task_started", task_id: id, tool_use_id: `toolu_${id}`, is_backgrounded: true, task_type: "local_bash" },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: `toolu_${id}`, content: `Command running in background with ID: ${id}.` }] } },
+  ];
+  const stopped = (id: string) => [
+    { type: "system", subtype: "task_notification", task_id: id, tool_use_id: `toolu_${id}`, status: "stopped" },
+    changed(),
+    { type: "control_response", response: { subtype: "success", request_id: `stop-${id}`, response: {} } },
+  ];
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  function start() {
+    const writes: string[] = [];
+    const calls = { ended: 0, terminated: 0 };
+    const normaliser = new ClaudeNormaliser({ ...ids, workspace: WORKSPACE });
+    normaliser.bind({ write: (line) => writes.push(line), endStdin: () => (calls.ended += 1), terminate: () => (calls.terminated += 1) });
+    const events: DomainEvent[] = [];
+    return {
+      normaliser, writes, calls, events,
+      push: (...lines: unknown[]) => { for (const line of lines) events.push(...normaliser.push(JSON.stringify(line))); },
+      stops: () => writes.map((line) => JSON.parse(line) as { request?: { subtype: string; task_id: string } }).filter((line) => line.request?.subtype === "stop_task").map((line) => line.request!.task_id),
+      exit: (code: number) => events.push(...normaliser.finish({ code, signal: null, interrupted: false, stderrTail: "" })),
+      ends: () => events.filter((e) => e.type === "agent.turn_completed" || e.type === "agent.turn_failed"),
+    };
+  }
+
+  it("stops a dev server ten seconds after the final answer and ends the turn with it", () => {
+    const turn = start();
+    turn.push(init, ...launch("dev", "pnpm dev:nested"), say("m2", "Done."), result(0.02, 10));
+    vi.advanceTimersByTime(9_000);
+    expect(turn.writes).toEqual([]);
+    vi.advanceTimersByTime(1_000);
+    expect(turn.stops()).toEqual(["dev"]);
+    expect(turn.calls.ended).toBe(1);
+    expect(turn.normaliser.steer("late")).toBe(false);
+    turn.push(...stopped("dev"));
+    turn.exit(0);
+    expect(turn.ends()).toEqual([expect.objectContaining({ type: "agent.turn_completed", stopReason: "end_turn", costUsd: 0.02, usage: expect.objectContaining({ outputTokens: 10 }) })]);
+    vi.advanceTimersByTime(60_000);
+    expect(turn.calls.terminated).toBe(0);
+  });
+
+  it("gives any other command five minutes", () => {
+    const turn = start();
+    turn.push(init, ...launch("test", "pnpm test"), say("m2", "Waiting for the tests."), result(0.02, 10));
+    vi.advanceTimersByTime(299_000);
+    expect(turn.stops()).toEqual([]);
+    vi.advanceTimersByTime(1_000);
+    expect(turn.stops()).toEqual(["test"]);
+  });
+
+  it("lets the model read a test run that finishes beside a dev server", () => {
+    const turn = start();
+    turn.push(init, ...launch("dev", "pnpm dev"), ...launch("test", "pnpm test", [["dev", "local_bash"], ["test", "local_bash"]]), say("m2", "Waiting."), result(0.01, 5));
+    vi.advanceTimersByTime(60_000);
+    turn.push({ type: "system", subtype: "task_notification", task_id: "test", tool_use_id: "toolu_test", status: "completed" }, changed(["dev", "local_bash"]));
+    vi.advanceTimersByTime(2_000);
+    turn.push(init, say("m3", "They pass."));
+    vi.advanceTimersByTime(60_000);
+    expect(turn.stops()).toEqual([]);
+    turn.push(result(0.03, 7));
+    vi.advanceTimersByTime(10_000);
+    expect(turn.stops()).toEqual(["dev"]);
+    turn.push(...stopped("dev"));
+    turn.exit(0);
+    expect(turn.ends()).toEqual([expect.objectContaining({ costUsd: 0.03, usage: expect.objectContaining({ outputTokens: 12 }) })]);
+  });
+
+  it("waits for a subagent, and for a task of a kind it does not know", () => {
+    for (const type of ["local_agent", "remote_thing"]) {
+      const turn = start();
+      turn.push(init, ...launch("dev", "pnpm dev", [["dev", "local_bash"], ["other", type]]), say("m2", "Launched."), result(0.01, 5));
+      vi.advanceTimersByTime(60 * 60_000);
+      expect(turn.writes).toEqual([]);
+      // Once it is over, only the server is left.
+      turn.push(changed(["dev", "local_bash"]));
+      vi.advanceTimersByTime(10_000);
+      expect(turn.stops()).toEqual(["dev"]);
+    }
+  });
+
+  it("starts again after a message sent during the wait", () => {
+    const turn = start();
+    turn.push(init, ...launch("dev", "pnpm dev"), say("m2", "Done."), result(0.01, 5));
+    vi.advanceTimersByTime(8_000);
+    expect(turn.normaliser.steer("One more thing")).toBe(true);
+    vi.advanceTimersByTime(60_000);
+    expect(turn.stops()).toEqual([]);
+    turn.push({ type: "user", isReplay: true, message: { role: "user", content: [{ type: "text", text: "One more thing" }] } });
+    vi.advanceTimersByTime(60_000);
+    expect(turn.stops()).toEqual([]);
+    turn.push(say("m3", "Did it."), result(0.02, 5));
+    vi.advanceTimersByTime(10_000);
+    expect(turn.stops()).toEqual(["dev"]);
+  });
+
+  it("does not count time the process was frozen, or a question was open", () => {
+    const turn = start();
+    turn.push(init, ...launch("dev", "pnpm dev"), say("m2", "Done."), result(0.01, 5));
+    turn.normaliser.noteSuspended(true);
+    vi.advanceTimersByTime(60_000);
+    expect(turn.stops()).toEqual([]);
+    turn.normaliser.noteSuspended(false);
+    turn.push({ type: "control_request", request_id: "req_1", request: { subtype: "can_use_tool", tool_name: "WebSearch", input: {} } });
+    vi.advanceTimersByTime(60_000);
+    expect(turn.stops()).toEqual([]);
+    turn.normaliser.answerPermission("req_1", { behavior: "allow" });
+    vi.advanceTimersByTime(10_000);
+    expect(turn.stops()).toEqual(["dev"]);
+  });
+
+  it("terminates a CLI that stays, and the answer still stands", () => {
+    const turn = start();
+    turn.push(init, ...launch("dev", "pnpm dev"), say("m2", "Done."), result(0.02, 10));
+    vi.advanceTimersByTime(20_000);
+    expect(turn.calls.terminated).toBe(1);
+    turn.push({ type: "result", subtype: "error_during_execution", is_error: true, total_cost_usd: 0, usage: usage(0) });
+    turn.exit(143);
+    expect(turn.ends()).toEqual([expect.objectContaining({ type: "agent.turn_completed", stopReason: "end_turn", costUsd: 0.02 })]);
+  });
+
+  it("leaves a stopped turn to the stop button", () => {
+    const turn = start();
+    turn.push(init, ...launch("dev", "pnpm dev"), say("m2", "Done."), result(0.02, 10));
+    turn.normaliser.noteInterrupt();
+    vi.advanceTimersByTime(60_000);
+    expect(turn.writes).toEqual([]);
+    turn.events.push(...turn.normaliser.finish({ code: 143, signal: null, interrupted: true, stderrTail: "" }));
+    expect(turn.ends()).toEqual([expect.objectContaining({ stopReason: "cancelled" })]);
   });
 });
 

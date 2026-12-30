@@ -24,6 +24,13 @@ To set several tasks going at once, tick their checkboxes in the Planned column 
 - **Schedule** sets when they start: at a date and time, now, or in a recurring window. An agent then opens a new session for each task and works on it. Tasks assigned to you are handed to the agent you choose; tasks that already have an agent keep it. They may be of different projects.
 - **Run in one session** opens a single session for them now. They must be assigned to you and in the same project.
 
+Tasks that run one after another are a queue, shown above the message box. It goes on by itself:
+
+- When a task is finished, the next one starts. A dev server the agent left running is stopped; other commands it left running get up to 5 minutes.
+- A failed task is marked, and the next one starts. After 2 failures in a row the queue stops, and so it does at a usage limit. Tasks not reached stay Planned.
+- **Stop queue** lets the running task finish. The stop button of the message box cancels that task and ends the queue.
+- After a server restart the queue carries on from the task it was on.
+
 <img src="../images/phone-tasks-board.png" alt="The task board on a phone" width="300">
 
 ### How it works
@@ -41,14 +48,18 @@ stateDiagram-v2
   planned --> progress: a person or agent starts
   progress --> review: the work is finished
   review --> done: a person accepts it
+  progress --> done: its session is settled
+  review --> done: its session is settled
 ```
 
 A task can also be canceled.
 
+Settling a session moves the tasks it ran from In progress or In review to Done. If the merge fails, or the session is discarded, they stay where they are.
+
 When an agent has the task, [`task-pipeline.ts`](../../apps/server/src/task-pipeline.ts) runs two turns. The first does the work. The second checks it in a separate session, so that the checker does not judge its own reasoning.
 
 - If the check fails, the task's status becomes `needs_input` and it waits for your answer.
-- Agents never mark a task Done. Only a person can.
+- Agents never mark a task Done. Only a person can, by moving it or by settling its session.
 - One agent task runs at a time in each project.
 - Tool calls in these sessions run **without asking**, because nobody is waiting to answer.
 

@@ -8,50 +8,11 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (4)
+## Planned (0)
 
-### Make sure to prevent this error.
+_Nothing here._
 
-<!-- task:1dd09d55-b069-428d-b432-2d3181cc475a -->
-- stage: planned · status: idle · updated: 2026-12-29T16:22:43.495Z
-
-the application is using too much ram and the handover is stuck.
-
-References:
-
-- ![Capture.PNG](references/todo/1dd09d55-b069-428d-b432-2d3181cc475a/Capture.PNG)
-
-### Make sure the tasks inside the tasks kanban is moved automaticly to the done section if the session that ran them is settled.
-
-<!-- task:6bdac723-2e26-42d3-adff-697a6e678cf0 -->
-- stage: planned · status: idle · updated: 2026-12-29T16:24:15.376Z
-
-.
-
-### Make it so that in mobile view the items select option at the top right is not too big
-
-<!-- task:0c55319f-ae09-413d-a83f-c8afc37d5c70 -->
-- stage: planned · status: idle · updated: 2026-12-29T16:31:27.501Z
-
-Make the select option look professional and modern like the others.
-
-References:
-
-- ![Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
-- ![Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
-
-### Input prompt
-
-<!-- task:d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50 -->
-- stage: planned · status: idle · updated: 2026-12-30T00:23:21.109Z
-
-If a session needs user input for approving plan, answering question or any other user related task, it will change running to "Enquiry" yellow text
-
-References:
-
-- ![ArcoLinux_2026-12-30_08-17-02.png](references/todo/d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50/ArcoLinux_2026-12-30_08-17-02.png)
-
-## In progress (2)
+## In progress (6)
 
 ### inside the /task/planned page, for the planned item, make it so that i can multi select items then i can set when will they start create new session and complete the tasks.
 
@@ -66,6 +27,47 @@ References:
 - stage: in_progress · status: idle · updated: 2026-12-29T23:48:08.577Z
 
 .
+
+### Make sure to prevent this error.
+
+<!-- task:1dd09d55-b069-428d-b432-2d3181cc475a -->
+- stage: in_progress · status: idle · updated: 2026-12-30T01:30:53.585Z
+
+the application is using too much ram and the handover is stuck.
+
+References:
+
+- ![Capture.PNG](references/todo/1dd09d55-b069-428d-b432-2d3181cc475a/Capture.PNG)
+
+### Make sure the tasks inside the tasks kanban is moved automaticly to the done section if the session that ran them is settled.
+
+<!-- task:6bdac723-2e26-42d3-adff-697a6e678cf0 -->
+- stage: in_progress · status: idle · updated: 2026-12-30T02:15:56.600Z
+
+.
+
+### Make it so that in mobile view the items select option at the top right is not too big
+
+<!-- task:0c55319f-ae09-413d-a83f-c8afc37d5c70 -->
+- stage: in_progress · status: idle · updated: 2026-12-30T02:29:03.987Z
+
+Make the select option look professional and modern like the others.
+
+References:
+
+- ![Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
+- ![Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
+
+### Input prompt
+
+<!-- task:d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50 -->
+- stage: in_progress · status: idle · updated: 2026-12-30T02:43:54.129Z
+
+If a session needs user input for approving plan, answering question or any other user related task, it will change running to "Enquiry" yellow text
+
+References:
+
+- ![ArcoLinux_2026-12-30_08-17-02.png](references/todo/d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50/ArcoLinux_2026-12-30_08-17-02.png)
 
 ## In review (0)
 
