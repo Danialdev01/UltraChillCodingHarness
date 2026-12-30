@@ -2613,6 +2613,38 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     });
   });
 
+  it("checks an unchanged tree once, within one limit for the turn, and says what did not finish", async () => {
+    const workspace = join(root, "workspaces", PROJECT);
+    await mkdir(workspace, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    const bridgeBin = join(root, "omp-bridge.mjs");
+    await writeFile(bridgeBin, "");
+    const check = vi.fn<NonNullable<AgentOptions["verification"]>["run"]>(async (input) => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      input.observe?.unfinished?.(["Tests"]);
+      return null;
+    });
+    const run = bridgeReactor(keyed, { widgets: { enabled: false } }, true, "claude", thread, {
+      bridgeBin, verification: { run: check, diagnose: async () => "", budgetMs: 1000 },
+      duringTurn: async (input) => {
+        const holder = { threadId: THREAD, turnId: input.turnId };
+        await writeFile(join(workspace, "index.ts"), "one");
+        await run.agent.collaboration(holder, "done_gate", {});
+        await run.agent.collaboration(holder, "done_gate", {});
+        expect(check).toHaveBeenCalledTimes(1);
+        await writeFile(join(workspace, "index.ts"), "two");
+        await run.agent.collaboration(holder, "done_gate", {});
+      },
+    });
+    await turn(run);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(check.mock.calls[0]![0].budgetMs).toBe(1000);
+    expect(check.mock.calls[1]![0].budgetMs).toBeLessThan(1000);
+    const end = run.appended.flat().find((e) => e.type === "agent.turn_completed")!;
+    expect(end).toMatchObject({ checksUnfinished: ["Tests"] });
+    expect(end).not.toHaveProperty("gate");
+  });
+
   it("sends a failed report back where no stop hook runs, and checks the follow-up from the first turn's start", async () => {
     const workspace = join(root, "workspaces", PROJECT);
     await mkdir(workspace, { recursive: true });

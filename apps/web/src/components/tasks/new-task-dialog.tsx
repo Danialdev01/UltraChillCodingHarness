@@ -29,7 +29,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { qk } from "@/lib/query-keys"
-import { useToast } from "@/lib/realtime"
 import { cleanTitle, parseReferenceUrl } from "@/lib/task-edit"
 import { createTask, fetchWorkspaceProjects, moveTask } from "@/lib/tasks-api"
 import { useIsMac } from "@/lib/use-is-mac"
@@ -48,7 +47,7 @@ import {
   type TaskFieldValues,
   type TaskFieldsPatch,
 } from "./properties"
-import { ReferencePills, ReferencesEditor, uploadReferences, withReferences } from "./task-references"
+import { ReferenceCards, ReferencesEditor, uploadReferences, withReferences } from "./task-references"
 import { TaskPlanEditor, type TaskPlanEditorHandle } from "./task-plan-editor"
 
 /** What New task holds before it is created: kept in the tab's session so a close is not a loss. */
@@ -115,14 +114,11 @@ export function NewTaskDialog({
   onOpenChange,
   preset,
   onCreated,
-  onView,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   preset?: NewTaskPreset | null
   onCreated: (task: Task) => void
-  /** The toast's View: open the task's panel. */
-  onView: (task: Task) => void
 }) {
   // Esc asks before throwing away what was typed; a click outside closes and keeps the draft.
   const requestClose = React.useRef<(() => void) | null>(null)
@@ -144,7 +140,6 @@ export function NewTaskDialog({
           preset={preset ?? null}
           onClose={() => onOpenChange(false)}
           onCreated={onCreated}
-          onView={onView}
           closeRequest={requestClose}
         />
       )}
@@ -156,17 +151,14 @@ function NewTaskBody({
   preset,
   onClose,
   onCreated,
-  onView,
   closeRequest,
 }: {
   preset: NewTaskPreset | null
   onClose: () => void
   onCreated: (task: Task) => void
-  onView: (task: Task) => void
   closeRequest: React.RefObject<(() => void) | null>
 }) {
   const { workspace: current, workspaces } = useShell()
-  const toast = useToast()
   const mac = useIsMac()
   const root = React.useRef<HTMLDivElement>(null)
   const titleRef = React.useRef<HTMLTextAreaElement>(null)
@@ -266,7 +258,6 @@ function NewTaskBody({
       })
       if (v.stage === "planned" && missing.length === 0) task = await moveTask(task.id, "planned")
       onCreated(task)
-      toast({ title: "Task created", description: task.title, action: { label: "View", onClick: () => onView(task) } })
       if (createMore) {
         // Same place, people and labels; new words.
         setDraft((d) => ({ ...d, title: "", plan: "", references: [], extras: { ...d.extras, link: false } }))
@@ -558,8 +549,10 @@ function NewTaskBody({
                     </Button>
                   </form>
                 )}
-                <ReferencePills
+                <ReferenceCards
+                  projectHash={draft.values.project?.hash ?? null}
                   references={draft.references}
+                  className="max-h-60 overflow-y-auto"
                   onRemove={(ref) => setDraft((d) => ({ ...d, references: d.references.filter((r) => r !== ref) }))}
                 />
                 {error && (

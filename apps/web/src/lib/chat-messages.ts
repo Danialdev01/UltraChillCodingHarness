@@ -369,6 +369,8 @@ export interface ChatMessage {
   stopReason?: string | null;
   /** What the done gate found when the turn ended; absent when it did not run. */
   gate?: { rounds: number; passed: boolean; report?: string | undefined };
+  /** Checks that had not finished when the turn ended, by label. */
+  checksUnfinished?: string[];
   error?: string;
   turnId?: string;
   /**
@@ -387,6 +389,22 @@ export interface ChatMessage {
   provider?: string;
   /** The turn's own model, from `turn.started`; absent when the CLI picked its default. */
   model?: string;
+}
+
+/**
+ * Whether the conversation's latest turn is over and nothing carries it on:
+ * it ended, and not because the server paused it or restarted. False with a
+ * message sent since.
+ */
+export function lastTurnOver(messages: readonly ChatMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role === "user") return false;
+    // Rows that are not turns: a harness switch, a run's note.
+    if (!message.turnId) continue;
+    return !message.streaming && Boolean(message.stopReason) && message.stopReason !== "paused" && message.stopReason !== "interrupted";
+  }
+  return false;
 }
 
 /** The turn in flight, for the progress line above the composer. */
@@ -1013,6 +1031,7 @@ export function toMessages(
         message.completedAt = row.receivedAt ?? null;
         message.stopReason = event.stopReason;
         if (event.gate) message.gate = event.gate;
+        if (event.checksUnfinished?.length) message.checksUnfinished = event.checksUnfinished;
         running = false;
         frozen = null;
         prompts.clear();

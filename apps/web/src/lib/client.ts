@@ -67,6 +67,11 @@ export interface ClientEvent {
 
 type Listener = () => void;
 
+/** A connection nothing came over for this long is asked whether it is still there. */
+const QUIET_MS = 30_000;
+/** And given up on when it does not answer in this long. */
+const PONG_MS = 10_000;
+
 /**
  * The client half of the wire contract.
  *
@@ -86,7 +91,12 @@ export class UcchClient {
   /** Where this tab said it was in each project, re-sent after a reconnect. */
   #presence = new Map<string, { location: string | null; editing: boolean }>();
   #pending = new Map<string, { resolve: (v: StoredEvent[]) => void; reject: (e: Error) => void }>();
-  #subscriptions = new Map<string, { topic: SubscribeTopic; lastSeq: number; filling: boolean }>();
+  /** `tries`: how often in a row the server failed to make it (`#retrySubscription`). */
+  #subscriptions = new Map<string, { topic: SubscribeTopic; lastSeq: number; filling: boolean; tries: number }>();
+  /** Runs while a socket is ready; see `#watch`. */
+  #watchTimer: ReturnType<typeof setInterval> | null = null;
+  #pongTimer: ReturnType<typeof setTimeout> | null = null;
+  #heardAt = 0;
   /**
    * What each topic is subscribed for, by `topicKey`: `pinned` by
    * `subscribe` until `unsubscribe`, and the views holding it (`hold`) until
@@ -218,16 +228,101 @@ export class UcchClient {
     const socket = new WebSocket(`${websocketOrigin()}/ws?ticket=${ticket}&client=${TAB_ID}&caps=${REPLAY_CAP},${REPLAY_TAIL_CAP}`);
     this.#socket = socket;
 
-    socket.onmessage = (message) => this.#onFrame(String(message.data));
-    socket.onclose = () => {
-      this.#socket = null;
-      // Reject in-flight commands rather than leaving callers hanging on a
-      // promise that can no longer be answered.
-      for (const [, p] of this.#pending) p.reject(new Error("connection closed"));
-      this.#pending.clear();
-      if (!this.#closed) this.#scheduleReconnect();
+    socket.onmessage = (message) => {
+      // Replaced meanwhile: what it still has to say is not this connection's.
+      if (this.#socket === socket) this.#onFrame(String(message.data));
     };
+    socket.onclose = () => this.#dropped(socket);
     socket.onerror = () => socket.close();
+  }
+
+  #dropped(socket: WebSocket): void {
+    if (this.#socket !== socket) return;
+    this.#socket = null;
+    this.#unwatch();
+    // Reject in-flight commands rather than leaving callers hanging on a
+    // promise that can no longer be answered.
+    for (const [, p] of this.#pending) p.reject(new Error("connection closed"));
+    this.#pending.clear();
+    if (!this.#closed) this.#scheduleReconnect();
+  }
+
+  /**
+   * Asks a connection that has gone quiet whether it is still there. One cut
+   * off without a word -- a laptop that slept, another network, a proxy that
+   * dropped it -- stays open as far as the browser knows, and the page would
+   * go on showing what it last heard. Only for a page someone sees: a hidden
+   * one is asked about when it is shown again.
+   */
+  #watch(): void {
+    this.#unwatch();
+    this.#watchTimer = setInterval(this.#checkConnection, QUIET_MS);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.#checkConnection);
+  }
+
+  #unwatch(): void {
+    if (this.#watchTimer) clearInterval(this.#watchTimer);
+    if (this.#pongTimer) clearTimeout(this.#pongTimer);
+    this.#watchTimer = null;
+    this.#pongTimer = null;
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.#checkConnection);
+  }
+
+  #checkConnection = (): void => {
+    const socket = this.#socket;
+    if (!socket || this.#pongTimer) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (Date.now() - this.#heardAt < QUIET_MS) return;
+    this.#send({ kind: "ping", id: String(this.#nextId++) });
+    this.#pongTimer = setTimeout(() => {
+      this.#pongTimer = null;
+      // Not left to `onclose`: a dead connection takes the browser minutes to give up on.
+      this.#dropped(socket);
+      socket.close();
+    }, PONG_MS);
+  };
+
+  /**
+   * The server could not make a subscription just now (its database was
+   * busy, say): asked for again, waiting longer each time. A refusal is not
+   * retried; the next connection asks again, as it does for every topic.
+   */
+  #retrySubscription(id: string): void {
+    const sub = this.#subscriptions.get(id);
+    if (!sub) return;
+    sub.tries++;
+    const delay = Math.min(1000 * 2 ** (sub.tries - 1), 30_000) * (1 + Math.random() * 0.5);
+    setTimeout(() => {
+      // Let go of, changed, or asked for again by a reconnect since.
+      if (this.#subscriptions.get(id) !== sub || this.#socket?.readyState !== WebSocket.OPEN) return;
+      this.#send({ kind: "unsubscribe", id });
+      this.#resubscribe(id, sub);
+    }, delay);
+  }
+
+  /** Asks for a subscription again, from where it left off, under a new frame id: the server's pushes carry it. */
+  #resubscribe(old: string, sub: { topic: SubscribeTopic; lastSeq: number; filling: boolean; tries: number }): void {
+    const id = String(this.#nextId++);
+    this.#subscriptions.delete(old);
+    this.#subscriptions.set(id, sub);
+    this.#send({
+      kind: "subscribe",
+      id,
+      topic: sub.topic,
+      // Dropped with older history still to come: only the whole
+      // replay brings it, not what is newer than the last event.
+      ...(sub.lastSeq >= 0 && !sub.filling ? { sinceSeq: sub.lastSeq } : {}),
+    });
+  }
+
+  #tellReconnected(): void {
+    for (const listener of this.#reconnectListeners) {
+      try {
+        listener();
+      } catch {
+        // One view's resync failing must not stop the others'.
+      }
+    }
   }
 
   /**
@@ -263,6 +358,7 @@ export class UcchClient {
     this.#closed = true;
     if (this.#retry) clearTimeout(this.#retry);
     this.#retry = null;
+    this.#unwatch();
     this.#socket?.close();
     this.#setState("idle");
   }
@@ -383,7 +479,7 @@ export class UcchClient {
     if (!topic) return;
 
     const id = String(this.#nextId++);
-    this.#subscriptions.set(id, { topic, lastSeq, filling });
+    this.#subscriptions.set(id, { topic, lastSeq, filling, tries: 0 });
 
     // `connect()` returns once the socket exists, which is before it opens, so
     // this is the common case rather than the exceptional one. Registering the
@@ -431,6 +527,10 @@ export class UcchClient {
   }
 
   #onFrame(raw: string): void {
+    // Anything at all says the connection is alive.
+    this.#heardAt = Date.now();
+    if (this.#pongTimer) clearTimeout(this.#pongTimer);
+    this.#pongTimer = null;
     const frame = parseServerFrame(raw);
     if (!frame) return;
 
@@ -446,31 +546,12 @@ export class UcchClient {
         // Re-establish subscriptions from where each one left off, so the
         // gap created by the disconnect is replayed rather than lost. Each
         // is re-keyed by its new frame id, which the server's pushes carry.
-        for (const [old, sub] of [...this.#subscriptions]) {
-          const id = String(this.#nextId++);
-          this.#subscriptions.delete(old);
-          this.#subscriptions.set(id, sub);
-          this.#send({
-            kind: "subscribe",
-            id,
-            topic: sub.topic,
-            // Dropped with older history still to come: only the whole
-            // replay brings it, not what is newer than the last event.
-            ...(sub.lastSeq >= 0 && !sub.filling ? { sinceSeq: sub.lastSeq } : {}),
-          });
-        }
+        for (const [old, sub] of [...this.#subscriptions]) this.#resubscribe(old, sub);
         for (const [projectId, place] of this.#presence) {
           this.#send({ kind: "presence", id: String(this.#nextId++), projectId, ...place });
         }
-        if (reconnected) {
-          for (const listener of this.#reconnectListeners) {
-            try {
-              listener();
-            } catch {
-              // One view's resync failing must not stop the others'.
-            }
-          }
-        }
+        this.#watch();
+        if (reconnected) this.#tellReconnected();
         break;
       }
 
@@ -479,6 +560,12 @@ export class UcchClient {
         this.#pending.delete(frame.id);
         for (const stored of frame.events)
           this.#record(stored.seq, stored.event, Date.parse(stored.createdAt), stored.projectId);
+        const made = this.#subscriptions.get(frame.id);
+        if (made && made.tries > 0) {
+          made.tries = 0;
+          // What happened until now was not pushed, as after a drop.
+          this.#tellReconnected();
+        }
         break;
       }
 
@@ -488,6 +575,7 @@ export class UcchClient {
             .get(frame.id)
             ?.reject(new ServerError(frame.code, `${frame.code}: ${frame.message}`));
           this.#pending.delete(frame.id);
+          if (frame.code === "internal") this.#retrySubscription(frame.id);
         }
         break;
       }

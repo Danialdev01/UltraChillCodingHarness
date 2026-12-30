@@ -298,3 +298,4 @@ export * from "./ssh-paths.js";
 export * from "./effort-routing.js";
 export * from "./failure.js";
 export * from "./delegation-plain.js";
+export * from "./repo-key.js";

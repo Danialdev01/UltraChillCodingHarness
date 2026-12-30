@@ -1,12 +1,14 @@
 "use client"
 
 import * as React from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import { ClockIcon, Loader2Icon, PauseIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { ScheduledResume } from "@ucch/protocol"
 import { usePausedSession } from "@/lib/queries/workspace-sessions"
+import { qk } from "@/lib/query-keys"
 import { describePause } from "@/lib/session-sidebar"
 import { formatResume, fromLocalInput, toLocalInput } from "@/lib/resume-time"
 
@@ -126,24 +128,27 @@ export function PausedCard({
   detail?: string
   /** The turn is still open, frozen; otherwise it waits to continue. */
   frozen: boolean
-  onResumeNow: () => Promise<void>
+  /** `over`: the server has nothing paused any more. */
+  onResumeNow: () => Promise<"resumed" | "over">
   /** Drops the pending continue. Absent for a frozen turn: Stop does that. */
   onCancel?: () => Promise<void>
 }) {
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const run = async (action: () => Promise<void>) => {
+  const [over, setOver] = React.useState(false)
+  const run = async (action: () => Promise<"resumed" | "over" | void>) => {
     if (busy) return
     setBusy(true)
     setError(null)
     try {
-      await action()
+      if ((await action()) === "over") setOver(true)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
   }
+  if (over) return null
   const text = detail ?? describePause(reason, frozen)
   return (
     <div
@@ -173,18 +178,27 @@ export function PausedCard({
 
 /**
  * The paused card for a session its sidebar card calls paused while the
- * chat's own events say nothing of it. Nothing when the sidebar does not.
+ * chat's own events say nothing of it. Nothing when the sidebar does not,
+ * or when the chat saw the turn end (`finished`): then it is the list that is
+ * behind, and it is read again.
  */
 export function PausedBySidebar({
   workspaceId,
   threadId,
+  finished,
   onResumeNow,
 }: {
   workspaceId: string
   threadId: string
-  onResumeNow: () => Promise<void>
+  finished: boolean
+  onResumeNow: () => Promise<"resumed" | "over">
 }) {
   const session = usePausedSession(workspaceId, threadId)
-  if (!session) return null
+  const queryClient = useQueryClient()
+  const behind = Boolean(session) && finished
+  React.useEffect(() => {
+    if (behind) void queryClient.invalidateQueries({ queryKey: qk.sessions.workspace(workspaceId, true) })
+  }, [behind, queryClient, workspaceId])
+  if (!session || finished) return null
   return <PausedCard reason={session.pausedFor ?? null} frozen={session.status === "paused"} onResumeNow={onResumeNow} />
 }

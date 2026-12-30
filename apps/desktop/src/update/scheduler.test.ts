@@ -9,7 +9,7 @@ import type { UpdateStatus } from "./status.js";
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 
-function setup(options: { shellMin?: string; current?: { sha: string; version: string }; fail?: boolean; shell?: ShellState; turn?: boolean; broken?: boolean } = {}) {
+function setup(options: { shellMin?: string; current?: { sha: string; version: string }; fail?: boolean; shell?: ShellState; turn?: boolean; broken?: boolean; restarts?: boolean } = {}) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const manifest: Manifest = {
     sha: SHA_B,
@@ -56,6 +56,7 @@ function setup(options: { shellMin?: string; current?: { sha: string; version: s
   const shellChecks: (string | undefined)[] = [];
   const timers: { ms: number; fn: () => void }[] = [];
   const statuses: UpdateStatus[] = [];
+  let restarts = 0;
   const scheduler: UpdateScheduler = new UpdateScheduler({
     layers,
     shell: {
@@ -65,6 +66,7 @@ function setup(options: { shellMin?: string; current?: { sha: string; version: s
       },
     },
     onStatus: (status) => statuses.push(status),
+    ...(options.restarts ? { restart: () => void restarts++, working: () => options.turn === true } : {}),
     repo: "o/r",
     publicKey,
     shellVersion: "0.10.0",
@@ -77,7 +79,7 @@ function setup(options: { shellMin?: string; current?: { sha: string; version: s
       },
     },
   });
-  return { scheduler, options, statuses, prepared, shellChecks, timers, fetches: () => fetches, swaps: () => swaps };
+  return { scheduler, options, statuses, prepared, shellChecks, timers, fetches: () => fetches, swaps: () => swaps, restarts: () => restarts };
 }
 
 describe("UpdateScheduler", () => {
@@ -150,6 +152,75 @@ describe("UpdateScheduler", () => {
     expect(t.scheduler.status).toEqual({ state: "downloading", percent: 40 });
     t.scheduler.onShellState({ kind: "ready", version: "0.12.0", required: false });
     expect(t.scheduler.status).toEqual({ state: "restart", version: "0.12.0" });
+  });
+
+  it("restarts by itself for a person who asked, and for nobody else", async () => {
+    const current = { sha: SHA_B, version: "0.12.0" };
+    const ready: ShellState = { kind: "ready", version: "0.13.0", required: true };
+    const asked = setup({ current, shell: ready, restarts: true });
+    await asked.scheduler.checkNow();
+    expect(asked.restarts()).toBe(1);
+    expect(asked.scheduler.status).toEqual({ state: "restart", version: "0.13.0" });
+
+    const downloads = setup({ current, shell: { kind: "downloading", wanted: null, percent: 0 }, restarts: true });
+    await downloads.scheduler.checkNow();
+    expect(downloads.restarts()).toBe(0);
+    downloads.scheduler.onShellState(ready);
+    expect(downloads.restarts()).toBe(1);
+
+    const background = setup({ current, restarts: true });
+    await background.scheduler.check();
+    background.scheduler.onShellState(ready);
+    expect(background.restarts()).toBe(0);
+    expect(background.scheduler.status).toEqual({ state: "restart", version: "0.13.0" });
+  });
+
+  it("holds the restart until the agent on this computer is done", async () => {
+    const t = setup({ current: { sha: SHA_B, version: "0.12.0" }, shell: { kind: "ready", version: "0.13.0", required: false }, turn: true, restarts: true });
+    t.scheduler.start();
+    await t.scheduler.checkNow();
+    const poll = t.timers.find((timer) => timer.ms === SWAP_POLL_MS)!.fn;
+    poll();
+    expect([t.restarts(), t.scheduler.status]).toEqual([0, { state: "waiting" }]);
+    t.options.turn = false;
+    poll();
+    poll();
+    expect(t.restarts()).toBe(1);
+  });
+
+  it("still installs what was asked for when a background check fails while it waits", async () => {
+    const options = { turn: true, fail: false, restarts: true, shell: { kind: "ready", version: "0.12.0", required: false } as ShellState };
+    const t = setup(options);
+    t.scheduler.start();
+    await t.scheduler.checkNow();
+    expect(t.statuses.at(-1)).toEqual({ state: "waiting" });
+    options.fail = true;
+    await t.scheduler.check();
+    expect(t.statuses.at(-1)).toEqual({ state: "waiting" });
+    options.turn = false;
+    t.timers.find((timer) => timer.ms === SWAP_POLL_MS)!.fn();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.restarts()).toBe(1);
+  });
+
+  it("holds the restart a person clicks until the agent on this computer is done", async () => {
+    const options = { turn: true, restarts: true, shellMin: "0.12.0", shell: { kind: "ready", version: "0.12.0", required: true } as ShellState };
+    const t = setup(options);
+    t.scheduler.start();
+    await t.scheduler.check();
+    expect(t.statuses.at(-1)).toEqual({ state: "restart", version: "0.12.0" });
+    t.scheduler.restartNow();
+    expect(t.restarts()).toBe(0);
+    expect(t.statuses.at(-1)).toEqual({ state: "waiting" });
+    options.turn = false;
+    t.timers.find((timer) => timer.ms === SWAP_POLL_MS)!.fn();
+    expect(t.restarts()).toBe(1);
+  });
+
+  it("restarts for nobody when no new shell is ready", async () => {
+    const t = setup({ restarts: true });
+    t.scheduler.restartNow();
+    expect(t.restarts()).toBe(0);
   });
 
   it("explains a failure to a person who asked, and stays quiet otherwise", async () => {

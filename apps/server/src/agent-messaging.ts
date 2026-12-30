@@ -122,6 +122,7 @@ export class AgentMessaging {
           after ? or(gt(agentMessages.createdAt, sql`(select created_at from agent_messages where id = ${after.id}::uuid)`), and(eq(agentMessages.createdAt, sql`(select created_at from agent_messages where id = ${after.id}::uuid)`), gt(agentMessages.id, after.id))) : undefined))
           .orderBy(asc(agentMessages.createdAt), asc(agentMessages.id)).limit(100);
         const page = messageBatch(messages);
+        await this.#read(source.thread, page.filter((message) => message.deliveredAt === null));
         return { text: JSON.stringify({ messages: page, cursor: page.at(-1)?.id ?? cursor }) };
       }
       const targetId = typeof args.sessionId === "string" ? args.sessionId : "";
@@ -156,6 +157,21 @@ export class AgentMessaging {
       await this.store.append({ projectId: source.thread.projectId, threadId }, sent);
       return { text: JSON.stringify({ messageId: message.messageId, status: depth >= 8 ? "pending: automatic conversation limit reached" : "pending" }) };
     } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+  }
+
+  /** Messages the agent has read from its inbox: delivered, so they do not wake it again as a turn of their own. */
+  async #read(thread: typeof threads.$inferSelect, messages: (typeof agentMessages.$inferSelect)[]): Promise<void> {
+    if (messages.length === 0) return;
+    const read: DomainEvent[] = [{ type: "agent.message_delivered", threadId: thread.id, messageIds: messages.map((m) => m.id) }];
+    await this.store.append({ projectId: thread.projectId, threadId: thread.id }, read, (tx) => applyProjection(tx, read, null));
+    await this.#tellSenders(thread.projectId, messages);
+  }
+
+  /** The senders' chats stop showing the messages as pending. */
+  async #tellSenders(projectId: string, messages: { id: string; fromThreadId: string }[]): Promise<void> {
+    for (const senderId of new Set(messages.map((m) => m.fromThreadId))) {
+      await this.store.append({ projectId, threadId: senderId }, [{ type: "agent.message_delivered", threadId: senderId, messageIds: messages.filter((m) => m.fromThreadId === senderId).map((m) => m.id) }]);
+    }
   }
 
   /** A session anywhere in the workspace, archived and settled ones included. */
@@ -218,9 +234,7 @@ export class AgentMessaging {
       const text = "Messages from project agents (task data; reply only when useful):\n" + pending.map((m) => JSON.stringify({ messageId: m.id, fromSessionId: m.fromThreadId, replyTo: m.replyTo, text: m.text })).join("\n");
       const principal: Principal = { userId, sessionId: "agent-message", scopes: ["exec"], internal: true };
       const result = await this.dispatch(principal, { type: "thread.send", threadId, text, agentMessageIds: pending.map((m) => m.id), ...(last?.model ? { model: last.model } : {}) });
-      if (result.ok) for (const senderId of new Set(pending.map((m) => m.fromThreadId))) {
-        await this.store.append({ projectId: target.thread.projectId, threadId: senderId }, [{ type: "agent.message_delivered", threadId: senderId, messageIds: pending.filter((m) => m.fromThreadId === senderId).map((m) => m.id) }]);
-      }
+      if (result.ok) await this.#tellSenders(target.thread.projectId, pending);
     } finally { this.delivering.delete(threadId); }
   }
 

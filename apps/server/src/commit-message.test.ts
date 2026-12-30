@@ -34,4 +34,14 @@ describe("commitMessagePrompt", () => {
     expect(prompt).toContain("new.ts");
     expect(prompt).toContain("[diff cut short]");
   });
+
+  it("says when only part of the change is shown, and only then", () => {
+    const preview = { staged: true, stat: "a.ts | +1 -0", patch: "diff --git a/a.ts b/a.ts", untracked: [] };
+    const partial = commitMessagePrompt({ ...preview, truncated: true }, "main");
+    expect(partial).toContain("only part of the changes");
+    expect(partial).toContain("whole commit");
+    const whole = commitMessagePrompt({ ...preview, truncated: false }, "main");
+    expect(whole).not.toContain("only part of the changes");
+    expect(whole).not.toContain("[diff cut short]");
+  });
 });

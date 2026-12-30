@@ -1,19 +1,36 @@
 "use client"
 
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, type QueryClient } from "@tanstack/react-query"
 
+import type { ClientEvent } from "../client"
 import { qk } from "../query-keys"
 import { useRealtime } from "../realtime"
 import { freshLive, statusOf, type LiveTurnState, type SidebarMode, type SidebarSession, type WorkspaceSessions } from "../session-sidebar"
+import { resumeSessionNow } from "../workspace-api"
+
+export const SESSIONS_POLL_MS = 60_000
+/**
+ * A list request with no answer in this long is given up on. The poll waits
+ * for the one under way, so a request that hangs would otherwise leave the
+ * sidebar as it was until the page is reloaded.
+ */
+const SESSIONS_TIMEOUT_MS = 20_000
 
 /** Every session in a workspace, with its projects, as the sidebar lists them. */
 export async function fetchWorkspaceSessions(workspaceId: string, archived = false): Promise<WorkspaceSessions> {
-  const response = await fetch(`/api/workspaces/${workspaceId}/sessions${archived ? "?archived=1" : ""}`, {
-    credentials: "include",
-  })
-  if (!response.ok) throw new Error("Could not list the workspace's sessions.")
-  return (await response.json()) as WorkspaceSessions
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), SESSIONS_TIMEOUT_MS)
+  try {
+    const response = await fetch(`/api/workspaces/${workspaceId}/sessions${archived ? "?archived=1" : ""}`, {
+      credentials: "include",
+      signal: abort.signal,
+    })
+    if (!response.ok) throw new Error("Could not list the workspace's sessions.")
+    return (await response.json()) as WorkspaceSessions
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -27,7 +44,7 @@ export function useWorkspaceSessions(workspaceId: string, archived: boolean) {
     queryKey: qk.sessions.workspace(workspaceId, archived),
     queryFn: () => fetchWorkspaceSessions(workspaceId, archived),
     enabled: Boolean(workspaceId),
-    refetchInterval: 60_000,
+    refetchInterval: SESSIONS_POLL_MS,
     refetchIntervalInBackground: false,
   })
 }
@@ -54,6 +71,16 @@ export interface LiveTurns {
 }
 
 /**
+ * What an event says about a session's turn, dated by this computer's clock:
+ * it is weighed against when the list was read (`freshLive`), which is too.
+ * The event's own time is the server's, and a clock a few minutes apart
+ * would hold a finished turn's last state over every newer list.
+ */
+export function heardTurn({ event }: ClientEvent): { threadId: string; state: LiveTurnState; at: number } | null {
+  return event.type === "project.activity" ? { threadId: event.threadId, state: event.state, at: Date.now() } : null
+}
+
+/**
  * What the socket has said about each session's turn, read off the
  * workspace topic the shell already holds (`project.activity`). Entries
  * heard before the list was last read are dropped by the caller: the row is
@@ -66,13 +93,10 @@ export function useLiveTurns(): ReadonlyMap<string, { state: LiveTurnState; at: 
   )
   React.useEffect(() => {
     if (!client) return
-    return client.onEvent(({ event, receivedAt }) => {
-      if (event.type !== "project.activity") return
-      setStates((current) => {
-        const next = new Map(current)
-        next.set(event.threadId, { state: event.state, at: receivedAt })
-        return next
-      })
+    return client.onEvent((row) => {
+      const heard = heardTurn(row)
+      if (!heard) return
+      setStates((current) => new Map(current).set(heard.threadId, { state: heard.state, at: heard.at }))
     })
   }, [client])
   return states
@@ -113,6 +137,31 @@ export function usePausedSession(workspaceId: string, threadId: string): Sidebar
   const session = data?.sessions.find((s) => s.id === threadId)
   if (!session) return null
   return statusOf(session, freshLive(live.get(threadId), dataUpdatedAt)) === "paused" ? session : null
+}
+
+/**
+ * "Resume now". The page can be behind: when the server has nothing paused,
+ * the list is read again, and `over` says the pause is gone. One that is
+ * still there is another person's turn, which only they can resume.
+ */
+export async function resumeOrRefresh(
+  client: QueryClient,
+  { projectHash, threadId, workspaceId }: { projectHash: string; threadId: string; workspaceId: string | null | undefined },
+): Promise<"resumed" | "over"> {
+  try {
+    await resumeSessionNow(projectHash, threadId)
+    return "resumed"
+  } catch (error) {
+    if ((error as { status?: number }).status !== 409 || !workspaceId) throw error
+    const fresh = await client.fetchQuery({
+      queryKey: qk.sessions.workspace(workspaceId, true),
+      queryFn: () => fetchWorkspaceSessions(workspaceId, true),
+      staleTime: 0,
+    })
+    const session = fresh.sessions.find((s) => s.id === threadId)
+    if (session && statusOf(session) === "paused") throw new Error("Only the person who started this turn can resume it.")
+    return "over"
+  }
 }
 
 // -- Preferences --------------------------------------------------------------

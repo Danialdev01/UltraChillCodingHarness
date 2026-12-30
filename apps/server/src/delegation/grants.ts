@@ -24,7 +24,7 @@ export interface NewGrant {
 }
 
 /** Where a person turns it on: said when a request has no grant. */
-export const HOW_TO_ALLOW = "Nothing was started. Its owner can allow it in UCCH on that computer, under Settings, Account, Work from the cloud";
+export const HOW_TO_ALLOW = "Nothing was started. Its owner can allow it in UCCH on that computer, from its account menu: This computer, Work from the cloud";
 
 const asGrant = (row: GrantRow): DelegationGrant => ({
   id: row.id,
@@ -65,8 +65,17 @@ export class DeviceGrants {
     return (rows as GrantRow[]).filter((row) => row.expiresAt.getTime() > this.#now());
   }
 
+  /**
+   * The ones that still count. Questions of this work are answered in the
+   * cloud session, the only place that shows it. One made when they were
+   * answered here did not agree to that: its owner has to allow it again.
+   */
+  async #usable(): Promise<GrantRow[]> {
+    return (await this.list()).filter((row) => row.remoteApproval);
+  }
+
   async published(): Promise<DelegationGrant[]> {
-    return (await this.list()).map(asGrant);
+    return (await this.#usable()).map(asGrant);
   }
 
   /** One for each project, and one for all: allowing again replaces what was allowed. */
@@ -110,8 +119,12 @@ export class DeviceGrants {
   /** Whether a request may start, and how. The grant for its project comes before the one for all. */
   async permit(input: { projectId: string; asked: DelegationAccess; id: string }): Promise<Permission> {
     const grants = await this.list();
+    // Picked before it is looked at: a project's own old grant is refused, never passed over for a wider one.
     const grant = grants.find((row) => row.projectId === input.projectId) ?? grants.find((row) => row.projectId === null);
-    if (!grant) {
+    if (!grant?.remoteApproval) {
+      if (grant) {
+        return { ok: false, reason: "no_grant", message: `what that computer allowed was from before its questions were answered in the cloud, and has to be allowed again. ${HOW_TO_ALLOW}` };
+      }
       return grants.length
         ? { ok: false, reason: "scope", message: `that computer does not take work for this project. ${HOW_TO_ALLOW}` }
         : { ok: false, reason: "no_grant", message: `that computer does not take work from the cloud. ${HOW_TO_ALLOW}` };

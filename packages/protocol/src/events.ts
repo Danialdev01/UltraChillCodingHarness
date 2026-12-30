@@ -1215,6 +1215,8 @@ const AgentTurnCompleted = z.object({
   costUsd: z.number().nonnegative(),
   /** Absent when the gate did not run: nothing changed, it is off, or it could not finish. */
   gate: TurnGate.optional(),
+  /** Checks that gave no answer, by label: the turn's time for them ran out, or they could not run. */
+  checksUnfinished: z.array(z.string().max(80)).max(20).optional(),
   /** Absent from turns before plan15, and from turns that never started. */
   timing: TurnTiming.optional(),
 });

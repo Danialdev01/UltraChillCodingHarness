@@ -20,17 +20,16 @@ const LOOK: Record<NodeCheck["status"], { icon: typeof CheckIcon; tone: string; 
 }
 
 /**
- * Settings → Account on this computer's page of UCCH Native (plan17 Phase 4):
- * the checks of `ucch-node doctor`, and a report to send to whoever runs the
+ * In UCCH Native's window for this computer (plan17 Phase 4): the checks of `ucch-node doctor`, and a report to send to whoever runs the
  * server. In a browser, and in shells too old to run them, it is not there.
  */
 export function ComputerChecks() {
-  const check = useMutation({ mutationFn: () => desktopBridge()!.doctor!(), networkMode: "always" })
+  const check = useMutation({ mutationFn: () => desktopBridge()!.doctor(), networkMode: "always" })
   const side = useDesktopSide()
-  if (side !== "local" || !desktopBridge()?.doctor) return null
+  if (side !== "local") return null
   return (
-    <SettingsSection icon={LaptopIcon} title="This computer">
-      <SettingsRow label="Connection to your server" description="Checks each step between this computer and the server: the name, the certificate, the clock, the live connection and the disk.">
+    <SettingsSection icon={LaptopIcon} title="Connection">
+      <SettingsRow label="This computer and your server" description="Checks each step between this computer and the server: the name, the certificate, the clock, the live connection and the disk.">
         <Button size="sm" variant="outline" disabled={check.isPending} onClick={() => check.mutate()}>
           {check.isPending && <Loader2Icon className="animate-spin" />}
           {check.data ? "Check again" : "Check connection"}

@@ -95,7 +95,7 @@ async function json<T>(url: string, init: RequestInit = {}): Promise<T> {
   });
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? "Something went wrong.");
+    throw Object.assign(new Error(body.error ?? "Something went wrong."), { status: response.status });
   }
   return (response.status === 204 ? undefined : await response.json()) as T;
 }

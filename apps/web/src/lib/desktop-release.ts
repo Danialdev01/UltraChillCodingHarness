@@ -9,6 +9,9 @@ export const DESKTOP_ASSETS = {
   linux: "UCCH-linux-x64.AppImage",
 } as const
 
+/** Turn on once a signed Windows installer is on the release (documentation/nodes.md, Desktop releases); until then the link leads nowhere. */
+export const WINDOWS_PUBLISHED: boolean = false
+
 export type DesktopOs = keyof typeof DESKTOP_ASSETS
 
 export function desktopAssetUrl(os: DesktopOs, repo: string = RELEASE_REPO): string {
@@ -48,6 +51,6 @@ DESKTOP
 if ! ldconfig -p 2>/dev/null | grep -q libfuse.so.2; then
   echo "Note: AppImages need FUSE 2. On Arch: sudo pacman -S fuse2 (or run with --appimage-extract-and-run)."
 fi
-echo "Installed: $BIN/UCCH.AppImage. Open UCCH from your app menu, then click Sign in."
+echo "Installed: $BIN/UCCH.AppImage. Open UCCH from your app menu and sign in."
 `
 }

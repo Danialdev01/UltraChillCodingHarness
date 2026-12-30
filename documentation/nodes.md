@@ -294,8 +294,8 @@ history is copied when possible; otherwise the next turn starts from a
 summary. A failure before the switch changes nothing, and **Stop the move**
 works until then. The old copy is deleted a day later. A session cannot move
 while its subagents run, or when other sessions share its folder. To move one
-to a personal computer or from there to the cloud, see
-[UCCH Native](native.md#move-a-session). `SESSION_MOVE=false` turns moves off.
+from a personal computer to the cloud, see
+[UCCH Native](native.md#move-older-chats-to-the-cloud). `SESSION_MOVE=false` turns moves off.
 
 **Automatic.** Choose **Automatic** under **Run on**, or ask for a subagent
 "on whichever server has room". UCCH then picks the server with the most idle
@@ -501,7 +501,8 @@ The Desktop workflow builds the shell and app layer after CI succeeds on main. C
 
 - Optional: set `UCCH_DEFAULT_MAIN` to a server's HTTPS address to pre-fill the app's first question. Without it the person types their own.
 - Run `pnpm exec tsx scripts/desktop/sign-manifest.ts --keygen` in a private terminal. Store the private key as the `DESKTOP_RELEASE_KEY` secret and the public key as the `DESKTOP_RELEASE_PUBLIC_KEY` variable. Keep the same key across releases.
-- Give the signing identity access to the Azure signing certificate profile. Configure secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. Set variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` and `AZURE_SIGNING_PUBLISHER` to match the profile.
-- Check both platform jobs before distributing installers. Windows requires valid Authenticode signatures on the installer and UCCH.exe. Both jobs run the packaged app with `--smoke`. The publish job depends on both succeeding.
+- Linux is published without more setup. Windows is built only when the variable `AZURE_SIGNING_ACCOUNT` is set. After its first release, set `WINDOWS_PUBLISHED` in `apps/web/src/lib/desktop-release.ts` so `/download` offers it.
+- For Windows, give the signing identity access to the Azure signing certificate profile. Configure secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. Set variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` and `AZURE_SIGNING_PUBLISHER` to match the profile.
+- Check each platform job before distributing installers. Windows requires valid Authenticode signatures on the installer and UCCH.exe. Each job runs the packaged app with `--smoke`. The publish job depends on every job that ran.
 
 Use a separate test repository for release drills. Install the first build, run a session, publish a second build and confirm the swap waits until the session finishes. Test rollback with a deliberately unhealthy build and disposable data. Verify the previous version starts and the test thread is still readable. Never point production clients at the drill repository.

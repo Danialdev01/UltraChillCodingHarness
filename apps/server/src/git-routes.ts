@@ -89,6 +89,12 @@ export function commitMessagePrompt(preview: {
     preview.stat || "(no tracked changes)",
     "</stat>",
   ];
+  if (preview.truncated) {
+    parts.push(
+      "",
+      "The diff below holds only part of the changes. Describe the whole commit: use the file list above for what the diff leaves out.",
+    );
+  }
   if (preview.untracked.length > 0) {
     parts.push("", "<untracked_files>", ...preview.untracked, "</untracked_files>");
   }
@@ -391,8 +397,15 @@ export function registerGitRoutes(app: FastifyInstance, deps: GitRouteDeps): voi
     const tree = await treeFor(request, project);
     if (!tree) return reply.code(404).send({ error: "session not found" });
     if (!deps.askSummaryAgent) return reply.code(501).send({ error: "the summary agent is not available on this server" });
-    const preview = await git.commitPreview(tree).catch(() => null);
-    if (!preview) return reply.code(409).send({ error: "could not read the changes" });
+    let preview: Awaited<ReturnType<GitService["commitPreview"]>>;
+    try {
+      preview = await git.commitPreview(tree);
+    } catch (error) {
+      // Not `attempt`: nothing here talks to a remote, so "Permission denied"
+      // is about a file, and must not ask the person for a token.
+      app.log.error({ err: error, projectId: project.id }, "could not read the changes for a commit message");
+      return reply.code(409).send({ error: withoutFolders(scrub(error instanceof Error ? error.message : String(error))) });
+    }
     if (!preview.stat && preview.untracked.length === 0) {
       return reply.code(409).send({ error: "there are no changes to describe" });
     }
@@ -787,4 +800,12 @@ function failure(error: unknown, reply: FastifyReply): void {
 /** A URL with embedded credentials, should git ever echo one, loses them. */
 export function scrub(text: string): string {
   return text.replace(/\/\/[^/@\s]+@/g, "//");
+}
+
+/**
+ * An absolute path in git's words, cut to its last name: where the server, or
+ * a worker server, keeps its files is not the reader's to know.
+ */
+function withoutFolders(text: string): string {
+  return text.replace(/(?<![\w:/.])\/(?:[^\s'"/]+\/)+/g, "");
 }

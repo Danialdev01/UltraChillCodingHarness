@@ -15,7 +15,8 @@ import { updateErrorMessage, type UpdateStatus } from "./status.js";
  *   10 s and also tried whenever the window is hidden;
  * - a layer that needs a newer shell waits, and the shell updater fetches it;
  * - `checkNow` is the person's own check: it says how it went, looks for a new
- *   shell too, and swaps as soon as no turn is running.
+ *   shell too, swaps as soon as no turn is running, and restarts the app by
+ *   itself when that is what the update needs. Nothing else restarts it.
  */
 
 export const CHECK_EVERY_MS = 15 * 60_000;
@@ -29,6 +30,10 @@ export interface UpdateSchedulerOptions {
   shellVersion: string;
   platform?: string;
   fetch?: FetchLike;
+  /** Installs the downloaded shell and starts the app again. */
+  restart?: () => void;
+  /** Whether an agent, a clone or an import is at work on this computer, which a restart would end. */
+  working?: () => boolean;
   /** Injected for tests; default setInterval/clearInterval. */
   timers?: { every(ms: number, fn: () => void): () => void };
   log?: { info(message: string, extra?: unknown): void; warn(message: string, extra?: unknown): void };
@@ -53,6 +58,8 @@ export class UpdateScheduler {
   #shell: ShellState = { kind: "current" };
   /** The person asked for this check: tell them its outcome, and do not wait for a quiet minute. */
   #asked = false;
+  /** The shell to restart into for the person who asked, once no agent is working. */
+  #restartInto: string | null = null;
 
   constructor(options: UpdateSchedulerOptions) {
     this.#o = options;
@@ -62,7 +69,10 @@ export class UpdateScheduler {
     const timers = this.#o.timers ?? defaultTimers;
     void this.check();
     this.#stops.push(timers.every(CHECK_EVERY_MS, () => void this.check()));
-    this.#stops.push(timers.every(SWAP_POLL_MS, () => void this.#swapPending()));
+    this.#stops.push(timers.every(SWAP_POLL_MS, () => {
+      void this.#swapPending();
+      this.#tryRestart();
+    }));
   }
 
   stop(): void {
@@ -102,6 +112,33 @@ export class UpdateScheduler {
     this.#publish(status);
   }
 
+  /** A new shell is downloaded. A person who asked for the update gets it without another click. */
+  #ready(version: string): void {
+    if (!this.#asked || !this.#o.restart) return this.#finish({ state: "restart", version });
+    this.#asked = false;
+    this.#restartInto = version;
+    this.#tryRestart();
+  }
+
+  /** "Restart to update": at once, or when the work on this computer is done. */
+  restartNow(): void {
+    if (this.#shell.kind !== "ready") return;
+    this.#restartInto ??= this.#shell.version;
+    this.#tryRestart();
+  }
+
+  #tryRestart(): void {
+    const version = this.#restartInto;
+    if (!version) return;
+    if (this.#o.working?.()) {
+      if (this.#status.state !== "waiting") this.#publish({ state: "waiting" });
+      return;
+    }
+    this.#restartInto = null;
+    this.#publish({ state: "restart", version });
+    this.#o.restart?.();
+  }
+
   /** A failure is shown only to a person who asked; in the background the next check tries again. */
   #fail(message: string): void {
     if (this.#asked) this.#finish({ state: "error", message });
@@ -110,6 +147,7 @@ export class UpdateScheduler {
 
   /** The person's own check. Never throws; the outcome arrives through `onStatus`. */
   async checkNow(): Promise<void> {
+    if (this.#restartInto) return this.#tryRestart();
     this.#asked = true;
     if (this.#o.layers.pending) {
       await this.#swapPending();
@@ -130,7 +168,7 @@ export class UpdateScheduler {
     if (shell.kind === "downloading") {
       if (this.#asked || shell.wanted) this.#publish({ state: "downloading", percent: shell.percent ?? 0 });
     } else if (shell.kind === "ready") {
-      if (this.#asked || shell.required) this.#finish({ state: "restart", version: shell.version });
+      if (this.#asked || shell.required) this.#ready(shell.version);
     } else if (shell.kind === "failed" && this.#status.state === "downloading") {
       this.#fail(updateErrorMessage(shell.error));
     }
@@ -141,7 +179,7 @@ export class UpdateScheduler {
     await this.#o.shell.check(shellMin);
     if (!this.#asked || this.#o.layers.pending) return;
     const shell = this.#shell;
-    if (shell.kind === "ready") this.#finish({ state: "restart", version: shell.version });
+    if (shell.kind === "ready") this.#ready(shell.version);
     else if (shell.kind === "downloading") this.#publish({ state: "downloading", percent: shell.percent ?? 0 });
     else if (this.#status.state === "updated") this.#asked = false;
     else if (shell.kind === "failed") this.#fail(updateErrorMessage(shell.error));
@@ -195,6 +233,16 @@ export class UpdateScheduler {
       return selection;
     } catch (error) {
       log?.warn("update check failed", error instanceof Error ? error.message : error);
+      // An update that is here already, or on its way, needs nothing from this
+      // check: the person who asked for it still gets it.
+      if (this.#asked && layers.pending) {
+        this.#publish({ state: "waiting" });
+        return null;
+      }
+      if (this.#asked && this.#shell.kind === "downloading") {
+        this.#publish({ state: "downloading", percent: this.#shell.percent ?? 0 });
+        return null;
+      }
       this.#fail(updateErrorMessage(error));
       return null;
     }

@@ -1,10 +1,11 @@
 "use client"
 
 import * as React from "react"
-import { FileIcon, GlobeIcon, LinkIcon, Loader2Icon, PaperclipIcon, PlusIcon, XIcon } from "lucide-react"
-import { TASK_REFERENCES_MAX } from "@ucch/protocol/plain"
+import { FileIcon, FileTextIcon, GlobeIcon, LinkIcon, Loader2Icon, PaperclipIcon, PlayIcon, PlusIcon, XIcon } from "lucide-react"
+import { TASK_REFERENCES_MAX, previewKindFor } from "@ucch/protocol/plain"
 import type { TaskReference } from "@ucch/protocol"
 
+import { thumbKindOf } from "@/components/attachment-thumb"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import {
   Command,
@@ -17,10 +18,12 @@ import {
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { fetchTree, type FileNode } from "@/lib/files-api"
+import { fetchTree, rawFileUrl, type FileNode } from "@/lib/files-api"
 import { parseReferenceUrl } from "@/lib/task-edit"
-import { stageUpload } from "@/lib/uploads-api"
+import { stageUpload, uploadContentUrl, uploadThumbnailUrl } from "@/lib/uploads-api"
 import { cn } from "@/lib/utils"
+import { videoPreview, videoTitle } from "@/lib/video-preview"
+import { ReferencePreviewSheet, hasPreview } from "./reference-preview"
 
 /** Adds the files in `files` to the project's uploads, as task references. */
 export async function uploadReferences(projectHash: string, files: FileList | File[]): Promise<TaskReference[]> {
@@ -47,7 +50,7 @@ export function withReferences(references: readonly TaskReference[], extra: read
 /**
  * What a task points at -- links, files of its project, files attached from
  * this computer -- in one dashed drop zone: a link row, the attach buttons,
- * then the list. Files can be dropped on it once the task has a project.
+ * then the cards. Files can be dropped on it once the task has a project.
  */
 export function ReferencesEditor({
   projectHash,
@@ -203,33 +206,16 @@ export function ReferencesEditor({
           </span>
         </div>
         {references.length > 0 && (
-          <ul className="grid gap-0.5 border-t pt-2">
-            {references.map((ref) => (
-              <li key={referenceKey(ref)} className="group hover:bg-muted flex h-8 items-center gap-2 rounded-md px-1.5 text-sm">
-                <ReferenceIcon reference={ref} />
-                {ref.kind === "url" ? (
-                  <a href={ref.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
-                    {referenceTitle(ref)}
-                  </a>
-                ) : (
-                  <span className="min-w-0 flex-1 truncate">{referenceTitle(ref)}</span>
-                )}
-                <span className="text-muted-foreground shrink-0 truncate text-xs">{referenceMeta(ref)}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${referenceLabel(ref)}`}
-                  disabled={disabled}
-                  className="text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-ring grid size-6 shrink-0 place-items-center rounded-md opacity-0 outline-none group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 pointer-coarse:opacity-100"
-                  onClick={() => {
-                    onChange(references.filter((r) => referenceKey(r) !== referenceKey(ref)))
-                    setError(null)
-                  }}
-                >
-                  <XIcon className="size-3.5" />
-                </button>
-              </li>
-            ))}
-          </ul>
+          <ReferenceCards
+            projectHash={projectHash}
+            references={references}
+            disabled={disabled}
+            className="border-t pt-2"
+            onRemove={(ref) => {
+              onChange(references.filter((r) => referenceKey(r) !== referenceKey(ref)))
+              setError(null)
+            }}
+          />
         )}
       </div>
       {error && (
@@ -241,42 +227,168 @@ export function ReferencesEditor({
   )
 }
 
-/** References as small removable pills: the New task dialog's attachments and links. */
-export function ReferencePills({
+/**
+ * References as cards: a picture as itself, a document as its first page, a
+ * link by its site. A file or a video opens in a sidebar beside the task;
+ * any other link opens in a new tab.
+ */
+export function ReferenceCards({
+  projectHash,
   references,
   onRemove,
+  disabled,
+  className,
 }: {
+  projectHash: string | null
   references: readonly TaskReference[]
   onRemove: (ref: TaskReference) => void
+  disabled?: boolean
+  className?: string
 }) {
+  const [shown, setShown] = React.useState<TaskReference | null>(null)
+  const [open, setOpen] = React.useState(false)
   if (references.length === 0) return null
+  const show = (ref: TaskReference) => {
+    setShown(ref)
+    setOpen(true)
+  }
   return (
-    <ul aria-label="Attachments and links" className="flex flex-wrap gap-1.5">
-      {references.map((ref) => (
-        <li key={referenceKey(ref)} className="bg-muted/40 inline-flex h-7 max-w-64 items-center gap-1.5 rounded-md border pr-0.5 pl-2 text-xs">
-          <ReferenceIcon reference={ref} className="size-3.5" />
-          <span className="min-w-0 truncate">{referenceTitle(ref)}</span>
-          <button
-            type="button"
-            aria-label={`Remove ${referenceLabel(ref)}`}
-            onClick={() => onRemove(ref)}
-            className="text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring grid size-6 shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2"
-          >
-            <XIcon className="size-3" />
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul aria-label="References" className={cn("grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-2", className)}>
+        {references.map((ref) => (
+          <ReferenceCard
+            key={referenceKey(ref)}
+            projectHash={projectHash}
+            reference={ref}
+            disabled={disabled}
+            onOpen={hasPreview(ref, projectHash) ? () => show(ref) : undefined}
+            onRemove={() => onRemove(ref)}
+          />
+        ))}
+      </ul>
+      <ReferencePreviewSheet projectHash={projectHash} reference={shown} open={open} onClose={() => setOpen(false)} />
+    </>
   )
 }
 
-/** What a reference is called in its row: the page's path, or the file's name. */
+function ReferenceCard({
+  projectHash,
+  reference,
+  disabled,
+  onOpen,
+  onRemove,
+}: {
+  projectHash: string | null
+  reference: TaskReference
+  disabled?: boolean
+  onOpen?: () => void
+  onRemove: () => void
+}) {
+  const title = referenceTitle(reference)
+  const face = (
+    <>
+      <ReferenceCover projectHash={projectHash} reference={reference} />
+      <span className="grid gap-0.5 border-t px-2.5 py-2">
+        <span className="truncate text-xs font-medium">{title}</span>
+        <span className="text-muted-foreground truncate text-xs">{referenceMeta(reference)}</span>
+      </span>
+    </>
+  )
+  const surface =
+    "bg-card focus-visible:ring-ring block w-full overflow-hidden rounded-lg border text-left outline-none focus-visible:ring-2 focus-visible:ring-inset"
+  const clickable = "hover:border-border-strong hover:bg-muted transition-colors"
+  return (
+    <li className="group relative min-w-0" title={referenceLabel(reference)}>
+      {reference.kind === "url" ? (
+        <a
+          href={reference.url}
+          target="_blank"
+          rel="noreferrer"
+          className={cn(surface, clickable)}
+          onClick={(e) => {
+            // Ctrl, ⌘ or Shift and a click still opens the page itself.
+            if (!onOpen || e.metaKey || e.ctrlKey || e.shiftKey) return
+            e.preventDefault()
+            onOpen()
+          }}
+        >
+          {face}
+        </a>
+      ) : onOpen ? (
+        <button type="button" aria-label={`Preview ${title}`} onClick={onOpen} className={cn(surface, clickable)}>
+          {face}
+        </button>
+      ) : (
+        <div className={surface}>{face}</div>
+      )}
+      <button
+        type="button"
+        aria-label={`Remove ${referenceLabel(reference)}`}
+        disabled={disabled}
+        onClick={onRemove}
+        className="bg-background/90 text-muted-foreground hover:text-foreground focus-visible:ring-ring absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-md border opacity-0 outline-none group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 pointer-coarse:size-8 pointer-coarse:opacity-100"
+      >
+        <XIcon className="size-3.5" />
+      </button>
+    </li>
+  )
+}
+
+/** The top of a card: the picture there is of the reference, or its icon. */
+function ReferenceCover({ projectHash, reference }: { projectHash: string | null; reference: TaskReference }) {
+  const cover = coverOf(reference, projectHash)
+  const [broken, setBroken] = React.useState<string | null>(null)
+  const video =
+    reference.kind === "url" ? videoPreview(reference.url) !== null : previewKindFor(referenceLabel(reference)) === "video"
+  const picture = cover && broken !== cover.src
+  return (
+    <span className="bg-muted/40 relative grid aspect-video w-full place-items-center overflow-hidden">
+      {picture ? (
+        <img
+          src={cover.src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          referrerPolicy="no-referrer"
+          onError={() => setBroken(cover.src)}
+          className={cn("absolute inset-0 size-full object-cover", cover.page && "object-top")}
+        />
+      ) : (
+        !video && <ReferenceIcon reference={reference} className="size-6" />
+      )}
+      {video && (
+        <span className="relative grid size-9 place-items-center rounded-full bg-background/90 text-foreground shadow-xs">
+          <PlayIcon aria-hidden className="size-4 fill-current" />
+        </span>
+      )}
+    </span>
+  )
+}
+
+/** Where a card's picture is; `page` for a document, shown from its top. */
+function coverOf(ref: TaskReference, projectHash: string | null): { src: string; page: boolean } | null {
+  if (ref.kind === "url") {
+    const poster = videoPreview(ref.url)?.poster
+    return poster ? { src: poster, page: false } : null
+  }
+  if (!projectHash) return null
+  const kind = thumbKindOf(referenceLabel(ref))
+  if (ref.kind === "file") return kind === "image" ? { src: rawFileUrl(projectHash, ref.path), page: false } : null
+  if (!kind) return null
+  return kind === "image"
+    ? { src: uploadContentUrl(projectHash, ref.uploadId), page: false }
+    : { src: uploadThumbnailUrl(projectHash, ref.uploadId), page: true }
+}
+
+/** What a reference is called on its card: the page's path, or the file's name. */
 function referenceTitle(ref: TaskReference): string {
   if (ref.kind === "url") {
     try {
       const u = new URL(ref.url)
-      const path = decodeURIComponent(u.pathname.replace(/\/$/, ""))
-      return path ? `${u.hostname}${path}` : u.hostname
+      const video = videoPreview(ref.url)
+      if (video) return videoTitle(video)
+      return decodeURIComponent(u.pathname.replace(/\/$/, "")).slice(1) || u.hostname.replace(/^www\./, "")
     } catch {
       return ref.url
     }
@@ -388,7 +500,7 @@ export function referenceLabel(ref: TaskReference): string {
   }
 }
 
-export function ReferenceIcon({ reference, className }: { reference: TaskReference; className?: string }) {
-  const Icon = reference.kind === "url" ? GlobeIcon : reference.kind === "file" ? FileIcon : PaperclipIcon
+function ReferenceIcon({ reference, className }: { reference: TaskReference; className?: string }) {
+  const Icon = reference.kind === "url" ? GlobeIcon : FileTextIcon
   return <Icon className={cn("text-muted-foreground size-4 shrink-0", className)} />
 }

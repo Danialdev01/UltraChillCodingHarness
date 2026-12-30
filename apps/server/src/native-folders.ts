@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { appendFile, lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readFile, realpath, rmdir, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { and, eq } from "drizzle-orm";
@@ -38,7 +38,10 @@ async function createProjectFolder(path: string, create: z.infer<typeof createFo
         env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh" },
       });
     } catch {
-      throw new Error("Clone failed. Check the repository URL and local Git access. Inspect the new folder before retrying.");
+      // Git empties the folder again, and an empty one would only refuse the
+      // next try. One with something in it is left for the person to look at.
+      const left = await rmdir(path).then(() => false, () => true);
+      throw new Error(`Clone failed. Check the repository URL and local Git access.${left ? " Inspect the new folder before retrying." : ""}`);
     }
   }
 }
@@ -109,6 +112,9 @@ export async function nativeFolders(app: FastifyInstance, db: Database, root: st
   app.post("/api/native/folders", async (request, reply) => {
     if (!secret || !hasLocalSecret(secret, request.headers["x-ucch-picker"])) return reply.code(403).send({ error: "Use the desktop picker" });
     const parsed = input.safeParse(request.body);
+    if (!parsed.success && parsed.error.issues.every((issue) => issue.path.join(".") === "create.remote")) {
+      return reply.code(400).send({ error: "This repository's address cannot be cloned from here: only https:// or ssh:// without a user name or password in it. Clone it yourself, then choose “Use a folder I have”" });
+    }
     if (!parsed.success || !isAbsolute(parsed.data.path)) return reply.code(400).send({ error: "Invalid folder selection" });
     const { workspaceId, gitInit, distro } = parsed.data;
     if (!(await allows(workspaceId))) return reply.code(403).send({ error: "Cannot create projects in this workspace" });

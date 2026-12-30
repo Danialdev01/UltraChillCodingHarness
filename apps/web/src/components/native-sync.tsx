@@ -8,7 +8,7 @@ import { desktopBridge, shellError } from "@/lib/native-client"
 export function SyncDestination({ value, onChange }: { value: string; onChange: (id: string) => void }) {
   const query = useQuery({
     queryKey: ["native-sync-workspaces"],
-    queryFn: async () => (await desktopBridge()?.cloudImport?.options())?.workspaces ?? [],
+    queryFn: async () => (await desktopBridge()?.cloudImport.options())?.workspaces ?? [],
     retry: false,
   })
   return (
@@ -34,14 +34,14 @@ export function NativeSync({ hash, offline }: { hash: string; offline: boolean }
   const [workspace, setWorkspace] = useState("")
   const status = useQuery({
     queryKey: ["native-sync", hash],
-    queryFn: async () => desktopBridge()!.nativeSync!(hash, "status"),
+    queryFn: async () => desktopBridge()!.nativeSync(hash, "status"),
     networkMode: "always",
     enabled: !offline,
     retry: false,
     refetchInterval: 15_000,
   })
   const update = useMutation({
-    mutationFn: async (enable: boolean) => desktopBridge()!.nativeSync!(hash, enable ? "enable" : "disable", workspace),
+    mutationFn: async (enable: boolean) => desktopBridge()!.nativeSync(hash, enable ? "enable" : "disable", workspace),
     onSuccess: async () => { setReview(false); await status.refetch() },
   })
   const data = status.data

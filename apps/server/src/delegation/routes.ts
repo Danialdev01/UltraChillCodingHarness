@@ -26,7 +26,6 @@ const GrantBody = z
     projectId: z.string().uuid().nullable(),
     access: DelegationAccess,
     askEachTime: z.boolean(),
-    remoteApproval: z.boolean(),
     maxConcurrent: z.number().int().min(1).max(8),
   })
   .strict();
@@ -85,12 +84,16 @@ export function registerComputerRoutes(
     const local = await db.select({ id: projects.id, name: projects.name }).from(projects).where(eq(projects.location, "native")).orderBy(asc(projects.name)).limit(1_000);
     return { enabled: deps.enabled, signedIn: deps.signedIn(), grants: await grants.list(), projects: local, waiting: waiting.map(shown), running: running.map(shown) };
   });
+  app.get("/api/native/delegation/projects", async (request, reply) => {
+    if (!(await mine(request, reply))) return;
+    return { projects: await service.projectsHere() };
+  });
   app.post("/api/native/delegation/grants", async (request, reply) => {
     if (!(await mine(request, reply))) return;
     const body = GrantBody.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "invalid" });
     if (!deps.signedIn()) return reply.code(409).send({ error: "Sign in to your cloud account first." });
-    const grant = await grants.allow(body.data);
+    const grant = await grants.allow({ ...body.data, remoteApproval: true });
     return grant ? { grant } : reply.code(404).send({ error: "That project is not on this computer." });
   });
   app.delete<{ Params: { id: string } }>("/api/native/delegation/grants/:id", async (request, reply) => {

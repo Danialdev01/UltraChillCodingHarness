@@ -727,3 +727,191 @@ describe("GitService.changes", () => {
     expect(await git.changes(PROJECT)).toEqual({ base: "HEAD", added: 1, removed: 1, files: 1 });
   });
 });
+
+describe("GitService.commitPreview", () => {
+  it("describes over 600 staged files whose whole diff is more than git's output may be", async () => {
+    const body = `${"x".repeat(99)}\n`.repeat(140);
+    await mkdir(join(dir, "src"));
+    await Promise.all(
+      Array.from({ length: 615 }, (_, i) => writeFile(join(dir, "src", `f${String(i).padStart(3, "0")}.txt`), body)),
+    );
+    await sh(["add", "-A"]);
+    const preview = await git.commitPreview(PROJECT);
+    expect(preview).toMatchObject({ staged: true, truncated: true, untracked: [] });
+    expect(preview.patch).toContain("diff --git a/src/f000.txt b/src/f000.txt");
+    expect(preview.patch.length).toBe(60_000);
+    const lines = preview.stat.split("\n");
+    expect(lines).toHaveLength(301);
+    expect(lines[0]).toBe("src/f000.txt | +140 -0");
+    expect(lines.at(-1)).toBe("615 files changed, +86100 -0 (only the first 300 are listed)");
+  });
+
+  it("leaves one huge file out of the patch, and still names it", async () => {
+    await write("huge.txt", `${"x".repeat(99)}\n`.repeat(90_000));
+    await write("small.txt", "one\n");
+    await sh(["add", "-A"]);
+    const preview = await git.commitPreview(PROJECT);
+    expect(preview.truncated).toBe(true);
+    expect(preview.stat).toBe("huge.txt | +90000 -0\nsmall.txt | +1 -0\n2 files changed, +90001 -0");
+    expect(preview.patch).toContain("b/small.txt");
+    expect(preview.patch).not.toContain("huge.txt");
+  });
+
+  it("goes on with the file list when even the chosen patch is too large", async () => {
+    await write("app.min.js", "x".repeat(9 * 1024 * 1024));
+    await sh(["add", "-A"]);
+    const preview = await git.commitPreview(PROJECT);
+    expect(preview).toMatchObject({ staged: true, patch: "", truncated: true });
+    expect(preview.stat).toContain("app.min.js | +1 -0");
+  });
+
+  it("takes the smallest files first, up to the budget of changed lines", async () => {
+    for (let i = 0; i < 5; i++) await write(`a${i}.txt`, "line\n".repeat(500));
+    await write("exactly.txt", "line\n".repeat(499));
+    await write("over.txt", "line\n".repeat(501));
+    await write("z.txt", "one\n");
+    await sh(["add", "-A"]);
+    const { patch, truncated } = await git.commitPreview(PROJECT);
+    expect([...patch.matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1])).toEqual([
+      "a0.txt",
+      "a1.txt",
+      "a2.txt",
+      "exactly.txt",
+      "z.txt",
+    ]);
+    expect(truncated).toBe(true);
+  });
+
+  it("shows the start of the smallest text file when every one is over the limits", async () => {
+    await writeFile(join(dir, "logo.png"), Buffer.from([0, 1, 2, 0, 255]));
+    await write("bigger.txt", "line\n".repeat(900));
+    await write("only.txt", `${"y".repeat(199)}\n`.repeat(501));
+    await sh(["add", "-A"]);
+    const { patch, truncated } = await git.commitPreview(PROJECT);
+    expect(patch).toMatch(/^diff --git a\/only\.txt b\/only\.txt\n/);
+    expect(patch).toHaveLength(60_000);
+    expect(patch).not.toContain("bigger.txt");
+    expect(truncated).toBe(true);
+  });
+
+  it("keeps the small files' patches when a minified giant beside them cannot be read", async () => {
+    await write("app.min.js", "x".repeat(9 * 1024 * 1024));
+    await write("a.txt", "one\n");
+    await write("z.txt", "two\nthree\n");
+    await sh(["add", "-A"]);
+    const { patch, stat, truncated } = await git.commitPreview(PROJECT);
+    expect(patch).toContain("b/a.txt");
+    expect(patch).toContain("+two\n+three\n");
+    expect(patch).not.toContain("app.min.js");
+    expect(stat).toContain("app.min.js | +1 -0");
+    expect(truncated).toBe(true);
+  });
+
+  it("gives one long line no more than a third of the patch when there are other files", async () => {
+    await write("app.min.js", "x".repeat(200_000));
+    await write("b.min.js", "x".repeat(200_000));
+    await write("c.min.js", "x".repeat(200_000));
+    await write("z.txt", "small\n");
+    await sh(["add", "-A"]);
+    const { patch, truncated } = await git.commitPreview(PROJECT);
+    expect(patch.length).toBeLessThanOrEqual(60_000);
+    expect(patch).toContain("+small\n");
+    expect(patch).toMatch(/^diff --git a\/app\.min\.js/m);
+    expect(patch).toMatch(/^diff --git a\/b\.min\.js/m);
+    expect(/x+/.exec(patch.replaceAll("index", ""))![0].length).toBeLessThanOrEqual(20_000);
+    expect(truncated).toBe(true);
+  });
+
+  it("does not cut a long file when everything fits", async () => {
+    await write("long.txt", "x".repeat(40_000));
+    await write("z.txt", "small\n");
+    await sh(["add", "-A"]);
+    const { patch, truncated } = await git.commitPreview(PROJECT);
+    expect(patch).toContain("x".repeat(40_000));
+    expect(patch).toContain("+small\n");
+    expect(truncated).toBe(false);
+  });
+
+  it("names binary files without a patch", async () => {
+    await writeFile(join(dir, "logo.png"), Buffer.from([0, 1, 2, 0, 255]));
+    await sh(["add", "-A"]);
+    expect(await git.commitPreview(PROJECT)).toEqual({
+      staged: true,
+      stat: "logo.png | binary\n1 file changed, +0 -0",
+      patch: "",
+      truncated: true,
+      untracked: [],
+    });
+  });
+
+  it("shows a rename as a rename", async () => {
+    await write("old.txt", "one\ntwo\nthree\nfour\nfive\n");
+    await write("other.txt", "x\n");
+    await commitAll("base");
+    await sh(["mv", "old.txt", "new.txt"]);
+    await write("new.txt", "one\ntwo\nthree\nfour\n5\n");
+    await write("other.txt", "y\n");
+    await sh(["add", "-A"]);
+    const preview = await git.commitPreview(PROJECT);
+    expect(preview.stat).toBe("old.txt => new.txt | +1 -1\nother.txt | +1 -1\n2 files changed, +2 -2");
+    expect(preview.patch).toContain("rename from old.txt\nrename to new.txt");
+    expect(preview.patch).toContain("b/other.txt");
+    expect(preview.truncated).toBe(false);
+  });
+
+  it("reads file names as names, not as patterns", async () => {
+    await write(":(top)a[1].txt", "odd\n");
+    // What the name above would match, were it a pattern.
+    await write("a1.txt", "line\n".repeat(501));
+    await write("*", "star\n");
+    await sh(["add", "-A"]);
+    const { patch, stat, truncated } = await git.commitPreview(PROJECT);
+    expect(stat).toContain(":(top)a[1].txt | +1 -0");
+    expect(patch).toContain("+odd");
+    expect(patch).toContain("+star");
+    expect(patch).not.toContain("a1.txt");
+    expect(truncated).toBe(true);
+  });
+
+  it("keeps a name with a line break on one line of the list", async () => {
+    await write("two\nlines.txt", "one\n");
+    await sh(["add", "-A"]);
+    expect((await git.commitPreview(PROJECT)).stat).toBe('"two\\nlines.txt" | +1 -0\n1 file changed, +1 -0');
+  });
+
+  it("gives every uncommitted change and the untracked names when nothing is staged", async () => {
+    await write("a.txt", "one\n");
+    await commitAll("base");
+    await write("a.txt", "two\n");
+    await write("new.txt", "fresh\n");
+    const preview = await git.commitPreview(PROJECT);
+    expect(preview).toMatchObject({ staged: false, truncated: false, untracked: ["new.txt"] });
+    expect(preview.stat).toBe("a.txt | +1 -1\n1 file changed, +1 -1");
+    expect(preview.patch).toContain("-one\n+two\n");
+  });
+
+  it("lists a conflicted file once", async () => {
+    await write("a.txt", "base\n");
+    await commitAll("base");
+    await sh(["switch", "-q", "-c", "side"]);
+    await write("a.txt", "side\n");
+    await commitAll("side");
+    await sh(["switch", "-q", "main"]);
+    await write("a.txt", "main\n");
+    await commitAll("main");
+    await runGit([...IDENTITY, "merge", "side"], dir, 20_000, { okExitCodes: [0, 1] });
+    expect((await git.commitPreview(PROJECT)).stat).toMatch(/^a\.txt \| .*\n1 file changed, /);
+  });
+
+  it("is empty when nothing changed, in a repository with no commits too", async () => {
+    const nothing = { staged: false, stat: "", patch: "", truncated: false, untracked: [] };
+    expect(await git.commitPreview(PROJECT)).toEqual(nothing);
+    await sh(["commit", "-q", "--allow-empty", "-m", "base"]);
+    expect(await git.commitPreview(PROJECT)).toEqual(nothing);
+  });
+
+  it("passes on git's own reason when the changes cannot be listed", async () => {
+    await rm(join(dir, ".git"), { recursive: true });
+    await expect(git.commitPreview(PROJECT)).rejects.toThrow(/not a git repository/);
+  });
+});

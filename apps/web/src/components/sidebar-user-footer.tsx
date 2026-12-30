@@ -20,16 +20,16 @@ import {
   CircleUserRoundIcon,
   CircleAlertIcon,
   CircleCheckIcon,
-  CloudIcon,
   CreditCardIcon,
   DownloadIcon,
   EllipsisVerticalIcon,
+  LaptopIcon,
   LogOutIcon,
   RefreshCwIcon,
   ShieldIcon,
 } from "lucide-react"
 
-import { desktopBridge, useAppUpdates, useDesktopSide, type UpdateStatus } from "@/lib/native-client"
+import { peerBridge, useAppUpdates, useDesktopSide, type UpdateStatus } from "@/lib/native-client"
 import { canInstall, clearPageCache, promptInstall, subscribeInstall } from "@/lib/pwa"
 import { clearUserCache } from "@/lib/query-client"
 import { ADMIN, settingsPageHref } from "@/lib/sections"
@@ -60,8 +60,8 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
   // Offered only while the browser says the app can be installed: never in
   // an installed window, and not in browsers without the prompt at all.
   const installable = useSyncExternalStore(subscribeInstall, canInstall, () => false)
-  // On this computer's page of UCCH Native the account is still the cloud's: its pages open there.
-  const desktop = useDesktopSide() === "local"
+  // In UCCH Native, what only this computer can decide has a window of its own.
+  const inApp = useDesktopSide() !== null
   // An admin of the application gets Admin where Billing would be.
   const isServerAdmin = useMe()?.isServerAdmin ?? false
   const updates = useAppUpdates()
@@ -122,18 +122,11 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
           <DropdownMenuGroup>
             {/* A link rather than a click handler: the account page has an
                 address, so it should open in a new tab like any other. */}
-            {desktop ? (
-              <DropdownMenuItem onClick={() => void desktopBridge()?.openAccount?.(settingsPageHref("account"))}>
-                <CircleUserRoundIcon />
-                Account
-              </DropdownMenuItem>
-            ) : (
-              <DropdownMenuItem render={<TransitionLink href={settingsPageHref("account")} />}>
-                <CircleUserRoundIcon />
-                Account
-              </DropdownMenuItem>
-            )}
-            {desktop ? null : isServerAdmin ? (
+            <DropdownMenuItem render={<TransitionLink href={settingsPageHref("account")} />}>
+              <CircleUserRoundIcon />
+              Account
+            </DropdownMenuItem>
+            {isServerAdmin ? (
               <DropdownMenuItem render={<TransitionLink href={ADMIN.entry} />}>
                 <ShieldIcon />
                 Admin settings
@@ -145,6 +138,12 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
                 Billing
               </DropdownMenuItem>
             )}
+            {inApp && peerBridge()?.openComputer && (
+              <DropdownMenuItem onClick={() => void peerBridge()?.openComputer?.()}>
+                <LaptopIcon />
+                This computer…
+              </DropdownMenuItem>
+            )}
             {updates && <UpdateItem status={updates.status} onRun={updates.run} />}
             {installable && (
               <DropdownMenuItem onClick={() => void promptInstall()}>
@@ -154,18 +153,10 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
             )}
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
-          {desktop ? (
-            // Signing out is the cloud's to do; doing it there hides this computer's projects.
-            <DropdownMenuItem onClick={() => void desktopBridge()?.openAccount?.()}>
-              <CloudIcon />
-              Go to the cloud
-            </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem onClick={onLogout}>
-              <LogOutIcon />
-              Log out
-            </DropdownMenuItem>
-          )}
+          <DropdownMenuItem onClick={onLogout}>
+            <LogOutIcon />
+            Log out
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

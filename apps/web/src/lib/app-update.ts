@@ -72,6 +72,16 @@ export function takeUpdate(): void {
   location.reload()
 }
 
+/** Asked for by the person: loads the server's newer build, if it runs one. Not being able to ask is no news. */
+export async function takeServerBuild(): Promise<void> {
+  try {
+    const { build } = (await (await fetch("/health", { cache: "no-store" })).json()) as { build?: string | null }
+    if (isOtherBuild(build) || updateAvailable()) takeUpdate()
+  } catch {
+    // The app's own check says when there is no connection.
+  }
+}
+
 /** For tests: forget what was reported. */
 export function resetUpdate(): void {
   newerBuild = null

@@ -25,4 +25,5 @@ export * from "./ssh.js";
 export * from "./node.js";
 export * from "./delegation.js";
 export * from "./delegation-plain.js";
+export * from "./repo-key.js";
 export * from "./runs.js";

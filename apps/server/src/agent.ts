@@ -2,7 +2,7 @@ import { nativeRouter } from "./native-router.js";
 import { randomUUID } from "node:crypto";
 import { ReportingRunMap } from "./native-shell.js";
 import { pullRefsOf } from "./pull-mentions.js";
-import type { GateObserver } from "./done-gate.js";
+import { GATE_BUDGET_MS, type GateObserver } from "./done-gate.js";
 import { TurnChecks } from "./turn-checks.js";
 import { cpuLoad, TurnClock } from "./turn-timing.js";
 import { followupOf, type FollowupRequest, type FollowupTurn } from "./session-queue.js";
@@ -272,7 +272,10 @@ export interface AgentOptions {
       /** Subagents whose changes this gate covers, by who made them (plan15 Phase 2). */
       subagents?: { label: string; paths: string[] }[];
       observe?: GateObserver;
+      budgetMs?: number;
     }): Promise<string | null>;
+    /** How long a turn's checks may take in all; `GATE_BUDGET_MS` when absent. */
+    budgetMs?: number;
     diagnose(workspace: string, paths: string[], shadow: { dir: string; tree: string }): Promise<string>;
     /** Sends a failed report back as the session's next message, for a harness with no stop hook. */
     followUp?(request: FollowupRequest): boolean;
@@ -3995,6 +3998,11 @@ export class AgentTurnReactor {
     let checkedFrom: FollowupTurn["start"] | undefined;
     /** What the last check found that was not the turn's to fix (plan15 L5d), kept with its result. */
     let gateInfo: string | undefined;
+    /** The checks the last gate had no answer from, said with the turn's end. */
+    let unfinished: string[] = [];
+    /** The last gate's answer and the tree it was for: unless it failed, the same tree is not checked again. */
+    let answered: { key: string; report: string | null } | undefined;
+    let gateLeftMs = this.options.verification?.budgetMs ?? GATE_BUDGET_MS;
     const append = (events: readonly DomainEvent[]) => {
       if (events.length > 0 && events.every(isDelta)) {
         for (const event of events) coalescer.push(event);
@@ -4015,7 +4023,9 @@ export class AgentTurnReactor {
             });
           }
           const kept = gate && gateInfo ? { ...gate, info: gateInfo } : gate;
-          return write(kept ? events.map(event => event === end ? { ...end, gate: kept } : event) : events);
+          if (!kept && !unfinished.length) return write(events);
+          const ended = { ...end, ...(kept ? { gate: kept } : {}), ...(unfinished.length ? { checksUnfinished: unfinished.slice(0, 20) } : {}) };
+          return write(events.map(event => event === end ? ended : event));
         });
       }
       return write(events);
@@ -4137,9 +4147,12 @@ export class AgentTurnReactor {
         const shadow = { dir: this.#snapshots.shadowDir(thread.projectId, workspace), tree: followup?.start.tree ?? before };
         checks = new TurnChecks(threadId, controller.signal, async () => {
           if (!gated) return null;
-          const { files } = await this.#snapshots.changes(thread.projectId, workspace, shadow.tree);
+          const { files, tree } = await this.#snapshots.changes(thread.projectId, workspace, shadow.tree);
           const own = files.map(file => file.path).filter(path => !path.startsWith(".agent/"));
-          if (!own.length || controller.signal.aborted) return null;
+          if (!own.length || controller.signal.aborted) {
+            unfinished = [];
+            return null;
+          }
           // A subagent whose parent's turn is still running in the same tree
           // leaves its changes to the parent's gate (plan15 Phase 2): one gate
           // for the parent and all its subagents. On its own, it checks itself.
@@ -4149,6 +4162,8 @@ export class AgentTurnReactor {
           if (parent?.adopt(threadId, thread.title.slice(0, 80) || threadId.slice(0, 8), own)) return null;
           const subagents = checks?.adopted ?? [];
           const paths = [...new Set([...own, ...subagents.flatMap(child => child.paths)])];
+          const key = JSON.stringify([tree, paths]);
+          if (answered?.key === key && !answered.report) return answered.report;
           if (!checkedFrom) {
             const [row] = await this.db.select({ base: turns.checkpointBefore }).from(turns)
               .where(and(eq(turns.id, turnId), eq(turns.threadId, threadId))).limit(1);
@@ -4157,16 +4172,24 @@ export class AgentTurnReactor {
           const progress = (stage: "queued" | "running" | "done", ahead?: number) =>
             void write([{ type: "agent.checks_progress", threadId, turnId, stage, ...(ahead !== undefined ? { ahead } : {}) }]).catch(this.onError);
           gateInfo = undefined;
-          return clock.gate(() => verification.run({
+          unfinished = [];
+          const began = Date.now();
+          const report = await clock.gate(() => verification.run({
             executor, stack, threadId, paths, base: checkedFrom!.base, signal: controller.signal,
-            shadow, subagents,
+            shadow, subagents, budgetMs: Math.max(0, gateLeftMs),
             observe: {
               queued: ahead => progress("queued", ahead),
               running: () => progress("running"),
               check: timing => clock.check(timing),
+              unfinished: labels => (unfinished = labels),
               info: text => (gateInfo = text),
             },
-          })).finally(() => progress("done"));
+          })).finally(() => {
+            gateLeftMs -= Date.now() - began;
+            progress("done");
+          });
+          answered = { key, report };
+          return report;
         }, paths => verification.diagnose(workspace, paths, shadow), this.onError, followup?.round, workspace);
         this.#checks.set(turnId, checks);
       }

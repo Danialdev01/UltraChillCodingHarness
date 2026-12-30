@@ -19,13 +19,16 @@ export const IDLE_AFTER_MS = 60_000;
 export class IdleTracker {
   readonly #now: () => number;
   readonly #quietMs: number;
+  readonly #busy: () => boolean;
   readonly #turns = new Set<string>();
   #lastInput: number;
   #hidden = false;
 
-  constructor(options: { now?: () => number; quietMs?: number } = {}) {
+  /** `busy`: other work the shell does here that a restart would cut off, such as a clone. */
+  constructor(options: { now?: () => number; quietMs?: number; busy?: () => boolean } = {}) {
     this.#now = options.now ?? Date.now;
     this.#quietMs = options.quietMs ?? IDLE_AFTER_MS;
+    this.#busy = options.busy ?? (() => false);
     this.#lastInput = this.#now();
   }
 
@@ -59,9 +62,14 @@ export class IdleTracker {
     return this.#turns.size;
   }
 
-  /** `asked`: the person asked for the update, so only a running turn holds it back. */
+  /** Whether something runs here that stopping the runtime would end. */
+  get working(): boolean {
+    return this.#turns.size > 0 || this.#busy();
+  }
+
+  /** `asked`: the person asked for the update, so only running work holds it back. */
   isIdle(asked = false): boolean {
-    if (this.#turns.size > 0) return false;
+    if (this.working) return false;
     return asked || this.#hidden || this.#now() - this.#lastInput >= this.#quietMs;
   }
 }

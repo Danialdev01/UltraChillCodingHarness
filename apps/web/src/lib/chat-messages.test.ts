@@ -11,6 +11,7 @@ import {
   formatCookTime,
   formatDuration,
   isSubagentCall,
+  lastTurnOver,
   overlayLive,
   promptOf,
   splitBrief,
@@ -291,6 +292,14 @@ describe("toMessages", () => {
     const gate = { rounds: 2, passed: false, report: "a.ts:1 error" };
     expect(log(...toolTurn.slice(0, -1), { ...ended, gate }).messages.at(-1)!.gate).toEqual(gate);
     expect(log(...toolTurn).messages.at(-1)!.gate).toBeUndefined();
+  });
+
+  it("keeps the checks that did not finish with the turn", () => {
+    const { messages } = log(
+      { type: "turn.started", threadId: THREAD, turnId: TURN },
+      { type: "agent.turn_completed", threadId: THREAD, turnId: TURN, stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }, costUsd: 0, checksUnfinished: ["Tests"] },
+    );
+    expect(messages.at(-1)).toMatchObject({ checksUnfinished: ["Tests"] });
   });
 
   it("says how the checks went", () => {
@@ -1562,5 +1571,26 @@ describe("the turn supervisor", () => {
       { type: "agent.supervised", threadId: THREAD, turnId: TURN, problem: "loop", action: "nudged", detail: "The agent made the same call 4 times." },
     );
     expect(messages[1]!.parts).toEqual([{ kind: "supervisor", problem: "loop", action: "nudged", detail: "The agent made the same call 4 times." }]);
+  });
+});
+
+describe("lastTurnOver", () => {
+  const sent: DomainEvent = { type: "user.message", threadId: THREAD, text: "go" } as DomainEvent;
+  const started: DomainEvent = { type: "turn.started", threadId: THREAD, turnId: TURN };
+  const ended = (stopReason: string): DomainEvent =>
+    ({ type: "agent.turn_completed", threadId: THREAD, turnId: TURN, stopReason, usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }, costUsd: 0 }) as DomainEvent;
+  const over = (...events: DomainEvent[]) => lastTurnOver(toMessages(events.map((event) => ({ event }))).messages);
+
+  it("is true once the turn ended, and not for one the server paused or cut off", () => {
+    expect(over(sent, started, ended("end_turn"))).toBe(true);
+    expect(over(sent, started, ended("cancelled"))).toBe(true);
+    expect(over(sent, started, ended("paused"))).toBe(false);
+    expect(over(sent, started, ended("interrupted"))).toBe(false);
+  });
+
+  it("is false while a turn is open, after a newer message, and with nothing said", () => {
+    expect(over(sent, started)).toBe(false);
+    expect(over(sent, started, ended("end_turn"), sent)).toBe(false);
+    expect(over()).toBe(false);
   });
 });

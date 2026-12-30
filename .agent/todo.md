@@ -12,68 +12,25 @@ _Nothing here._
 
 _Nothing here._
 
-## In progress (6)
+## In progress (1)
 
-### inside the /task/planned page, for the planned item, make it so that i can multi select items then i can set when will they start create new session and complete the tasks.
+### minor polish
 
-<!-- task:5adbfcc4-41cc-4f31-a99b-61142debbefd -->
-- stage: in_progress · status: idle · updated: 2026-12-29T16:24:41.550Z
+<!-- task:4d477243-dc43-4a92-b912-60f75881ee54 -->
+- stage: in_progress · status: idle · updated: 2026-12-30T05:45:04.717Z
 
-.
-
-### Make it so that i can add tags and skills commands in the planning phase before the tasks is running inside the new task modal.
-
-<!-- task:dfd996af-1980-4e58-a014-7435776225e9 -->
-- stage: in_progress · status: idle · updated: 2026-12-29T23:48:08.577Z
-
-.
-
-### Make sure to prevent this error.
-
-<!-- task:1dd09d55-b069-428d-b432-2d3181cc475a -->
-- stage: in_progress · status: idle · updated: 2026-12-30T01:30:53.585Z
-
-the application is using too much ram and the handover is stuck.
+Remove the bottom "View new created task" and at the reference, add function to preview the image. display the images, document files, urls into cards view at the reference. for video urls like youtube, tiktok, fb or instagram when the user click on the link it will open a preview sidebar for the content.
 
 References:
 
-- ![Capture.PNG](references/todo/1dd09d55-b069-428d-b432-2d3181cc475a/Capture.PNG)
-
-### Make sure the tasks inside the tasks kanban is moved automaticly to the done section if the session that ran them is settled.
-
-<!-- task:6bdac723-2e26-42d3-adff-697a6e678cf0 -->
-- stage: in_progress · status: idle · updated: 2026-12-30T02:15:56.600Z
-
-.
-
-### Make it so that in mobile view the items select option at the top right is not too big
-
-<!-- task:0c55319f-ae09-413d-a83f-c8afc37d5c70 -->
-- stage: in_progress · status: idle · updated: 2026-12-30T02:29:03.987Z
-
-Make the select option look professional and modern like the others.
-
-References:
-
-- ![Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
-- ![Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
-
-### Input prompt
-
-<!-- task:d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50 -->
-- stage: in_progress · status: idle · updated: 2026-12-30T02:43:54.129Z
-
-If a session needs user input for approving plan, answering question or any other user related task, it will change running to "Enquiry" yellow text
-
-References:
-
-- ![ArcoLinux_2026-12-30_08-17-02.png](references/todo/d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50/ArcoLinux_2026-12-30_08-17-02.png)
+- ![ArcoLinux_2026-12-30_08-19-40.png](references/todo/4d477243-dc43-4a92-b912-60f75881ee54/ArcoLinux_2026-12-30_08-19-40.png)
+- ![ArcoLinux_2026-12-30_08-20-07.png](references/todo/4d477243-dc43-4a92-b912-60f75881ee54/ArcoLinux_2026-12-30_08-20-07.png)
 
 ## In review (0)
 
 _Nothing here._
 
-## Done (11)
+## Done (17)
 
 ### Update the sidebar item
 
@@ -377,6 +334,61 @@ All done item that is draged from the progress to done inside the kanban will ha
 References:
 
 - ![ArcoLinux_2026-12-18_15-57-59.png](references/todo/fee447c4-8a97-416f-9302-ad663fca7010/ArcoLinux_2026-12-18_15-57-59.png)
+
+### inside the /task/planned page, for the planned item, make it so that i can multi select items then i can set when will they start create new session and complete the tasks.
+
+<!-- task:5adbfcc4-41cc-4f31-a99b-61142debbefd -->
+- stage: done · status: idle · updated: 2026-12-30T05:23:18.395Z
+
+.
+
+### Make it so that i can add tags and skills commands in the planning phase before the tasks is running inside the new task modal.
+
+<!-- task:dfd996af-1980-4e58-a014-7435776225e9 -->
+- stage: done · status: idle · updated: 2026-12-30T05:23:18.449Z
+
+.
+
+### Make sure to prevent this error.
+
+<!-- task:1dd09d55-b069-428d-b432-2d3181cc475a -->
+- stage: done · status: idle · updated: 2026-12-30T05:43:48.433Z
+
+the application is using too much ram and the handover is stuck.
+
+References:
+
+- ![Capture.PNG](references/todo/1dd09d55-b069-428d-b432-2d3181cc475a/Capture.PNG)
+
+### Make sure the tasks inside the tasks kanban is moved automaticly to the done section if the session that ran them is settled.
+
+<!-- task:6bdac723-2e26-42d3-adff-697a6e678cf0 -->
+- stage: done · status: idle · updated: 2026-12-30T05:43:48.495Z
+
+.
+
+### Make it so that in mobile view the items select option at the top right is not too big
+
+<!-- task:0c55319f-ae09-413d-a83f-c8afc37d5c70 -->
+- stage: done · status: idle · updated: 2026-12-30T05:43:48.529Z
+
+Make the select option look professional and modern like the others.
+
+References:
+
+- ![Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-43-33_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
+- ![Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg](references/todo/0c55319f-ae09-413d-a83f-c8afc37d5c70/Screenshot_2026-12-30-00-29-38-91_40deb401b9ffe8e1df2f1cc5ba480b12.jpg)
+
+### Input prompt
+
+<!-- task:d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50 -->
+- stage: done · status: idle · updated: 2026-12-30T05:43:48.557Z
+
+If a session needs user input for approving plan, answering question or any other user related task, it will change running to "Enquiry" yellow text
+
+References:
+
+- ![ArcoLinux_2026-12-30_08-17-02.png](references/todo/d5cb3a8c-25ba-4f3e-86b4-ebd68acb9f50/ArcoLinux_2026-12-30_08-17-02.png)
 
 ## Canceled (0)
 

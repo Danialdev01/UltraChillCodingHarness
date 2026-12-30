@@ -29,8 +29,7 @@ function useComputerWork() {
 const limitText = (n: number) => (n === 1 ? "One task at a time" : `Up to ${n} tasks at a time`)
 
 /**
- * Settings → Account on this computer's page of UCCH Native (plan17 D5):
- * whether the cloud may have work done here, for which project, and how
+ * In UCCH Native's window for this computer (plan17 D5): whether the cloud may have work done here, for which project, and how
  * much. Off until its owner turns it on, and only here: the web cannot.
  */
 export function ComputerWorkSettings() {
@@ -39,7 +38,6 @@ export function ComputerWorkSettings() {
   const [projectId, setProjectId] = React.useState("")
   const [access, setAccess] = React.useState<DelegationAccess>("strict")
   const [ask, setAsk] = React.useState(true)
-  const [remote, setRemote] = React.useState(false)
   const [many, setMany] = React.useState(1)
   if (!local) return null
   const data = query.data
@@ -53,7 +51,7 @@ export function ComputerWorkSettings() {
     <SettingsSection
       icon={CloudIcon}
       title="Work from the cloud"
-      description="Lets sessions and agents in your cloud account run on this computer, with your sign-ins and its tools. Only you can send work here. Everything is off until you allow it, and this page is the only place to do that."
+      description="Lets sessions and agents in your cloud account run on this computer, with your sign-ins and its tools. Only you can send work here. Everything is off until you allow it, and this window is the only place to do that."
     >
       {query.error ? (
         <div className="p-4"><InlineError>{query.error instanceof Error ? query.error.message : String(query.error)}</InlineError></div>
@@ -77,7 +75,7 @@ export function ComputerWorkSettings() {
               description={[
                 `${DELEGATION_ACCESS_LABELS[grant.access]}: ${ACCESS_HELP[grant.access]}`,
                 grant.askEachTime ? "Each task asks before it starts." : "Tasks start without asking.",
-                grant.remoteApproval ? "Its questions can be answered from the web." : "Its questions are answered here.",
+                grant.remoteApproval ? "Its questions are answered in the cloud session." : "Paused: its questions are now answered in the cloud session. Allow it again below to go on.",
                 `${limitText(grant.maxConcurrent)}.`,
                 `Ends on ${new Date(grant.expiresAt).toLocaleDateString()} if it is not used.`,
               ].join(" ")}
@@ -99,9 +97,6 @@ export function ComputerWorkSettings() {
           <SettingsRow label="Ask before each task" htmlFor="work-ask" description="A request nobody answers ends after 10 minutes.">
             <Switch id="work-ask" checked={ask} disabled={busy} onCheckedChange={setAsk} />
           </SettingsRow>
-          <SettingsRow label="Answer its questions from the web" htmlFor="work-remote" description="Someone who got into your cloud account could then approve their own commands.">
-            <Switch id="work-remote" checked={remote} disabled={busy} onCheckedChange={setRemote} />
-          </SettingsRow>
           <SettingsRow label="Tasks at a time" htmlFor="work-many">
             <NativeSelect id="work-many" value={String(many)} disabled={busy} onChange={(n) => setMany(Number(n))}>
               {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
@@ -114,10 +109,10 @@ export function ComputerWorkSettings() {
                 {access === "allow_all"
                   ? `Full access means an agent runs any command as you, on this whole computer${ask ? "" : ", without asking anyone"}. `
                   : "This is not a sandbox. The limit depends on the agent program, and its commands run as you and can read your files. "}
-                Work happens in a separate copy of the project, never in your own folder. The conversation, with any code in it, is also kept on the cloud server.
+                The agent&apos;s questions are answered in the cloud session, so someone who got into your cloud account could approve its commands. Work happens in a separate copy of the project, never in your own folder. The conversation, with any code in it, is also kept on the cloud server.
               </span>
             </p>
-            <Button size="sm" variant={access === "allow_all" ? "destructive" : "default"} disabled={busy} onClick={() => act("Allowed.", () => allowWork({ projectId: projectId || null, access, askEachTime: ask, remoteApproval: remote, maxConcurrent: many }))}>
+            <Button size="sm" variant={access === "allow_all" ? "destructive" : "default"} disabled={busy} onClick={() => act("Allowed.", () => allowWork({ projectId: projectId || null, access, askEachTime: ask, maxConcurrent: many }))}>
               Allow work from the cloud
             </Button>
           </div>

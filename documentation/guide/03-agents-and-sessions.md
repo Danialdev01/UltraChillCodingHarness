@@ -117,6 +117,8 @@ stateDiagram-v2
 
 This leaves out `paused`, which the server uses when it holds a turn to protect itself from running out of memory.
 
+If the sidebar misses the end of a turn, it reads the sessions again by itself. A reload is not needed.
+
 ## Main files
 
 | File | Role |

@@ -4,7 +4,6 @@ import * as React from "react"
 
 import { ActivityFeed } from "@/components/activity/activity-feed"
 import { GitRemoteSettings } from "@/components/git/remote-settings"
-import { ImportToCloudSettings } from "@/components/import-to-cloud-settings"
 import { ProjectAccountSettings } from "@/components/project-account-settings"
 import { ProjectKeySettings } from "@/components/project-key-settings"
 import { ProjectServerSettings } from "@/components/project-server-settings"
@@ -45,10 +44,7 @@ export function ManageTabs({ project, initialTab }: { project: Project; initialT
       </TabsList>
 
       <TabsPanel value="git">
-        <div className="flex flex-col gap-6">
-          <GitRemoteSettings hash={project.hash} />
-          <ImportToCloudSettings project={project} />
-        </div>
+        <GitRemoteSettings hash={project.hash} />
       </TabsPanel>
 
       <TabsPanel value="activity">

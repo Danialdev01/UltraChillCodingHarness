@@ -18,7 +18,6 @@ import {
   settleWorkspaceSession,
   startProjectSession,
 } from "@/lib/project-sessions"
-import { useDesktopSide } from "@/lib/native-client"
 import { qk } from "@/lib/query-keys"
 import { useRealtime, useToast } from "@/lib/realtime"
 import { projectHref, projectSessionHashFromPath } from "@/lib/sections"
@@ -60,7 +59,6 @@ export function useSessionActions({
   const { client } = useRealtime()
   const newQuickSession = useNewSession(workspace.id)
 
-  const side = useDesktopSide()
   const permissions = workspace.permissions
   const canWrite = permissions.includes("project.write")
   // Chat access (Settings → Admin → Users) covers starting sessions as well as writing in them.
@@ -216,7 +214,7 @@ export function useSessionActions({
       out.push({ label: "Duplicate", icon: CopyIcon, onSelect: () => void act("duplicate it", () => duplicate(session)) })
     }
     if (canWrite && !sessionWorkspace && !session.sealed && session.settleState !== "settled") {
-      out.push({ label: side === "local" ? "Move to the cloud…" : "Move…", icon: TruckIcon, onSelect: () => setMoveTarget(session) })
+      out.push({ label: "Move…", icon: TruckIcon, onSelect: () => setMoveTarget(session) })
     }
     if (canWrite) {
       out.push(
@@ -309,5 +307,5 @@ export function useSessionActions({
     </>
   )
 
-  return { actionsFor, dialogs, isActive, move: setMoveTarget }
+  return { actionsFor, dialogs, isActive }
 }

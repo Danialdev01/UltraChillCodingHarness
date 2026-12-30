@@ -95,6 +95,17 @@ describe("AgentMessaging", () => {
       expect.objectContaining({ type: "thread.send", threadId: THREAD, agentMessageIds: [ID] }),
     );
   });
+  it("counts a message read from the inbox as delivered, and an older one only once", async () => {
+    const message = { id: ID, threadId: THREAD, fromThreadId: OTHER, text: "Done", depth: 0, deliveredAt: null };
+    const { service, dispatch, events } = setup([...access(), [message, { ...message, id: SENDER, deliveredAt: new Date() }]]);
+    const result = await service.call(THREAD, "ucch_inbox", {});
+    expect("text" in result && JSON.parse(result.text).messages).toHaveLength(2);
+    expect(events).toEqual([
+      { type: "agent.message_delivered", threadId: THREAD, messageIds: [ID] },
+      { type: "agent.message_delivered", threadId: OTHER, messageIds: [ID] },
+    ]);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
   it("does not wake a stopped session or consume a slot while managed", async () => {
     const { service, dispatch, selects } = setup(access("idle", true));
     service.manage(THREAD);

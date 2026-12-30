@@ -58,7 +58,7 @@ describe("settings", () => {
   it("round-trips and fills defaults", async () => {
     const file = join(await tmp(), "settings.json");
     const fresh = await loadSettings(file, "https://main.example");
-    expect(fresh).toEqual({ mainUrl: "https://main.example", device: null, autostart: true, projectsDir: null, view: "account", owner: null, signedInAs: null, linkPaused: false });
+    expect(fresh).toEqual({ mainUrl: "https://main.example", device: null, autostart: true, projectsDir: null, importOffered: false, owner: null, signedInAs: null, linkPaused: false });
     await saveSettings(file, { ...fresh, autostart: false, device: { nodeId: "n1", name: "PC", wsUrl: "wss://main.example/api/nodes/ws" } });
     expect((await loadSettings(file, "x")).device?.nodeId).toBe("n1");
   });
@@ -67,13 +67,16 @@ describe("settings", () => {
     const file = join(await tmp(), "settings.json");
     expect((await loadSettings(file)).mainUrl).toBeNull();
     await writeFile(file, JSON.stringify({ mainUrl: "https://ucch.example.com", owner: "ada", signedInAs: "ada", device: { nodeId: "n1", name: "PC", wsUrl: "wss://ucch.example.com/api/nodes/ws" }, view: "local" }));
-    expect(await loadSettings(file)).toMatchObject({ mainUrl: "https://ucch.example.com", owner: "ada", signedInAs: "ada", device: { nodeId: "n1" }, view: "local" });
+    const kept = await loadSettings(file);
+    expect(kept).toMatchObject({ mainUrl: "https://ucch.example.com", owner: "ada", signedInAs: "ada", device: { nodeId: "n1" } });
+    // The old "local" view is gone: every window opens in the cloud.
+    expect(kept).not.toHaveProperty("view");
     await writeFile(file, JSON.stringify({ mainUrl: "http://old.example.com/" }));
     expect((await loadSettings(file)).mainUrl).toBe("http://old.example.com");
   });
 
   it("ignores junk", async () => {
-    expect(parseSettings({ mainUrl: "javascript:alert(1)", autostart: "yes", device: { nodeId: 3 } }, "https://m")).toEqual({ mainUrl: "https://m", device: null, autostart: true, projectsDir: null, view: "account", owner: null, signedInAs: null, linkPaused: false });
+    expect(parseSettings({ mainUrl: "javascript:alert(1)", autostart: "yes", device: { nodeId: 3 } }, "https://m")).toEqual({ mainUrl: "https://m", device: null, autostart: true, projectsDir: null, importOffered: false, owner: null, signedInAs: null, linkPaused: false });
     const file = join(await tmp(), "settings.json");
     await writeFile(file, "{not json");
     expect((await loadSettings(file, "https://m")).mainUrl).toBe("https://m");

@@ -16,12 +16,12 @@ import { asksToConfirm, fetchSessionMove, leftBehind, startSessionMove } from "@
 import type { SidebarSession } from "@/lib/session-sidebar"
 
 /**
- * Moving a session to another server, a person's computer or the cloud
+ * Moving a session to another server, or from a person's computer to the cloud
  * (plan17 D8): where to, what comes along, and which files git ignores to
  * copy as well. The move itself is followed over the session's message box,
  * so this closes once it started.
  */
-export function MoveSessionDialog({ session, onOpenChange }: { session: SidebarSession | null; onOpenChange(open: boolean): void }) {
+export function MoveSessionDialog({ session, onOpenChange }: { session: MovableSession | null; onOpenChange(open: boolean): void }) {
   return (
     <Dialog open={session !== null} onOpenChange={(next) => !next && onOpenChange(false)}>
       <DialogContent className="sm:max-w-md">
@@ -34,6 +34,8 @@ export function MoveSessionDialog({ session, onOpenChange }: { session: SidebarS
     </Dialog>
   )
 }
+
+type MovableSession = Pick<SidebarSession, "id" | "hash" | "title" | "branch"> & { project: { id: string } }
 
 function MoveForm({ hash, projectId, branch, close }: { hash: string; projectId: string; branch: boolean; close(): void }) {
   const qc = useQueryClient()

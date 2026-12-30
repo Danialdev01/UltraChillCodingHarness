@@ -40,11 +40,11 @@ export class TurnSnapshots {
   }
 
   /** What changed since `before`. */
-  async changes(projectId: string, tree: string, before: string): Promise<{ files: FileDiff[]; omitted: number }> {
+  async changes(projectId: string, tree: string, before: string): Promise<{ files: FileDiff[]; omitted: number; tree: string }> {
     const dir = this.shadowDir(projectId, tree);
     return this.#queued(dir, async () => {
       const after = await this.#write(dir, tree, this.timeouts.after);
-      if (after === before) return { files: [], omitted: 0 };
+      if (after === before) return { files: [], omitted: 0, tree: after };
       const git = (argv: string[]) => runGit(argv, tree, this.timeouts.after, { env: shadowEnv(dir, tree) });
       const names = parseNames(await git(["diff", "-M", "--name-status", "-z", before, after]));
       // Too much to hold: the files are still named.
@@ -52,9 +52,12 @@ export class TurnSnapshots {
         .then((out) => out.split(/^(?=diff --git )/m).filter((part) => part.startsWith("diff --git ")))
         .catch(() => null);
       const whole = patches?.length === names.length ? patches : null;
-      return capFileDiffs(
-        names.map((name, i) => (whole ? diffFromPatch(name, whole[i]!) : { ...diffFromPatch(name, ""), truncated: true })),
-      );
+      return {
+        ...capFileDiffs(
+          names.map((name, i) => (whole ? diffFromPatch(name, whole[i]!) : { ...diffFromPatch(name, ""), truncated: true })),
+        ),
+        tree: after,
+      };
     });
   }
 

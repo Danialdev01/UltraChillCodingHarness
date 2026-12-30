@@ -15,8 +15,10 @@ let root: string;
 let app: FastifyInstance;
 let git: GitService;
 let cache: GitCache;
+const askSummaryAgent = vi.fn(async (..._args: unknown[]) => "SUMMARY: Add a file\nDESCRIPTION:\n");
 
 beforeEach(async () => {
+  askSummaryAgent.mockClear();
   root = await mkdtemp(join(tmpdir(), "ucch-git-routes-"));
   const dir = join(root, PROJECT);
   await mkdir(dir, { recursive: true });
@@ -33,6 +35,7 @@ beforeEach(async () => {
     credentialsFor: async () => ({ authFor: () => null, author: { name: "Test", email: "test@example.com" } }),
     announce: async () => {},
     remoteChanged: async () => {},
+    askSummaryAgent,
   });
   await app.ready();
 });
@@ -91,5 +94,34 @@ describe("git reads through the shared cache", () => {
     await app.inject({ method: "GET", url: "/api/projects/h/git/log?skip=0&limit=50" });
     await app.inject({ method: "GET", url: "/api/projects/h/git/log?skip=50" });
     expect(log).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the commit message route", () => {
+  const ask = () => app.inject({ method: "POST", url: "/api/projects/h/git/commit-message", payload: {} });
+
+  it("answers with the summary agent's message", async () => {
+    await runGit(["add", "-A"], join(root, PROJECT), 20_000);
+    const response = await ask();
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ summary: "Add a file", description: "", staged: true });
+    expect(askSummaryAgent.mock.calls[0]![2]).toContain("a.ts | +1 -0");
+  });
+
+  it("answers 409 with git's own reason when git fails, and logs it", async () => {
+    await writeFile(join(root, PROJECT, ".git", "index"), "this is not an index, but it is long enough to be read as one");
+    const log = vi.spyOn(app.log, "error");
+    const response = await ask();
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toMatch(/index file corrupt|bad signature/);
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(GitError) }), expect.any(String));
+    expect(askSummaryAgent).not.toHaveBeenCalled();
+  });
+
+  it("keeps credentials and the server's folders out of the reason", async () => {
+    vi.spyOn(git, "commitPreview").mockRejectedValue(
+      new GitError(["diff"], 128, `fatal: Unable to read '${root}/${PROJECT}/.git/index' from https://me:secret@host.test/a/b.git`),
+    );
+    expect((await ask()).json().error).toBe("git diff failed: fatal: Unable to read 'index' from https://host.test/a/b.git");
   });
 });

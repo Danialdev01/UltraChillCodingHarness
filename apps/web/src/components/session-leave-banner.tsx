@@ -4,7 +4,7 @@ import * as React from "react"
 import { Loader2Icon, TruckIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { desktopBridge, peerBridge, shellError, useDesktopSide } from "@/lib/native-client"
+import { desktopBridge, shellError, useDesktopSide } from "@/lib/native-client"
 import { projectHref } from "@/lib/sections"
 import { copySessionHere, sessionAt, stopSessionLeave } from "@/lib/session-leave"
 import { useSessionLeave } from "@/lib/use-session-leave"
@@ -59,20 +59,17 @@ export function SessionLeaveBanner({ hash, project }: { hash: string; project: {
   const copy = async () => {
     const made = await copySessionHere(hash)
     await refetch()
-    goTo(made.hash)
+    if (side !== "local") goTo(made.hash)
   }
 
-  // The other side is another server's page, which only the desktop app can show.
+  // The cloud's page of it opens in the app's main window.
   const place = sessionAt(move.path)
   const cloud = desktopBridge()?.openAccount
-  const peer = peerBridge()
   const openThere = !place || !move.path
     ? null
     : side === "local" && move.nodeId === null && cloud
       ? () => cloud(move.path!)
-      : side === "cloud" && move.nodeId !== null && peer
-        ? () => peer.openPeer(place)
-        : null
+      : null
 
   const button = (what: string, label: string, work: () => Promise<unknown>, variant: "outline" | "default" = "outline") => (
     <Button size="sm" variant={variant} className="h-7 text-xs" disabled={busy !== null} onClick={() => void run(what, work)}>
@@ -97,8 +94,8 @@ export function SessionLeaveBanner({ hash, project }: { hash: string; project: {
         {move.can.includes("continue") && button("stop", "Continue here", stop)}
         {/* Asked for again, the server names the copy it made, or makes one if that is gone. */}
         {move.can.includes("copy")
-          ? button("copy", move.copiedTo ? "Open the copy" : "Make a copy here", copy)
-          : move.copiedTo && button("copy", "Open the copy", async () => goTo(move.copiedTo!))}
+          ? !(move.copiedTo && side === "local") && button("copy", move.copiedTo ? "Open the copy" : "Make a copy here", copy)
+          : move.copiedTo && side !== "local" && button("copy", "Open the copy", async () => goTo(move.copiedTo!))}
         {failed && (
           <Button
             size="sm"

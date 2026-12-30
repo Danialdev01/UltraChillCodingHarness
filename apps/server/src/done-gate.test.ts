@@ -379,6 +379,22 @@ describe("runDoneGate, cheaper (plan15)", () => {
     expect(events).toEqual(["queued 0", "running", "now true"]);
   });
 
+  it("names what it had no time for, quick checks first, and stops waiting in the queue when time is up", async () => {
+    await commands({ label: "Tests", scope: "test-changed", command: "sleep 20" }, { label: "Lint", scope: "lint", command: "true" });
+    const ran: string[] = [];
+    const unfinished: string[][] = [];
+    const observe = { check: (t: { label: string }) => ran.push(t.label), unfinished: (labels: string[]) => unfinished.push(labels) };
+    expect(await runDoneGate({ ...start(), observe, budgetMs: 1500 })).toBeNull();
+    expect(ran).toEqual(["Lint", "Tests"]);
+    expect(unfinished).toEqual([["Tests"]]);
+    const queue = new CheckQueue(1);
+    const held = await queue.acquire();
+    expect(await runDoneGate({ ...start(), queue, observe, budgetMs: 300 })).toBeNull();
+    expect(unfinished[1]).toEqual(["Lint", "Tests"]);
+    expect(queue.stats()).toEqual({ running: 1, waiting: 0 });
+    held();
+  }, 20_000);
+
   it("names the subagents whose changes it checked", () => {
     const failure = { check: { label: "Lint", command: "x", cwd: ".", timeoutMs: 1 }, reason: "exit 1", errors: ["a.ts:1 error"] };
     const report = formatReport([failure], [], { compared: true, progressFile: progress, subagents: [{ label: "Fix the parser", paths: ["src/a.ts", "src/b.ts"] }] });

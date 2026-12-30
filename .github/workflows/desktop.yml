@@ -1,5 +1,6 @@
 # UCCH Native releases (plan14 §6). After CI passes on main, every commit is
-# built for Windows and Linux and published to GitHub Releases:
+# built for Linux, and for Windows once its signing is set up (variable
+# AZURE_SIGNING_ACCOUNT), and published to GitHub Releases:
 #
 #   desktop-<sha12>   the app-layer tarballs, the installers, electron-updater's
 #                     latest.yml / latest-linux.yml, and the signed manifest
@@ -19,9 +20,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# One release at a time, and none cut off halfway: the manifest and its
+# signature go up one after the other. A run that builds nothing (CI failed)
+# keeps out of the way, or it would take the place of a release that waits.
 concurrency:
-  group: desktop
-  cancel-in-progress: true
+  group: ${{ (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')) && 'desktop' || format('desktop-skipped-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -32,16 +36,28 @@ env:
   VERSION: 1.${{ github.run_number }}.0
 
 jobs:
-  build:
+  # An unsigned Windows installer is never published, and must not hold Linux back.
+  plan:
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.targets.outputs.include }}
+    steps:
+      - id: targets
+        env:
+          SIGNING: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+        run: |
+          linux='{"os":"ubuntu-latest","platform":"linux-x64"}'
+          windows='{"os":"windows-latest","platform":"win32-x64"}'
+          if [ -n "$SIGNING" ]; then echo "include=[$linux,$windows]"; else echo "include=[$linux]"; fi >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux-x64
-          - os: windows-latest
-            platform: win32-x64
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -192,8 +208,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="desktop-${SHA:0:12}"
+          # A platform that was not built leaves no files behind.
+          shopt -s nullglob
           FILES=(dist-desktop/manifest.json dist-desktop/manifest.json.sig dist-desktop/app-*.tar.gz dist-desktop/*.exe dist-desktop/*.AppImage dist-desktop/latest*.yml)
-          gh release create "$TAG" "${FILES[@]}" --target "$SHA" --title "UCCH Native $VERSION" --notes "Build of $SHA." --latest=false
+          # Built before, when the run is started again for the same commit.
+          if gh release view "$TAG" >/dev/null 2>&1; then gh release upload "$TAG" "${FILES[@]}" --clobber
+          else gh release create "$TAG" "${FILES[@]}" --target "$SHA" --title "UCCH Native $VERSION" --notes "Build of $SHA." --latest=false; fi
           gh release view desktop-latest >/dev/null 2>&1 || gh release create desktop-latest --title "UCCH Native (latest)" --notes "Always the newest build." --latest
           gh release upload desktop-latest "${FILES[@]}" --clobber
           # Drop assets of earlier builds from the rolling release.

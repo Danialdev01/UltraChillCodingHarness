@@ -186,11 +186,6 @@ export function ProviderSettings() {
   const [login, setLogin] = React.useState<{ program: LoginProgram; profileId?: string } | null>(null)
   const [accounts, setAccounts] = React.useState<AgentAccount[] | null>(null)
   const [selected, setSelected] = React.useState<ListedId | null>(null)
-  React.useEffect(() => {
-    if (!local) return
-    const login = new URLSearchParams(window.location.search).get("login")
-    if (login === "claude" || login === "codex" || login === "antigravity") setSelected(login)
-  }, [local])
   const isServerAdmin = useMe()?.isServerAdmin ?? false
   const [updating, setUpdating] = React.useState(false)
   const [updateResults, setUpdateResults] = React.useState<HarnessUpdateResult[] | null>(null)
@@ -262,7 +257,7 @@ export function ProviderSettings() {
         {/* A: header row */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 id="providers-heading" className="text-lg font-semibold">
-            {local ? "AI providers on this device" : "AI providers"}
+            {local ? "AI sign-ins on this computer" : "AI providers"}
           </h1>
           <div className="flex items-center gap-1">
             {isServerAdmin && <UpdateHarnessesButton busy={updating} onRun={() => void runUpdate()} />}
@@ -285,7 +280,7 @@ export function ProviderSettings() {
 
         {local && (
           <p className="text-muted-foreground text-sm">
-            Sign in to Claude Code, Codex and Antigravity separately on this device. These logins stay here and apply to local projects.
+            Sign in to Claude Code, Codex and Antigravity separately on this computer. These logins stay here and are used by sessions that run on it.
           </p>
         )}
         {(updateResults || updateError) && (
@@ -929,11 +924,11 @@ function CodexRows({ card, accounts, compact, onLogin, onChanged }: CliRowsProps
 }
 
 function NativeRows({ onChanged }: { onChanged: () => void }) {
-  if (useDesktopSide() === "local" && desktopBridge()?.openAccount) {
+  if (useDesktopSide() === "local") {
     return (
       <div className="flex flex-col items-start gap-3 border-t px-5 py-4">
-        <p className="text-muted-foreground text-sm">OpenRouter and AnonRouter use your cloud account. Requests send prompts and relevant project context through UCCH even when sync is off. Tools run on this device.</p>
-        <Button variant="outline" size="sm" onClick={() => void desktopBridge()?.openAccount?.("/setting/ai-provider")}>Manage cloud API keys</Button>
+        <p className="text-muted-foreground text-sm">OpenRouter and AnonRouter use your cloud account. Requests send prompts and relevant project context through UCCH even when sync is off. Tools run on this computer.</p>
+        <Button variant="outline" size="sm" onClick={() => void desktopBridge()?.openAccount("/setting/ai-provider")}>Manage cloud API keys</Button>
       </div>
     )
   }

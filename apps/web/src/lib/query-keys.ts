@@ -56,6 +56,8 @@ export const qk = {
     workspace: (workspaceHash: string, projectHash: string | null) => ["tasks", "ws", workspaceHash, projectHash] as const,
     one: (id: string) => ["tasks", "one", id] as const,
     counts: () => ["tasks", "counts"] as const,
+    /** Not under "tasks": a change to a task does not change what its files say. */
+    referenceText: (projectHash: string, kind: string, id: string) => ["task-reference-text", projectHash, kind, id] as const,
   },
   notes: {
     all: ["notes"] as const,

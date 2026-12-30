@@ -55,6 +55,21 @@ describe("TurnSupervisor", () => {
     expect(said).toMatchObject([{ action: "nudge", finding: { problem: "loop" } }]);
   });
 
+  it("leaves an agent alone while its checks are queued or running, and does not count their time", () => {
+    const { supervisor, said, later } = setup();
+    const checks = (stage: "queued" | "running" | "done") =>
+      supervisor.observe({ type: "agent.checks_progress", threadId: THREAD, turnId: TURN, stage } as DomainEvent);
+    checks("queued");
+    later(20 * MIN);
+    checks("running");
+    later(40 * MIN);
+    checks("done");
+    later(5 * MIN);
+    expect(said).toEqual([]);
+    later(6 * MIN);
+    expect(said).toMatchObject([{ action: "nudge", finding: { problem: "quiet" } }]);
+  });
+
   it("catches a short cycle of different calls", () => {
     const { said, call } = setup();
     for (let i = 0; i < 3; i++) {

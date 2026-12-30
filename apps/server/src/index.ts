@@ -1315,6 +1315,7 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
       // One queue for every turn's checks on this server (plan15 Phase 1).
       // In a run's thread, its open features stand in for the progress file's items (plan15 L2).
       run: async (input) => runDoneGate({ ...input, queue: gateQueue, run: (await runDriver.gateItems(input.threadId).catch(() => null)) ?? undefined }),
+      budgetMs: config.GATE_MAX_SECONDS * 1000,
       diagnose,
       followUp: (request) => sessionQueue.followUp(request),
     },

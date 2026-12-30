@@ -6,9 +6,6 @@ import { ComposerGlassSettings } from "@/components/composer-glass-settings"
 import { ContextHandoffSettings } from "@/components/context-handoff-settings"
 import { ChatViewSettings, CreditsVisibilitySettings, WidgetPromptSettings } from "@/components/chat-view-settings"
 import { DefaultSettings } from "@/components/default-settings"
-import { CloudSetting } from "@/components/cloud-setting"
-import { ComputerChecks } from "@/components/computer-checks"
-import { ComputerWorkSettings } from "@/components/computer-work"
 import { SessionBranchSettings } from "@/components/session-branch-settings"
 import { FontSizeSettings, LineHeightSettings, MobileFontSizeSettings, TreeFontSizeSettings } from "@/components/font-size-settings"
 import { KeybindingSettings } from "@/components/keybinding-settings"
@@ -23,7 +20,7 @@ import { ThemePresets } from "@/components/theme-presets"
 import { ThemeSettings } from "@/components/theme-settings"
 import { TypographySettings } from "@/components/typography-settings"
 import { WritingAssistSettings } from "@/components/writing-assist-settings"
-import { settingsPageHref, type SettingsPageId } from "@/lib/sections"
+import type { SettingsPageId } from "@/lib/sections"
 
 /**
  * The body of one Settings page.
@@ -38,24 +35,14 @@ import { settingsPageHref, type SettingsPageId } from "@/lib/sections"
 export function SettingsPage({ page }: { page: SettingsPageId }) {
   switch (page) {
     case "account":
-      return (
-        <div className="flex flex-col gap-8">
-          <CloudSetting title="Account" path={settingsPageHref("account")}>
-            <AccountSettings />
-          </CloudSetting>
-          <ComputerWorkSettings />
-          <ComputerChecks />
-        </div>
-      )
+      return <AccountSettings />
     case "skills":
       return <SkillsPage />
     case "preferences":
       return (
         <div className="flex flex-col gap-8">
-          <CloudSetting title="Sessions and default model" path={settingsPageHref("preferences")}>
-            <DefaultSettings />
-            <SessionBranchSettings />
-          </CloudSetting>
+          <DefaultSettings />
+          <SessionBranchSettings />
           <AgentPermissionSettings />
           <ContextHandoffSettings />
           <SkillUsageSettings />

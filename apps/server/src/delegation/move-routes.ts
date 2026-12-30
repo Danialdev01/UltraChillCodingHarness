@@ -83,7 +83,7 @@ export function registerMoveRoutes(app: FastifyInstance, deps: MoveRouteDeps): v
           ? "This session cannot be moved."
           : leaving.refusal;
     return {
-      machines: await service.destinations(principal.userId),
+      machines: service.destinations(),
       refusal,
       busy: leaving ? await leave.busy(session.id) : false,
       move,
@@ -99,7 +99,7 @@ export function registerMoveRoutes(app: FastifyInstance, deps: MoveRouteDeps): v
     if (!deps.enabled) return reply.code(409).send({ error: "Moving sessions between computers is turned off here." });
     if (!theirs(found)) return reply.code(403).send({ error: "Only the person who started this session can move it to a computer." });
     const { principal, threadId, title } = found;
-    const machine = await service.destination(principal.userId, body.data.to);
+    const machine = service.destination(body.data.to);
     if (!machine) return reply.code(404).send({ error: "That computer is not yours, or was signed out." });
     if (machine.blocked) return reply.code(409).send({ error: machine.blocked });
     const session = await leave.session(threadId);

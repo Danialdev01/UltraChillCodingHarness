@@ -3,7 +3,7 @@ import type { SessionDestinations } from "@ucch/protocol"
 import type { ServerChoice } from "@/lib/project-server"
 import type { SessionMove } from "@/lib/session-move"
 
-/** Somewhere a session can go: another server of this UCCH, or another UCCH (a computer, the cloud). */
+/** Somewhere a session can go: another server of this UCCH, or another UCCH (the cloud, from a computer). */
 export interface MovePlace {
   /** For the list: servers and computers have ids of their own kinds. */
   key: string
@@ -40,6 +40,6 @@ export function movePlaces(
     stopped:
       leave?.refusal ??
       move?.refusal ??
-      "There is nowhere to move it to. Link a computer by signing in to UCCH's desktop app, or ask an admin to add a server.",
+      "There is nowhere to move it to. Ask an admin to add a server.",
   }
 }

@@ -84,6 +84,8 @@ interface Watch {
   checkIns: number;
   /** Frozen by the resource governor: quiet on purpose. */
   paused: boolean;
+  /** Its checks are queued or running since then: the agent has nothing to say until they answer. */
+  checkingSince: number | null;
   stopped: boolean;
 }
 
@@ -113,6 +115,7 @@ export class TurnSupervisor {
       nudged: null,
       checkIns: 0,
       paused: false,
+      checkingSince: null,
       stopped: false,
     };
     this.#watches.set(threadId, watch);
@@ -135,6 +138,15 @@ export class TurnSupervisor {
     watch.lastActivity = this.#now();
     // Anything from the agent answers a nudge for being quiet.
     if (watch.nudged?.problem === "quiet") watch.nudged = null;
+    if (event.type === "agent.checks_progress") {
+      if (event.stage !== "done") watch.checkingSince ??= watch.lastActivity;
+      else if (watch.checkingSince !== null) {
+        // The checks' time is not the agent's: it does not bring a check-in closer.
+        watch.startedAt += watch.lastActivity - watch.checkingSince;
+        watch.checkingSince = null;
+      }
+      return;
+    }
     if (event.type === "turn.paused") watch.paused = true;
     else if (event.type === "turn.resumed") watch.paused = false;
     if (event.type === "agent.tool_use") {
@@ -161,8 +173,8 @@ export class TurnSupervisor {
     const now = this.#now();
     for (const watch of [...this.#watches.values()]) {
       if (watch.stopped) continue;
-      // Frozen for the server's limits: its quiet is the governor's doing.
-      if (watch.paused) {
+      // Frozen for the server's limits, or waiting for its checks: its quiet is not the agent's doing.
+      if (watch.paused || watch.checkingSince !== null) {
         watch.lastActivity = now;
         continue;
       }

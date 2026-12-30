@@ -5,8 +5,8 @@ import { join } from "node:path";
 import Fastify from "fastify";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { threads, turns } from "@ucch/db";
-import type { DelegateMethod, DomainEvent } from "@ucch/protocol";
+import { projectDevices, threads, turns } from "@ucch/db";
+import { LOCAL_NODE_ID, type DelegateMethod, type DomainEvent } from "@ucch/protocol";
 import { TEST_DATABASE_AVAILABLE } from "../runs/test-db.js";
 import { treeFor } from "../trees.js";
 import { moveStatus, type LeaveDeps } from "./leave.js";
@@ -398,6 +398,9 @@ describe.runIf(TEST_DATABASE_AVAILABLE)("a session that moves from a laptop to t
       room: async () => null, route: async () => ({ provider: "claude", model: "claude-opus-5-6" }), audit: () => {}, leave: leaveDeps,
       notify: async () => {}, deliver: () => {}, onPhase: () => {}, onError: (error) => void laptop.errors.push(error),
     });
+    // The window of this computer lists it with its folder and repository, and the cloud's own work not at all.
+    await laptop.db.insert(projectDevices).values({ projectId: laptop.projectId, nodeId: LOCAL_NODE_ID, localPath: laptop.project, state: "in_sync" });
+    expect(await service.projectsHere()).toMatchObject([{ id: laptop.projectId, path: laptop.project, repo: "example.com/acme/app", cloudProjectId: null, sessions: [{ id: threadId, hash }] }]);
     const app = Fastify();
     let who = laptop.principal;
     let write = true;

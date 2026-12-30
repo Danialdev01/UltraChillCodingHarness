@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { open, readFile } from "node:fs/promises";
-import { arch, hostname, release } from "node:os";
+import { mkdir, open, readFile, realpath, stat } from "node:fs/promises";
+import { arch, homedir, hostname, release } from "node:os";
 import { join } from "node:path";
-import { app, BaseWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, session, shell, Tray, WebContentsView } from "electron";
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, session, shell, Tray, WebContentsView } from "electron";
 import electronUpdater from "electron-updater";
-import { accountErrorPage, accountNavigation, accountPermission, changeServerUrl, openLocalUrl } from "./account.js";
+import { accountErrorPage, accountNavigation, accountPermission, changeServerUrl } from "./account.js";
+import { cloudProjects, folderName, folderRefusal, isHere, withCloud, type CloudProject, type ComputerProject, type LocalProject } from "./computer.js";
 import { checkServer, connectPage } from "./connect.js";
 import { nativeSync } from "./native-sync.js";
 import { CloudImports, type ImportInput } from "./cloud-import.js";
@@ -13,7 +14,8 @@ import { CloudSession, type CloudFetch } from "./cloud-session.js";
 import { forgetDeviceKey, loadOrCreateDeviceKey, type DeviceKey } from "./keys.js";
 import { isRuntimeUrl, localHeaders } from "./local-request.js";
 import { layoutFor } from "./layout.js";
-import { cloudPath, creationPath, listProjects, moveFrom, peerPath, workspaceOf, type PeerList, type PeerPlaces } from "./peer.js";
+import { cloudPath } from "./peer.js";
+import type { ComputerLink } from "./peer-bridge.js";
 import { UtilityRuntime } from "./runtime.js";
 import { loadSettings, saveSettings, type ShellSettings } from "./settings.js";
 import { describeOs, signIn } from "./sign-in.js";
@@ -27,9 +29,11 @@ import type { UpdateStatus } from "./update/status.js";
 /**
  * UCCH Native's main process (plan14 Architecture, §1, §6, §8): one
  * instance, a tray icon, one window, and the two update layers. The window
- * holds two pages and shows one: the cloud account, where the person signs
- * in, and this computer's projects, served by the local runtime. The local
- * page opens only for the account that owns this computer's projects.
+ * shows the cloud account, as a browser does; there is no local mode. The
+ * local runtime works in the background, for sessions that run on this
+ * computer. What only its owner may decide -- who may use it, its sign-ins,
+ * its folders -- is in a second, small window the runtime serves, which
+ * opens only for the account that owns this computer.
  *
  * Build-time constants (esbuild `define`): the suggested main URL, the release
  * repository, the release public key and the link protocol.
@@ -50,15 +54,19 @@ const HIDDEN_START = process.argv.includes("--hidden");
 
 const layout = layoutFor(app.getPath("userData"));
 const log = (message: string) => console.log(`[ucch] ${message}`);
-const idle = new IdleTracker();
+/** A clone, or a folder being opened, for `connectProject`. */
+let opening = 0;
+const idle = new IdleTracker({ busy: () => opening > 0 || imports.running });
 let settings: ShellSettings;
 let deviceKey: DeviceKey;
 let window: BaseWindow | null = null;
-/** The page of this computer's projects: the local runtime, with the full preload. */
-let localView: WebContentsView | null = null;
+/** "This computer" (`/computer` of the local runtime), with the full preload. */
+let computerWindow: BrowserWindow | null = null;
+/** The cloud project that window was opened to connect. */
+let connecting: string | null = null;
 /** The cloud account: a remote site, so a small preload and cookies of its own. */
 let cloudView: WebContentsView | null = null;
-/** "Which server?" (connect.ts), over the other two while it is open. */
+/** "Which server?" (connect.ts), over the cloud page while it is open. */
 let connectView: WebContentsView | null = null;
 let tray: Tray | null = null;
 let quitting = false;
@@ -78,16 +86,13 @@ if (process.platform === "linux" && !/KDE/i.test(process.env.XDG_CURRENT_DESKTOP
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => showLastView());
+  app.on("second-instance", () => showWindow());
   void app.whenReady().then(boot).catch((error: unknown) => {
     log(`failed to start: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
     if (SMOKE) app.exit(1);
     else dialog.showErrorBox("UCCH could not start", error instanceof Error ? error.message : String(error));
   });
 }
-
-/** The headless runtime's latest `link-state`, for the web app's offline indicator. */
-let linkState: { online: boolean; queuedUsage: number; outboxFull: boolean } | null = null;
 
 /** What the cloud has done on this computer now, for the tray (plan17 Phase 6). */
 let cloudWork = { waiting: 0, running: 0 };
@@ -98,12 +103,13 @@ function showCloudWork(message: unknown): void {
   if (tray) refreshTray();
 }
 
-/** Someone's word is needed: said outside the window too, which may be closed. Allowing it happens only in the window. */
+/** Someone's word is needed: said outside the app too, which may be hidden. Allowing it happens only in this computer's window. */
 function askCloudWork(message: unknown): void {
   const { title, body } = message as { title?: unknown; body?: unknown };
+  if (window?.isVisible()) showComputer();
   if (!Notification.isSupported()) return;
   const notice = new Notification({ title: String(title ?? "").slice(0, 100), body: String(body ?? "").slice(0, 500) });
-  notice.on("click", () => showLocal("/"));
+  notice.on("click", () => showComputer());
   notice.show();
 }
 
@@ -113,14 +119,12 @@ const runtime = new UtilityRuntime({
   device: () => (settings?.device && settings.mainUrl && secureDeviceKey() ? { nodeId: settings.device.nodeId, keyPem: deviceKey.privateKeyPem, mainUrl: settings.mainUrl } : null),
   onMessage: (message) => {
     idle.onMessage(message);
-    const m = message as { type?: string; protocol?: number; online?: unknown; queuedUsage?: unknown; outboxFull?: unknown };
+    const m = message as { type?: string; protocol?: number };
     if (m?.type === "device-revoked") void forgetDevice(true);
-    if (m?.type === "link-state") linkState = { online: m.online === true, queuedUsage: Number(m.queuedUsage) || 0, outboxFull: m.outboxFull === true };
     if (m?.type === "sync-approval") void approveSync(message).catch((error: unknown) => log(`sync approval: ${String(error)}`));
     if (m?.type === "delegate-activity") showCloudWork(message);
     if (m?.type === "delegate-consent") askCloudWork(message);
     if (m?.type === "reset") {
-      linkState = null;
       cloudWork = { waiting: 0, running: 0 };
       if (tray) refreshTray();
     }
@@ -132,7 +136,7 @@ const runtime = new UtilityRuntime({
       if (outcome === "restart" && !quitting) {
         await runtime.stop();
         await layers.startCurrent();
-        localView?.webContents.reload();
+        if (computerWindow) loadComputer(computerWindow);
       }
     });
   },
@@ -146,8 +150,8 @@ const layers = new AppLayerManager({
   repo: RELEASE_REPO,
   log: { info: log, warn: log },
   onSwapped: (layer) => {
-    if (localView) void loadLocal("/");
-    localView?.webContents.send("ucch:updated", { sha: layer.sha, version: layer.version, changelog: `https://github.com/${RELEASE_REPO}/commits/${layer.sha}` });
+    log(`running ${layer.version}`);
+    if (computerWindow) loadComputer(computerWindow);
   },
   onRolledBack: (sha, reason) => log(`rolled back ${sha.slice(0, 12)}: ${reason}`),
 });
@@ -178,7 +182,7 @@ async function boot(): Promise<void> {
   createTray();
   createMenu();
   registerIpc();
-  if (showWhenStarted) showLastView();
+  if (showWhenStarted) showWindow();
   startUpdates();
   powerMonitor.on("resume", () => {
     runtime.postHeadless({ type: "check-link" });
@@ -224,17 +228,19 @@ function startUpdates(): void {
     shellVersion: app.getVersion(),
     log: { info: log, warn: log },
     onStatus: sendUpdateStatus,
+    restart: () => void restartForUpdate(),
+    working: () => idle.working,
   });
   scheduler.start();
 }
 
 function sendUpdateStatus(status: UpdateStatus): void {
-  for (const view of [localView, cloudView]) view?.webContents.send("ucch:update-status", status);
+  for (const page of [cloudView, computerWindow]) page?.webContents.send("ucch:update-status", status);
 }
 
 function checkForUpdates(): void {
   if (scheduler) void scheduler.checkNow();
-  else sendUpdateStatus({ state: "error", message: "This copy was built from source, so it cannot update itself. Run the install script again to update." });
+  else sendUpdateStatus({ state: "error", message: "This copy was built from source, so it cannot update itself. Install the released version once, from the download page. After that, updates work here." });
 }
 
 /** Installs the downloaded shell and starts it again. */
@@ -316,23 +322,15 @@ async function syncAccount(): Promise<void> {
   await cloud.refresh();
   if (changingServer) return;
   if (cloud.access !== "owner") {
-    cloudProjects = [];
-    places.cloud.clear();
-    places.local.clear();
-    closeLocal();
-    // Hidden in the tray, the next opening checks for itself (showLastView).
-    if (settings.view === "local" && window?.isVisible()) showCloud();
+    accountProjects = null;
+    closeComputer();
     return;
   }
   if (cloud.profile) runtime.setProfile(cloud.profile);
-  if (cloud.online && cloud.profile) await linkDevice().catch((error: unknown) => log(`linking failed: ${String(error)}`));
-}
-
-function closeLocal(): void {
-  if (!localView) return;
-  window?.contentView.removeChildView(localView);
-  localView.webContents.close();
-  localView = null;
+  if (cloud.online && cloud.profile) {
+    await linkDevice().catch((error: unknown) => log(`linking failed: ${String(error)}`));
+    await offerImport().catch((error: unknown) => log(`import offer: ${String(error)}`));
+  }
 }
 
 let linkChecked = false;
@@ -354,18 +352,20 @@ async function linkDevice(): Promise<void> {
   log(`this computer was not linked: ${result.error ?? "unknown"}`);
   if (!secureDeviceKey() && !keychainWarned) {
     keychainWarned = true;
-    dialog.showErrorBox("This computer is not linked to your account", `${result.error}. Your projects on this computer still open, but device synchronization is unavailable.`);
+    dialog.showErrorBox("This computer is not linked to your account", `${result.error}. Your cloud projects still open, but sessions cannot run on this computer.`);
   }
 }
 
 // -- The window ------------------------------------------------------------------
 
-/** Opens what was open last; a launch still in progress shows it once the runtime is up. */
-function showLastView(): void {
+/** Opens the app; a launch still in progress shows it once the runtime is up. */
+function showWindow(): void {
   if (!runtimeStarted) showWhenStarted = true;
-  else if (settings.view === "local" && settings.mainUrl && cloud.access === "owner") showLocal();
   else showCloud();
 }
+
+/** A window went away. While the other is open, an update still waits for a quiet minute: a sign-in may be under way in it. */
+const showsNothing = () => idle.setHidden(!computerWindow && !window?.isVisible());
 
 function ensureWindow(): BaseWindow {
   if (window) return window;
@@ -388,18 +388,17 @@ function ensureWindow(): BaseWindow {
     made.hide();
   });
   made.on("hide", () => {
-    idle.setHidden(true);
+    showsNothing();
     scheduler?.onHidden();
   });
   made.on("show", () => idle.setHidden(false));
   made.on("closed", () => {
     window = null;
     // A BaseWindow does not close its views' pages itself.
-    for (const view of [localView, cloudView, connectView]) view?.webContents.close();
-    localView = null;
+    for (const view of [cloudView, connectView]) view?.webContents.close();
     cloudView = null;
     connectView = null;
-    idle.setHidden(true);
+    showsNothing();
   });
   return made;
 }
@@ -407,23 +406,18 @@ function ensureWindow(): BaseWindow {
 function fitViews(): void {
   if (!window) return;
   const [width = 0, height = 0] = window.getContentSize();
-  for (const view of [localView, cloudView, connectView]) view?.setBounds({ x: 0, y: 0, width, height });
+  for (const view of [cloudView, connectView]) view?.setBounds({ x: 0, y: 0, width, height });
 }
 
-function showSide(view: ShellSettings["view"]): void {
+function showCloudView(): void {
   const target = ensureWindow();
   closeConnect();
-  cloudView?.setVisible(view === "account");
-  localView?.setVisible(view === "local");
+  cloudView?.setVisible(true);
   fitViews();
-  if (settings.view !== view) {
-    settings.view = view;
-    void saveSettings(layout.settings, settings);
-  }
   if (target.isMinimized()) target.restore();
   target.show();
   target.focus();
-  (view === "local" ? localView : cloudView)?.webContents.focus();
+  cloudView?.webContents.focus();
 }
 
 /**
@@ -436,7 +430,7 @@ function showCloud(path?: string): void {
   const origin = mainOrigin();
   if (cloudView) {
     if (path) void cloudView.webContents.loadURL(origin + path).catch(() => {});
-    showSide("account");
+    showCloudView();
     return;
   }
   const view = new WebContentsView({
@@ -453,11 +447,6 @@ function showCloud(path?: string): void {
     return { action: "deny" };
   });
   const guard = (event: { preventDefault(): void }, url: string) => {
-    if (url === openLocalUrl(origin) && contents.getURL().startsWith("data:")) {
-      event.preventDefault();
-      if (cloud.access === "owner") showLocal();
-      return;
-    }
     if (url === changeServerUrl(origin) && contents.getURL().startsWith("data:")) {
       event.preventDefault();
       showConnect();
@@ -472,22 +461,14 @@ function showCloud(path?: string): void {
   contents.on("will-redirect", (event) => {
     if (event.isMainFrame) guard(event, event.url);
   });
-  // No connection at launch: straight to the work that needs none. Asked for later, the reason is shown.
-  let launching = path === undefined;
-  contents.on("did-finish-load", () => {
-    launching = false;
-  });
   contents.on("did-fail-load", (_event, code, reason, _url, isMainFrame) => {
     // -3: a load replaced by the next one.
     if (!isMainFrame || code === -3) return;
-    const local = cloud.access === "owner";
-    if (launching && local) showLocal();
-    launching = false;
-    void contents.loadURL(accountErrorPage(origin, reason, local));
+    void contents.loadURL(accountErrorPage(origin, reason));
   });
   // did-fail-load shows the failure.
   contents.loadURL(origin + (path ?? "/")).catch(() => {});
-  showSide("account");
+  showCloudView();
 }
 
 // -- Which server ------------------------------------------------------------------
@@ -516,7 +497,6 @@ function showConnect(): void {
     void view.webContents.loadURL(connectPage({ value: settings.mainUrl ?? SUGGESTED_MAIN, canCancel: settings.mainUrl !== null })).catch(() => {});
   }
   cloudView?.setVisible(false);
-  localView?.setVisible(false);
   fitViews();
   if (target.isMinimized()) target.restore();
   target.show();
@@ -571,18 +551,15 @@ async function changeServer(origin: string): Promise<void> {
       cloudView.webContents.close();
       cloudView = null;
     }
-    closeLocal();
+    closeComputer();
     await accountSession().clearStorageData();
     await accountSession().clearCache();
     cloud.reset();
     imports.clear();
-    cloudProjects = [];
-    places.cloud.clear();
-    places.local.clear();
+    accountProjects = null;
     linkChecked = false;
     keychainWarned = false;
-    linkState = null;
-    Object.assign(settings, { mainUrl: origin, owner: null, signedInAs: null, view: "account", linkPaused: false } satisfies Partial<ShellSettings>);
+    Object.assign(settings, { mainUrl: origin, owner: null, signedInAs: null, importOffered: false, linkPaused: false } satisfies Partial<ShellSettings>);
     await saveSettings(layout.settings, settings);
     refreshTray();
   } finally {
@@ -590,40 +567,66 @@ async function changeServer(origin: string): Promise<void> {
   }
 }
 
-async function loadLocal(path: string): Promise<void> {
-  await localView?.webContents.loadURL(runtime.origin + path).catch((error: unknown) => log(`window failed to load: ${String(error)}`));
+// -- This computer's own window ------------------------------------------------------
+
+function loadComputer(target: BrowserWindow): void {
+  void target.loadURL(`${runtime.origin}/computer`).catch((error: unknown) => log(`this computer's window failed to load: ${String(error)}`));
 }
 
-/** This computer's projects. Callers have checked that their owner is signed in. */
-function showLocal(path?: string): void {
-  if (localView) {
-    if (path) void loadLocal(path);
-    showSide("local");
+function closeComputer(): void {
+  computerWindow?.destroy();
+  computerWindow = null;
+  connecting = null;
+  showsNothing();
+}
+
+/** What only this computer's owner may decide. The cloud page can ask for it to open, and for nothing in it. */
+function showComputer(project: string | null = null): void {
+  if (!runtimeStarted || cloud.access !== "owner") return showWindow();
+  if (project) connecting = project;
+  if (computerWindow) {
+    computerWindow.webContents.send("ucch:computer-changed");
+    if (computerWindow.isMinimized()) computerWindow.restore();
+    computerWindow.show();
+    computerWindow.focus();
     return;
   }
-  const view = new WebContentsView({
+  const made = new BrowserWindow({
+    width: 860,
+    height: 820,
+    minWidth: 480,
+    minHeight: 480,
+    title: "This computer",
+    backgroundColor: "#0b0b0c",
+    autoHideMenuBar: true,
     webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  localView = view;
-  view.setBackgroundColor("#0b0b0c");
-  ensureWindow().contentView.addChildView(view);
-  const contents = view.webContents;
+  computerWindow = made;
+  made.on("page-title-updated", (event) => event.preventDefault());
+  made.on("closed", () => {
+    if (computerWindow !== made) return;
+    computerWindow = null;
+    connecting = null;
+    showsNothing();
+  });
+  idle.setHidden(false);
+  const contents = made.webContents;
   // Links out of the app open in the default browser, never in this window.
   contents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url) && !isRuntimeUrl(url, runtime.origin)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  contents.on("will-redirect", (event, url) => {
-    if (!isRuntimeUrl(url, runtime.origin)) event.preventDefault();
+  const guard = (event: { preventDefault(): void }, url: string) => {
+    // The runtime serves the whole app; this window is for its one page.
+    if (isRuntimeUrl(url, runtime.origin) && new URL(url).pathname === "/computer") return;
+    event.preventDefault();
+    if (/^https?:\/\//.test(url) && !isRuntimeUrl(url, runtime.origin)) void shell.openExternal(url);
+  };
+  contents.on("will-navigate", guard);
+  contents.on("will-redirect", (event) => {
+    if (event.isMainFrame) guard(event, event.url);
   });
-  contents.on("will-navigate", (event, url) => {
-    if (!isRuntimeUrl(url, runtime.origin)) {
-      event.preventDefault();
-      if (/^https?:\/\//.test(url)) void shell.openExternal(url);
-    }
-  });
-  void loadLocal(path ?? "/");
-  showSide("local");
+  loadComputer(made);
 }
 
 function createMenu(): void {
@@ -634,74 +637,136 @@ function createMenu(): void {
 
 // -- Between the two pages -----------------------------------------------------------
 
-type Side = PeerList["side"];
-const places: Record<Side, PeerPlaces> = { cloud: new Map(), local: new Map() };
-/** The cloud's list as last read, still named in the sidebar while offline. */
-let cloudProjects: PeerList["projects"] = [];
+type Side = "cloud" | "local";
+
+/** The account's projects as last read: asked for by each open dialog, so kept for a moment. */
+let accountProjects: { at: number; list: CloudProject[] } | null = null;
+
+async function cloudList(fresh = false): Promise<CloudProject[]> {
+  if (!fresh && accountProjects && Date.now() - accountProjects.at < 15_000) return accountProjects.list;
+  const list = await cloudProjects(getJson(cloudFetch));
+  accountProjects = { at: Date.now(), list };
+  return list;
+}
+
+const localProjects = async () => ((await getJson(localFetch)("/api/native/delegation/projects")) as { projects: LocalProject[] }).projects;
+
+/** What this computer's window shows. Offline, which projects are in the cloud is not known. */
+async function computerState(): Promise<{ offline: boolean; projects: ComputerProject[]; connect: { hash: string; name: string; repo: string | null } | null; folder: string }> {
+  const [local, listed] = await Promise.all([localProjects(), cloudList().catch(() => null)]);
+  const wanted = connecting ? listed?.find((project) => project.hash === connecting) : undefined;
+  return {
+    offline: listed === null,
+    projects: withCloud(local, listed ?? []),
+    connect: wanted && !isHere(wanted, local) ? { hash: wanted.hash, name: wanted.name, repo: wanted.repoUrl } : null,
+    folder: projectsDir(),
+  };
+}
+
+const projectsDir = () => settings.projectsDir ?? join(homedir(), "UCCH");
+
+/** For the cloud page's new-session dialog. It learns whether its project is here, never where. */
+async function computerFor(hash: unknown): Promise<ComputerLink | null> {
+  if (cloud.access !== "owner" || !settings.device) return null;
+  const { nodeId, name } = settings.device;
+  const [listed, local, work] = await Promise.all([
+    cloudList(),
+    localProjects(),
+    getJson(localFetch)("/api/native/delegation") as Promise<{ enabled: boolean; grants: { projectId: string | null; remoteApproval: boolean }[] }>,
+  ]);
+  const project = listed.find((p) => p.hash === hash);
+  if (!project) return null;
+  const here = local.filter((p) => isHere(project, [p]));
+  // The project's own permission comes before the one for all, as when work arrives (`grants.ts`).
+  const grant = work.grants.find((g) => here.some((p) => p.id === g.projectId)) ?? work.grants.find((g) => g.projectId === null);
+  const allowed = work.enabled && grant?.remoteApproval === true;
+  return { nodeId, name, connected: here.length > 0, allowed };
+}
+
+/** Gives a cloud project a folder on this computer: a clone, or one the person picks. The address comes from the account, never from a page. */
+async function connectProject(hash: unknown, how: unknown): Promise<boolean> {
+  if (cloud.access !== "owner") throw new Error("Sign in to your cloud account first");
+  const project = (await cloudList(true)).find((p) => p.hash === hash);
+  if (!project) throw new Error("That project is no longer in your cloud account");
+  const workspaceId = ((await getJson(localFetch)("/api/bootstrap")) as { activeWorkspaceId: string | null }).activeWorkspaceId;
+  if (!workspaceId) throw new Error("UCCH is not ready on this computer. Restart it and try again");
+  if (how === "clone") {
+    if (!project.repoUrl) throw new Error(folderRefusal(null, project)!);
+    const parent = projectsDir();
+    await mkdir(parent, { recursive: true });
+    const name = folderName(project);
+    if (await stat(join(parent, name)).then(() => true, () => false)) {
+      throw new Error(`There is already a folder at ${join(parent, name)}. Choose “Use a folder I have” if it is this project, or move it away first`);
+    }
+    opening++;
+    try {
+      await openFolder(parent, workspaceId, false, { name, remote: project.repoUrl });
+    } finally {
+      opening--;
+    }
+  } else {
+    const path = await pickFolder();
+    if (!path) return false;
+    const git = (...args: string[]) => promisify(execFile)("git", ["-C", path, ...args], { windowsHide: true, timeout: 10_000 }).then(({ stdout }) => stdout.trim(), () => null);
+    const [origin, top] = await Promise.all([git("remote", "get-url", "origin"), git("rev-parse", "--show-toplevel")]);
+    // Compared as the disk knows them: git resolves links, and writes Windows paths its own way.
+    const inside = top !== null && (await realpath(top)) !== (await realpath(path));
+    const refusal = folderRefusal(origin, project, inside ? top : null);
+    if (refusal) throw new Error(refusal);
+    await openFolder(path, workspaceId, false);
+  }
+  connecting = null;
+  return true;
+}
+
+let offering = false;
+
+/** Once: projects from the time of local mode, which are in no cloud project, are shown with a way to import them. */
+async function offerImport(): Promise<void> {
+  if (settings.importOffered || offering || !window?.isVisible()) return;
+  offering = true;
+  try {
+    const projects = withCloud(await localProjects(), await cloudList(true));
+    settings.importOffered = true;
+    await saveSettings(layout.settings, settings);
+    if (projects.some((project) => !project.cloud)) showComputer();
+  } finally {
+    offering = false;
+  }
+}
 
 /** Which of the two pages is asking. Anything else -- a frame, another site, an error page -- is refused. */
 function sideOf(event: Electron.IpcMainInvokeEvent): Side {
   const frame = event.senderFrame;
   if (frame && frame === event.sender.mainFrame) {
-    if (event.sender === localView?.webContents && isRuntimeUrl(frame.url, runtime.origin)) return "local";
+    if (event.sender === computerWindow?.webContents && isRuntimeUrl(frame.url, runtime.origin)) return "local";
     if (event.sender === cloudView?.webContents && accountNavigation(frame.url, mainOrigin()) === "here" && URL.parse(frame.url)?.origin === mainOrigin()) return "cloud";
   }
   throw new Error("Invalid sender");
-}
-
-async function peersFor(side: Side): Promise<PeerList> {
-  if (side === "cloud") {
-    if (cloud.access !== "owner") await cloud.refresh();
-    if (cloud.access !== "owner") return { side: "local", unavailable: cloud.access, projects: [] };
-    const listed = await listProjects(getJson(localFetch), "all");
-    places.local = listed.places;
-    return { side: "local", unavailable: null, projects: listed.projects };
-  }
-  try {
-    const listed = await listProjects(getJson(cloudFetch), { workspace: cloudView ? workspaceOf(cloudView.webContents.getURL(), mainOrigin()) : null });
-    places.cloud = listed.places;
-    cloudProjects = listed.projects;
-    return { side: "cloud", unavailable: null, projects: cloudProjects };
-  } catch {
-    return { side: "cloud", unavailable: "offline", projects: cloudProjects };
-  }
-}
-
-async function openPeer(side: Side, input: unknown): Promise<void> {
-  const other = side === "cloud" ? "local" : "cloud";
-  if (other === "local" && cloud.access !== "owner") throw new Error("Sign in with the account that owns this computer's projects");
-  let path = peerPath(places[other], input);
-  if (!path) {
-    await peersFor(side);
-    path = peerPath(places[other], input);
-  }
-  if (!path) throw new Error("That project is no longer there");
-  if (other === "local") showLocal(path);
-  else showCloud(path);
 }
 
 function createTray(): void {
   const icon = nativeImage.createFromPath(join(process.resourcesPath, "icon.png"));
   tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon.resize({ width: 16, height: 16 }));
   tray.setToolTip("UCCH");
-  tray.on("click", () => showLastView());
+  tray.on("click", () => showWindow());
   refreshTray();
 }
 
 function refreshTray(): void {
   tray?.setContextMenu(
     Menu.buildFromTemplate([
-      { label: "Open UCCH", click: () => showLastView() },
+      { label: "Open UCCH", click: () => showWindow() },
+      { label: "This computer…", enabled: settings.mainUrl !== null, click: () => showComputer() },
       { type: "separator" },
-      ...(cloudWork.waiting ? [{ label: cloudWork.waiting === 1 ? "The cloud asks to run a task…" : `The cloud asks to run ${cloudWork.waiting} tasks…`, click: () => showLocal("/") }] : []),
+      ...(cloudWork.waiting ? [{ label: cloudWork.waiting === 1 ? "The cloud asks to run a task…" : `The cloud asks to run ${cloudWork.waiting} tasks…`, click: () => showComputer() }] : []),
       ...(cloudWork.running
         ? [
-            { label: cloudWork.running === 1 ? "1 task from the cloud is running" : `${cloudWork.running} tasks from the cloud are running`, click: () => showLocal("/setting/account") },
+            { label: cloudWork.running === 1 ? "1 task from the cloud is running" : `${cloudWork.running} tasks from the cloud are running`, click: () => showComputer() },
             { label: "Stop all", click: () => runtime.postServer({ type: "delegate-stop-all" }) },
           ]
         : []),
       ...(cloudWork.waiting || cloudWork.running ? [{ type: "separator" as const }] : []),
-      ...(settings.device ? [{ label: "Move a session to the cloud…", click: () => void moveFromTray() }] : []),
       { label: settings.device ? `Linked as ${settings.device.name}` : "Link this computer…", enabled: !settings.device, click: () => void linkFromTray() },
       { label: settings.mainUrl ? "Change server…" : "Choose server…", click: () => showConnect() },
       { label: "Check for updates", click: () => checkForUpdates() },
@@ -730,12 +795,6 @@ function refreshTray(): void {
 
 function secureDeviceKey(): boolean {
   return deviceKey.protected && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
-}
-
-/** Before the lid closes: opens the session on screen, or the last one, where it asks what goes along (plan17 D8). */
-async function moveFromTray(): Promise<void> {
-  const listed = await listProjects(getJson(localFetch), "all").catch(() => null);
-  showLocal((listed && moveFrom(localView?.webContents.getURL() ?? null, runtime.origin, listed)) ?? "/");
 }
 
 /** The tray has nowhere to show why linking failed, so it says so in a dialog. */
@@ -775,7 +834,6 @@ async function startSignIn(): Promise<{ ok: boolean; error?: string }> {
         });
         if (!approved.ok) throw new Error("Your account did not accept this computer");
       },
-      onCode: (started) => localView?.webContents.send("ucch:sign-in-code", { userCode: started.userCode, expiresAt: started.expiresAt }),
       signal: abort.signal,
     });
     if (result.status !== "approved") return { ok: false, error: result.status };
@@ -850,11 +908,8 @@ async function approveSync(message: unknown): Promise<void> {
   if (response === 1) runtime.postHeadless({ type: "sync-approved", projectId, path });
 }
 
-/** The folder last picked, so a page can only open what the person chose in the system dialog. */
-let selection: string | null = null;
-
 async function pickFolder(): Promise<string | null> {
-  const picked = await dialog.showOpenDialog(ensureWindow(), { properties: ["openDirectory", "createDirectory"], title: "Open a folder as a project" });
+  const picked = await dialog.showOpenDialog(computerWindow ?? ensureWindow(), { properties: ["openDirectory", "createDirectory"], title: "Choose the project's folder" });
   return picked.canceled ? null : (picked.filePaths[0] ?? null);
 }
 
@@ -874,33 +929,13 @@ async function openFolder(path: string, workspaceId: string, gitInit: boolean, c
 
 function registerIpc(): void {
   // Both pages.
-  ipcMain.handle("ucch:create-peer-project", async (event) => {
-    const side = sideOf(event);
-    await cloud.refresh();
-    if (cloud.access !== "owner") throw new Error("Sign in with this computer’s owner account");
-    if (side === "cloud") {
-      const path = await creationPath(getJson(localFetch), null);
-      if (cloud.access === "owner" && sideOf(event) === side) showLocal(path);
-    } else {
-      if (!cloud.online) throw new Error("Reconnect to create a cloud project");
-      const path = await creationPath(getJson(cloudFetch), cloudView ? workspaceOf(cloudView.webContents.getURL(), mainOrigin()) : null);
-      if (cloud.access === "owner" && sideOf(event) === side) showCloud(path);
-    }
-  });
-  ipcMain.handle("ucch:peers", (event) => peersFor(sideOf(event)));
-  ipcMain.handle("ucch:open-peer", (event, input: unknown) => openPeer(sideOf(event), input));
-  ipcMain.handle("ucch:open-local-folder", async (event, input: { gitInit?: unknown } | undefined) => {
+  ipcMain.handle("ucch:open-computer", (event, project: unknown) => {
     sideOf(event);
-    if (cloud.access !== "owner") throw new Error("Sign in with the account that owns this computer's projects");
-    const path = await pickFolder();
-    if (!path) return false;
-    const { workspaceId } = await listProjects(getJson(localFetch), "all");
-    if (!workspaceId) throw new Error("There is no workspace on this computer");
-    const { hash } = await openFolder(path, workspaceId, input?.gitInit === true);
-    places.local = (await listProjects(getJson(localFetch), "all")).places;
-    const address = peerPath(places.local, { project: hash });
-    if (address) showLocal(address);
-    return true;
+    showComputer(typeof project === "string" && /^[a-z0-9]{6,40}$/i.test(project) ? project : null);
+  });
+  ipcMain.handle("ucch:computer-for", (event, project: unknown) => {
+    sideOf(event);
+    return computerFor(project);
   });
 
   ipcMain.handle("ucch:update-status", (event): UpdateStatus => {
@@ -913,7 +948,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("ucch:restart-for-update", (event) => {
     sideOf(event);
-    return restartForUpdate();
+    scheduler?.restartNow();
   });
 
   // The "which server?" page only.
@@ -926,10 +961,10 @@ function registerIpc(): void {
   });
   ipcMain.handle("ucch:connect-cancel", (event) => {
     fromConnect(event);
-    if (settings.mainUrl) showLastView();
+    if (settings.mainUrl) showWindow();
   });
 
-  // This computer's page only.
+  // This computer's own window only.
   const local = <A extends unknown[], R>(channel: string, run: (...args: A) => R) =>
     ipcMain.handle(channel, (event, ...args) => {
       if (sideOf(event) !== "local") throw new Error("Invalid sender");
@@ -942,28 +977,11 @@ function registerIpc(): void {
       local: (path) => localFetch(path, { headers: { "x-ucch-picker": runtime.secret } }),
     }, hash, action, workspaceId);
   });
-  local("ucch:shell-info", () => ({
-    version: app.getVersion(),
-    platform: process.platform,
-    mainUrl: settings.mainUrl,
-    device: settings.device,
-    keyProtected: secureDeviceKey(),
-    // The headless link's last report (plan14 §4): absent until it has reported.
-    ...(settings.device && linkState ? linkState : {}),
-  }));
   local("ucch:doctor", () => {
     if (!settings.mainUrl) throw new Error("Connect this app to a server first.");
     return runtime.doctor(settings.mainUrl);
   });
-  local("ucch:sign-in", async () => {
-    await cloud.refresh();
-    if (cloud.access === "owner") return startSignIn();
-    showCloud("/");
-    return { ok: false, error: "Sign in to your cloud account first" };
-  });
-  local("ucch:sign-in-cancel", () => signInAbort?.abort());
   local("ucch:open-account", (path: unknown) => showCloud(cloudPath(path)));
-  local("ucch:sign-out", () => forgetDevice(true));
   local("ucch:import-options", () => imports.options());
   local("ucch:import-owners", (accountId: string) => imports.owners(accountId));
   local("ucch:import-check", (project: string) => imports.check(project));
@@ -973,17 +991,12 @@ function registerIpc(): void {
   });
   local("ucch:import-state", (project: string) => imports.state(project));
   local("ucch:import-reset", (project: string) => imports.reset(project));
-  local("ucch:import-open", (project: string) => showCloud(imports.projectPath(project) ?? "/"));
-  local("ucch:pick-folder", async () => {
-    selection = await pickFolder();
-    return selection;
+  local("ucch:import-open", (project: string) => {
+    accountProjects = null;
+    showCloud(imports.projectPath(project) ?? "/");
   });
-  local("ucch:open-folder", async (input: { workspaceId: string; path: string; gitInit: boolean; create?: { name: string; remote?: string } }) => {
-    if (!selection || selection !== input.path) throw new Error("Choose the folder again");
-    const path = selection;
-    selection = null;
-    return openFolder(path, input.workspaceId, input.gitInit === true, input.create);
-  });
+  local("ucch:computer-state", () => computerState());
+  local("ucch:computer-connect", (hash: unknown, how: unknown) => connectProject(hash, how));
 }
 
 app.on("before-quit", () => {

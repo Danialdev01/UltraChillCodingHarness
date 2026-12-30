@@ -360,6 +360,12 @@ const Env = z.object({
    * half the cores, at least one.
    */
   GATE_MAX_PARALLEL: z.coerce.number().int().positive().optional(),
+  /**
+   * How long done-gate checks may hold a turn open in all, in seconds. What
+   * has not finished by then is reported as unfinished and the turn ends. A
+   * CLI's stop hook waits 1,850 s, so no more than 1,750.
+   */
+  GATE_MAX_SECONDS: z.coerce.number().int().positive().max(1750).default(300),
   /** What one `@reviewer` review may cost, in dollars, before it is stopped. */
   PEER_REVIEW_MAX_COST_USD: z.coerce.number().positive().default(2),
   /** What one `@council` may cost, in dollars, before it concludes early. */

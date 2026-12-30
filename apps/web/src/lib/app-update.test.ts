@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { isOtherBuild, reportServerBuild, reportWaitingWorker, resetUpdate, subscribeUpdate, takeUpdate, updateAvailable } from "./app-update"
+import { isOtherBuild, reportServerBuild, reportWaitingWorker, resetUpdate, subscribeUpdate, takeServerBuild, takeUpdate, updateAvailable } from "./app-update"
 
 afterEach(() => {
   resetUpdate()
@@ -52,6 +52,20 @@ describe("the update store", () => {
     expect(worker.postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" })
     expect(reload).not.toHaveBeenCalled()
     onControllerChange?.()
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it("loads the server's build when asked, only if it is another one", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BUILD_ID", "a")
+    const reload = vi.fn()
+    vi.stubGlobal("location", { reload })
+    for (const answer of [async () => Response.json({ build: "a" }), async () => Response.json({ build: null }), async () => { throw new Error("offline") }]) {
+      vi.stubGlobal("fetch", answer)
+      await takeServerBuild()
+    }
+    expect(reload).not.toHaveBeenCalled()
+    vi.stubGlobal("fetch", async () => Response.json({ build: "b" }))
+    await takeServerBuild()
     expect(reload).toHaveBeenCalledTimes(1)
   })
 

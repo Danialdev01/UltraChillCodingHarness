@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { Command, Scope, ServerFrame } from "@ucch/protocol";
 import { EventBus } from "./bus.js";
@@ -46,6 +46,9 @@ let composerActivity: string[];
 let scrollback: Record<string, string>;
 const sockets: WebSocket[] = [];
 
+/** The access check cannot reach the database. */
+let workspaceCheckFails = false;
+
 beforeEach(async () => {
   delivered = [];
   accept = true;
@@ -57,6 +60,7 @@ beforeEach(async () => {
   queued = null;
   composerActivity = [];
   scrollback = {};
+  workspaceCheckFails = false;
   bus = new EventBus();
   const auth = {
     // The ticket is the user id, with the scopes after a colon.
@@ -106,7 +110,10 @@ beforeEach(async () => {
   gateway = new WebSocketGateway(auth, engine, store, bus, {
     access: {
       canAccessProject: async () => true,
-      canAccessWorkspace: async () => true,
+      canAccessWorkspace: async () => {
+        if (workspaceCheckFails) throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
+        return true;
+      },
       threadProject: async (_userId, threadId) => (threadId === THREAD ? PROJECT : null),
       projectOfThread: async () => null,
     },
@@ -551,5 +558,28 @@ describe("composer activity protects unused sessions", () => {
       draft: { text: "Work", attachments: [], reference: null } });
     expect(await alice.acked("draft")).toContainEqual(expect.objectContaining({ kind: "error", code: "forbidden" }));
     expect(composerActivity).toEqual([]);
+  });
+});
+
+describe("a frame the server failed on", () => {
+  const WORKSPACE = "55555555-5555-4555-8555-555555555555";
+
+  it("is answered, so the tab can ask again rather than believe it is subscribed", async () => {
+    const alice = await connect();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    workspaceCheckFails = true;
+    alice.send({ kind: "subscribe", id: "w1", topic: { name: "workspace", workspaceId: WORKSPACE } });
+    const answer = (await alice.acked("w1")).at(-1);
+    expect(answer).toMatchObject({ kind: "error", id: "w1", code: "internal" });
+    // What went wrong inside is the log's, not the browser's.
+    expect(JSON.stringify(answer)).not.toContain("10.0.0.5");
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+
+    workspaceCheckFails = false;
+    alice.send({ kind: "subscribe", id: "w2", topic: { name: "workspace", workspaceId: WORKSPACE } });
+    expect((await alice.acked("w2")).at(-1)).toMatchObject({ kind: "ack", id: "w2" });
+    bus.publishToWorkspace(WORKSPACE, { type: "resource.changed", projectId: PROJECT, resource: "sessions" });
+    expect((await alice.settle()).at(-1)).toMatchObject({ kind: "push", subscriptionId: "w2" });
   });
 });

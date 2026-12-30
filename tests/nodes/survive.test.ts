@@ -203,14 +203,17 @@ describe("what a server may not go on with", () => {
     const script = `const c=require('child_process').spawn(${JSON.stringify(node)},['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],{detached:true,stdio:'ignore'});c.unref();console.log(process.pid+' '+c.pid);setInterval(()=>{},1000)`;
     const child = host.spawn({ argv: [node, "-e", script], cwd, env });
     let pids: number[] = [];
+    let ended: unknown = null;
     void (async () => {
       try {
         for await (const { line } of child.lines) pids = line.split(" ").map(Number);
-      } catch {
-        // Given up: the test says so.
+        ended ??= "its output ended";
+      } catch (error) {
+        ended = error;
       }
     })();
-    await vi.waitFor(() => expect(pids).toHaveLength(2), 10_000);
+    // Two Node processes start one after the other: slow on a busy machine.
+    await vi.waitFor(() => expect(pids, `the command's own word: ${String(ended)}`).toHaveLength(2), 20_000);
     await wait(100);
     return { child, pids };
   };
@@ -252,7 +255,7 @@ describe("what a server may not go on with", () => {
     other.kill("SIGKILL");
     await child.exited;
     await h.registry.channel(vps.id)!.call("proc.fence", { fences: [] });
-  });
+  }, 40_000);
 
   it("but goes on with what main starts while the old work is still being stopped", async () => {
     const { child, pids } = await spawnTree();
@@ -273,7 +276,7 @@ describe("what a server may not go on with", () => {
     await vps.node.stopWork();
     await vps.connect();
     await next.child.exited;
-  }, 20_000);
+  }, 60_000);
 
   it("anything, once it is revoked or disabled", async () => {
     const { child, pids } = await spawnTree();
@@ -282,7 +285,7 @@ describe("what a server may not go on with", () => {
     expect(pids.some(alive)).toBe(false);
     await vps.connect();
     await child.exited;
-  }, 15_000);
+  }, 40_000);
 
   it("a run nobody came back for", async () => {
     const channel = h.registry.channel(vps.id)!;

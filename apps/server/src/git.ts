@@ -33,6 +33,16 @@ import { projectRoot, type TreeTarget } from "./trees.js";
 const MAX_STATUS_FILES = 2000;
 /** The most of a patch the view is shown; a generated file's diff is not read anyway. */
 const MAX_PATCH_BYTES = 1024 * 1024;
+/** A file with more changed lines than this is named in a commit preview, not shown. */
+const MAX_PREVIEW_FILE_LINES = 500;
+/** The changed lines a commit preview shows in all: about what its patch has room for. */
+const MAX_PREVIEW_LINES = 2000;
+/** The most files a commit preview lists, and the most it asks git for the patch of. */
+const MAX_PREVIEW_FILES = 300;
+/** The most bytes of file names on that command's line, which the system limits. */
+const MAX_PREVIEW_PATH_BYTES = 100_000;
+/** The files read one at a time when their patches together are too much for git's output. */
+const MAX_PREVIEW_RETRIES = 40;
 /** The most paths a checkout or pull reports as changed. */
 const MAX_CHANGED_PATHS = 500;
 /** Talking to a remote is slower than anything local, and slow is not stuck. */
@@ -243,22 +253,29 @@ export class GitService {
 
   /**
    * What the next commit would hold, for the summary agent to describe: the
-   * staged changes, or every tracked change when nothing is staged yet. The
-   * stat names every file; the patch is cut at `maxBytes` (and says so).
+   * staged changes, or every tracked change when nothing is staged yet.
+   *
+   * The files and their sizes are read first, and the patch of only the
+   * smaller text files after that: the whole patch of a large commit is more
+   * than `runGit` takes in. `stat` names the files, whether shown or not;
+   * `truncated` says the patch does not hold every change.
    */
   async commitPreview(
     projectId: GitTarget,
     maxBytes = 60_000,
   ): Promise<{ staged: boolean; stat: string; patch: string; truncated: boolean; untracked: string[] }> {
     const cwd = this.dir(projectId);
+    // Outside a repository `diff` answers with its usage text; this says what is wrong.
+    await this.#git(cwd, ["rev-parse", "--git-dir"], { read: true });
     const base = ["diff", "--no-color", "--no-ext-diff", "-M"];
     let staged = true;
-    let stat = await this.#git(cwd, [...base, "--cached", "--stat=200"], { read: true });
-    if (!stat.trim()) {
+    let files = parseNumstatZ(await this.#git(cwd, [...base, "--cached", "--numstat", "-z"], { read: true }));
+    if (files.length === 0) {
       staged = false;
-      stat = await this.#git(cwd, [...base, "--stat=200"], { read: true });
+      files = parseNumstatZ(await this.#git(cwd, [...base, "--numstat", "-z"], { read: true }));
     }
-    const patch = await this.#git(cwd, [...base, ...(staged ? ["--cached"] : []), "-U2"], { read: true });
+    const shown = previewFiles(files);
+    const { patch, cut } = await this.#previewPatch(cwd, [...base, ...(staged ? ["--cached"] : []), "-U2"], shown, maxBytes);
     // New files git has not been told about yet: named, not read.
     const untracked = staged
       ? []
@@ -268,11 +285,45 @@ export class GitService {
           .slice(0, 200);
     return {
       staged,
-      stat: stat.trim(),
-      patch: patch.length > maxBytes ? patch.slice(0, maxBytes) : patch,
-      truncated: patch.length > maxBytes,
+      stat: previewStat(files),
+      patch,
+      truncated: cut || shown.length < files.length,
       untracked,
     };
+  }
+
+  /** The patch of the chosen files in at most `maxBytes`; `cut` when that does not hold all of it. */
+  async #previewPatch(
+    cwd: string,
+    diff: string[],
+    files: NumstatFile[],
+    maxBytes: number,
+  ): Promise<{ patch: string; cut: boolean }> {
+    if (files.length === 0) return { patch: "", cut: false };
+    // Literal, as a name may hold `*` or start with `:`. A rename needs both
+    // names, or git shows the new one as an added file.
+    const read = (some: NumstatFile[], timeoutMs: number) =>
+      this.#git(cwd, [...diff, "--", ...some.flatMap(previewPaths).map((path) => `:(top,literal)${path}`)], { read: true, timeoutMs });
+    const deadline = Date.now() + this.timeoutMs;
+    try {
+      return fitPatch(await read(files, this.timeoutMs), maxBytes);
+    } catch {
+      // One minified line can be larger than git's output may be. Without that
+      // file the others can still be read, and without any of them the list of
+      // files is enough to write a message from.
+    }
+    let patch = "";
+    if (files.length > 1) {
+      let room = maxBytes;
+      for (const file of files.slice(0, MAX_PREVIEW_RETRIES)) {
+        const left = deadline - Date.now();
+        if (room <= 0 || left <= 0) break;
+        const one = await read([file], left).catch(() => "");
+        patch += one;
+        room -= Math.min(one.length, previewShare(maxBytes));
+      }
+    }
+    return { patch: fitPatch(patch, maxBytes).patch, cut: true };
   }
 
   /**
@@ -995,6 +1046,98 @@ export function parseNameStatusZ(out: string): GitCommitFile[] {
     }
   }
   return files;
+}
+
+/** One file of `diff --numstat`: its changed lines, or null for a binary file. */
+interface NumstatFile {
+  path: string;
+  origPath?: string;
+  lines: { added: number; removed: number } | null;
+}
+
+/**
+ * Reads `diff --numstat -z`: the two counts and the path, or for a rename an
+ * empty path with the old and the new one as the next two fields. A
+ * conflicted file can be listed twice; the entry with more lines is kept.
+ */
+function parseNumstatZ(out: string): NumstatFile[] {
+  const files = new Map<string, NumstatFile>();
+  const parts = out.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const match = /^(\d+|-)\t(\d+|-)\t([^]*)$/.exec(parts[i]!);
+    if (!match) continue;
+    const lines = match[1] === "-" ? null : { added: Number(match[1]), removed: Number(match[2]) };
+    const file: NumstatFile = match[3] ? { path: match[3], lines } : { origPath: parts[++i] ?? "", path: parts[++i] ?? "", lines };
+    const seen = files.get(file.path);
+    if (!seen || changedLines(file) > changedLines(seen)) files.set(file.path, file);
+  }
+  return [...files.values()];
+}
+
+/** A binary file has no lines to show, so it counts as larger than any other. */
+function changedLines(file: NumstatFile): number {
+  return file.lines ? file.lines.added + file.lines.removed : Infinity;
+}
+
+function previewPaths(file: NumstatFile): string[] {
+  return file.origPath === undefined ? [file.path] : [file.origPath, file.path];
+}
+
+/**
+ * The files whose patch a commit preview shows: the smallest first, so that
+ * as many as possible fit. When none does, the smallest text file, whose
+ * start still says more than its name.
+ */
+function previewFiles(files: NumstatFile[]): NumstatFile[] {
+  const shown: NumstatFile[] = [];
+  let lines = 0;
+  let bytes = 0;
+  const bySize = [...files].sort((a, b) => changedLines(a) - changedLines(b) || 0);
+  for (const file of bySize) {
+    lines += changedLines(file);
+    bytes += Buffer.byteLength(previewPaths(file).join());
+    if (changedLines(file) > MAX_PREVIEW_FILE_LINES || lines > MAX_PREVIEW_LINES) break;
+    if (shown.length === MAX_PREVIEW_FILES || bytes > MAX_PREVIEW_PATH_BYTES) break;
+    shown.push(file);
+  }
+  return shown.length > 0 ? shown : bySize.slice(0, 1).filter((file) => file.lines);
+}
+
+/** What one file may take of a patch that does not fit, when there are others. */
+function previewShare(maxBytes: number): number {
+  return Math.floor(maxBytes / 3);
+}
+
+/**
+ * Cuts a patch of several files to `maxBytes`: the shortest files first and
+ * none more than its share, so that one long line does not push out the rest.
+ */
+function fitPatch(patch: string, maxBytes: number): { patch: string; cut: boolean } {
+  if (patch.length <= maxBytes) return { patch, cut: false };
+  // Every line of a file's content starts with a space, `+` or `-`. Not `^`,
+  // which also matches after a carriage return in the middle of such a line.
+  const files = patch.split(/(?<=\n)(?=diff --(?:git|cc|combined) )/);
+  if (files.length === 1) return { patch: patch.slice(0, maxBytes), cut: true };
+  const share = previewShare(maxBytes);
+  const fitted = files
+    .sort((a, b) => a.length - b.length)
+    .map((file) => (file.length > share ? `${file.slice(0, share - 1)}\n` : file));
+  return { patch: fitted.join("").slice(0, maxBytes), cut: true };
+}
+
+/** The files of a commit preview, one a line with their sizes, and the totals last. */
+function previewStat(files: NumstatFile[]): string {
+  if (files.length === 0) return "";
+  // A name with a line break in it would read as two files.
+  // eslint-disable-next-line no-control-regex
+  const name = (path: string) => (/[\x00-\x1f\x7f]/.test(path) ? JSON.stringify(path) : path);
+  const listed = files
+    .slice(0, MAX_PREVIEW_FILES)
+    .map((f) => `${previewPaths(f).map(name).join(" => ")} | ${f.lines ? `+${f.lines.added} -${f.lines.removed}` : "binary"}`);
+  const added = files.reduce((sum, f) => sum + (f.lines?.added ?? 0), 0);
+  const removed = files.reduce((sum, f) => sum + (f.lines?.removed ?? 0), 0);
+  const cut = files.length > MAX_PREVIEW_FILES ? ` (only the first ${MAX_PREVIEW_FILES} are listed)` : "";
+  return [...listed, `${files.length} ${files.length === 1 ? "file" : "files"} changed, +${added} -${removed}${cut}`].join("\n");
 }
 
 /**

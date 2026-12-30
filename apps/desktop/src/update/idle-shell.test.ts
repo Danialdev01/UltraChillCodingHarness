@@ -3,6 +3,17 @@ import { IdleTracker } from "./idle.js";
 import { ShellUpdater, type AutoUpdaterLike, type ShellState } from "./shell.js";
 
 describe("IdleTracker", () => {
+  it("counts a clone or an import as work, asked for or hidden all the same", () => {
+    let importing = true;
+    const idle = new IdleTracker({ now: () => 0, quietMs: 0, busy: () => importing });
+    idle.setHidden(true);
+    expect([idle.working, idle.isIdle(), idle.isIdle(true)]).toEqual([true, false, false]);
+    importing = false;
+    expect([idle.working, idle.isIdle(), idle.isIdle(true)]).toEqual([false, true, true]);
+    idle.onMessage({ type: "turn-start", threadId: "t" });
+    expect(idle.working).toBe(true);
+  });
+
   it("is idle after 60 s with no turn and no input", () => {
     let now = 0;
     const idle = new IdleTracker({ now: () => now });

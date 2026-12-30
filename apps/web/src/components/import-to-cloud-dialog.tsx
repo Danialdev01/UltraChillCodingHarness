@@ -45,7 +45,7 @@ const STEPS: { label: string; steps: ImportStep[] }[] = [
 type Owner = GitOwner & { accountId: string; account: string }
 const ownerKey = (owner: Owner) => `${owner.accountId}:${owner.login}`
 
-const importer = () => desktopBridge()!.cloudImport!
+const importer = () => desktopBridge()!.cloudImport
 
 /**
  * Copies a project of this computer to the cloud. The shell does the work and

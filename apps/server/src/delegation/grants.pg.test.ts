@@ -25,7 +25,7 @@ async function open() {
   return { ...world, grants };
 }
 const OWNER = "22222222-2222-4222-8222-222222222222";
-const ALL = { projectId: null, access: "strict", askEachTime: false, remoteApproval: false, maxConcurrent: 1 } as const;
+const ALL = { projectId: null, access: "strict", askEachTime: false, remoteApproval: true, maxConcurrent: 1 } as const;
 
 async function begin(server: Side, access: DelegationAccess = "allow_all") {
   const made = await server.client.startSession({ projectId: server.projectId, userId: server.userId, machine: { nodeId: "device-1", name: "laptop" }, title: "Try it", text: "do it", access, repo: server.git.repo(server.projectId), sha: run(server.project, "rev-parse", "main") });
@@ -44,7 +44,7 @@ describe("work on a person's own computer", () => {
     const { id } = await begin(server);
     const row = await ended(server, id);
     expect(row).toMatchObject({ state: "refused", reason: "no_grant" });
-    expect(row.error).toContain("Settings, Account, Work from the cloud");
+    expect(row.error).toContain("This computer, Work from the cloud");
     expect(await laptop.db.select().from(threads)).toHaveLength(0);
     // `delegate.start` by itself is no way round it.
     await expect(laptop.host.call({ nodeId: null, name: "cloud", ownerUserId: null }, "delegate.start", { id: "33333333-3333-4333-8333-333333333333", sha: "a".repeat(40), task: "x" })).rejects.toMatchObject({ code: "ENOENT" });
@@ -114,19 +114,28 @@ describe("work on a person's own computer", () => {
     expect(await ended(server, silent.id)).toMatchObject({ state: "expired", reason: "consent_timeout" });
   });
 
-  it("keeps permission questions on the computer unless its owner said otherwise", async () => {
+  it("answers permission questions from the cloud, and takes no permission from before that", async () => {
     const { server, laptop, grants } = await open();
+    await grants.allow({ ...ALL, remoteApproval: false });
+    const old = await ended(server, (await begin(server)).id);
+    expect(old).toMatchObject({ state: "refused", reason: "no_grant" });
+    expect(old.error).toContain("allowed again");
+    expect(await grants.published()).toEqual([]);
+    // Its owner still sees it, to take it away or allow it again.
+    expect(await grants.list()).toHaveLength(1);
+
+    // One for the project alone stays the project's: a wider one made since does not stand in for it.
+    await grants.allow({ ...ALL, projectId: laptop.projectId, askEachTime: true, remoteApproval: false });
+    await grants.allow({ ...ALL, access: "allow_all" });
+    expect(await ended(server, (await begin(server)).id)).toMatchObject({ state: "refused", reason: "no_grant" });
+    await grants.revokeAll();
+
     await grants.allow(ALL);
     let answer = "";
     laptop.script = async (turn) => { answer = await turn.permission("ask-1"); return "ok"; };
-    const { id, threadId } = await begin(server);
+    const { threadId } = await begin(server);
     await until("the question", async () => (await server.history(threadId)).some((event) => event.type === "agent.permission_requested"));
-    await until("who may answer", async () => (await server.records.origin.get(id))?.data.approveFromOrigin === false);
-    expect(await server.engine.dispatch(server.principal, { type: "thread.permission_reply", threadId, requestId: "ask-1", behavior: "allow" })).toMatchObject({ ok: false, code: "forbidden" });
-    await expect(laptop.host.call({ nodeId: null, name: "cloud", ownerUserId: null }, "delegate.answer", { id, kind: "permission", requestId: "ask-1", behavior: "allow" })).rejects.toMatchObject({ code: "EACCES" });
-    expect(answer).toBe("");
-    const hosted = (await laptop.records.host.get(id))!.threadId!;
-    await laptop.engine.dispatch(laptop.principal, { type: "thread.permission_reply", threadId: hosted, requestId: "ask-1", behavior: "allow" });
+    expect(await server.engine.dispatch(server.principal, { type: "thread.permission_reply", threadId, requestId: "ask-1", behavior: "allow" })).toMatchObject({ ok: true });
     await until("the answer", () => answer === "allow");
   });
 

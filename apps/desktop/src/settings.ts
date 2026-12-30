@@ -15,8 +15,8 @@ export interface ShellSettings {
   autostart: boolean;
   /** Where new projects go: `~/UCCH` or `%USERPROFILE%\UCCH`. */
   projectsDir: string | null;
-  /** The view last open: the account on main, as in a browser, or this computer's local runtime. */
-  view: "account" | "local";
+  /** The projects that are only on this computer were offered for import, which happens once. */
+  importOffered: boolean;
   /** The cloud account this computer's projects belong to: the first to sign in. */
   owner: string | null;
   /** The cloud account signed in now, as far as is known; null once signed out. */
@@ -26,7 +26,7 @@ export interface ShellSettings {
 }
 
 export function defaultSettings(mainUrl: string | null = null): ShellSettings {
-  return { mainUrl, device: null, autostart: true, projectsDir: null, view: "account", owner: null, signedInAs: null, linkPaused: false };
+  return { mainUrl, device: null, autostart: true, projectsDir: null, importOffered: false, owner: null, signedInAs: null, linkPaused: false };
 }
 
 export function parseSettings(value: unknown, fallbackMain: string | null = null): ShellSettings {
@@ -37,7 +37,7 @@ export function parseSettings(value: unknown, fallbackMain: string | null = null
     device: d && typeof d.nodeId === "string" && typeof d.wsUrl === "string" ? { nodeId: d.nodeId, name: typeof d.name === "string" ? d.name : "", wsUrl: d.wsUrl } : null,
     autostart: typeof v.autostart === "boolean" ? v.autostart : true,
     projectsDir: typeof v.projectsDir === "string" ? v.projectsDir : null,
-    view: v.view === "local" ? "local" : "account",
+    importOffered: v.importOffered === true,
     owner: typeof v.owner === "string" ? v.owner : null,
     signedInAs: typeof v.signedInAs === "string" ? v.signedInAs : null,
     linkPaused: v.linkPaused === true,

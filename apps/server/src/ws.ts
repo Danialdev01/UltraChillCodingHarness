@@ -277,7 +277,8 @@ export class WebSocketGateway {
     });
 
     socket.on("message", (raw) => {
-      void this.#onMessage(conn, raw.toString());
+      const text = raw.toString();
+      void this.#onMessage(conn, text).catch((error: unknown) => this.#failed(conn, text, error));
     });
 
     socket.on("close", () => {
@@ -291,6 +292,26 @@ export class WebSocketGateway {
     socket.on("error", () => {
       // `close` always follows; cleanup happens there.
     });
+  }
+
+  /**
+   * A frame the server could not handle, such as an access check the
+   * database did not answer. The tab is told: with no answer it would take
+   * itself for subscribed and show what it last heard until it is reloaded.
+   */
+  #failed(conn: Connection, raw: string, error: unknown): void {
+    console.error("[ws] a frame failed", error);
+    if (conn.ended) return;
+    let id: string | null = null;
+    try {
+      const frame = JSON.parse(raw) as { id?: unknown; kind?: unknown };
+      if (typeof frame.id === "string") id = frame.id;
+      // Half made: the tab asks again under an id of its own.
+      if (id !== null && frame.kind === "subscribe") this.#end(conn, id);
+    } catch {
+      // Not a frame with an id to answer.
+    }
+    send(conn.socket, { kind: "error", id, code: "internal", message: "the server could not do that just now" });
   }
 
   async #onMessage(conn: Connection, raw: string): Promise<void> {

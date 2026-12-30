@@ -431,6 +431,12 @@ export const Message = memo(function Message({
       )}
 
       {!message.streaming && message.gate && <TurnChecksChip gate={message.gate} />}
+      {!message.streaming && message.checksUnfinished && (
+        <p className="text-muted-foreground flex w-fit items-center gap-1.5 rounded-md border px-2 py-1 text-xs" data-testid="turn-checks-unfinished">
+          <AlertCircleIcon className="size-3.5 shrink-0" />
+          Checks not finished: {message.checksUnfinished.join(", ")}
+        </p>
+      )}
 
       {/* Under every finished answer: how long it took, and what the reader
           made of it. Not while the turn is still running -- a rating on an

@@ -74,7 +74,7 @@ export interface ComputerWork {
 }
 
 export const fetchComputerWork = () => call<ComputerWork>("/api/native/delegation")
-export const allowWork = (grant: Pick<OwnGrant, "projectId" | "access" | "askEachTime" | "remoteApproval" | "maxConcurrent">) => call("/api/native/delegation/grants", "POST", grant)
+export const allowWork = (grant: Pick<OwnGrant, "projectId" | "access" | "askEachTime" | "maxConcurrent">) => call("/api/native/delegation/grants", "POST", grant)
 export const disallowWork = (id: string) => call(`/api/native/delegation/grants/${id}`, "DELETE")
 export const answerWork = (id: string, allow: boolean) => call(`/api/native/delegation/requests/${id}`, "POST", { allow })
 export const stopWork = (id?: string) => call("/api/native/delegation/stop", "POST", id ? { id } : {})

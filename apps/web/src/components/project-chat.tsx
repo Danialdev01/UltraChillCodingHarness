@@ -6,7 +6,7 @@ import { SessionMoveBanner } from "@/components/session-move-banner";
 import { ProjectDevices } from "./project-devices";
 import { useShell, useIsSkillsWorkspace } from "@/lib/workspace-context";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleCheckBigIcon,
   ArrowDownIcon,
@@ -99,7 +99,7 @@ import { usePulls } from "@/lib/queries/pulls";
 import { PullStateIcon } from "@/components/git/pull-state";
 import { PullRefsProvider } from "@/components/pull-ref";
 import { WidgetHostProvider, type WidgetHost } from "@/lib/widget-host";
-import { fetchHarnessSettings, resumeSessionNow } from "@/lib/workspace-api";
+import { fetchHarnessSettings } from "@/lib/workspace-api";
 import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-defaults";
 import { cliContextWindow, isEnvUseTool } from "@ucch/protocol/plain";
 import { projectQueries } from "@/lib/queries/project-data";
@@ -146,6 +146,7 @@ import { PausedBySidebar, PausedCard, ResumeCard } from "@/components/resume-car
 import { describeRetry } from "@/lib/session-sidebar";
 import { formatResume } from "@/lib/resume-time";
 import { useProjectSessions } from "@/lib/project-sessions";
+import { resumeOrRefresh } from "@/lib/queries/workspace-sessions";
 import { describeOutstanding, outstandingWork, publishSessionActivity, sessionStatus } from "@/lib/session-activity";
 import {
   fetchProjectAccounts,
@@ -164,6 +165,7 @@ import {
 } from "@/lib/thread-position";
 import {
   describeStop,
+  lastTurnOver,
   overlayLive,
   toMessages,
   type SteerPart,
@@ -2574,6 +2576,12 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     [threadId, project.id],
   );
 
+  const queryClient = useQueryClient();
+  /** "Resume now", and the session list again when nothing is paused any more. */
+  const resumePaused = useCallback(
+    () => resumeOrRefresh(queryClient, { projectHash: project.hash, threadId: threadId!, workspaceId: project.workspaceId }),
+    [queryClient, project.hash, project.workspaceId, threadId],
+  );
   /** Moves the scheduled continue to another time, or with null cancels it. */
   const updateResume = useCallback(
     async (resumeId: string, at: string | null) => {
@@ -3407,7 +3415,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             />
           )}
           {frozen && threadId && (
-            <PausedCard reason={frozen} frozen onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})} />
+            <PausedCard reason={frozen} frozen onResumeNow={resumePaused} />
           )}
           {/* A run's next session (`run`) is the run card's to show, not a pause. */}
           {scheduledResume?.reason && scheduledResume.reason !== "limit" && scheduledResume.reason !== "run" && threadId && !running && !sending && (
@@ -3420,7 +3428,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   : undefined
               }
               frozen={false}
-              onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})}
+              onResumeNow={resumePaused}
               onCancel={() => updateResume(scheduledResume.resumeId, null)}
             />
           )}
@@ -3428,7 +3436,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             <PausedBySidebar
               workspaceId={project.workspaceId}
               threadId={threadId}
-              onResumeNow={() => resumeSessionNow(project.hash, threadId).then(() => {})}
+              finished={lastTurnOver(messages)}
+              onResumeNow={resumePaused}
             />
           )}
           {scheduledResume && (!scheduledResume.reason || scheduledResume.reason === "limit") && !running && !sending && (

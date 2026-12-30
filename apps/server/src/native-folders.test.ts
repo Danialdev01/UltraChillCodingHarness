@@ -45,6 +45,9 @@ it("opens a selected folder, restores it and leaves its checkout and worktrees o
     for (const remote of ["file:///tmp/repo", "ext::cmd", "https://user:secret@host/repo", "--help"]) {
       expect((await create("fresh", remote)).statusCode).toBe(400);
     }
+    expect((await create("fresh", "http://git.lan/me/repo")).json().error).toContain("https:// or ssh://");
+    // A clone that failed leaves nothing in the way of the next try.
+    expect((await create("fresh", "https://127.0.0.1:1/me/repo.git")).json().error).toContain("Clone failed");
     const fresh = await create("fresh");
     expect(fresh.statusCode, fresh.body).toBe(200);
     expect(await readFile(join(dir, "fresh", ".git", "HEAD"), "utf8")).toContain("main");

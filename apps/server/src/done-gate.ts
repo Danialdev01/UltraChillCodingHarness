@@ -27,8 +27,13 @@ import { cpuLoad, gateBaselines, gateCheckSeconds, gateQueueSeconds } from "./tu
  */
 
 export const GATE_REPORT_MAX_BYTES = 4096;
-/** Within the 1,850 s a CLI's stop hook waits for its answer. */
-const GATE_BUDGET_MS = 1_750_000;
+/**
+ * How long a turn's checks may hold it open in all, its repair rounds, their
+ * comparisons and the server's queue included (`GATE_MAX_SECONDS`). What did
+ * not finish is said to be unfinished, never passed. The setting stays within
+ * the 1,850 s a CLI's stop hook waits for its answer.
+ */
+export const GATE_BUDGET_MS = 5 * 60_000;
 const SETUP_MS = 60_000;
 const OUTPUT_BYTES = 4 * 1024 * 1024;
 const OPEN_ITEMS_BYTES = 1024;
@@ -55,6 +60,8 @@ export interface GateInput {
   /** The server's queue for checks (`GATE_MAX_PARALLEL`); without one they run at once. */
   queue?: CheckQueue | undefined;
   observe?: GateObserver | undefined;
+  /** What is left of the turn's time for checks; `GATE_BUDGET_MS` when absent. */
+  budgetMs?: number | undefined;
   /** Subagents that left their changes to this turn's gate (parent-gated), and the paths each changed. */
   subagents?: { label: string; paths: string[] }[] | undefined;
   /**
@@ -73,6 +80,8 @@ export interface GateObserver {
   running?(): void;
   /** One check's run took this long. */
   check?(timing: GateCheckTiming): void;
+  /** The checks with no answer, by label: time ran out, or they could not run. */
+  unfinished?(labels: string[]): void;
   /** What was found that is not the turn's to fix (plan15 L5d). */
   info?(text: string): void;
 }
@@ -190,7 +199,7 @@ interface Run {
  * and nothing is open; null when there was nothing to check, or no answer (the
  * turn was stopped, or time ran out) -- never to be shown as a pass.
  */
-export async function runDoneGate(input: GateInput, budgetMs = GATE_BUDGET_MS): Promise<string | null> {
+export async function runDoneGate(input: GateInput, budgetMs = input.budgetMs ?? GATE_BUDGET_MS): Promise<string | null> {
   const { executor, signal } = input;
   if (signal.aborted || input.paths.length === 0) return null;
   const deadline = Date.now() + budgetMs;
@@ -203,7 +212,8 @@ export async function runDoneGate(input: GateInput, budgetMs = GATE_BUDGET_MS): 
     slot: async () => {
       const asked = performance.now();
       const release = input.queue ? await input.queue.acquire({
-        signal,
+        // No longer than the turn has left for its checks.
+        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, deadline - Date.now()))]),
         onAhead: (ahead) => {
           running = false;
           input.observe?.queued?.(ahead);
@@ -228,11 +238,18 @@ export async function runDoneGate(input: GateInput, budgetMs = GATE_BUDGET_MS): 
 
     const failed: { check: GateCheck; now: Outcome }[] = [];
     let unanswered = checks.length === 0;
-    for (const check of checks) {
+    const unfinished: string[] = [];
+    // The tests last: they take the longest, and the quick answers should not wait behind them.
+    const ordered = [...checks.filter((check) => check.scope !== "test-changed"), ...checks.filter((check) => check.scope === "test-changed")];
+    for (const check of ordered) {
       const now = await runCheck(run, check, check.cwd, base, "now");
-      if (!now) unanswered = true;
-      else if (!now.ok) failed.push({ check, now });
+      if (!now) {
+        unanswered = true;
+        unfinished.push(oneLine(check.label, 80));
+      } else if (!now.ok) failed.push({ check, now });
     }
+    if (signal.aborted) return null;
+    if (unfinished.length > 0) input.observe?.unfinished?.(unfinished);
 
     const known = remembered.get(signal) ?? new Map<string, Before>();
     remembered.set(signal, known);
@@ -346,7 +363,12 @@ async function runCheck(
   const { executor, signal } = run.input;
   if (run.deadline - Date.now() <= 0) return null;
   const command = await expand(check, base, run);
-  const { release, queuedSeconds } = await run.slot();
+  const slot = await run.slot().catch((error: unknown) => {
+    if (signal.aborted || run.deadline - Date.now() > 50) throw error;
+    return null; // The time ran out in the queue.
+  });
+  if (!slot) return null;
+  const { release, queuedSeconds } = slot;
   const began = performance.now();
   const load = cpuLoad("gate_check");
   const left = run.deadline - Date.now();

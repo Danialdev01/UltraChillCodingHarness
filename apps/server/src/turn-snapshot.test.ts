@@ -60,7 +60,7 @@ describe("TurnSnapshots", () => {
   it("has nothing to say of an unchanged tree, or of a folder without git", async () => {
     const snapshots = new TurnSnapshots(root);
     const before = (await snapshots.capture(PROJECT, tree))!;
-    expect(await snapshots.changes(PROJECT, tree, before)).toEqual({ files: [], omitted: 0 });
+    expect(await snapshots.changes(PROJECT, tree, before)).toEqual({ files: [], omitted: 0, tree: before });
     rmSync(join(tree, ".git"), { recursive: true });
     expect(await snapshots.capture(PROJECT, tree)).toBeNull();
   });

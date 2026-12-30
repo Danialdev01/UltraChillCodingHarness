@@ -385,7 +385,6 @@ export function MyTasksPage({ view }: { view: TaskView }) {
         onOpenChange={newTask.setOpen}
         preset={newTask.preset}
         onCreated={created}
-        onView={(task) => setOpen(task)}
       />
       {starting?.[0] && sessionProject(starting[0]) && (
         <NewSessionDialog
@@ -529,7 +528,6 @@ export function WorkspaceTasksPage({ workspaceHash }: { workspaceHash: string })
         onOpenChange={newTask.setOpen}
         preset={newTask.preset}
         onCreated={created}
-        onView={(task) => setOpen(task)}
       />
       {starting?.[0] && sessionProject(starting[0]) && (
         <NewSessionDialog

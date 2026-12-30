@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
-import { threads, users, type Database } from "@ucch/db";
-import { NODE_FEATURES, type Command, type DelegateMethod, type DelegateRequest } from "@ucch/protocol";
+import { and, asc, desc, eq, isNull, ne, or } from "drizzle-orm";
+import { projectDevices, projects, threads, users, type Database } from "@ucch/db";
+import { LOCAL_NODE_ID, NODE_FEATURES, type Command, type DelegateMethod, type DelegateRequest } from "@ucch/protocol";
 import { NodeCallError, type Handlers } from "@ucch/node-link";
 import type { Principal } from "../auth.js";
 import type { EventBus } from "../bus.js";
@@ -29,6 +29,16 @@ import { DelegationStore, type HostRow, type OriginRow } from "./store.js";
  * end is main. What differs between the two is decided here; the sides
  * themselves are the same code.
  */
+
+export interface ProjectHere {
+  id: string;
+  hash: string;
+  name: string;
+  path: string;
+  repo: string | null;
+  cloudProjectId: string | null;
+  sessions: { id: string; hash: string; title: string; branch: string | null }[];
+}
 
 export interface DelegationServiceDeps {
   db: Database;
@@ -108,9 +118,9 @@ export class DelegationService {
       // On main the owner's own account is the limit; on their computer, what they allowed there.
       permit: async (input) => {
         if (!this.grants) return { ok: true, access: input.asked, ask: false, approveFromOrigin: true };
-        const allowed = await this.grants.permit(input);
-        // A session that comes to stay is the owner's own from then on, not work held to a level: they are asked each time.
-        return allowed.ok && input.kind === "move" ? { ...allowed, ask: true } : allowed;
+        // The app shows the cloud alone, so a session that came to stay here could not be opened.
+        if (input.kind === "move") return { ok: false, reason: "denied", message: "sessions no longer move to a computer. Start one that runs on it instead" };
+        return this.grants.permit(input);
       },
       ...(nodes
         ? {
@@ -260,23 +270,13 @@ export class DelegationService {
     return { nodeId: null, name: CLOUD, ...(THE_CLOUD.has(wanted) ? {} : { server: name.trim() }) };
   }
 
-  /** Where the caller's sessions can move to, and what is in the way. */
-  async destinations(userId: string): Promise<{ id: string; name: string; online: boolean; blocked: string | null }[]> {
+  /** Where the caller's sessions can move to, and what is in the way: from a computer to the cloud, never back. */
+  destinations(): { id: string; name: string; online: boolean; blocked: string | null }[] {
     const { desktop, enabled } = this.deps;
-    if (!enabled) return [];
-    if (desktop) {
-      const { state } = desktop.link;
-      const blocked = desktop.owner() === null ? "Sign in to your cloud account first." : state.online && !state.supported ? "The cloud server needs an update before sessions can move to it." : null;
-      return [{ id: "cloud", name: "The cloud", online: state.online, blocked }];
-    }
-    return Promise.all(
-      (await this.computers(userId)).map(async ({ id, name, online, delegates }) => ({
-        id,
-        name,
-        online,
-        blocked: !delegates ? `UCCH on ${name} needs an update first.` : (await this.published!.list(id)).length ? null : `Allow work from the cloud on ${name} first: in UCCH there, under Settings, Account.`,
-      })),
-    );
+    if (!enabled || !desktop) return [];
+    const { state } = desktop.link;
+    const blocked = desktop.owner() === null ? "Sign in to your cloud account first." : state.online && !state.supported ? "The cloud server needs an update before sessions can move to it." : null;
+    return [{ id: "cloud", name: "The cloud", online: state.online, blocked }];
   }
 
   /** On a desktop: whether main can be asked now. */
@@ -285,9 +285,36 @@ export class DelegationService {
   }
 
   /** The machine such a destination names, or null. */
-  async destination(userId: string, id: string): Promise<(Machine & { blocked: string | null }) | null> {
-    const found = (await this.destinations(userId)).find((place) => place.id === id);
-    return found ? { nodeId: this.deps.desktop ? null : id, name: this.deps.desktop ? CLOUD : found.name, blocked: found.blocked } : null;
+  destination(id: string): (Machine & { blocked: string | null }) | null {
+    const found = this.destinations().find((place) => place.id === id);
+    return found ? { nodeId: null, name: CLOUD, blocked: found.blocked } : null;
+  }
+
+  /** On a desktop: the projects that have a folder here, what they are in the cloud, and the sessions that live only here. */
+  async projectsHere(): Promise<ProjectHere[]> {
+    const { db } = this.deps;
+    const rows = await db.select({ id: projects.id, hash: projects.hash, name: projects.name, path: projectDevices.localPath })
+      .from(projects).innerJoin(projectDevices, and(eq(projectDevices.projectId, projects.id), eq(projectDevices.nodeId, LOCAL_NODE_ID)))
+      .where(eq(projects.location, "native")).orderBy(asc(projects.name)).limit(1_000);
+    return Promise.all(rows.map(async (row) => {
+      const known = await this.finder.describe(row.id).catch(() => null);
+      return { ...row, repo: known?.repo ?? null, cloudProjectId: known?.cloudProjectId ?? null, sessions: await this.#sessionsHere(row.id) };
+    }));
+  }
+
+  async #sessionsHere(projectId: string): Promise<ProjectHere["sessions"]> {
+    const rows = await this.deps.db.select({ id: threads.id, hash: threads.hash, title: threads.title, branch: threads.branch, sealedBy: threads.sealedBy })
+      .from(threads)
+      .where(and(eq(threads.projectId, projectId), isNull(threads.parentThreadId), isNull(threads.archivedAt), or(isNull(threads.settleState), ne(threads.settleState, "settled"))))
+      .orderBy(desc(threads.lastActivityAt)).limit(100);
+    const own = await Promise.all(rows.map(async (row) => {
+      // Work done here for the cloud is the cloud's session.
+      const hosted = await this.records.host.ofThread(row.id);
+      if (hosted && hosted.kind !== "move") return false;
+      // One that is over there now is not only here. One whose move got stuck still needs its owner.
+      return !row.sealedBy || (await this.records.origin.ofThread(row.id))?.state !== "active";
+    }));
+    return rows.filter((row, at) => own[at] && row.hash).map(({ id, hash, title, branch }) => ({ id, hash: hash!, title: title ?? "Untitled", branch }));
   }
 
   /** Files of a folder that would be sent, are not ignored, and look like secrets. */

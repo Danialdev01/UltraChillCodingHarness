@@ -1,5 +1,5 @@
 import { TERMINAL_INPUT_MAX } from "@ucch/protocol"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { parseServerFrame, terminalPieces, UcchClient, websocketOrigin } from "./client"
 
@@ -364,5 +364,114 @@ describe("websocketOrigin", () => {
       "wss://quiet-river-1234.trycloudflare.com",
     )
     expect(websocketOrigin(undefined, page("https://ucch.example.com/"))).toBe("wss://ucch.example.com")
+  })
+})
+
+describe("UcchClient staying subscribed", () => {
+  const WORKSPACE = "55555555-5555-4555-8555-555555555555"
+  const topic = { name: "workspace", workspaceId: WORKSPACE } as const
+  const ready = {
+    data: JSON.stringify({ kind: "ready", userId: "11111111-1111-1111-1111-111111111111", scopes: ["read"], serverVersion: "test" }),
+  }
+  const error = (id: string, code: string) => ({ data: JSON.stringify({ kind: "error", id, code, message: "no" }) })
+  const ack = (id: string) => ({ data: JSON.stringify({ kind: "ack", id, events: [] }) })
+
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it("asks again for a topic the server failed on, and has the views read what they missed", async () => {
+    const { client, socket, sent } = await readyClient()
+    const caughtUp = vi.fn()
+    client.onReconnect(caughtUp)
+    client.subscribe(topic).catch(() => {})
+    socket.onmessage!(error("0", "internal"))
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(sent()).toEqual(["subscribe 0", "unsubscribe 0", "subscribe 1"])
+    // Failing again waits longer.
+    socket.onmessage!(error("1", "internal"))
+    await vi.advanceTimersByTimeAsync(900)
+    expect(sent()).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(2_500)
+    expect(sent().slice(3)).toEqual(["unsubscribe 1", "subscribe 2"])
+    expect(caughtUp).not.toHaveBeenCalled()
+    socket.onmessage!(ack("2"))
+    expect(caughtUp).toHaveBeenCalledTimes(1)
+    client.close()
+  })
+
+  it("does so for the subscriptions a reconnect makes, which nobody waits for", async () => {
+    const { client, socket, sent } = await readyClient()
+    void client.subscribe(topic)
+    socket.onmessage!(ack("0"))
+    socket.onmessage!(ready)
+    socket.onmessage!(error("1", "internal"))
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(sent().slice(-2)).toEqual(["unsubscribe 1", "subscribe 2"])
+    client.close()
+  })
+
+  it("takes a refusal for an answer, and forgets a topic nobody wants any more", async () => {
+    const { client, socket, sent } = await readyClient()
+    client.subscribe(topic).catch(() => {})
+    socket.onmessage!(error("0", "forbidden"))
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(sent()).toEqual(["subscribe 0"])
+    const held = client.hold({ name: "terminal", terminalId: "t" })
+    held.ready.catch(() => {})
+    socket.onmessage!(error("1", "internal"))
+    held.release()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sent()).toEqual(["subscribe 0", "subscribe 1", "unsubscribe 1"])
+    client.close()
+  })
+
+  it("replaces a connection that went silent, and leaves one that answers", async () => {
+    const { client, socket, sent } = await readyClient()
+    void client.subscribe(topic)
+    socket.onmessage!(ack("0"))
+    await vi.advanceTimersByTimeAsync(30_000)
+    const ping = socket.sent.at(-1)!
+    expect(ping.kind).toBe("ping")
+    socket.onmessage!({ data: JSON.stringify({ kind: "pong", id: ping.id, serverTime: "2026-01-01T00:00:00.000Z" }) })
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(client.state).toBe("ready")
+    expect(FakeSocket.last).toBe(socket)
+
+    // The next one is never answered, and the dead socket never says it closed.
+    await vi.advanceTimersByTimeAsync(18_000 + 10_000 + 1_500)
+    expect(FakeSocket.last).not.toBe(socket)
+    const next = FakeSocket.last!
+    const before = sent().length
+    next.onmessage!(ready)
+    expect(client.state).toBe("ready")
+    expect(next.sent[0]).toMatchObject({ kind: "subscribe", topic })
+    // The old socket's late close is not the new one's.
+    socket.onclose?.()
+    expect(client.state).toBe("ready")
+    expect(sent()).toHaveLength(before)
+    client.close()
+  })
+
+  it("does not check a tab nobody is looking at until it is shown", async () => {
+    const listeners = new Set<() => void>()
+    const page = {
+      visibilityState: "hidden",
+      addEventListener: (_: string, listener: () => void) => void listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => void listeners.delete(listener),
+    }
+    vi.stubGlobal("document", page)
+    const { client, sent } = await readyClient()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(sent()).toEqual([])
+    page.visibilityState = "visible"
+    for (const listener of listeners) listener()
+    expect(sent()).toHaveLength(1)
+    expect(sent()[0]).toMatch(/^ping/)
+    client.close()
+    expect(listeners.size).toBe(0)
   })
 })

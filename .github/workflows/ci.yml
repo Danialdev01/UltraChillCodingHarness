@@ -65,6 +65,19 @@ jobs:
         env:
           SMOKE_DATABASE_URL: postgres://postgres:smoke@127.0.0.1:5432/smoke
 
+      # What the server's image has and the runner has not: ripgrep for the
+      # agent's file lists and search, and the TypeScript with a language
+      # service (the workspace's own, 7, has none) for edit diagnostics.
+      - name: Install the image's search and TypeScript
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ripgrep
+          version=$(sed -n 's/^ARG OMP_LSP_TYPESCRIPT_VERSION=//p' Dockerfile)
+          root=$(npm root -g)
+          npm install -g "typescript@${version:?no TypeScript version in the Dockerfile}"
+          sudo mkdir -p /usr/local/lib/node_modules
+          [ "$root" = /usr/local/lib/node_modules ] || sudo ln -sfn "$root/typescript" /usr/local/lib/node_modules/typescript
+
       - run: pnpm test
 
       # As the image builds it: the API on the container's loopback, and the

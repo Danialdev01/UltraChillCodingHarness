@@ -387,7 +387,7 @@ export function NewSessionDialog({
         )
       )}
 
-      {open && work.length === 0 && <ComputerSelect value={computerId} onChange={setComputerId} disabled={pending} />}
+      {open && work.length === 0 && <ComputerSelect project={project.hash} value={computerId} onChange={setComputerId} disabled={pending} />}
       {computerId && (
         <FormField label="First message" labelId="new-session-message-label" helper={`Starts from the last commit on ${project.defaultBranch ?? "the base branch"}. The agent there uses that computer's sign-ins.`}>
           <textarea aria-labelledby="new-session-message-label" className={TEXTAREA} value={message} maxLength={60_000} disabled={pending} onChange={(e) => setMessage(e.target.value)} placeholder="What should it do?" />
