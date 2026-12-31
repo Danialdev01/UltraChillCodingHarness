@@ -778,6 +778,13 @@
       "when": 1798687678853,
       "tag": "0110_computer_harnesses",
       "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1798693350720,
+      "tag": "0111_gate_after",
+      "breakpoints": true
     }
   ]
 }

@@ -104,7 +104,7 @@ import { defaultModelAmong, useWorkspaceSessionDefaults } from "@/lib/session-de
 import { cliContextWindow, isEnvUseTool } from "@ucch/protocol/plain";
 import { projectQueries } from "@/lib/queries/project-data";
 import { useLiveResource } from "@/lib/realtime";
-import { AgentsProgress, TurnProgress } from "@/components/turn-progress";
+import { AgentsProgress, StartingProgress, TurnProgress } from "@/components/turn-progress";
 import { EnvPermissionCard } from "@/components/env/env-permission-card";
 import { PermissionPromptCard } from "@/components/permission-prompt";
 import { subagentConversation, subagentParentRequest } from "@/lib/subagent-chat";
@@ -1111,6 +1111,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     messages,
     running: turnRunning,
     active,
+    startingSince,
     prompts,
     compacting,
     compactionError,
@@ -3381,7 +3382,10 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               stopping={cancelling}
             />
           )}
-          {!active && !running && !sending && !prompts.length && (
+          {!active && !turnRunning && queuedAhead === null && !prompts.length && !compacting && !handingOff && (sending || startingSince !== null) && (
+            <StartingProgress key={startingSince ?? "sending"} since={startingSince} />
+          )}
+          {!active && !running && !sending && startingSince === null && !prompts.length && (
             <AgentsProgress onStop={() => void cancel()} stopping={cancelling} />
           )}
           {turnRunning && server?.reconnecting && (

@@ -119,7 +119,7 @@ import { BASELINE_HEADERS, originAllowed } from "./http-guards.js";
 import { admitGithubUser } from "./github-admission.js";
 import { ProviderService } from "./providers.js";
 import { OrchestrationEngine, applyProjection, type PlacedCommand, type Reactors } from "./engine.js";
-import { recoverInterruptedTurns } from "./restart-recovery.js";
+import { closePendingChecks, recoverInterruptedTurns } from "./restart-recovery.js";
 import { isMirror } from "./delegation/store.js";
 import { endedByCrash, keepBoot, recordBoot } from "./boot-record.js";
 import { alertOnNeed, registerReliabilityRoutes, Reliability, sessionLink } from "./reliability.js";
@@ -643,6 +643,7 @@ const store = new EventStore(db, bus, {
 // closed as interrupted, and continues on its own session once the server
 // is up (`recoverInterruptedTurns`, plan2 §4.1, plan6 §4).
 const recovered = await recoverInterruptedTurns(db, store, (error) => console.error(error));
+await closePendingChecks(db, store, (error) => console.error(error));
 
 // Why the previous process ended (plan15 L3d): its exit marker beside the
 // credential directories, and the cgroup's OOM kills since the last boot.
@@ -1831,6 +1832,7 @@ const leaving: LeaveDeps = {
   quiesce: async ({ threadId, projectId, tree }) => {
     const [row] = await db.select({ hash: threads.hash, nodeId: threads.nodeId }).from(threads).where(eq(threads.id, threadId)).limit(1);
     if (!row) return;
+    agentTurns.stopChecks(threadId);
     terminals.closeSession(projectId, row.hash);
     if ((await storageResolver.nodeOfThread({ projectId, nodeId: row.nodeId })) !== LOCAL_NODE_ID) return;
     stopSessionContainers(threadId);
@@ -4603,7 +4605,10 @@ const sessionLifecycle = new SessionLifecycle({
   // totals are summed again in the same transaction. So do its subagent
   // sessions, and every file any of them left on disk.
   deleteThread: (threadId, onlyIfEmpty) => deleteThreadsCompletely(threadId, onlyIfEmpty),
-  onSettleRemoves: (session) => settledTasks.removing(session.id),
+  onSettleRemoves: (session) => {
+    agentTurns.stopChecks(session.id, true);
+    return settledTasks.removing(session.id);
+  },
   // The same token the push route uses: the owner's, and only for a host it
   // belongs to.
   credentials: async (projectId) => {
@@ -4630,7 +4635,10 @@ const sessionLifecycle = new SessionLifecycle({
  * under `CREDS_ROOT`. Nothing of a deleted session stays on disk.
  */
 async function deleteThreadsCompletely(threadId: string, onlyIfEmpty?: boolean): Promise<boolean> {
-  if (!onlyIfEmpty) stopSessionContainers(threadId);
+  if (!onlyIfEmpty) {
+    agentTurns.stopChecks(threadId, true);
+    stopSessionContainers(threadId);
+  }
   const gone = await db.transaction(async (tx) => {
     const [row] = await tx
       .select({ projectId: threads.projectId })
@@ -5456,7 +5464,11 @@ const settledTasks = new SettledTasks({
 });
 bus.tap(({ event }) => {
   // A settle that failed (a merge conflict) left the work unmerged.
-  if (event.type === "thread.settled" && event.state === "settled") void settledTasks.settled(event.threadId);
+  if (event.type === "thread.settled" && event.state === "settled") {
+    agentTurns.stopChecks(event.threadId);
+    void settledTasks.settled(event.threadId);
+  }
+  if (event.type === "thread.updated" && event.archived) agentTurns.stopChecks(event.threadId);
 });
 void settledTasks.catchUp();
 
@@ -6402,6 +6414,7 @@ const projectMover = new ProjectMover({
     return Boolean(row);
   },
   quiesce: async (projectId) => {
+    agentTurns.stopProjectChecks(projectId);
     await terminals.closeProject(projectId);
     if ((await storageResolver.nodeOfProject(projectId)) === LOCAL_NODE_ID) await stopProjectProcesses(config.WORKSPACE_ROOT, projectId, runtimes.binDir(projectId));
   },
@@ -6465,6 +6478,7 @@ const sessionMover: SessionMover = new SessionMover({
     return Boolean(row && WORKING.includes(row.status));
   },
   quiesce: async (session, nodeId) => {
+    agentTurns.stopChecks(session.threadId);
     terminals.closeSession(session.projectId, session.hash);
     if (nodeId === LOCAL_NODE_ID) {
       stopSessionContainers(session.threadId);
@@ -7177,7 +7191,11 @@ const syncService: SyncService = new SyncService({
   appendUploaded: eventStoreAppender(db, store),
   // A forced Run here during main's turn: stop that turn, as the stop button does.
   onLease: (threadId, events) => {
-    for (const e of events) if (e.type === "cancel-turn" && e.nodeId === null) agentTurns.cancelSyncTurn(threadId, e.turnId);
+    for (const e of events) {
+      if (e.type === "cancel-turn" && e.nodeId === null) agentTurns.cancelSyncTurn(threadId, e.turnId);
+      // A device runs it from here: checks of main's copy would race its files.
+      if (e.type === "owner-changed" && e.to !== null) agentTurns.stopChecks(threadId);
+    }
   },
 });
 syncTurnGate = syncService;

@@ -4,7 +4,7 @@ import { ReportingRunMap } from "./native-shell.js";
 import { pullRefsOf } from "./pull-mentions.js";
 import { GATE_BUDGET_MS, type GateObserver } from "./done-gate.js";
 import { TurnChecks } from "./turn-checks.js";
-import { cpuLoad, TurnClock } from "./turn-timing.js";
+import { cpuLoad, recordGate, TurnClock } from "./turn-timing.js";
 import { followupOf, type FollowupRequest, type FollowupTurn } from "./session-queue.js";
 import { RoutedExecutor } from "./nodes/remote-executor.js";
 import { contextAllowed, isDefaultRow, toRef, toView, type AgentProfiles } from "./agent-profiles.js";
@@ -114,6 +114,7 @@ import {
   ENV_TOOLS_GUIDE,
   envRefsOf,
   formatEnvRef,
+  type GateCheckTiming,
 } from "@ucch/protocol";
 import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, isRemoteSshTool, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog, type RemoteSshTool } from "@ucch/protocol/plain";
 import type { RemoteCliTurnRunner } from "./remote-chat.js";
@@ -506,6 +507,8 @@ interface TurnOptions {
   knowledge?: MessageKnowledge | undefined;
   /** Nobody is there to answer: a turn a limit stopped, sent at its time. */
   unattended?: boolean | undefined;
+  /** Something reads this turn's result as it ends (the task pipeline): its checks hold it open. */
+  checksFirst?: boolean | undefined;
   /** This message is the done gate's own follow-up, and which. */
   followup?: FollowupTurn | undefined;
   /** The message's `@reviewer` and `@council`, from its event. */
@@ -537,6 +540,17 @@ const withAttachment = (ready: { prompt: string; attachment: string }) =>
 /** Whether a message is a person's own words, rather than the harness's or another agent's. */
 function personAuthored(principal: Principal | undefined): boolean {
   return Boolean(principal) && !principal!.internal && principal!.sessionId !== "task-pipeline";
+}
+
+/** Checks running on after their turn's end. */
+interface AfterChecks {
+  projectId: string;
+  workspace: string;
+  controller: AbortController;
+  /** Where the work they cover began. */
+  start: FollowupTurn["start"];
+  /** The session is being deleted: nothing more is written to it. */
+  gone: boolean;
 }
 
 /** How a turn came out, for what follows it. */
@@ -876,6 +890,10 @@ export class AgentTurnReactor {
    * call id, so it is matched here by its task (`#claimCall`).
    */
   readonly #checks = new Map<string, TurnChecks>();
+  /** The checks running after a session's last turn ended, by thread. */
+  readonly #afterChecks = new Map<string, AfterChecks>();
+  /** Where work began whose checks were stopped: the thread's next checks start from there, so none of it goes unchecked. */
+  readonly #unchecked = new Map<string, { workspace: string; start: FollowupTurn["start"] }>();
   /** A Sync project's turn running here, per thread, as its lease records it. */
   readonly #syncTurns = new Map<string, string>();
   readonly #spawnCalls = new Map<string, { turnId: string; calls: { toolUseId: string; task: string | null }[] }>();
@@ -1902,6 +1920,7 @@ export class AgentTurnReactor {
           knowledge: sent?.knowledge,
           unattended: principal?.sessionId === RESUME_SESSION,
           followup: followupOf(principal),
+          ...(principal?.sessionId === "task-pipeline" ? { checksFirst: true } : {}),
           directives: event.directives,
           person: personAuthored(principal) && !event.agentMessageIds && !event.peerReviewId,
           skillText: principal?.skillText,
@@ -1913,6 +1932,25 @@ export class AgentTurnReactor {
         .then((end) => (end && this.options.runs ? this.options.runs.afterTurn(event.threadId, end) : undefined))
         .catch(this.onError);
     }
+  }
+
+  /**
+   * Stops the checks a session's last turn left running. Their work is
+   * covered by its next ones, unless the session is `gone`.
+   */
+  stopChecks(threadId: string, gone = false): void {
+    const job = this.#afterChecks.get(threadId);
+    this.#afterChecks.delete(threadId);
+    if (gone) this.#unchecked.delete(threadId);
+    else if (job) this.#unchecked.set(threadId, { workspace: job.workspace, start: job.start });
+    if (!job) return;
+    job.gone = gone;
+    job.controller.abort();
+  }
+
+  /** The same for every session of a project whose folder is about to move. */
+  stopProjectChecks(projectId: string): void {
+    for (const [threadId, job] of [...this.#afterChecks]) if (job.projectId === projectId) this.stopChecks(threadId);
   }
 
   /** Stops a thread's turn as the stop button does. */
@@ -2189,6 +2227,8 @@ export class AgentTurnReactor {
   /** Hard-stops every CLI run: the teardown path, not the stop button. */
   async killAll(): Promise<void> {
     this.#stopping = true;
+    // Left `pending`: the next boot says they were stopped.
+    for (const threadId of [...this.#afterChecks.keys()]) this.stopChecks(threadId);
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
     for (const timer of this.#resumeTimers.values()) clearTimeout(timer);
@@ -2211,6 +2251,8 @@ export class AgentTurnReactor {
   async #run(threadId: string, text: string, options: TurnOptions, principal?: Principal): Promise<{ turnId?: string | undefined; stoppedByPerson: boolean; failed?: boolean; category?: FailureCategory } | undefined> {
     const controller = new AbortController();
     this.#running.set(threadId, controller);
+    // The session is at work again: what its last turn left running is overtaken.
+    this.stopChecks(threadId);
     let limited: LimitHit | undefined;
     const report: TurnReport = {};
     // False when the turn never ran to its end here: dequeued, or thrown.
@@ -3886,7 +3928,7 @@ export class AgentTurnReactor {
       }
       for (const event of batch) {
         if (event.type === "agent.tool_use" || event.type === "file.changed") checks?.invalidate();
-        if (clock.observe(event)) clock.record(runsOn);
+        if (clock.observe(event)) clock.record(runsOn, !(event.type === "agent.turn_completed" && event.checksPending));
         this.#supervisor?.observe(event);
         if (event.type === "agent.text_delta") inflight += event.text;
         else if (event.type === "agent.message") {
@@ -4020,6 +4062,80 @@ export class AgentTurnReactor {
     /** The last gate's answer and the tree it was for: unless it failed, the same tree is not checked again. */
     let answered: { key: string; report: string | null } | undefined;
     let gateLeftMs = this.options.verification?.budgetMs ?? GATE_BUDGET_MS;
+    // Whoever reads this turn's result as it ends needs it checked: a
+    // subagent's parent, a run, the task pipeline, another machine. A
+    // person's session is done when its answer is.
+    const checksFirst = Boolean(thread.parentThreadId) || inRun || asked.checksFirst === true || Boolean(this.options.delegation?.modeOf(threadId));
+    /** Runs the turn's checks past its end; null when there is nothing to check. */
+    let checksAfter: (() => Promise<{ start: FollowupTurn["start"]; run: (signal: AbortSignal, observe: GateObserver) => Promise<string | null> } | null>) | undefined;
+    const endThenCheck = async (events: readonly DomainEvent[], end: Extract<DomainEvent, { type: "agent.turn_completed" }>) => {
+      checks?.close();
+      const plan = await checksAfter?.().catch((error: unknown) => {
+        this.onError(error);
+        return null;
+      });
+      const verification = this.options.verification;
+      if (!plan || !verification || controller.signal.aborted || this.#stopping) return write(events);
+      const job: AfterChecks = { projectId: thread.projectId, workspace, controller: new AbortController(), start: plan.start, gone: false };
+      this.#afterChecks.set(threadId, job);
+      let answered!: (report: string | null) => void;
+      const found = new Promise<string | null>((resolve) => (answered = resolve));
+      if (!subagentId) {
+        verification.followUp?.({
+          threadId, turnId, userId: owner.id, report: found,
+          followups: followup?.round ?? 0,
+          start: plan.start,
+          agent: { provider: runsOn, ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
+        });
+      }
+      let stored: Awaited<ReturnType<typeof write>>;
+      try {
+        stored = await write(events.map((event) => (event === end ? { ...end, checksPending: true as const } : event)));
+      } catch (error) {
+        answered(null);
+        if (this.#afterChecks.get(threadId) === job) this.#afterChecks.delete(threadId);
+        throw error;
+      }
+      void (async () => {
+        let report: string | null = null;
+        try {
+          const timings: GateCheckTiming[] = [];
+          let left: string[] = [];
+          let info: string | undefined;
+          const began = performance.now();
+          const answer = await plan.run(job.controller.signal, {
+            check: (timing) => { if (timings.length < 60) timings.push(timing); },
+            unfinished: (labels) => (left = labels),
+            info: (text) => (info = text),
+          }).catch((error: unknown) => {
+            if (!job.controller.signal.aborted) this.onError(error);
+            return null;
+          });
+          const cancelled = job.controller.signal.aborted;
+          const seconds = Math.round(performance.now() - began) / 1000;
+          recordGate(runsOn, seconds);
+          if (!cancelled) {
+            this.#afterChecks.delete(threadId);
+            this.#unchecked.delete(threadId);
+          }
+          if (job.gone || this.#stopping) return;
+          await write([{
+            type: "agent.checks_finished", threadId, turnId, seconds,
+            ...(cancelled
+              ? { cancelled: true as const }
+              : {
+                  ...(answer === null ? {} : { gate: { rounds: followup?.round ?? 0, passed: !answer, ...(answer ? { report: answer } : {}), ...(info ? { info } : {}) } }),
+                  ...(left.length ? { checksUnfinished: left.slice(0, 20) } : {}),
+                }),
+            ...(timings.length ? { checks: timings } : {}),
+          }]);
+          if (!cancelled) report = answer;
+        } finally {
+          answered(report);
+        }
+      })().catch(this.onError);
+      return stored;
+    };
     const append = (events: readonly DomainEvent[]) => {
       if (events.length > 0 && events.every(isDelta)) {
         for (const event of events) coalescer.push(event);
@@ -4028,6 +4144,7 @@ export class AgentTurnReactor {
       coalescer.flush();
       const end = events.find(event => event.type === "agent.turn_completed");
       if (checks && end && end.stopReason !== "cancelled" && !controller.signal.aborted) {
+        if (!checksFirst) return endThenCheck(events, end);
         return checks.finish().then(gate => {
           // OMP and Antigravity have no stop hook: the report goes back as a
           // message. Asked for before the turn's end is published, which sends it.
@@ -4144,9 +4261,23 @@ export class AgentTurnReactor {
             })
           : null;
 
-      const turnEnv = await this.#envNote(thread.projectId, threadId, text, provider !== "antigravity" && !thread.readOnly && plan !== "draft" && mode !== "research");
+      const envReady = this.#envNote(thread.projectId, threadId, text, provider !== "antigravity" && !thread.readOnly && plan !== "draft" && mode !== "research");
 
-      const [tree, turnKnowledge, turnPulls] = await Promise.all([treeReady, knowledgeReady, pullsReady]);
+      // The skills this message asks for by `/word` or trigger word. Not in
+      // the Skills project, where they are being written, nor for a sealed
+      // session, which answers its brief and nothing else.
+      const skillsAsked = (async () => {
+        const skillChat = await this.#isSkillsProject(thread.projectId);
+        const asked = person ? text : skillText;
+        if (thread.readOnly || skillChat || !asked) return { skillChat, matched: null };
+        const matched = await this.#skillUse.match(owner.id, asked).catch((error: unknown) => {
+          this.onError(error);
+          return null;
+        });
+        return { skillChat, matched };
+      })();
+
+      const [tree, turnKnowledge, turnPulls, turnEnv, { skillChat, matched }] = await Promise.all([treeReady, knowledgeReady, pullsReady, envReady, skillsAsked]);
       const pictures = tree.placed;
       snapshot = tree.captured;
       const before = tree.captured;
@@ -4161,10 +4292,19 @@ export class AgentTurnReactor {
         const stack = project.stack;
         // The project's setting. Off, edits are still diagnosed.
         const gated = project.doneGate !== false;
-        const shadow = { dir: this.#snapshots.shadowDir(thread.projectId, workspace), tree: followup?.start.tree ?? before };
-        checks = new TurnChecks(threadId, controller.signal, async () => {
-          if (!gated) return null;
-          const { files, tree } = await this.#snapshots.changes(thread.projectId, workspace, shadow.tree);
+        // Work whose checks were stopped is this turn's to check, with its own.
+        const left = followup ? undefined : this.#unchecked.get(threadId);
+        let carried = left?.workspace === workspace ? left.start : undefined;
+        const shadow = { dir: this.#snapshots.shadowDir(thread.projectId, workspace), tree: followup?.start.tree ?? carried?.tree ?? before };
+        /** What there is to check, or null. */
+        const scopeOf = async () => {
+          const { files, tree } = await this.#snapshots.changes(thread.projectId, workspace, shadow.tree).catch((error: unknown) => {
+            if (!carried) throw error;
+            // That snapshot is gone: this turn's own work, then.
+            carried = undefined;
+            shadow.tree = before;
+            return this.#snapshots.changes(thread.projectId, workspace, before);
+          });
           const own = files.map(file => file.path).filter(path => !path.startsWith(".agent/"));
           if (!own.length || controller.signal.aborted) {
             unfinished = [];
@@ -4179,20 +4319,34 @@ export class AgentTurnReactor {
           if (parent?.adopt(threadId, thread.title.slice(0, 80) || threadId.slice(0, 8), own)) return null;
           const subagents = checks?.adopted ?? [];
           const paths = [...new Set([...own, ...subagents.flatMap(child => child.paths)])];
-          const key = JSON.stringify([tree, paths]);
-          if (answered?.key === key && !answered.report) return answered.report;
           if (!checkedFrom) {
             const [row] = await this.db.select({ base: turns.checkpointBefore }).from(turns)
               .where(and(eq(turns.id, turnId), eq(turns.threadId, threadId))).limit(1);
-            checkedFrom = followup?.start ?? { tree: before, base: row?.base ?? null };
+            checkedFrom = followup?.start ?? carried ?? { tree: before, base: row?.base ?? null };
           }
+          return { paths, subagents, key: JSON.stringify([tree, paths]), start: checkedFrom };
+        };
+        checksAfter = async () => {
+          const scope = gated ? await scopeOf() : null;
+          if (!scope) return null;
+          const { paths, subagents, start } = scope;
+          return {
+            start,
+            run: (signal, observe) => verification.run({ executor, stack, threadId, paths, base: start.base, signal, shadow, subagents, budgetMs: gateLeftMs, observe }),
+          };
+        };
+        checks = new TurnChecks(threadId, controller.signal, async () => {
+          const scope = gated ? await scopeOf() : null;
+          if (!scope) return null;
+          const { paths, subagents, key, start } = scope;
+          if (answered?.key === key && !answered.report) return answered.report;
           const progress = (stage: "queued" | "running" | "done", ahead?: number) =>
             void write([{ type: "agent.checks_progress", threadId, turnId, stage, ...(ahead !== undefined ? { ahead } : {}) }]).catch(this.onError);
           gateInfo = undefined;
           unfinished = [];
           const began = Date.now();
           const report = await clock.gate(() => verification.run({
-            executor, stack, threadId, paths, base: checkedFrom!.base, signal: controller.signal,
+            executor, stack, threadId, paths, base: start.base, signal: controller.signal,
             shadow, subagents, budgetMs: Math.max(0, gateLeftMs),
             observe: {
               queued: ahead => progress("queued", ahead),
@@ -4207,7 +4361,7 @@ export class AgentTurnReactor {
           });
           answered = { key, report };
           return report;
-        }, paths => verification.diagnose(workspace, paths, shadow), this.onError, followup?.round, workspace);
+        }, paths => verification.diagnose(workspace, paths, shadow), this.onError, followup?.round, workspace, !checksFirst);
         this.#checks.set(turnId, checks);
       }
       const noWeb = turnKnowledge?.scope === "knowledge";
@@ -4220,21 +4374,7 @@ export class AgentTurnReactor {
       if (turnContext.length > 0) await append(turnContext);
       observePhase(provider, "pre_turn", preTurnBegan);
 
-      // The skills this message asks for by `/word` or trigger word. Not in
-      // the Skills project, where they are being written, nor for a sealed
-      // session, which answers its brief and nothing else.
-      let matched: MatchedSkills | null = null;
-      const skillChat = await this.#isSkillsProject(thread.projectId);
-      if (!thread.readOnly && !skillChat) {
-        this.#skillTurns.set(threadId, { turnId, userId: owner.id, dedupe: provider !== "native" });
-        const asked = person ? text : skillText;
-        if (asked) {
-          matched = await this.#skillUse.match(owner.id, asked).catch((error: unknown) => {
-            this.onError(error);
-            return null;
-          });
-        }
-      }
+      if (!thread.readOnly && !skillChat) this.#skillTurns.set(threadId, { turnId, userId: owner.id, dedupe: provider !== "native" });
       // The message as a CLI is given it; the chat keeps what was typed.
       const said = (person ? matched?.text : undefined) ?? text;
 
@@ -5865,7 +6005,17 @@ export class AgentTurnReactor {
       const widgets = !input.subagent && !input.sealed && (stored ? stored.tools.widgets : widgetsOn(input.agentSettings));
       const messaging = provider !== "antigravity" && Boolean(this.messaging) && !input.sealed && (stored ? stored.tools.messaging : true);
       // A run's tools (plan15 L2), on its own thread and its subagents', whatever the session started with.
-      const runTools = bridged && !input.sealed && !input.evaluator && Boolean(await this.options.runs?.isRunThread(input.threadId).catch(() => false));
+      // Each a lookup of its own, asked together with the ones below.
+      const runToolsReady = bridged && !input.sealed && !input.evaluator && this.options.runs
+        ? this.options.runs.isRunThread(input.threadId).catch(() => false)
+        : false;
+      const envOfferedReady = provider !== "antigravity" && !input.sealed && !input.readOnly && input.mode !== "research"
+        ? this.#envOffered(input.projectId, input.threadId)
+        : false;
+      // Hidden output (plan12): the tools on the bridge, with the hook that
+      // fills the store. A session from before them stays without both.
+      const outputTools = bridged && Boolean(this.options.outputs) && !input.sealed && (stored ? stored.tools.outputs === true : true);
+      const hookCapturesReady = outputTools && !stored ? this.#hookCaptures(input.ownerId, provider, input.profile, input.workspace) : false;
       const evaluatorTools = bridged && Boolean(input.evaluator);
       // The workspace's knowledge: the tools on the bridge (OMP's host
       // tools), and the catalog beside their guide. A session keeps the
@@ -5907,12 +6057,17 @@ export class AgentTurnReactor {
       // Skills project.
       const skillChat = await this.#isSkillsProject(input.projectId);
       const skillsReady = input.sealed || skillChat || provider === "antigravity" ? null : this.#skillsFor(input.ownerId, input.threadId, input.turnId);
-      const [knowledge, workspaceKnowledge, code, browserOffer, skills] = await Promise.all([
+      const [knowledge, workspaceKnowledge, code, browserOffer, skills, runTools, envTools, hookCaptures] = await Promise.all([
         workspaceReady,
         workspaceKnowledgeReady,
         codeReady,
         browserOfferReady,
         skillsReady,
+        runToolsReady,
+        // The project's variables: offered whenever it has some, whatever the
+        // session started with, since they may be added in the middle of one.
+        envOfferedReady,
+        hookCapturesReady,
       ]);
       // A resumed session keeps the tool list it started with: one that
       // started without skills gets them in its next session.
@@ -5922,12 +6077,6 @@ export class AgentTurnReactor {
       // Pictures through the bridge for Claude Code alone: Codex draws with
       // its subscription's own image generation (codex-images.ts).
       const imageTools = provider === "claude" && Boolean(this.#images) && !input.sealed && !input.readOnly;
-      // Hidden output (plan12): the tools on the bridge, with the hook that
-      // fills the store. A session from before them stays without both.
-      const outputTools = bridged && Boolean(this.options.outputs) && !input.sealed && (stored ? stored.tools.outputs === true : true);
-      // The project's variables: offered whenever it has some, whatever the
-      // session started with, since they may be added in the middle of one.
-      const envTools = provider !== "antigravity" && !input.sealed && !input.readOnly && input.mode !== "research" && (await this.#envOffered(input.projectId, input.threadId));
       const checkHooks = bridged && this.#checks.has(input.turnId);
       if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools || runTools || evaluatorTools || envTools)) {
         bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools, runs: runTools, evaluator: evaluatorTools, env: envTools });
@@ -5935,7 +6084,7 @@ export class AgentTurnReactor {
       // Where no hook stores the CLI's large output, the model is told of the
       // wrapper that does. Kept with the session, as its instructions are.
       const captureWrapper =
-        outputTools && Boolean(bridge) && (stored ? stored.tools.captureWrapper === true : !(await this.#hookCaptures(input.ownerId, provider, input.profile, input.workspace)));
+        outputTools && Boolean(bridge) && (stored ? stored.tools.captureWrapper === true : !hookCaptures);
       // UCCH's rules, the guides for the tools this turn really has, and the
       // runtime info (`cli-instructions.ts`). Logged part by part, as the
       // native loop logs its prompt, so the thread says exactly what the

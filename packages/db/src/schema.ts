@@ -890,6 +890,11 @@ export const turns = pgTable(
      */
     gateRounds: integer("gate_rounds"),
     gatePassed: boolean("gate_passed"),
+    /**
+     * Whether those checks ran after the turn had ended: `pending` until they
+     * answer, then `done`. Null when they held the turn open, or never ran.
+     */
+    gateAfter: text("gate_after").$type<"pending" | "done">(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

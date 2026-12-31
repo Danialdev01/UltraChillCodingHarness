@@ -109,7 +109,7 @@ A **session** is a conversation (a `thread`) with an agent, at `/{ws}/p/{project
 2. `decide()` claims the thread (`queued`) and appends `user.message`. A second send while one is in flight is refused: typed then, it steers the turn instead (below).
 3. `AgentTurnReactor` asks the `TurnScheduler` for a slot. If none is free, the thread shows `agent.queued` with how many turns are ahead.
 4. When admitted, `turn.started` opens a `turns` row and the provider runs (§5). Its stream becomes `agent.text_delta` / `agent.thinking_delta` (coalesced into ~40 ms frames), `agent.tool_use`, `agent.tool_result`, `agent.permission_requested`, `agent.subagent_*`, `context.usage`, `agent.message`.
-5. The turn ends with `agent.turn_completed` (with usage, cost and stop reason) or `agent.turn_failed` (with `limit: true` for a usage limit, its `category`, and `willRetry` when the session tries again by itself). The thread returns to `idle`, or to `error` after a failure.
+5. The turn ends with `agent.turn_completed` (with usage, cost and stop reason) or `agent.turn_failed` (with `limit: true` for a usage limit, its `category`, and `willRetry` when the session tries again by itself). The thread returns to `idle`, or to `error` after a failure. A turn that changed files in a person's session ends before the project's checks run: the session shows as done, the answer says "Checking changes…", and `agent.checks_finished` brings the result. A new error starts a follow-up turn, at most twice; a new message stops the checks.
 
 **What the chat shows:**
 - Markdown answers (raw HTML is not rendered).

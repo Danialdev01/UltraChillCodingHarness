@@ -1221,8 +1221,27 @@ const AgentTurnCompleted = z.object({
   gate: TurnGate.optional(),
   /** Checks that gave no answer, by label: the turn's time for them ran out, or they could not run. */
   checksUnfinished: z.array(z.string().max(80)).max(20).optional(),
+  /** The turn's checks run on after this end: an `agent.checks_finished` follows, however they come out. */
+  checksPending: z.literal(true).optional(),
   /** Absent from turns before plan15, and from turns that never started. */
   timing: TurnTiming.optional(),
+});
+
+/**
+ * How the checks a finished turn left running (`checksPending`) came out.
+ * `cancelled`: stopped by a new message, the session going away or a
+ * restart; the session's next check covers the same work. With no `gate`
+ * and no `checksUnfinished` either, there was nothing to say.
+ */
+const AgentChecksFinished = z.object({
+  type: z.literal("agent.checks_finished"),
+  threadId: z.string().uuid(),
+  turnId: z.string().uuid(),
+  gate: TurnGate.optional(),
+  checksUnfinished: z.array(z.string().max(80)).max(20).optional(),
+  cancelled: z.literal(true).optional(),
+  seconds: z.number().nonnegative().optional(),
+  checks: z.array(GateCheckTiming).max(60).optional(),
 });
 
 const AgentTurnFailed = z.object({
@@ -2350,6 +2369,7 @@ export const DomainEvent = z.discriminatedUnion("type", [
   AgentToolResult,
   AgentMessage,
   AgentTurnCompleted,
+  AgentChecksFinished,
   AgentTurnFailed,
   AgentSubagentStarted,
   AgentSubagentProgress,

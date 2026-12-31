@@ -1178,6 +1178,7 @@ export async function applyProjection(
             stopReason: event.stopReason,
             endedAt: sql`now()`,
             ...(event.gate ? { gateRounds: event.gate.rounds, gatePassed: event.gate.passed } : {}),
+            ...(event.checksPending ? { gateAfter: "pending" as const } : {}),
           })
           .where(eq(turns.id, event.turnId));
         await tx
@@ -1198,6 +1199,14 @@ export async function applyProjection(
         await markLastTurnFailed(tx, event.turnId);
         break;
       }
+
+      // The turn is over already: only its result, never the thread's status.
+      case "agent.checks_finished":
+        await tx
+          .update(turns)
+          .set({ gateAfter: "done", ...(event.gate ? { gateRounds: event.gate.rounds, gatePassed: event.gate.passed } : {}) })
+          .where(eq(turns.id, event.turnId));
+        break;
 
       case "agent.turn_failed": {
         await tx
