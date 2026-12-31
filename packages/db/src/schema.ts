@@ -2346,6 +2346,8 @@ export const nodes = pgTable(
     placementWeight: text("placement_weight").notNull().default("normal"),
     /** What a person's own computer has that a task may need: its system, its graphics card. */
     abilities: jsonb("abilities").$type<string[]>().notNull().default([]),
+    /** The harnesses signed in on a person's own computer, with their models: the choices of a new session there. */
+    harnesses: jsonb("harnesses").$type<{ provider: string; models: { id: string; name: string }[] }[]>().notNull().default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

@@ -20,6 +20,7 @@ import {
 } from "@/lib/project-sessions"
 import { qk } from "@/lib/query-keys"
 import { useRealtime, useToast } from "@/lib/realtime"
+import { computerOf, useWorkspaceServers } from "@/lib/project-server"
 import { projectHref, projectSessionHashFromPath } from "@/lib/sections"
 import type { Project, Workspace } from "@/lib/session"
 import { dropRow, patchSessions, settleRow } from "@/lib/session-rows"
@@ -58,6 +59,8 @@ export function useSessionActions({
   const queryClient = useQueryClient()
   const { client } = useRealtime()
   const newQuickSession = useNewSession(workspace.id)
+
+  const servers = useWorkspaceServers()
 
   const permissions = workspace.permissions
   const canWrite = permissions.includes("project.write")
@@ -210,10 +213,12 @@ export function useSessionActions({
           : { label: "Pin", icon: PinIcon, onSelect: () => void act("pin it", () => update(session, { pinned: true })) },
       )
     }
-    if (canStart) {
+    // One on a person's computer starts with a message, from New session.
+    const onComputer = computerOf(servers, session.project, session.id) !== null
+    if (canStart && !onComputer) {
       out.push({ label: "Duplicate", icon: CopyIcon, onSelect: () => void act("duplicate it", () => duplicate(session)) })
     }
-    if (canWrite && !sessionWorkspace && !session.sealed && session.settleState !== "settled") {
+    if (canWrite && !sessionWorkspace && !onComputer && !session.sealed && session.settleState !== "settled") {
       out.push({ label: "Move…", icon: TruckIcon, onSelect: () => setMoveTarget(session) })
     }
     if (canWrite) {

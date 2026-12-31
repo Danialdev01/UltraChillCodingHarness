@@ -23,6 +23,8 @@ export class TurnChecks {
     rounds = 0,
     /** The tree the turn works in: a subagent's changes are only this gate's when made in the same one. */
     readonly tree?: string,
+    /** The checks run once the turn has ended (`agent.ts`): nothing here holds it open for them. */
+    private readonly after = false,
   ) {
     this.#rounds = rounds;
   }
@@ -74,12 +76,17 @@ export class TurnChecks {
   }
 
   async beforeDone(): Promise<string | null> {
-    if (this.#finished || this.#rounds >= 2 || this.signal.aborted) return null;
+    if (this.after || this.#finished || this.#rounds >= 2 || this.signal.aborted) return null;
     const round = this.#rounds;
     const report = await this.#run();
     if (!report || this.#finished || this.#rounds !== round) return null;
     this.#rounds++;
     return report;
+  }
+
+  /** The turn ends without its checks: a subagent's changes are no longer its to take on. */
+  close(): void {
+    this.#finished = true;
   }
 
   async finish(): Promise<CheckResult | undefined> {

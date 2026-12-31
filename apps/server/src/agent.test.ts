@@ -2432,8 +2432,8 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     return { ...built, seen, tokens, registered };
   }
 
-  async function turn(run: ReturnType<typeof bridgeReactor>, command: Command = ask, said: DomainEvent = message) {
-    run.agent.react(command, [said]);
+  async function turn(run: ReturnType<typeof bridgeReactor>, command: Command = ask, said: DomainEvent = message, by?: Principal) {
+    run.agent.react(command, [said], by);
     const deadline = Date.now() + 5_000;
     const done = (e: DomainEvent) => e.type === "agent.turn_completed" || e.type === "agent.turn_failed";
     while (!run.appended.flat().some(done) && Date.now() < deadline) await settle();
@@ -2555,6 +2555,9 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     }
   });
 
+  /** The task pipeline reads a turn's result as it ends, so its checks come first. */
+  const pipeline: Principal = { userId: USER, sessionId: "task-pipeline", scopes: ["read", "write", "exec"] };
+
   it("scopes verification to the live lease and records a repair with capture disabled", async () => {
     const workspace = join(root, "workspaces", PROJECT);
     await mkdir(workspace, { recursive: true });
@@ -2574,7 +2577,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     const run = bridgeReactor(keyed, { widgets: { enabled: false } }, true, "claude", thread, {
       bridgeBin, duringTurn: invoke, verification: { run: check, diagnose: diagnostics },
     });
-    await turn(run);
+    await turn(run, ask, message, pipeline);
     expect(run.seen[0]?.input).toMatchObject({ doneHook: { command: expect.stringContaining("done-hook.mjs") } });
     expect(check).toHaveBeenCalledTimes(2);
     expect(diagnostics).toHaveBeenCalledWith(workspace, ["index.ts"], check.mock.calls[0]![0].shadow);
@@ -2598,7 +2601,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
       duringTurn: () => writeFile(join(workspace, "index.ts"), "edited"),
       verification: { run: check, diagnose: async () => "" },
     });
-    await turn(run, { ...ask, provider: "omp" });
+    await turn(run, { ...ask, provider: "omp" }, message, pipeline);
     const events = run.appended.flat();
     expect(events.filter((e) => e.type === "agent.checks_progress").map((e) => [e.stage, e.ahead])).toEqual([
       ["queued", 2], ["running", undefined], ["done", undefined],
@@ -2636,7 +2639,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
         await run.agent.collaboration(holder, "done_gate", {});
       },
     });
-    await turn(run);
+    await turn(run, ask, message, pipeline);
     expect(check).toHaveBeenCalledTimes(2);
     expect(check.mock.calls[0]![0].budgetMs).toBe(1000);
     expect(check.mock.calls[1]![0].budgetMs).toBeLessThan(1000);
@@ -2664,7 +2667,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
       duringTurn: () => writeFile(join(workspace, "index.ts"), "broken"),
       verification: { run: check, diagnose: async () => "", followUp },
     });
-    await turn(first, { ...ask, provider: "omp" });
+    await turn(first, { ...ask, provider: "omp" }, message, pipeline);
     expect(followUp).toHaveBeenCalledWith(expect.objectContaining({ threadId: THREAD, followups: 0, report: "fix index.ts" }));
     const end = first.appended.flat().find((e) => e.type === "agent.turn_completed")!;
     expect(end).toMatchObject({ gate: { rounds: 0, passed: false } });
@@ -2680,6 +2683,124 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     const [before, after] = check.mock.calls.map(([input]) => input);
     expect(after).toMatchObject({ paths: ["index.ts"], shadow: before!.shadow, base: before!.base });
     expect(followUp).toHaveBeenLastCalledWith(expect.objectContaining({ followups: 1, start: { tree: before!.shadow.tree, base: before!.base } }));
+  });
+
+  describe("a person's session, whose checks run on after its turn", () => {
+    const repo = async () => {
+      const workspace = join(root, "workspaces", PROJECT);
+      await mkdir(workspace, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: workspace });
+      return workspace;
+    };
+    const ends = (run: ReturnType<typeof bridgeReactor>) => run.appended.flat().filter((e) => e.type === "agent.turn_completed");
+    const finished = (run: ReturnType<typeof bridgeReactor>) => run.appended.flat().filter((e) => e.type === "agent.checks_finished");
+
+    it("ends while a check that never answers still runs, then records what it found and asks for the fix", async () => {
+      const workspace = await repo();
+      const bridgeBin = join(root, "omp-bridge.mjs");
+      await writeFile(bridgeBin, "");
+      let answer!: (report: string) => void;
+      const check = vi.fn<NonNullable<AgentOptions["verification"]>["run"]>((input) => {
+        input.observe?.check?.({ label: "Tests", run: "now", seconds: 2 });
+        return new Promise((resolve) => (answer = resolve));
+      });
+      const followUp = vi.fn((_request: FollowupRequest) => true);
+      const run = bridgeReactor(keyed, { widgets: { enabled: false } }, true, "claude", thread, {
+        bridgeBin, verification: { run: check, diagnose: async () => "", followUp },
+        duringTurn: async (input) => {
+          await writeFile(join(workspace, "index.ts"), "broken");
+          // The stop hook gets its answer at once.
+          expect(await run.agent.collaboration({ threadId: THREAD, turnId: input.turnId }, "done_gate", {})).toEqual({ text: "" });
+          expect(check).not.toHaveBeenCalled();
+        },
+      });
+      await turn(run);
+      expect(ends(run)).toEqual([expect.objectContaining({ checksPending: true })]);
+      expect(ends(run)[0]).not.toHaveProperty("gate");
+      expect(run.agent.activeTurns).toBe(0);
+      expect(finished(run)).toEqual([]);
+      const request = followUp.mock.calls[0]![0];
+      expect(request).toMatchObject({ followups: 0, agent: { provider: "claude" } });
+      answer("fix index.ts");
+      expect(await request.report).toBe("fix index.ts");
+      expect(finished(run)).toEqual([expect.objectContaining({
+        turnId: ends(run)[0]!.turnId, gate: { rounds: 0, passed: false, report: "fix index.ts" }, checks: [{ label: "Tests", run: "now", seconds: 2 }],
+      })]);
+    });
+
+    it("says nothing of checks when the turn changed nothing", async () => {
+      await repo();
+      const check = vi.fn(async () => "");
+      const run = bridgeReactor(keyed, {}, false, "omp", thread, { verification: { run: check, diagnose: async () => "" } });
+      await turn(run, { ...ask, provider: "omp" });
+      expect(ends(run)[0]).not.toHaveProperty("checksPending");
+      expect(check).not.toHaveBeenCalled();
+    });
+
+    it("stops them for a new message, whose own checks cover both turns", async () => {
+      const workspace = await repo();
+      const signals: AbortSignal[] = [];
+      const check = vi.fn<NonNullable<AgentOptions["verification"]>["run"]>((input) => {
+        signals.push(input.signal);
+        return signals.length > 1 ? Promise.resolve("") : new Promise((_resolve, reject) => input.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+      });
+      const reports: FollowupRequest["report"][] = [];
+      let n = 0;
+      const run = bridgeReactor(keyed, {}, false, "omp", thread, {
+        verification: { run: check, diagnose: async () => "", followUp: ({ report }) => (reports.push(report), true) },
+        duringTurn: () => writeFile(join(workspace, `${["one", "two"][n++]}.ts`), "edited"),
+      });
+      // Answered by what is asked: two turns read in no fixed order.
+      const db = (run.agent as unknown as { db: Record<string, unknown> }).db;
+      const rowsFor = (fields?: Record<string, unknown>) =>
+        !fields ? [thread] : "stack" in fields ? [{ stack: null, agent: {} }] : "creator" in fields ? [owner] : "openrouterKeyEncrypted" in fields ? [keyed] : [];
+      db.select = (fields?: Record<string, unknown>) => {
+        const chain: Record<string, unknown> = {};
+        for (const step of ["from", "innerJoin", "leftJoin", "where", "orderBy", "limit"]) chain[step] = () => chain;
+        chain.then = (resolve: (rows: unknown) => void) => resolve(rowsFor(fields));
+        return chain;
+      };
+      await turn(run, { ...ask, provider: "omp" });
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+      run.agent.react({ ...ask, provider: "omp" }, [message]);
+      expect(signals[0]!.aborted).toBe(true);
+      expect(await reports[0]).toBeNull();
+      await vi.waitFor(() => expect(finished(run)).toHaveLength(2), { timeout: 5_000 });
+      expect(finished(run)[0]).toMatchObject({ turnId: ends(run)[0]!.turnId, cancelled: true });
+      expect(finished(run)[1]).toMatchObject({ turnId: ends(run)[1]!.turnId, gate: { rounds: 0, passed: true } });
+      const [first, second] = check.mock.calls.map(([input]) => input);
+      expect([...second!.paths].sort()).toEqual(["one.ts", "two.ts"]);
+      expect(second!.shadow).toEqual(first!.shadow);
+      expect(run.errors).toEqual([]);
+    });
+
+    it("writes nothing more to a session that is deleted, and leaves a shutdown's to the next boot", async () => {
+      const workspace = await repo();
+      for (const stop of [(run: ReturnType<typeof bridgeReactor>) => run.agent.stopChecks(THREAD, true), (run: ReturnType<typeof bridgeReactor>) => run.agent.killAll()]) {
+        const check = vi.fn<NonNullable<AgentOptions["verification"]>["run"]>((input) => new Promise((resolve) => input.signal.addEventListener("abort", () => resolve(null))));
+        const run = bridgeReactor(keyed, {}, false, "omp", thread, {
+          duringTurn: () => writeFile(join(workspace, "index.ts"), String(Math.random())),
+          verification: { run: check, diagnose: async () => "" },
+        });
+        await turn(run, { ...ask, provider: "omp" });
+        await vi.waitFor(() => expect(check).toHaveBeenCalled());
+        await stop(run);
+        await settle();
+        expect(finished(run)).toEqual([]);
+      }
+    });
+
+    it("still checks a subagent's work before its parent hears of it", async () => {
+      const workspace = await repo();
+      const check = vi.fn(async () => "");
+      const run = bridgeReactor(keyed, {}, false, "omp", { ...thread, parentThreadId: "99999999-9999-4999-8999-999999999999" }, {
+        duringTurn: () => writeFile(join(workspace, "index.ts"), "edited"),
+        verification: { run: check, diagnose: async () => "" },
+      });
+      await turn(run, { ...ask, provider: "omp" });
+      expect(ends(run)[0]).toMatchObject({ gate: { rounds: 0, passed: true } });
+      expect(ends(run)[0]).not.toHaveProperty("checksPending");
+    });
   });
 
   it("leaves a project with the done gate off unchecked, and still diagnoses its edits", async () => {

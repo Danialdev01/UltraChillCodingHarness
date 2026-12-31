@@ -8,9 +8,19 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (0)
+## Planned (1)
 
-_Nothing here._
+### Device name
+
+<!-- task:18533a40-5ad7-40d5-8c4c-2d8d10fe38ab -->
+- stage: planned · status: idle · updated: 2026-12-31T04:56:34.291Z
+
+Make sure the session item replace "Cloud" with the real server name that the session is running on.
+
+References:
+
+- ![ArcoLinux_2026-12-31_12-14-47.png](references/todo/18533a40-5ad7-40d5-8c4c-2d8d10fe38ab/ArcoLinux_2026-12-31_12-14-47.png)
+- ![ArcoLinux_2026-12-31_12-14-26.png](references/todo/18533a40-5ad7-40d5-8c4c-2d8d10fe38ab/ArcoLinux_2026-12-31_12-14-26.png)
 
 ## In progress (0)
 

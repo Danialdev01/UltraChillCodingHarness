@@ -38,6 +38,8 @@ export interface NodeRow {
   placementWeight: NodePlacementWeight;
   /** What a personal computer has that a task may need. */
   abilities: string[];
+  /** The harnesses signed in on it, with their models. */
+  harnesses: { provider: string; models: { id: string; name: string }[] }[];
 }
 
 /** What a desktop said about itself when it asked to sign in (plan14 §1), and where it asked from. */
@@ -87,6 +89,7 @@ export type NodePatch = Partial<
     | "remoteControlDefault"
     | "placementWeight"
     | "abilities"
+    | "harnesses"
   >
 >;
 
@@ -323,6 +326,7 @@ function toNode(r: typeof nodes.$inferSelect): NodeRow {
     remoteControlDefault: r.remoteControlDefault,
     placementWeight: r.placementWeight as NodePlacementWeight,
     abilities: r.abilities,
+    harnesses: r.harnesses,
   };
 }
 
@@ -769,6 +773,7 @@ const SERVER_DEFAULTS = {
   remoteControlDefault: false,
   placementWeight: "normal",
       abilities: [],
+  harnesses: [],
 } as const satisfies Partial<NodeRow>;
 
 interface MemorySignIn {
@@ -1053,7 +1058,7 @@ export class MemoryNodeStore implements NodeStore {
     const id = randomUUID();
     const { createdBy: _c, ...values } = signedInNodeValues(id, s.publicKey, s.device, userId);
     const row: NodeRow = { ...values, protocol: null, remoteControlDefault: false, placementWeight: "normal",
-      abilities: [], capacity: null, directUrl: null, lastSeenAt: null, createdAt: new Date(this.now()) };
+      abilities: [], harnesses: [], capacity: null, directUrl: null, lastSeenAt: null, createdAt: new Date(this.now()) };
     this.nodes.set(id, row);
     s.nodeId = id;
     return row;

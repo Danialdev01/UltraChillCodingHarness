@@ -241,9 +241,10 @@ export async function usageReport(
         toolErrors: sql<number>`coalesce(sum(${turns.toolErrors}), 0)::int`,
         sessions: sql<number>`count(distinct ${turns.threadId})::int`,
         outputTokens: tokenSum("outputTokens"),
-        // OMP and Antigravity are sent back by a follow-up turn, which counts
-        // its rounds on from the first: the same run, so not another one.
-        gateRuns: sql<number>`count(*) filter (where ${turns.gatePassed} is not null and (${turns.gateRounds} = 0 or coalesce(${threads.provider}, 'native') not in ('omp', 'antigravity')))::int`,
+        // OMP, Antigravity and a turn checked after its end are sent back by a
+        // follow-up turn, which counts its rounds on from the first: the same
+        // run, so not another one.
+        gateRuns: sql<number>`count(*) filter (where ${turns.gatePassed} is not null and (${turns.gateRounds} = 0 or ${turns.gateAfter} is null and coalesce(${threads.provider}, 'native') not in ('omp', 'antigravity')))::int`,
         gateFirstTry: sql<number>`count(*) filter (where ${turns.gatePassed} and ${turns.gateRounds} = 0)::int`,
         gateFixed: sql<number>`count(*) filter (where ${turns.gatePassed} and ${turns.gateRounds} > 0)::int`,
       })

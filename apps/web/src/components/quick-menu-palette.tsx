@@ -23,6 +23,7 @@ import type { Project } from "@/lib/session";
 import type { Workspace } from "@/components/workspace-switcher";
 import { countLabel } from "@/lib/workspace-api";
 import { SECTIONS, projectHref, sectionEntry } from "@/lib/sections";
+import { useLocalProjects } from "@/lib/native-client";
 import { useMe } from "@/lib/workspace-context";
 import {
   settingsEntries,
@@ -71,6 +72,7 @@ export function QuickMenuPalette({
   const sessionWorkspace = activeWorkspace?.kind === "session";
   const ws = activeWorkspace?.hash ?? "";
   const me = useMe();
+  const inApp = useLocalProjects() !== undefined;
 
   return (
     <CommandDialog
@@ -173,7 +175,7 @@ export function QuickMenuPalette({
 
         <CommandSeparator />
         <CommandGroup heading="Settings">
-          {settingsEntries({ isServerAdmin: me?.isServerAdmin }).filter((entry) => entry.scope !== "workspace" || ws)
+          {settingsEntries({ isServerAdmin: me?.isServerAdmin, inApp }).filter((entry) => entry.scope !== "workspace" || ws)
             .map((entry) => {
               const Icon = settingsEntryIcon(entry)
               return (

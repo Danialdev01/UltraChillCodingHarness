@@ -29,6 +29,7 @@ export function ChangesList({
   truncated,
   selection,
   disabled,
+  readOnly = false,
   onSelect,
   onStage,
   onUnstage,
@@ -40,6 +41,8 @@ export function ChangesList({
   truncated: boolean
   selection: GitSelection | null
   disabled: boolean
+  /** Shows the changes with nothing to stage, resolve or discard. */
+  readOnly?: boolean
   onSelect(selection: GitSelection): void
   onStage(paths: string[] | "all"): void
   onUnstage(paths: string[] | "all"): void
@@ -69,7 +72,7 @@ export function ChangesList({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <label className="flex items-center gap-2 border-b px-3 py-2 text-xs pointer-coarse:py-3">
-        <input
+        {!readOnly && <input
           ref={headerRef}
           type="checkbox"
           className="accent-ucch-active size-3.5 pointer-coarse:size-5"
@@ -77,12 +80,12 @@ export function ChangesList({
           disabled={disabled || stageable.length === 0}
           onChange={() => (allStaged ? onUnstage("all") : onStage("all"))}
           aria-label={allStaged ? "Unstage all" : "Stage all"}
-        />
+        />}
         <span className="font-medium">
           {files.length} changed {files.length === 1 ? "file" : "files"}
         </span>
         {truncated && <span className="text-muted-foreground">(more not shown)</span>}
-        <span className="text-muted-foreground ml-auto tabular-nums">{staged.length} staged</span>
+        {!readOnly && <span className="text-muted-foreground ml-auto tabular-nums">{staged.length} staged</span>}
       </label>
       <ul className="min-h-0 flex-1 overflow-y-auto py-1">
         {files.map((file) => (
@@ -91,6 +94,7 @@ export function ChangesList({
             file={file}
             selected={selection?.kind === "change" && selection.path === file.path}
             disabled={disabled}
+            readOnly={readOnly}
             onSelect={() => onSelect({ kind: "change", path: file.path, scope: scopeFor(file) })}
             onToggle={() => (isStaged(file) ? onUnstage([file.path]) : onStage([file.path]))}
             onDiscard={() => onDiscard([file.path])}
@@ -130,6 +134,7 @@ function ChangeRow({
   file,
   selected,
   disabled,
+  readOnly,
   onSelect,
   onToggle,
   onDiscard,
@@ -139,6 +144,7 @@ function ChangeRow({
   file: GitFileStatus
   selected: boolean
   disabled: boolean
+  readOnly: boolean
   onSelect(): void
   onToggle(): void
   onDiscard(): void
@@ -158,7 +164,7 @@ function ChangeRow({
     >
       {file.conflicted ? (
         <AlertTriangleIcon className="size-3.5 shrink-0 text-warning" aria-label="Conflicted" />
-      ) : (
+      ) : readOnly ? null : (
         // The label widens what a finger can hit without moving anything.
         <label className="flex shrink-0 pointer-coarse:-m-2 pointer-coarse:p-2">
           <input
@@ -202,7 +208,7 @@ function ChangeRow({
           <MoreHorizontalIcon className="size-3.5" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {file.conflicted && (
+          {file.conflicted && !readOnly && (
             <>
               <DropdownMenuItem onClick={() => onResolve("ours")}>Use ours (current branch)</DropdownMenuItem>
               <DropdownMenuItem onClick={() => onResolve("theirs")}>Use theirs (incoming)</DropdownMenuItem>
@@ -216,7 +222,7 @@ function ChangeRow({
             </DropdownMenuItem>
           )}
           <DropdownMenuItem onClick={() => void navigator.clipboard?.writeText(file.path)}>Copy path</DropdownMenuItem>
-          {!file.conflicted && (
+          {!file.conflicted && !readOnly && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={onDiscard}>

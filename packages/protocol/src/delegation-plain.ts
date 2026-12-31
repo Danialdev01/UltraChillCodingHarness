@@ -23,6 +23,8 @@ export interface SessionDelegation {
   message: string | null;
   /** The first message, until the session there shows it itself. */
   task: string | null;
+  /** Messages that wait until the computer is back, oldest first. */
+  queued: string[];
   files: number;
   /** Where its changes are, once they are back. */
   branch: string | null;

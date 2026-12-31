@@ -2045,8 +2045,25 @@ export class AgentTurnReactor {
    * chosen here, where the sign-ins are, as for a subagent. OpenRouter bills
    * a key, and nobody here is asked, so only when the task names it.
    */
-  async routeDelegated(subject: string, input: { model?: string | undefined; description: string; task: string }): Promise<{ provider: ProviderId; model: string | null } | { error: string }> {
+  /** The harnesses a person can start a session on here, with their models. */
+  async harnessesOf(subject: string): Promise<{ provider: string; models: { id: string; name: string }[] }[]> {
+    const cards = await this.options.providers?.cards(subject);
+    if (!cards) return [];
+    const usable = new Set((await this.#harnesses(subject, cards)).filter((h) => h.usable).map((h) => h.provider as string));
+    if (cards.antigravity?.availability === "ready") usable.add("antigravity");
+    return Object.entries(cards)
+      .filter(([provider, card]) => usable.has(provider) && card.enabled)
+      .map(([provider, card]) => ({ provider, models: card.models.slice(0, 200).map(({ id, name }) => ({ id, name })) }));
+  }
+
+  async routeDelegated(subject: string, input: { model?: string | undefined; provider?: string | undefined; description: string; task: string }): Promise<{ provider: ProviderId; model: string | null } | { error: string }> {
     const [owner] = await this.db.select({ provider: users.defaultProvider }).from(users).where(eq(users.id, subject)).limit(1);
+    if (input.provider) {
+      // Picked by the person, from what this computer said it has.
+      const picked = (await this.harnessesOf(subject)).find((h) => h.provider === input.provider);
+      if (!picked) return { error: `${input.provider} is not signed in on that computer any more` };
+      return { provider: picked.provider as ProviderId, model: input.model ?? null };
+    }
     const harnesses = await this.#routingHarnesses(subject, input.model);
     const own = resolveProvider(undefined, null, owner?.provider ?? null, { ompEnabled: this.options.ompEnabled ?? false, antigravityEnabled: false });
     const routing = routeSubagent(input.model, {

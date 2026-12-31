@@ -58,6 +58,8 @@ export const NODE_FEATURES = {
   bridgeResume: "bridge-resume",
   /** Work sent between a desktop and main: `delegate.*`, both ways (plan17 Phases 5 and 6). */
   delegate: "delegate",
+  /** Runs sessions in a project's own folder on a computer, and reads it: the `place` kind and `delegate.read`. */
+  delegatePlace: "delegate-place",
   /** Hands over and takes a CLI's transcript of a session that moves: `transcript.*` (plan17 Phase 7). */
   transcript: "transcript",
 } as const;

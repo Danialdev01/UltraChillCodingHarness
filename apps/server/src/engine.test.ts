@@ -475,8 +475,17 @@ describe("project_stats", () => {
     const turnOf = async (event: DomainEvent) => (await apply([event])).find((s) => s.table === "turns")!.values;
     expect(await turnOf({ ...completed, gate: { rounds: 2, passed: false, report: "a.ts:1 error" } })).toMatchObject({ gateRounds: 2, gatePassed: false });
     const without = await turnOf(completed);
+    expect(without).not.toHaveProperty("gateAfter");
     expect(without).not.toHaveProperty("gateRounds");
     expect(without).not.toHaveProperty("gatePassed");
+  });
+
+  it("records checks that ran on after the turn, without touching the thread", async () => {
+    expect((await apply([{ ...completed, checksPending: true }])).find((s) => s.table === "turns")!.values).toMatchObject({ gateAfter: "pending" });
+    const after = await apply([{ type: "agent.checks_finished", threadId: THREAD, turnId: TURN, gate: { rounds: 1, passed: true } }]);
+    expect(after.map((s) => [s.table, s.values])).toEqual([["turns", { gateAfter: "done", gateRounds: 1, gatePassed: true }]]);
+    const stopped = await apply([{ type: "agent.checks_finished", threadId: THREAD, turnId: TURN, cancelled: true }]);
+    expect(stopped[0]!.values).toEqual({ gateAfter: "done" });
   });
 
   it("records and adds what a failed turn spent, when its provider said", async () => {

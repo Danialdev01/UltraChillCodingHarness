@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { serverOf, type WorkspaceServers } from "./project-server"
+import { describePlace, serverOf, workPlace, type WorkspaceServers } from "./project-server"
 
 const main = { id: "local", name: "Main", local: true, online: true }
 const worker = { id: "w", name: "worker-2", local: false, online: false }
@@ -23,5 +23,29 @@ describe("serverOf", () => {
   it("names nothing while there is one server", () => {
     expect(serverOf({ ...servers, servers: [main] }, "p1")).toBeNull()
     expect(serverOf(undefined, "p1")).toBeNull()
+  })
+})
+
+describe("workPlace", () => {
+  const laptop = { id: "pc", name: "archlinux", local: false, online: true }
+  const all: WorkspaceServers = { ...servers, computers: [laptop], onComputers: { p3: "pc", s3: "pc" } }
+
+  it("names the computer of a project or of one session on it", () => {
+    expect(workPlace(all, { id: "p3", mode: "native" }, "s9", true)).toEqual({ kind: "computer", label: "archlinux", online: true, reconnecting: false, synced: false })
+    expect(workPlace(all, { id: "p1", mode: "sync" }, "s3", true)).toMatchObject({ kind: "computer", label: "archlinux", synced: true })
+    expect(workPlace({ ...all, computers: [{ ...laptop, online: false }] }, { id: "p3" }, undefined, true).online).toBe(false)
+  })
+  it("knows a computer's project before the server has answered, and does not guess whether it is online", () => {
+    expect(workPlace(undefined, { id: "p3", mode: "native", homeNodeName: "archlinux" }, undefined, true)).toMatchObject({ kind: "computer", label: "archlinux", online: null })
+  })
+  it("says Cloud with one server, and the server's name with several", () => {
+    expect(workPlace({ ...servers, servers: [main] }, { id: "p1" }, undefined, true)).toMatchObject({ kind: "cloud", label: "Cloud", online: true })
+    expect(workPlace(servers, { id: "p2" }, undefined, true)).toMatchObject({ label: "worker-2", online: false })
+  })
+  it("is offline while this window cannot reach the lead server", () => {
+    const lost = workPlace(all, { id: "p1" }, undefined, false)
+    expect(lost.online).toBe(false)
+    expect(workPlace(all, { id: "p3" }, undefined, false).online).toBe(false)
+    expect(describePlace({ ...lost, label: "Cloud" })).toContain("cannot reach the lead server")
   })
 })

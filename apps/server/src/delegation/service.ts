@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, isNull, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or } from "drizzle-orm";
 import { projectDevices, projects, threads, users, type Database } from "@ucch/db";
-import { LOCAL_NODE_ID, NODE_FEATURES, type Command, type DelegateMethod, type DelegateRequest } from "@ucch/protocol";
+import { LOCAL_NODE_ID, NODE_FEATURES, type Command, type ComputerHarness, type DelegateMethod, type DelegateRequest } from "@ucch/protocol";
 import { NodeCallError, type Handlers } from "@ucch/node-link";
 import type { Principal } from "../auth.js";
 import type { EventBus } from "../bus.js";
@@ -55,7 +55,7 @@ export interface DelegationServiceDeps {
   /** On main. */
   nodes?: { store: Pick<NodeStore, "getNode" | "listNodes" | "updateNode">; registry: Pick<NodeRegistry, "channel" | "has" | "isOnline"> };
   /** On a desktop. `owner`: the account main knows its owner by; null when it is signed out. */
-  desktop?: { abilities(): Promise<string[]>; link: ShellLink; owner(): string | null; userId: string; syncLinks?: string | undefined };
+  desktop?: { abilities(): Promise<string[]>; harnesses?(): Promise<ComputerHarness[]>; read?(input: DelegateRequest<"delegate.read">): Promise<{ status: number; body: string }>; link: ShellLink; owner(): string | null; userId: string; syncLinks?: string | undefined };
   ask?: HostDeps["ask"];
   server?: HostDeps["server"];
   room: HostDeps["room"];
@@ -125,11 +125,12 @@ export class DelegationService {
       ...(nodes
         ? {
             grants: async (nodeId: string, ownerUserId: string | null, list: DelegateRequest<"delegate.grants">) => {
-              await nodes.store.updateNode(nodeId, { abilities: list.abilities });
+              await nodes.store.updateNode(nodeId, { abilities: list.abilities, ...(list.harnesses ? { harnesses: list.harnesses } : {}) });
               return this.published!.take(nodeId, ownerUserId, list);
             },
           }
         : { revokeGrant: async (id: string) => void (await this.grants?.revoke([id])) }),
+      ...(desktop?.read ? { read: async (_peer, input) => desktop.read!(input) } : {}),
       ...(deps.ask ? { ask: deps.ask } : {}),
       ...(deps.server ? { server: deps.server } : {}),
       room: deps.room,
@@ -209,9 +210,15 @@ export class DelegationService {
     const { desktop } = this.deps;
     const link = desktop?.link.state.supported ? desktop.link.link() : null;
     if (!desktop || !link || !this.grants || !desktop.owner()) return;
-    const answer = (await link.call("delegate.grants", { grants: await this.grants.published(), abilities: await desktop.abilities() }, { deadlineMs: 30_000 })) as { revoked?: unknown };
+    const harnesses = await desktop.harnesses?.().catch(() => undefined);
+    const answer = (await link.call("delegate.grants", { grants: await this.grants.published(), abilities: await desktop.abilities(), ...(harnesses ? { harnesses } : {}) }, { deadlineMs: 30_000 })) as { revoked?: unknown };
     const revoked = Array.isArray(answer?.revoked) ? answer.revoked.filter((id): id is string => typeof id === "string") : [];
     await this.grants.revoke(revoked);
+  }
+
+  /** On a desktop: what is signed in there may have changed. */
+  republish(): void {
+    void this.#publish().catch(this.deps.onError);
   }
 
   /** On main: the owner takes a grant away from the web. A computer that is away hears of it when it is back. */
@@ -230,7 +237,10 @@ export class DelegationService {
   /** What waits for the person here, and what runs. */
   async hosted(): Promise<{ waiting: HostRow[]; running: HostRow[] }> {
     const open = await this.records.host.open();
-    return { waiting: open.filter((row) => row.state === "waiting_consent"), running: open.filter((row) => ["sending", "running", "waiting_answer"].includes(row.state)) };
+    // One in the person's own folder stays open between its turns: it only counts while it works.
+    const places = open.flatMap((row) => (row.kind === "place" && row.threadId ? [row.threadId] : []));
+    const working = new Set(places.length ? (await this.deps.db.select({ id: threads.id }).from(threads).where(and(inArray(threads.id, places), notInArray(threads.status, ["idle", "error"])))).map((row) => row.id) : []);
+    return { waiting: open.filter((row) => row.state === "waiting_consent"), running: open.filter((row) => ["sending", "running", "waiting_answer"].includes(row.state) && (row.kind !== "place" || working.has(row.threadId ?? ""))) };
   }
 
   /** A device was signed out or removed: its work here stops, and work sent to it ends. */
@@ -242,11 +252,11 @@ export class DelegationService {
   // -- as the side that asks ---------------------------------------------------------
 
   /** A person's own computers, by name, and whether each can take work. */
-  async computers(userId: string): Promise<(NodeRow & { online: boolean; delegates: boolean })[]> {
+  async computers(userId: string): Promise<(NodeRow & { online: boolean; delegates: boolean; places: boolean })[]> {
     const { nodes } = this.deps;
     if (!nodes || !this.deps.enabled) return [];
     const own = (await nodes.store.listNodes()).filter((node) => node.kind === "personal" && node.ownerUserId === userId && node.status !== "revoked" && node.status !== "disabled" && node.status !== "pending");
-    return own.map((node) => ({ ...node, online: nodes.registry.isOnline(node.id), delegates: nodes.registry.has(node.id, NODE_FEATURES.delegate) || (node.capabilities ?? []).includes(NODE_FEATURES.delegate) }));
+    return own.map((node) => ({ ...node, online: nodes.registry.isOnline(node.id), delegates: nodes.registry.has(node.id, NODE_FEATURES.delegate) || (node.capabilities ?? []).includes(NODE_FEATURES.delegate), places: (node.capabilities ?? []).includes(NODE_FEATURES.delegatePlace) }));
   }
 
   async #find(subject: string, name: string): Promise<(Machine & { server?: string }) | { error: string } | null> {
@@ -404,6 +414,8 @@ export class DelegationService {
       void this.#publish().catch(this.deps.onError);
     };
     desktop.link.open((method, params) => this.serve(method, params));
+    // A CLI signed in or out, or a new model, is told without a reason of its own.
+    setInterval(() => this.republish(), 10 * 60_000).unref();
   }
 
   stop(): void {

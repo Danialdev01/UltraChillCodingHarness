@@ -33,6 +33,7 @@ const COPIED: ReadonlySet<string> = new Set([
   "agent.choice_requested",
   "agent.choice_resolved",
   "agent.turn_completed",
+  "agent.checks_finished",
   "agent.turn_failed",
   "agent.subagent_started",
   "agent.subagent_routed",

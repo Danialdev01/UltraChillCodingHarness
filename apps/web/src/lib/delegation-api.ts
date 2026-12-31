@@ -1,4 +1,4 @@
-import type { DelegationAccess, DelegationGrant, SessionDelegation } from "@ucch/protocol"
+import type { ComputerHarness, DelegationAccess, DelegationGrant, SessionDelegation } from "@ucch/protocol"
 
 import { ApiError } from "@/lib/connect-api"
 
@@ -26,11 +26,15 @@ export interface Computer {
   online: boolean
   /** Its UCCH is new enough. */
   delegates: boolean
+  /** It can work directly in a project's own folder. Absent from an older server. */
+  places?: boolean
+  /** What sessions there can run on, by the sign-ins that computer has; empty until it has said. */
+  harnesses?: ComputerHarness[]
   abilities: string[]
 }
 
 export const fetchComputers = () => call<{ computers: Computer[] }>("/api/account/computers").then((r) => r.computers)
-export const startComputerSession = (projectHash: string, input: { nodeId: string; text: string }) =>
+export const startComputerSession = (projectHash: string, input: { nodeId: string; text: string; title?: string; provider?: string; model?: string }) =>
   call<{ hash: string; threadId: string }>(`/api/projects/${encodeURIComponent(projectHash)}/computer-sessions`, "POST", input)
 
 export const fetchDeviceGrants = (nodeId: string) => call<{ grants: DelegationGrant[] }>(`/api/account/device-nodes/${encodeURIComponent(nodeId)}/grants`).then((r) => r.grants)
@@ -74,7 +78,5 @@ export interface ComputerWork {
 }
 
 export const fetchComputerWork = () => call<ComputerWork>("/api/native/delegation")
-export const allowWork = (grant: Pick<OwnGrant, "projectId" | "access" | "askEachTime" | "maxConcurrent">) => call("/api/native/delegation/grants", "POST", grant)
 export const disallowWork = (id: string) => call(`/api/native/delegation/grants/${id}`, "DELETE")
-export const answerWork = (id: string, allow: boolean) => call(`/api/native/delegation/requests/${id}`, "POST", { allow })
 export const stopWork = (id?: string) => call("/api/native/delegation/stop", "POST", id ? { id } : {})

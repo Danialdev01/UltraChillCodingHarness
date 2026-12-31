@@ -16,6 +16,7 @@ import {
   type RunStatus,
   type StoredEvent,
   ACTIVE_RUN_STATUSES,
+  LOCAL_NODE_ID,
   can,
 } from "@ucch/protocol";
 import {
@@ -85,6 +86,8 @@ export interface EngineOptions {
    * A failure refuses the send with its message.
    */
   beforeSend?: (principal: Principal, threadId: string) => Promise<void>;
+  /** Why a command that works on a project's folder cannot here -- it is on a person's computer -- or null. */
+  checkFolder?: (command: Command) => Promise<string | null>;
   /**
    * Whether the models a person's `@reviewer` or `@council` names can run,
    * or why not: what `decide` cannot know. Refuses the command with it.
@@ -258,6 +261,9 @@ export class OrchestrationEngine {
       });
       if (answered) return answered;
     }
+
+    const elsewhere = await this.options.checkFolder?.(command);
+    if (elsewhere) return { ok: false, code: "conflict", message: elsewhere };
 
     if (command.type === "thread.send" && !principal.internal && this.options.checkCredentials) {
       const refusal = await this.options.checkCredentials(principal, command.threadId);
@@ -452,6 +458,7 @@ export class OrchestrationEngine {
           defaultBranch: row.project.defaultBranch,
           sessionBranches: person?.on === true && (row.project.location !== "native" || row.project.sessionBranches),
           requiredContext: row.project.requiredContext,
+          ...(row.project.location === "native" && row.project.homeNodeId && row.project.homeNodeId !== LOCAL_NODE_ID ? { elsewhere: true as const } : {}),
         };
       }
     }
@@ -632,6 +639,7 @@ export async function applyProjection(
           sessionBranches: event.sessionBranches ?? true,
           gitAccountId: event.gitAccountId ?? null,
           nodeId: event.nodeId ?? null,
+          ...(event.homeNodeId ? { location: "native", homeNodeId: event.homeNodeId } : {}),
         });
         await tx.insert(projectStats).values({ projectId: event.projectId });
         break;

@@ -46,6 +46,8 @@ const ProjectCreate = z.object({
   sessionBranches: z.boolean().optional(),
   /** A native sync destination receives its README from the device. */
   syncTarget: z.boolean().optional(),
+  /** Server-only: the project is a folder on this computer of the caller's, and stays there. */
+  homeNodeId: z.string().max(64).optional(),
   /** The connected git account the repository was picked from; git uses it first. */
   gitAccountId: z.string().uuid().optional(),
   /** A framework profile to set up (plan3). Development projects only. */
@@ -112,6 +114,8 @@ const ThreadCreate = z.object({
   readOnly: z.literal(true).optional(),
   /** Server-only: a session for work another UCCH sent (plan17 D4), in a clone made from the commits that came with it. */
   delegationId: z.string().uuid().optional(),
+  /** Server-only: a session in the project's own folder on a person's computer, on either side of it. It has a branch only when `baseBranch` says so. */
+  place: z.literal(true).optional(),
   /** Server-only, with `delegationId`: a session that is being moved here (plan17 D8). It cannot run until the move says so. */
   arriving: z.literal(true).optional(),
   /**

@@ -138,11 +138,13 @@ export function CodeEditor() {
   const [drawioAsXml, setDrawioAsXml] = React.useState<ReadonlySet<string>>(new Set())
   const isDrawio = activeTab !== null && /\.drawio$/i.test(activeTab)
   const drawioPending = isDrawio && !drawio.loaded
-  const showDiagram = isDrawio && drawio.server !== null && !drawioAsXml.has(activeTab!)
+  // On a person's computer it is only read: as text, where nothing can be saved.
+  const readOnly = Boolean(project?.onComputer) && activeTab !== null && !isResourceTab(activeTab)
+  const showDiagram = !readOnly && isDrawio && drawio.server !== null && !drawioAsXml.has(activeTab!)
 
   // A Markdown file opens as a document; the pen shows its source, per tab.
   const [markdownAsSource, setMarkdownAsSource] = React.useState<ReadonlySet<string>>(new Set())
-  const isMarkdown = activeTab !== null && isMarkdownPath(activeTab)
+  const isMarkdown = !readOnly && activeTab !== null && isMarkdownPath(activeTab)
   const showDocument = isMarkdown && !markdownAsSource.has(activeTab!)
 
   /**
@@ -321,7 +323,11 @@ export function CodeEditor() {
             {/* Nothing to save on a preview: the file is shown, not
                 edited, and a permanently disabled Save button would only
                 read as something being broken. */}
-            {activeInCollabora ? (
+            {readOnly ? (
+              <span className="ml-auto shrink-0" title={`Read from ${project!.onComputer}. Ask in the session to change it.`}>
+                Read-only · {project!.onComputer}
+              </span>
+            ) : activeInCollabora ? (
               <span className="ml-auto shrink-0" title="Opened in Collabora Online, which saves as you edit">
                 {collaboraLabel(activeTab)}
               </span>
@@ -430,7 +436,11 @@ export function CodeEditor() {
               <CodeLinesSkeleton />
             </div>
           ) : !officeKind && !activeInCollabora && (isPreviewable(activeTab) ? (
-            project && <FilePreview hash={targetOf(project)} path={activeTab} src={resourcePreviewUrl(activeTab)} />
+            readOnly ? (
+              <div className="text-muted-foreground flex min-h-0 flex-1 items-center justify-center p-8 text-center text-sm">
+                Pictures, videos and PDFs on {project!.onComputer} cannot be shown here yet. Open the file there.
+              </div>
+            ) : project && <FilePreview hash={targetOf(project)} path={activeTab} src={resourcePreviewUrl(activeTab)} />
           ) : activeInTextEditor ? null : drawioPending || (loadingFiles.has(activeTab) && buffers[activeTab] === undefined) ? (
             <div className="min-h-0 flex-1">
               <CodeLinesSkeleton />
@@ -565,7 +575,8 @@ function LiveFile({
   // A resource file is not in the project's workspace, so there is no shared
   // document for it: it is edited the old way, saved with `:w`.
   const resource = isResourceTab(path)
-  const name = project && !resource ? fileDocumentName(project.id, project.sessionHash, path) : null
+  // The shared copy is made from the server's file, and there is none for a project on a person's computer.
+  const name = project && !resource && !project.onComputer ? fileDocumentName(project.id, project.sessionHash, path) : null
   const { shown, failed } = useCollabDocument(name, { fresh: true, giveUpAfterMs: 5000 })
   const user = useCollabUser()
   const isLive = shown !== null

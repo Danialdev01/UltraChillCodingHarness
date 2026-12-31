@@ -135,6 +135,18 @@ export function useRealtime(): Realtime {
   return React.useContext(RealtimeContext)
 }
 
+const nothing = () => () => {}
+
+/** False while this window has lost its connection to the server; before the first one it is not known, so true. */
+export function useConnected(): boolean {
+  const { client } = useRealtime()
+  return React.useSyncExternalStore(
+    React.useCallback((listener: () => void) => client?.subscribeToChanges(listener) ?? nothing(), [client]),
+    () => client?.state !== "reconnecting" && client?.state !== "failed",
+    () => true,
+  )
+}
+
 export function useToast(): Realtime["toast"] {
   return React.useContext(RealtimeContext).toast
 }

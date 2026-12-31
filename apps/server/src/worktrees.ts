@@ -64,7 +64,7 @@ export class WorktreeReactor {
     try {
       // The branch is `ucch/{hash}`, made by `decide()`, forked in the
       // project's own repository from the base the session was created on.
-      if (event.delegationId) {
+      if (event.delegationId && !event.place) {
         const received = await this.options.received?.(event.delegationId, event.hash!);
         if (!received) throw new Error("the commits this session starts from are gone");
         await this.#git.cloneReceived(event.projectId, event.hash!, event.branch!, event.baseBranch!, received);

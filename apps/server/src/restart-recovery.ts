@@ -122,6 +122,24 @@ export async function recoverInterruptedTurns(
 }
 
 /**
+ * Checks a finished turn left running (`turns.gate_after`) end with the
+ * process: each is closed as cancelled, so the chat does not wait for it.
+ */
+export async function closePendingChecks(db: Database, store: EventStore, onError: (error: unknown) => void): Promise<number> {
+  const pending = await db
+    .select({ turnId: turns.id, threadId: threads.id, projectId: threads.projectId })
+    .from(turns)
+    .innerJoin(threads, eq(turns.threadId, threads.id))
+    // Another machine's checks, shown here, are its own to end.
+    .where(and(eq(turns.gateAfter, "pending"), not(isMirror)));
+  for (const { turnId, threadId, projectId } of pending) {
+    const event: DomainEvent = { type: "agent.checks_finished", threadId, turnId, cancelled: true };
+    await store.append({ projectId, threadId }, [event], (tx) => applyProjection(tx, [event], null)).catch(onError);
+  }
+  return pending.length;
+}
+
+/**
  * The next restart continue of a subagent's run (plan15 L3a), under the cap
  * a main session's continues have: `attempts` in a row, the last at
  * `resumedAt`. A streak whose last continue is older than the window starts

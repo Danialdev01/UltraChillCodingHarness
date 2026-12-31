@@ -9,6 +9,7 @@ import {
   HardDriveIcon,
   HomeIcon,
   KeyRoundIcon,
+  LaptopIcon,
   LayersIcon,
   ListTodoIcon,
   PaletteIcon,
@@ -281,6 +282,8 @@ export const SETTINGS_PAGES = [
   settingsPage("activity", "Activity", ActivityIcon),
   settingsPage("usage", "Usage", ChartColumnIcon),
   settingsPage("appearance", "Appearance", PaletteIcon),
+  // Listed in UCCH Native only, which draws what is on it.
+  settingsPage("this-device", "This device", LaptopIcon),
 ] as const satisfies readonly SettingsPage[];
 
 /** The pages of Admin, at `/admin/{id}`, in the order its sidebar lists them. */

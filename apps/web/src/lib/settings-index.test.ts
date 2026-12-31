@@ -9,7 +9,7 @@ describe("settingsGroups", () => {
     ["admin", ADMIN_PAGES],
     ["workspace", WORKSPACE_SETTINGS_PAGES],
   ] as const)("lists every %s page once, and no page of the other tree", (scope, pages) => {
-    const entries = settingsGroups(scope, { isServerAdmin: true }).flatMap((group) => group.entries);
+    const entries = settingsGroups(scope, { isServerAdmin: true, inApp: true }).flatMap((group) => group.entries);
     expect(entries.every((entry) => entry.scope === scope)).toBe(true);
     expect(entries.map((entry) => entry.id).sort()).toEqual(pages.map((page) => page.id).sort());
   });

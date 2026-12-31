@@ -63,6 +63,12 @@ export function workingWord(turnId: string, step: number): string {
   return WORKING_WORDS[index]!;
 }
 
+/** What a turn is waiting for before its first output: its harness, then the model. Null once anything has come. */
+export function openingWord(active: { chars: number; connected?: true; reportedTokens?: number }, begun: boolean): string | null {
+  if (begun || active.chars > 0 || active.reportedTokens) return null;
+  return active.connected ? "Thinking" : "Starting";
+}
+
 /** How long a word stays before the next one. */
 export const WORD_INTERVAL_MS = 8_000;
 

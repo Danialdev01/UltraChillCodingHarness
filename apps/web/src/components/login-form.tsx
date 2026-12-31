@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
-import { EyeIcon, EyeOffIcon, TerminalIcon } from "lucide-react";
+import { EyeIcon, EyeOffIcon, ServerIcon, TerminalIcon } from "lucide-react";
 
 import { GithubMark } from "@/components/github-mark";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,10 @@ import {
   FieldSeparator,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { peerBridge } from "@/lib/native-client";
 import { cn } from "@/lib/utils";
+
+const noChange = () => () => {};
 
 // The boot screen brings the client cache and the shell's skeleton with it --
 // the shell's business, not the sign-in form's. It is fetched while the form
@@ -86,6 +89,9 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
     }
   }
 
+  // In UCCH Native the address is the person's own choice, and there is no address bar to see it in.
+  const server = useSyncExternalStore(noChange, () => peerBridge()?.server, () => undefined);
+
   if (signedIn) return <BootScreen next={next} />;
 
   return (
@@ -99,6 +105,18 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
             <h1 className="text-xl font-bold">Sign in to UCCH</h1>
             <FieldDescription>Ultra Chill Coding Harness</FieldDescription>
           </div>
+
+          {server && (
+            <div className="bg-muted/40 flex items-center gap-3 rounded-lg border px-3 py-2 text-sm">
+              <ServerIcon className="text-muted-foreground size-4 shrink-0" aria-hidden />
+              <p className="min-w-0 flex-1 break-words">
+                <span className="text-muted-foreground">Lead server:</span> {window.location.host}
+              </p>
+              <Button type="button" variant="ghost" size="sm" onClick={() => void server.change()}>
+                Change
+              </Button>
+            </div>
+          )}
 
           <Field>
             <FieldLabel htmlFor="email">Username or email</FieldLabel>

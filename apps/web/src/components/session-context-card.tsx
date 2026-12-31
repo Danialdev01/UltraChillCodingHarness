@@ -13,6 +13,7 @@ import {
   FolderIcon,
   GitBranchIcon,
   GlobeIcon,
+  LaptopIcon,
   Loader2Icon,
   PaletteIcon,
   PanelRightOpenIcon,
@@ -196,8 +197,16 @@ function CardBody({
             </button>
           )}
         </div>
-        <PreviewRow project={project} />
-        <DesignRow project={project} session={session} onOpen={() => setMode("design")} />
+        {project.onComputer ? (
+          <Row icon={LaptopIcon} title={`This project's folder is on ${project.onComputer}. Files and changes are read from there.`}>
+            <span className="truncate">On {project.onComputer}</span>
+          </Row>
+        ) : (
+          <>
+            <PreviewRow project={project} />
+            <DesignRow project={project} session={session} onOpen={() => setMode("design")} />
+          </>
+        )}
         {manageable && (
           <>
             <Row
@@ -253,7 +262,7 @@ function CardBody({
       )}
 
       {/* The server this workspace runs on: CPU, memory and disk, as the icon rail's gauge reads them. */}
-      <HostMeters threadId={threadId} />
+      {!project.onComputer && <HostMeters threadId={threadId} />}
 
       {/* The session's progress file, ticked steps of total: under the server's resources. */}
       {threadId && (
@@ -263,7 +272,7 @@ function CardBody({
       )}
 
       {/* Docker containers this project's sessions and terminals started: below the limit, as it is spend of its own. */}
-      <SessionContainers projectHash={project.hash} threadId={threadId ?? null} />
+      {!project.onComputer && <SessionContainers projectHash={project.hash} threadId={threadId ?? null} />}
 
       {/* Agents: the subagents out now, those back a moment ago, and everyone before them, folded. */}
       {(active.length > 0 || done.length > 0) && (

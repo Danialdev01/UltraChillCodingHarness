@@ -9,11 +9,11 @@ import { RealtimeProvider } from "@/lib/realtime";
 import { getBootstrap } from "@/lib/session";
 import { ActiveWorkspaceProvider } from "@/lib/workspace-context";
 
-export const metadata: Metadata = { title: "This computer" };
+export const metadata: Metadata = { title: "This device" };
 
 /**
- * `/computer`: what only this computer's owner decides, in a window of its
- * own that UCCH Native opens from its local server. It is outside the app's
+ * `/computer`: what only this computer's owner decides. UCCH Native shows it
+ * from its local server, in Settings → This device. It is outside the app's
  * shell: there is nothing here to browse. No other server has the page.
  */
 export default async function Page() {

@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
-import { openDatabase, projects, runMigrations, threads, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
+import { nodes, openDatabase, projects, runMigrations, threads, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
 import { NodeCallError } from "@ucch/node-link";
 import { DELEGATE_METHODS, type Command, type DelegateMethod, type DomainEvent } from "@ucch/protocol";
 import type { Principal } from "../auth.js";
@@ -126,6 +126,8 @@ export class Side {
   project = "";
   workspaceId = "";
   readonly ws: string;
+  /** A desktop's links to cloud projects. */
+  readonly links: string;
   readonly notified: { parent: string; child: string; text: string }[] = [];
   readonly errors: unknown[] = [];
   readonly audits: string[] = [];
@@ -142,6 +144,7 @@ export class Side {
 
   constructor(readonly options: SideOptions) {
     this.ws = join(options.root, options.name, "ws");
+    this.links = join(options.root, options.name, "links");
   }
 
   get principal(): Principal {
@@ -179,6 +182,17 @@ export class Side {
     return project!.id;
   }
 
+  /** On the cloud's side: a project whose folder is on the laptop, linked to it there. */
+  async addNative(laptop: Side, nodeId: string): Promise<string> {
+    const tag = randomBytes(4).toString("hex");
+    await this.db.insert(nodes).values({ id: nodeId, name: "laptop", kind: "personal", ownerUserId: this.userId, status: "active" }).onConflictDoNothing();
+    const [project] = await this.db.insert(projects).values({ hash: `pn${tag}0000`, workspaceId: this.workspaceId, userId: this.userId, name: "app here", location: "native", homeNodeId: nodeId }).returning();
+    const [local] = await laptop.db.select({ hash: projects.hash }).from(projects).where(eq(projects.id, laptop.projectId));
+    await mkdir(laptop.links, { recursive: true });
+    await writeFile(join(laptop.links, `${local!.hash}.json`), JSON.stringify({ id: project!.id }));
+    return project!.id;
+  }
+
   /** The server's process, new: everything in memory is gone. */
   boot(): void {
     this.down = false;
@@ -186,7 +200,7 @@ export class Side {
     this.store = new EventStore(this.db, this.bus);
     this.git = new ProjectGit(this.ws);
     this.records = { origin: new DelegationStore(this.db, "origin"), host: new DelegationStore(this.db, "host") };
-    this.finder = new ProjectFinder({ db: this.db, workspaceRoot: this.ws, native: Boolean(this.options.native) });
+    this.finder = new ProjectFinder({ db: this.db, workspaceRoot: this.ws, native: Boolean(this.options.native), syncLinks: this.links });
     const onError = (error: unknown) => void (this.down || this.errors.push(error));
     this.worktrees = new WorktreeReactor(
       async (event, projectId) => {

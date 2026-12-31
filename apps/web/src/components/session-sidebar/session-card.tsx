@@ -5,12 +5,9 @@ import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import {
   CheckIcon,
   ClockIcon,
-  CloudIcon,
   CoinsIcon,
   FolderIcon,
   GitBranchIcon,
-  LaptopIcon,
-  MonitorCloudIcon,
   HourglassIcon,
   MoreHorizontalIcon,
   PauseIcon,
@@ -18,7 +15,7 @@ import {
 } from "lucide-react"
 
 import { HarnessIcon } from "@/components/harness-icon"
-import { ServerBadge } from "@/components/server-badge"
+import { PlaceBadge } from "@/components/place-badge"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -30,14 +27,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useSessionTokens } from "@/lib/queries/workspace-sessions"
-import { activeFor, branchLine, describePause, deviceChip, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
+import { activeFor, branchLine, describePause, highlightRanges, type SessionStatus, type SidebarSession } from "@/lib/session-sidebar"
 import { compactNumber } from "@/lib/stats-format"
 import { cn } from "@/lib/utils"
 import { saveData } from "@/components/prefetch"
 import { TransitionLink } from "@/lib/view-transitions"
-
-/** The device chip's mark: Cloud, Hybrid (cloud plus devices), or a Native project's device. */
-const DEVICE_ICONS = { cloud: CloudIcon, hybrid: MonitorCloudIcon, native: LaptopIcon } as const
 
 export type SessionAction = {
   label: string
@@ -55,8 +49,8 @@ export const HOVER_DELAY_MS = 300
  *
  * Three lines: its project (left out inside a project's group, where it
  * would repeat the header) with the status at the right, the title as the
- * one bright line, then where it runs (Cloud, Hybrid or the device's name)
- * and the harness's mark. The open session's card is raised: a
+ * one bright line, then where it runs (Cloud, or the machine's name, with a
+ * dot for whether that is online) and the harness's mark. The open session's card is raised: a
  * tint and an edge. The others only tint on hover.
  *
  * Its details -- project, branch, how long it has been active, tokens spent,
@@ -118,8 +112,6 @@ export function SessionCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent, isActive, href, warmHref])
   const branch = branchLine(session).text
-  const device = deviceChip(session.project)
-  const DeviceIcon = DEVICE_ICONS[device.kind]
   const running = status === "running"
   // The ⋯ button takes the status's corner on hover; a touch screen, which
   // has no hover, keeps room for it instead.
@@ -190,14 +182,7 @@ export function SessionCard({
               {hideProject && <StatusColumn status={status} time={time} hideOnHover={hasActions} />}
             </span>
             <span className="flex min-w-0 items-center gap-1.5">
-              <span
-                className="text-muted-foreground inline-flex min-w-0 items-center gap-1 text-2xs"
-                title={device.kind === "cloud" ? "Runs in the cloud" : device.kind === "hybrid" ? "Runs in the cloud, synced to your devices" : `Runs on ${device.label}`}
-              >
-                <DeviceIcon className="size-3 shrink-0" aria-hidden />
-                <span className="min-w-0 truncate">{device.label}</span>
-              </span>
-              <ServerBadge projectId={session.project.id} threadId={session.id} />
+              <PlaceBadge project={session.project} threadId={session.id} />
               <span className="min-w-0 flex-1" />
               <span className="text-muted-foreground shrink-0">
                 <HarnessIcon harness={session.provider} size={14} pulse={running} />

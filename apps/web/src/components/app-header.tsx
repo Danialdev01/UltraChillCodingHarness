@@ -18,6 +18,7 @@ import { ViewModeToggle } from "@/components/view-mode-toggle"
 import { useSidebar } from "@/components/ui/sidebar"
 import { fetchGitStatus } from "@/lib/git-api"
 import { targetOf } from "@/lib/project-target"
+import { useComputerOf } from "@/lib/project-server"
 import { useProjectSessions } from "@/lib/project-sessions"
 import { useWorkspaceSessions } from "@/lib/queries/workspace-sessions"
 import { qk } from "@/lib/query-keys"
@@ -242,6 +243,8 @@ function ProjectContext({
   // The project's own list of sessions, for a title before the sidebar's list lands.
   const { sessions } = useProjectSessions(sessionHash && project ? project : null)
   const listed = sessionHash ? sessions?.find((s) => s.hash === sessionHash) : undefined
+  // Its folder is on a person's computer: nothing runs or previews here.
+  const onComputer = useComputerOf(project, card?.id) !== null
   // A session workspace's sessions have no git of their own to show.
   const git = useGitSummary(project, sessionHash, !sessionWorkspace)
 
@@ -324,14 +327,14 @@ function ProjectContext({
                 <ViewModeToggle session={sessionWorkspace} gitChanges={git.changes} commands={commands} />
               </ViewSwitcher>
               <div className="flex shrink-0 items-center gap-2">
-                <RunCluster project={project} bar={commands} />
+                {!onComputer && <RunCluster project={project} bar={commands} />}
                 {/* Suspense because this reads the search params, which
                     Next wants fenced off from any static parent. */}
                 <Suspense>
-                  <PreviewSetup project={project} />
+                  {!onComputer && <PreviewSetup project={project} />}
                 </Suspense>
                 <Divider className="hidden md:@3xl:block" />
-                <BrowserButton />
+                {!onComputer && <BrowserButton />}
                 <FilesButton />
                 <SearchButton />
                 {/* In a session its menu carries the project's settings on a narrow bar. */}

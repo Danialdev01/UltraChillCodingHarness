@@ -23,6 +23,8 @@ export interface SyncRouteDeps {
   /** The project a hash names for the signed-in caller, and that caller. */
   resolve(request: FastifyRequest<{ Params: { hash: string } }>): Promise<{ projectId: string; userId: string; canWrite: boolean } | null>;
   online(nodeId: string): boolean;
+  /** Before a project that was only on a computer is synced: a repository here for its files, whose own Git history stays there. */
+  prepare?(projectId: string): Promise<void>;
   /** Reruns an interrupted turn on main after the person chose the server. */
   rerun?(threadId: string, turnId: string, userId: string): Promise<void>;
 }
@@ -65,6 +67,7 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRouteDeps): v
       switch (body.action) {
         case "enable":
         case "clone":
+          if (body.action === "enable") await deps.prepare?.(who.projectId);
           await deps.sync.modeChange(who.userId, who.projectId, body.action, body.nodeId, body.localPath);
           break;
         case "detach":

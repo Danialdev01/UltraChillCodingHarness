@@ -135,7 +135,8 @@ export class CloneReactor {
   /** Queues a clone for each project that was just created. */
   react(_command: Command, batch: readonly DomainEvent[]): void {
     for (const event of batch) {
-      if (event.type === "project.created") this.worker.push(event);
+      // One that lives on a person's computer has no folder here.
+      if (event.type === "project.created" && !event.homeNodeId) this.worker.push(event);
     }
   }
 
@@ -367,6 +368,18 @@ export class CloneReactor {
       timeoutMs,
     );
   }
+}
+
+/** An empty repository for the files a computer will sync, when a project that was only there has none here yet. */
+export async function ensureSyncTarget(dest: string, branch: string): Promise<void> {
+  if (await exists(join(dest, ".git"))) return;
+  await mkdir(dest, { recursive: true });
+  await runGit(["init", "-b", branch], dest, DEFAULT_TIMEOUT_MS);
+  await runGit(
+    ["-c", `user.name=${FALLBACK_AUTHOR.name}`, "-c", `user.email=${FALLBACK_AUTHOR.email}`, "commit", "--allow-empty", "--no-verify", "-m", "Start file sync"],
+    dest,
+    DEFAULT_TIMEOUT_MS,
+  );
 }
 
 /**

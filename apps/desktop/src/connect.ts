@@ -53,8 +53,8 @@ button:disabled,input:disabled{opacity:.6;cursor:default}
 </style>
 <form>
 <h1>Connect to your UCCH server</h1>
-<p>Enter the address you open UCCH at in a browser.</p>
-<label for="url">Server URL</label>
+<p>Enter the address you open UCCH at in a browser. You sign in next.</p>
+<label for="url">Lead server URL</label>
 <input id="url" required autofocus spellcheck="false" autocapitalize="none" autocomplete="off" placeholder="https://ucch.example.com" value="${safe(options.value)}" aria-describedby="error">
 <p id="error" role="alert"></p>
 <div><button type="submit">Connect</button>${options.canCancel ? `<button type="button" id="cancel">Cancel</button>` : ""}</div>

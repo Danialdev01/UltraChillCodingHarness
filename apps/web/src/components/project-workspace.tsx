@@ -3,6 +3,7 @@
 import * as React from "react"
 import dynamic from "next/dynamic"
 import { usePathname } from "next/navigation"
+import { useQueryClient } from "@tanstack/react-query"
 import { ArrowLeftIcon } from "lucide-react"
 
 import { FrameworkSuggestion } from "@/components/framework-settings"
@@ -14,6 +15,9 @@ import { ProjectChat, type BrowserReference } from "@/components/project-chat"
 import { SessionContextCard } from "@/components/session-context-card"
 import { flattenEntries } from "@/lib/file-tree"
 import { useProject } from "@/lib/queries/project"
+import { useComputerOf } from "@/lib/project-server"
+import { qk } from "@/lib/query-keys"
+import { useProjectEvents } from "@/lib/realtime"
 import { settingsPageHref } from "@/lib/sections"
 import type { Project, ProjectSession } from "@/lib/session"
 import { stageAddress } from "@/lib/session-stage"
@@ -80,10 +84,23 @@ export function ProjectWorkspace({
   // first, or one older than worktrees -- works in the main checkout. A
   // session a handoff started works in the old one's worktree, named by
   // that one's hash (`treeHash`), which is what its file events carry.
-  const sessionHash = session?.branch ? (session.treeHash ?? session.hash) : null
-  const project = React.useMemo(() => ({ ...base, sessionHash, panelKey }), [base, sessionHash, panelKey])
+  // One on a person's computer is always read by its own name: that computer
+  // knows which folder it works in.
+  const onComputer = useComputerOf(base, session?.id)?.name ?? null
+  const sessionHash = session && (session.branch || onComputer) ? (session.treeHash ?? session.hash) : null
+  const project = React.useMemo(() => ({ ...base, sessionHash, panelKey, onComputer }), [base, sessionHash, panelKey, onComputer])
   useCurrentProject(project)
   const { mode, sidebar, setMode, panelKey: open } = useFilesPanel()
+  React.useEffect(() => {
+    if (onComputer && ON_SERVER_ONLY.has(mode)) setMode("chat")
+  }, [onComputer, mode, setMode])
+  // Its files change where nothing here watches them: read again after each turn.
+  const queryClient = useQueryClient()
+  useProjectEvents(onComputer ? base.id : null, (event) => {
+    if (event.type !== "agent.turn_completed" && event.type !== "agent.turn_failed") return
+    void queryClient.invalidateQueries({ queryKey: qk.files.all })
+    void queryClient.invalidateQueries({ queryKey: qk.git.all })
+  })
   // Shown before its URL is: only once the address is this session's, and the
   // panel too, is the view in it ours to read and write.
   const here = stageAddress(usePathname())?.key === panelKey && open === panelKey
@@ -136,7 +153,7 @@ export function ProjectWorkspace({
         // Relative, for the details card that floats at its top right.
         <div className={mode === "chat" ? "ucch-view-in @container/session relative flex min-h-0 flex-1 flex-col" : "hidden"}>
           {/* "This looks like Laravel": shown only while it has something to offer (plan3 §3.7). */}
-          {mode === "chat" && !skillsProject && <FrameworkSuggestion project={project} />}
+          {mode === "chat" && !skillsProject && !onComputer && <FrameworkSuggestion project={project} />}
           <ChatDock className="flex min-h-0 flex-1 flex-col" />
           {mode === "chat" && <SessionContextCard project={project} session={session} />}
         </div>
@@ -222,6 +239,9 @@ function useFolderInUrl(project: Project, here: boolean) {
     setWanted(null)
   }, [here, wanted, treeLoaded, tree, setExpanded, select])
 }
+
+/** Views that need the project's folder on a server: not there for one on a person's computer. */
+const ON_SERVER_ONLY: ReadonlySet<ViewMode> = new Set(["terminal", "browser", "design"])
 
 /** A view filling the page, fading in as it is opened. */
 const VIEW = "ucch-view-in flex min-h-0 flex-1 flex-col"

@@ -59,6 +59,9 @@ const MODES = [CHAT, DOCS, TERMINAL, GIT]
  */
 const SESSION_MODES = [CHAT, FILES, TERMINAL]
 
+/** A project whose folder is on a person's computer. */
+const COMPUTER_MODES = [CHAT, FILES, DOCS, GIT]
+
 /** Every view, for naming the one on screen when it has no tab of its own. */
 const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, DESIGN, BROWSER]
 
@@ -82,8 +85,10 @@ export function ViewModeToggle({
   /** The project's commands, offered in the narrow bar's picker. */
   commands?: CommandBar
 }) {
-  const { mode, setMode, tabs, closeAllTabs, terminals } = useFilesPanel()
-  const modes = session ? SESSION_MODES : MODES
+  const { project, mode, setMode, tabs, closeAllTabs, terminals } = useFilesPanel()
+  // No terminal or browser for a project on a person's computer.
+  const onComputer = Boolean(project?.onComputer)
+  const modes = onComputer ? COMPUTER_MODES : session ? SESSION_MODES : MODES
   const mac = useIsMac()
 
   // The view is remembered across projects, so arriving in a session from a
@@ -118,7 +123,7 @@ export function ViewModeToggle({
 
   return (
     <div className="flex items-center gap-1">
-      <ViewModeSelect modes={[...modes, BROWSER]} mode={mode} onChange={setMode} gitChanges={gitChanges} commands={commands} />
+      <ViewModeSelect modes={onComputer ? modes : [...modes, BROWSER]} mode={mode} onChange={setMode} gitChanges={gitChanges} commands={onComputer ? undefined : commands} />
       <SegmentedTabs modes={modes} mode={mode} onChange={setMode} gitChanges={gitChanges} mac={mac} />
 
       {/* Beside the switcher rather than in it: the switcher is where you

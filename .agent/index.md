@@ -14,7 +14,7 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 - `apps/server/src/server-address.ts` (the address, environment first, then saved) and `setup-routes.ts` (a new server's first setup). Read `config`'s address fields when a URL is built, never copy them at boot: a saved address changes them live.
 - `apps/web/CLAUDE.md`: rules for any change under `apps/web`.
 
-- [UCCH Native](../documentation/native.md), the desktop app, shows the cloud account only. What a computer decides for itself is in its `/computer` window; local CLI profiles stay on the device.
+- [UCCH Native](../documentation/native.md), the desktop app, shows cloud projects and projects in a folder on the computer in one window. What a computer decides for itself is on its own `/computer` page, drawn in Settings → This device, and in system dialogs; local CLI profiles stay on the device.
 
 ## Checks
 

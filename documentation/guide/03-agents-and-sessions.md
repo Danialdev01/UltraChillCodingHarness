@@ -100,6 +100,12 @@ flowchart LR
 
 Settling commits whatever is left, merges the branch and removes the worktree. The conversation is kept.
 
+### Projects on a computer
+
+A project made in the desktop app can live in a folder on the person's computer. Its sessions work in that folder, with no merge step, unless the person has "New branch for every session" on. The lead server keeps the chat, and sends prompts to the computer. See [UCCH Native](../native.md#projects-on-this-computer).
+
+The sidebar shows a cloud or laptop icon for each project and session, with a green or red dot for whether that machine is online ([`place-badge.tsx`](../../apps/web/src/components/place-badge.tsx)).
+
 ## The life of a session
 
 ```mermaid

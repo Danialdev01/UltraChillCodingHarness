@@ -3,20 +3,26 @@ import type { GitAccount, NodeDoctorReport } from "@ucch/protocol"
 import { takeServerBuild } from "@/lib/app-update"
 import type { GitOwner } from "@/lib/git-hosts-api"
 
-/** Only in the window with this computer's settings (`/computer`), never on the cloud's page (`preload.ts`). */
+/** Only on this computer's own page (`/computer`), which the shell draws in Settings, never on the cloud's (`preload.ts`). */
 interface DesktopBridge {
   nativeSync(hash: string, action: "status" | "enable" | "disable", workspaceId?: string): Promise<{ enabled: boolean; state: string; conflicts: number; workspaceId?: string }>
   computer: {
     state(): Promise<ComputerState>
-    /** False when the person closed the folder picker. */
-    connect(project: string, how: "clone" | "folder"): Promise<boolean>
+    /** Adds a project that is only here to the account; null when the person said no in the shell's dialog. */
+    add(project: string, workspaceId: string): Promise<MadeProject | null>
+    /** Confirmed in a system dialog; false when the person said no. */
+    allow(grant: { projectId: string | null; access: string; askEachTime: boolean; maxConcurrent: number }): Promise<boolean>
+    /** Asks about the work that waits, in a system dialog. */
+    answer(): Promise<void>
+    /** Leaves the page when it fills the window. */
+    back(): Promise<void>
   }
   /** Shows a page of the cloud account in the app's main window. */
   openAccount(path?: string): Promise<void>
   cloudImport: CloudImportBridge
   /** Checks each step between this computer and main. */
   doctor(): Promise<NodeDoctorReport>
-  on(channel: "ucch:computer-changed", listener: () => void): () => void
+  on(channel: "ucch:computer-changed" | "ucch:device-theme", listener: (payload: unknown) => void): () => void
 }
 
 /** A project with a folder on this computer (`computer.ts` in the shell). */
@@ -35,10 +41,35 @@ export interface ComputerProject {
 export interface ComputerState {
   /** The cloud cannot be reached, so which projects are in it is not known. */
   offline: boolean
+  /** It fills the window, so it needs its own way back. */
+  full: boolean
   projects: ComputerProject[]
-  /** The cloud project the window was opened to connect. */
-  connect: { hash: string; name: string; repo: string | null } | null
-  /** Where clones go. */
+  /** The account's workspaces a project can be added to. */
+  workspaces: { id: string; name: string }[]
+}
+
+/** A project of this computer, now in the account. */
+export interface MadeProject {
+  hash: string
+  workspaceHash: string
+  /** What did not work, though the project is there. */
+  notes: string[]
+}
+
+/** Mirrors the shell's `NewLocalProject` (`local-project.ts`): it names a picked folder by an id, never a path. */
+export interface NewLocalProject {
+  workspaceId: string
+  name: string
+  sync: boolean
+  source: { kind: "folder"; folder: string; gitInit: boolean } | { kind: "git"; url: string } | { kind: "empty"; gitInit: boolean }
+}
+
+export interface ThisDevice {
+  nodeId: string | null
+  name: string
+  /** Why no project can be made here now. */
+  problem: string | null
+  /** The name of the folder new projects go in. */
   folder: string
 }
 
@@ -109,9 +140,19 @@ export interface ComputerLink {
 interface PeerBridge {
   /** Which page this is. */
   side: "cloud" | "local"
-  /** Opens the window with this computer's settings, to connect a project when one is named. Absent in older shells. */
-  openComputer?(project?: string): Promise<void>
+  /** Shows "This device". Absent in older shells, as is all below. */
+  openComputer?(): Promise<void>
   computerFor?(project: string): Promise<ComputerLink | null>
+  /** Each asks the person in system dialogs, which the page cannot answer. */
+  projects?: {
+    device(): Promise<ThisDevice>
+    chooseFolder(): Promise<{ id: string; name: string; git: boolean } | null>
+    create(input: NewLocalProject): Promise<MadeProject | null>
+    connect(project: string): Promise<boolean>
+  }
+  /** Says where the "This device" page has room; null while something covers it. */
+  placeDevice?(area: { x: number; y: number; width: number; height: number } | null, theme: "light" | "dark"): Promise<void>
+  server?: { host(): Promise<string>; change(): Promise<void> }
   /** Absent in older shells. */
   updates?: {
     status(): Promise<UpdateStatus>
@@ -139,7 +180,7 @@ export function peerBridge() {
 
 const never = () => () => {}
 
-/** `cloud` in UCCH Native's main window, `local` in the one with this computer's settings; null in a browser, and while rendering on the server. */
+/** `cloud` on the page UCCH Native's window shows, `local` on this computer's own page inside it; null in a browser, and while rendering on the server. */
 export function useDesktopSide(): PeerBridge["side"] | null {
   return useSyncExternalStore(never, () => peerBridge()?.side ?? null, () => null)
 }
@@ -178,4 +219,9 @@ export function useAppUpdates() {
 export function shellError(cause: unknown): string {
   const message = cause instanceof Error ? cause.message : String(cause)
   return message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, "")
+}
+
+/** Whether this window can add projects from its own computer: UCCH Native, new enough. */
+export function useLocalProjects() {
+  return useSyncExternalStore(never, () => (peerBridge()?.side === "cloud" ? peerBridge()?.projects : undefined), () => undefined)
 }

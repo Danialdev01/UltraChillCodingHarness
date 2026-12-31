@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Database } from "@ucch/db";
 import type { DomainEvent } from "@ucch/protocol";
 import type { EventStore } from "./eventstore.js";
-import { MAX_RESTART_CONTINUES, nextRestartAttempt, recoverInterruptedTurns, RESTART_WINDOW_MS } from "./restart-recovery.js";
+import { closePendingChecks, MAX_RESTART_CONTINUES, nextRestartAttempt, recoverInterruptedTurns, RESTART_WINDOW_MS } from "./restart-recovery.js";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const T1 = "22222222-2222-4222-8222-222222222222";
@@ -156,5 +156,14 @@ describe("nextRestartAttempt (a subagent run's restart continues, plan15 L3a)", 
   });
   it("starts afresh once the last continue is older than the window", () => {
     expect(nextRestartAttempt({ attempts: MAX_RESTART_CONTINUES, resumedAt: new Date(NOW - RESTART_WINDOW_MS - 1) }, NOW)).toBe(1);
+  });
+});
+
+describe("closePendingChecks", () => {
+  it("closes checks a restart cut off as cancelled", async () => {
+    const { db } = fakeDb([[{ turnId: TURN1, threadId: T1, projectId: PROJECT }]]);
+    const { store, appended } = fakeStore();
+    expect(await closePendingChecks(db, store, () => {})).toBe(1);
+    expect(appended).toEqual([[{ type: "agent.checks_finished", threadId: T1, turnId: TURN1, cancelled: true }]]);
   });
 });

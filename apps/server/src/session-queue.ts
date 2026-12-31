@@ -14,6 +14,9 @@ export const BUSY_GIVE_UP_MS = 15 * 60_000;
 export const FOLLOWUP_MAX = 2;
 /** What a person sent as the turn ended goes first: how long a follow-up leaves them. */
 export const FOLLOWUP_GRACE_MS = 1_000;
+/** A session busy without a message, as with a compaction, is asked again this often, this many times. */
+const FOLLOWUP_BUSY_MS = 5_000;
+const FOLLOWUP_BUSY_TRIES = 24;
 
 /** Tasks failing one after the other before the queue stops: past that, something is wrong with more than a task. */
 export const FAILURES_IN_A_ROW = 2;
@@ -123,11 +126,12 @@ export interface FollowupTurn {
 
 export interface FollowupRequest {
   threadId: string;
-  /** The turn that failed its checks, still to end. */
+  /** The turn whose checks these are, still to end. */
   turnId: string;
   /** Who that turn ran for. */
   userId: string;
-  report: string;
+  /** What its checks found; promised when they run on after its end, null when nothing is left to fix. */
+  report: string | Promise<string | null>;
   /** How many follow-ups led to that turn: `followupOf(principal)?.round ?? 0`. */
   followups: number;
   start: FollowupTurn["start"];
@@ -417,16 +421,18 @@ export class SessionQueue {
 
   /**
    * Sends a failed check's report back to its session once the turn has ended,
-   * for a harness with no stop hook. Call it before the turn's end is
-   * published: that event is what sends it, and what keeps a queue's next task
-   * waiting for it. False when there is nothing to send, or no round left.
+   * where no stop hook does. Call it before the turn's end is published: that
+   * event is what sends it, and what keeps a queue's next task waiting for it.
+   * A promised report is waited for, which holds the queue even with no round
+   * left. False when there is nothing to send, or no round left.
    *
-   * Sent once, never retried: a message that reaches the session first, or
-   * whatever else has it busy, drops the follow-up.
+   * Sent once: a message that reaches the session first drops it. One the
+   * session was too busy for is tried again for up to 2 minutes.
    */
   followUp(request: FollowupRequest): boolean {
     const { threadId, turnId } = request;
-    if (!request.report.trim() || request.followups >= FOLLOWUP_MAX) return false;
+    const roundLeft = request.followups < FOLLOWUP_MAX;
+    if (typeof request.report === "string" && (!request.report.trim() || !roundLeft)) return false;
 
     let state: "armed" | "waiting" | "sending" | "settled" = "armed";
     let resolve!: () => void;
@@ -447,25 +453,35 @@ export class SessionQueue {
       if (error) reject(error);
       else resolve();
     };
+    // A person's message meanwhile settles it.
+    const waiting = () => state === "waiting";
     const send = async () => {
+      const report = typeof request.report === "string" ? request.report : await request.report;
+      if (!waiting()) return;
+      if (!report?.trim() || !roundLeft) return settle();
       await this.#sleep(FOLLOWUP_GRACE_MS);
-      if (state !== "waiting") return;
-      state = "sending";
+      if (!waiting()) return;
       const round = request.followups + 1;
       // Internal: a report that quotes an `@mention` is not asking for a review.
       const principal: Principal = { userId: request.userId, sessionId: "session-followup", scopes: ["exec"], internal: true };
       followupTurns.set(principal, { round, start: request.start });
-      const result = await this.deps.dispatch(principal, {
-        type: "thread.send",
-        threadId,
-        text: `Automatic follow-up ${round} of ${FOLLOWUP_MAX}: the checks run after your last turn.\n\n${request.report}`,
-        provider: request.agent.provider,
-        ...(request.agent.model ? { model: request.agent.model } : {}),
-        ...(request.agent.effort ? { effort: request.agent.effort } : {}),
-      });
-      if (result.ok) return;
-      if (result.code !== "conflict") this.deps.onError(new Error(result.message), "session follow-up");
-      settle();
+      for (let tries = 0; ; tries++) {
+        state = "sending";
+        const result = await this.deps.dispatch(principal, {
+          type: "thread.send",
+          threadId,
+          text: `Automatic follow-up ${round} of ${FOLLOWUP_MAX}: the checks run after your last turn.\n\n${report}`,
+          provider: request.agent.provider,
+          ...(request.agent.model ? { model: request.agent.model } : {}),
+          ...(request.agent.effort ? { effort: request.agent.effort } : {}),
+        });
+        if (result.ok) return;
+        if (result.code !== "conflict") this.deps.onError(new Error(result.message), "session follow-up");
+        if (result.code !== "conflict" || tries >= FOLLOWUP_BUSY_TRIES) return settle();
+        state = "waiting";
+        await this.#sleep(FOLLOWUP_BUSY_MS);
+        if (!waiting()) return;
+      }
     };
     const unsubscribe = this.deps.bus.subscribe({ name: "thread", threadId }, ({ event }) => {
       // Its message, or the one that gets it refused, and then its turn.

@@ -22,6 +22,8 @@ export interface ProjectServerRouteDeps {
   canView(workspaceId: string, userId: string): Promise<boolean>;
   /** Projects and sessions of a workspace with a server of their own. */
   placedIn(workspaceId: string): Promise<{ projects: { id: string; nodeId: string }[]; sessions: { id: string; nodeId: string }[] }>;
+  /** The projects and sessions of a workspace that are on people's own computers. */
+  onComputers(workspaceId: string): Promise<{ id: string; nodeId: string }[]>;
   /** The project by its address, for a member; `movable` is why not, or null. */
   project(hash: string, userId: string): Promise<{ id: string; nodeId: string; canWrite: boolean; refusal: string | null } | null>;
   /** The placements (a workspace, project or session id) whose agents go on on this server without main. */
@@ -44,11 +46,14 @@ export function registerProjectServerRoutes(app: FastifyInstance, deps: ProjectS
     const home = (await deps.store.placementOf(request.params.id))?.primaryNodeId ?? LOCAL_NODE_ID;
     const placed = await deps.placedIn(request.params.id);
     const ids = new Set([home, ...placed.projects.map((p) => p.nodeId), ...placed.sessions.map((s) => s.nodeId)]);
+    const away = await deps.onComputers(request.params.id);
     const ours = new Set([request.params.id, ...placed.projects.map((p) => p.id), ...placed.sessions.map((s) => s.id)]);
     return {
       home,
       waiting: [...ids].flatMap((id) => deps.waitingFor(id)).filter((scope) => ours.has(scope)),
       servers: await Promise.all([...ids].map(serverOf)),
+      computers: await Promise.all([...new Set(away.map((a) => a.nodeId))].map(serverOf)),
+      onComputers: Object.fromEntries(away.map((a) => [a.id, a.nodeId])),
       projects: Object.fromEntries(placed.projects.map((p) => [p.id, p.nodeId])),
       sessions: Object.fromEntries(placed.sessions.map((s) => [s.id, s.nodeId])),
     };

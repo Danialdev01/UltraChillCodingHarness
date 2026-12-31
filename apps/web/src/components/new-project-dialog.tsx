@@ -8,6 +8,7 @@ import {
   GitBranchIcon,
   LinkIcon,
   LockIcon,
+  LaptopIcon,
   Loader2Icon,
   PlusIcon,
   SearchIcon,
@@ -61,7 +62,9 @@ import {
   Segmented,
 } from "@/components/form-dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { DeviceProjectFields, ProjectLocation, useDeviceProject } from "@/components/new-project-device";
 import { createProject } from "@/lib/create-project";
+import { shellError } from "@/lib/native-client";
 import {
   FrameworkOptionsFields,
   FrameworkPicker,
@@ -156,6 +159,9 @@ const repoKey = (repo: GitRepo) => `${repo.accountId}:${repo.fullName}`;
  *   it, so the project has a remote to push to from its first session.
  * - **Empty** starts a local repository with no remote at all.
  *
+ * In UCCH Native a project can also be on this computer (`new-project-device.tsx`):
+ * the same dialog, with that computer's own ways to start in place of these.
+ *
  * All three converge on one command -- `project.create` -- and differ only in
  * whether a `repoUrl` is on it. Whether sessions branch is a project setting
  * sent with it, and changeable later in Project Settings.
@@ -177,7 +183,13 @@ export function NewProjectDialog({
   const hrefOf = useProjectHref();
   const toast = useToast();
   const [source, setSource] = React.useState<Source>("git");
-  const [stage, setStage] = React.useState<"idle" | "repo" | "creating" | "cloning">("idle");
+  const [stage, setStage] = React.useState<"idle" | "repo" | "creating" | "cloning" | "device">("idle");
+  /** Where its files live. The choice is there in UCCH Native only, and starts on the cloud. */
+  const [location, setLocation] = React.useState<"cloud" | "device">("cloud");
+  const device = useDeviceProject(open);
+  const onDevice = location === "device" && device.bridge !== undefined;
+  /** A tab that lists the accounts' repositories is on screen. */
+  const listsRepos = onDevice ? device.source === "git" : source === "git";
   const [error, setError] = React.useState<string | null>(null);
   /** The server it goes on; null with only one, or before the choices are in. */
   const [serverId, setServerId] = React.useState<string | null>(null);
@@ -251,6 +263,7 @@ export function NewProjectDialog({
   React.useEffect(() => {
     if (open) return;
     setSource("git");
+    setLocation("cloud");
     setStage("idle");
     setError(null);
     setName("");
@@ -292,7 +305,7 @@ export function NewProjectDialog({
    * to start an empty project should not pay for them.
    */
   React.useEffect(() => {
-    if (!open || source !== "git" || repos !== null || reposError) return;
+    if (!open || !listsRepos || repos !== null || reposError) return;
 
     let cancelled = false;
     void fetchGitRepos()
@@ -311,7 +324,7 @@ export function NewProjectDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, source, repos, reposError]);
+  }, [open, listsRepos, repos, reposError]);
 
   /** Reads which hosts exist and are connected, when the New Repo tab is first looked at. */
   React.useEffect(() => {
@@ -530,8 +543,27 @@ export function NewProjectDialog({
   // Blank is fine: the key is optional. Typed, it must be one that can be set up.
   const projectKeyError = projectKey || projectKeyConfirm ? newKeyProblem(projectKey, projectKeyConfirm) : null;
 
+  /** The app asks for the permission and makes the project; the page only says what it should be. */
+  async function createOnDevice() {
+    if (busy || !workspaceId || !device.input || !device.bridge) return;
+    setError(null);
+    setStage("device");
+    try {
+      const made = await device.bridge.create({ workspaceId, ...device.input });
+      // Not allowed: the form stays as it was, to change or try again.
+      if (!made) return setStage("idle");
+      for (const note of made.notes) toast({ title: "The project was added", description: note, tone: "error" });
+      onOpenChange(false);
+      router.push(hrefOf(made.hash));
+    } catch (e) {
+      setError(shellError(e));
+      setStage("idle");
+    }
+  }
+
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (onDevice) return void createOnDevice();
     if (busy || !workspaceId || !command || projectKeyError) return;
 
     setError(null);
@@ -671,8 +703,15 @@ export function NewProjectDialog({
       title="Create a new project"
       onSubmit={submit}
       footer={
-        <FormDialogFooter hint="Isolated workspace" hintIcon={LockIcon} busy={busy} disabled={!command || Boolean(projectKeyError)}>
-          {stage === "repo"
+        <FormDialogFooter
+          hint={onDevice ? "Runs on this computer" : "Isolated workspace"}
+          hintIcon={onDevice ? LaptopIcon : LockIcon}
+          busy={busy}
+          disabled={onDevice ? !device.input : !command || Boolean(projectKeyError)}
+        >
+          {stage === "device"
+            ? device.source === "git" ? "Adding and cloning…" : "Adding…"
+            : stage === "repo"
             ? "Creating repository…"
             : stage === "cloning"
               ? command?.framework?.scaffold
@@ -686,6 +725,30 @@ export function NewProjectDialog({
         </FormDialogFooter>
       }
     >
+      {device.bridge && (
+        <ProjectLocation
+          value={location}
+          onChange={(next) => {
+            setLocation(next);
+            setError(null);
+          }}
+          device={device.device}
+          disabled={busy}
+        />
+      )}
+      {onDevice ? (
+        <DeviceProjectFields
+          of={device}
+          disabled={busy}
+          repoPicker={
+            <>
+              <RepoPicker repos={repos} value={device.repo} onChange={device.setRepo} disabled={busy} error={reposError} labelledBy="new-project-device-repo-label" />
+              {reposError && <p role="alert" className="text-destructive text-[11.5px]">{reposError}</p>}
+              {repos !== null && gitAccounts.length === 0 && <p className={HELPER}>No Git account is connected. Use a Git URL instead.</p>}
+            </>
+          }
+        />
+      ) : (
       <>
             <OptionTabs
               value={source}
@@ -1069,12 +1132,13 @@ export function NewProjectDialog({
               )}
             </div>
 
-            {error && (
-              <p role="alert" className="text-destructive text-[11.5px]">
-                {error}
-              </p>
-            )}
       </>
+      )}
+      {error && (
+        <p role="alert" className="text-destructive text-[11.5px]">
+          {error}
+        </p>
+      )}
     </FormDialog>
   );
 }

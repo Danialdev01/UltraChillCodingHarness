@@ -11,8 +11,18 @@ export const ACCESS_HELP: Record<DelegationAccess, string> = {
 export const ACCESS_LEVELS = (Object.keys(DELEGATION_ACCESS_LABELS) as DelegationAccess[]).map((value) => ({ value, label: DELEGATION_ACCESS_LABELS[value] }))
 
 /** What a session's banner says, and whether it still goes on. */
-export function sessionStatus(d: Pick<SessionDelegation, "state" | "machine" | "online" | "message" | "files" | "branch">): { text: string; tone: "quiet" | "wait" | "bad"; open: boolean } {
+export function sessionStatus(d: Pick<SessionDelegation, "kind" | "state" | "machine" | "online" | "message" | "files" | "branch">): { text: string; tone: "quiet" | "wait" | "bad"; open: boolean } {
   const away = !d.online
+  // Works in the project's own folder there: nothing is sent over or brought back.
+  if (d.kind === "place") {
+    if (d.state === "requested" || d.state === "sending") return { text: away ? `${d.machine} is offline. This starts when it is back.` : `Starting on ${d.machine}.`, tone: "wait", open: true }
+    if (d.state === "running" || d.state === "waiting_answer") {
+      return away
+        ? { text: `${d.machine} is offline. Messages you send wait until it is back.`, tone: "wait", open: true }
+        : { text: `Runs on ${d.machine}.`, tone: "quiet", open: true }
+    }
+    if (d.state === "done" || d.state === "cancelled" || d.state === "cancelling" || d.state === "returning") return { text: `Runs on ${d.machine}.`, tone: "quiet", open: false }
+  }
   switch (d.state) {
     case "requested":
     case "sending":

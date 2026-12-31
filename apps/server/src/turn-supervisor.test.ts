@@ -107,6 +107,14 @@ describe("TurnSupervisor", () => {
     void supervisor;
   });
 
+  it("does not take its own notice for the agent's answer", () => {
+    const { supervisor, said, later } = setup();
+    later(11 * MIN);
+    supervisor.observe({ type: "agent.supervised", threadId: THREAD, turnId: TURN, problem: "quiet", action: "nudged", detail: "Nothing from the agent for 11 minutes." });
+    later(6 * MIN);
+    expect(said.map((s) => s.action)).toEqual(["nudge", "stop"]);
+  });
+
   it("lets a quiet turn off once it answers the nudge", () => {
     const { said, later, call } = setup();
     later(11 * MIN);

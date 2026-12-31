@@ -14,7 +14,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { and, desc, eq, inArray, isNotNull, isNull, like, lt, ne, not, notInArray, notLike, or, sql } from "drizzle-orm";
-import { accountKeys, databaseDriver, openDatabase, events as dbEvents, notes, placementCleanups, projectDevices, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
+import { accountKeys, databaseDriver, delegations, openDatabase, events as dbEvents, notes, placementCleanups, projectDevices, projects, runMigrations, setQueryObserver, threads, turns, users, workspaceMembers, workspaceReplicas, workspaces } from "@ucch/db";
 import { HeavyJobGate } from "@ucch/agent";
 import {
   GITHUB_LOGIN_ACCOUNT,
@@ -64,7 +64,7 @@ import { documentsBackends } from "./documents.js";
 import { DeliberationSettings, recoverDeliberations } from "./deliberations.js";
 import { researchBackends } from "./research.js";
 import { DIAGRAM_FILES, diagramAsk, extractMermaid, isDiagramKind, type DiagramKind } from "./diagrams.js";
-import { CloneReactor, ensureWorkspaceRoot, listRemoteBranches } from "./clone.js";
+import { CloneReactor, ensureSyncTarget, ensureWorkspaceRoot, listRemoteBranches } from "./clone.js";
 import { WorktreeReactor } from "./worktrees.js";
 import { RoutedExecutor } from "./nodes/remote-executor.js";
 import { nodeCapabilities, RunDriver } from "./runs/driver.js";
@@ -155,6 +155,7 @@ import { ensureCli, nativeLaunch, prepareGit } from "./native-tools.js";
 import { nativeFolders } from "./native-folders.js";
 import { nativeAccount } from "./native-account.js";
 import { DelegationService } from "./delegation/service.js";
+import { computerOf, readPlace, registerPlaceGate } from "./delegation/place-read.js";
 import { registerMoveRoutes } from "./delegation/move-routes.js";
 import type { LeaveDeps } from "./delegation/leave.js";
 import { ShellLink } from "./delegation/shell-link.js";
@@ -413,7 +414,7 @@ const nodeRegistry: NodeRegistry = new NodeRegistry({
     ...delegation.handlers(nodeId),
     ...devDatabaseHandlers(devServersFromConfig(config), (engine) => usesDevDatabase(nodeId, engine)),
   }),
-  features: () => Object.values(NODE_FEATURES).filter((name) => name !== NODE_FEATURES.delegate || config.DELEGATION),
+  features: () => Object.values(NODE_FEATURES).filter((name) => (name !== NODE_FEATURES.delegate && name !== NODE_FEATURES.delegatePlace) || config.DELEGATION),
   log: (message) => console.log(`[nodes] ${message}`),
 });
 /** What agents and terminals run on servers, kept through a lost link (plan17 D3). */
@@ -1748,6 +1749,8 @@ const reactors: Reactors = {
   },
 };
 
+/** Commands that work on a project's folder on this server. */
+const FOLDER_COMMANDS: ReadonlySet<string> = new Set(["project.framework_set", "project.start", "project.stop", "terminal.create", "file.write", "git.commit", "git.push", "preview.publish", "review.run"]);
 const engine = new OrchestrationEngine(
   db,
   store,
@@ -1770,6 +1773,11 @@ const engine = new OrchestrationEngine(
     },
     resolveServer: resolveCommandServer,
     redirect: (principal, command, mayWrite) => delegation.client.redirect(principal, command, mayWrite),
+    /** A folder on a person's computer has no shell, preview or commit here. */
+    checkFolder: async (command) =>
+      !config.UCCH_NATIVE && "projectId" in command && command.projectId && FOLDER_COMMANDS.has(command.type) && (await computerOf(db, { id: command.projectId }))
+        ? "This project's folder is on a computer. That can only be done there."
+        : null,
     checkChat: (principal) => accountAccess.chatRefusal(principal.userId),
     checkCredentials: (principal, threadId) => agentTurns.credentialRefusal(principal, threadId),
     checkQuota: async (command) => {
@@ -1849,7 +1857,11 @@ const delegation: DelegationService = new DelegationService({
   enabled: config.DELEGATION,
   self: () => (config.UCCH_NATIVE ? hostname() : new URL(webOrigin(config)).hostname).slice(0, 200),
   ...(config.UCCH_NATIVE
-    ? { desktop: { abilities: computerAbilities, link: new ShellLink(), owner: () => deviceOwner, userId: DEV_USER_ID, syncLinks: config.UCCH_SYNC_LINKS } }
+    ? { desktop: {
+        abilities: computerAbilities,
+        harnesses: () => agentTurns.harnessesOf(DEV_USER_ID),
+        read: (input) => readPlace({ app, db, service: delegation, userId: DEV_USER_ID, owner: () => deviceOwner, headers: launchSecret ? { [LOCAL_SECRET_HEADER]: launchSecret } : {} }, input),
+        link: new ShellLink(), owner: () => deviceOwner, userId: DEV_USER_ID, syncLinks: config.UCCH_SYNC_LINKS } }
     : {
         nodes: { store: nodeStore, registry: nodeRegistry },
         server: async (_userId: string, projectId: string, name: string) => {
@@ -2393,6 +2405,16 @@ app.addHook("preHandler", async (request, reply) => {
     return reply.code(403).send({ error: "your role in this workspace is read-only" });
   }
 });
+
+if (!config.UCCH_NATIVE) {
+  registerPlaceGate(app, {
+    db,
+    service: { get client() { return delegation.client; } },
+    nodes: { store: nodeStore, registry: nodeRegistry },
+    principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+    project: (hash, userId) => workspaceService.findByHash(hash, userId),
+  });
+}
 
 /** The hidden skills workspace is one person's own: never renamed, archived, deleted or shared. */
 app.addHook("preHandler", async (request, reply) => {
@@ -4496,6 +4518,7 @@ const sessionLifecycle = new SessionLifecycle({
   // The row stays: settled with its merge commit (its worktree is gone, so
   // nothing more runs in it), or failed with the files that conflicted.
   markSettled: async (session, outcome) => {
+    if (outcome.state === "settled") await delegation.client.settled(session.id);
     await db
       .update(threads)
       .set(
@@ -4549,6 +4572,8 @@ const sessionLifecycle = new SessionLifecycle({
   hasActivity: async (session) => {
     const [row] = await db.select({ usedAt: threads.usedAt, status: threads.status }).from(threads).where(eq(threads.id, session.id)).limit(1);
     const draft = composer.get(session.id).draft;
+    // One that waits for its computer has no turn yet, and is not empty.
+    if (await delegation.client.placeOf(session.id)) return true;
     return !row || row.status !== "idle" || !!row.usedAt || presence.list(session.projectId).some((v) => v.location === `thread:${session.id}`) || !!draft.text || draft.attachments.length > 0 || !!draft.reference;
   },
   turnCount: async (threadId) => {
@@ -6124,8 +6149,21 @@ registerDelegationRoutes(app, {
   project: async (principal, hash) => {
     const project = await workspaceService.findByHash(hash, principal.userId);
     const membership = project && project.workspaceId ? await workspaceService.membership(project.workspaceId, principal.userId) : null;
-    return project && project.mode === "cloud" && membership && can(membership, "session.create") ? { id: project.id, defaultBranch: project.defaultBranch ?? "main" } : null;
+    return project && membership && can(membership, "session.create") ? { id: project.id, defaultBranch: project.defaultBranch ?? "main", mode: project.mode ?? "cloud", homeNodeId: project.homeNodeId ?? null } : null;
   },
+  createNative: async (principal, { workspaceId, name, homeNodeId, defaultBranch }) => {
+    if (!(await workspaceService.allows(workspaceId, principal.userId, "project.create"))) return { error: "You cannot create projects in this workspace.", status: 403 };
+    const [workspace] = await db.select({ hash: workspaces.hash, kind: workspaces.kind }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
+    if (workspace?.kind !== "project") return { error: "Choose a project workspace.", status: 400 };
+    const result = await engine.dispatch({ ...principal, internal: true }, { type: "project.create", workspaceId, name, homeNodeId, sessionBranches: false, ...(defaultBranch ? { branch: defaultBranch } : {}) });
+    const created = result.ok ? result.events.find((e) => e.event.type === "project.created")?.event : undefined;
+    if (created?.type !== "project.created") return { error: result.ok ? "the project was not created" : result.message, status: 400 };
+    bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId: null, resource: "projects" });
+    await audit.record({ projectId: created.projectId, userId: principal.userId, clientId: null, action: "project.create", targetType: "project", targetId: created.projectId, summary: "Added a project from a computer" });
+    return { id: created.projectId, hash: created.hash, workspaceHash: workspace.hash };
+  },
+  syncedTo: async (projectId, nodeId) =>
+    (await db.select({ id: projectDevices.projectId }).from(projectDevices).where(and(eq(projectDevices.projectId, projectId), eq(projectDevices.nodeId, nodeId))).limit(1)).length > 0,
   session: async (principal, hash) => {
     const [thread] = await db.select({ id: threads.id }).from(threads).where(eq(threads.hash, hash)).limit(1);
     const projectId = thread ? await access.threadProject(principal.userId, thread.id) : null;
@@ -6484,6 +6522,31 @@ registerSessionMoveRoutes(app, {
   },
   refusal: workRefusal,
 });
+/** The projects and sessions of a workspace that are on people's own computers. */
+async function computersIn(workspaceId: string): Promise<{ id: string; nodeId: string }[]> {
+  const [homes, away] = await Promise.all([
+    db.select({ id: projects.id, nodeId: projects.homeNodeId }).from(projects)
+      .where(and(eq(projects.workspaceId, workspaceId), eq(projects.location, "native"), isNotNull(projects.homeNodeId))),
+    db.selectDistinctOn([delegations.threadId], { id: delegations.threadId, nodeId: delegations.peerNodeId, kind: delegations.kind }).from(delegations)
+      .innerJoin(projects, eq(projects.id, delegations.projectId))
+      .where(and(eq(projects.workspaceId, workspaceId), eq(delegations.role, "origin"), inArray(delegations.kind, ["session", "place"]), isNotNull(delegations.threadId), isNotNull(delegations.peerNodeId)))
+      .orderBy(delegations.threadId, desc(delegations.createdAt)),
+  ]);
+  return [...homes, ...away].map((row) => ({ id: row.id!, nodeId: row.nodeId! }));
+}
+/** A person's computer came or went: whoever shows its work hears it at once. */
+nodeRegistry.on((e) => {
+  if (e.type !== "up" && e.type !== "down") return;
+  void (async () => {
+    const node = await nodeStore.getNode(e.nodeId);
+    if (node?.kind !== "personal") return;
+    const rows = await db.selectDistinct({ workspaceId: projects.workspaceId }).from(projects).leftJoin(delegations, eq(delegations.projectId, projects.id))
+      .where(or(eq(projects.homeNodeId, e.nodeId), and(eq(delegations.peerNodeId, e.nodeId), eq(delegations.role, "origin"))));
+    for (const { workspaceId } of rows) if (workspaceId) bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId: null, resource: "delegation" });
+    if (node.ownerUserId) bus.publishToUser(node.ownerUserId, { type: "resource.changed", projectId: null, resource: "delegation" });
+  })().catch((error: unknown) => app.log.warn({ err: error }, "a computer's state was not announced"));
+});
+
 registerProjectServerRoutes(app, {
   store: nodeStore,
   registry: nodeRegistry,
@@ -6497,6 +6560,7 @@ registerProjectServerRoutes(app, {
     sessions: (await db.select({ id: threads.id, nodeId: threads.nodeId }).from(threads).innerJoin(projects, eq(projects.id, threads.projectId))
       .where(and(eq(projects.workspaceId, workspaceId), isNotNull(threads.nodeId)))).map((t) => ({ id: t.id, nodeId: t.nodeId! })),
   }),
+  onComputers: (workspaceId) => computersIn(workspaceId),
   project: async (hash, userId) => {
     const found = await workspaceService.findByHash(hash, userId);
     if (!found) return null;
@@ -7127,6 +7191,10 @@ registerSyncRoutes(app, {
     return project ? { projectId: project.id, userId: principal.userId, canWrite: principal.scopes.includes("exec") } : null;
   },
   online: (nodeId) => nodeRegistry.channel(nodeId) !== null,
+  prepare: async (projectId) => {
+    const [project] = await db.select({ location: projects.location, branch: projects.defaultBranch }).from(projects).where(eq(projects.id, projectId)).limit(1);
+    if (project?.location === "native") await ensureSyncTarget(join(config.WORKSPACE_ROOT, projectId), project.branch);
+  },
   rerun: async (threadId, turnId, userId) => {
     await agentTurns.rerunOnServer(threadId, turnId, userId);
   },

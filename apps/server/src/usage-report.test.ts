@@ -72,9 +72,10 @@ describe.skipIf(!ADMIN_URL)("the done gate's figures in Postgres (plan13 Phase B
     await admin?.end();
   });
 
+  let after = false;
   const run = async (provider: string | null, ...gates: ([number, boolean] | null)[]) => {
     const [thread] = await db.insert(threads).values({ projectId, provider, hash: randomBytes(6).toString("hex") }).returning();
-    await db.insert(turns).values(gates.map((gate, seq) => ({ threadId: thread!.id, seq, ...(gate ? { gateRounds: gate[0], gatePassed: gate[1] } : {}) })));
+    await db.insert(turns).values(gates.map((gate, seq) => ({ threadId: thread!.id, seq, ...(gate ? { gateRounds: gate[0], gatePassed: gate[1], ...(after ? { gateAfter: "done" as const } : {}) } : {}) })));
   };
 
   it("counts a run once, whether it was sent back inside its turn or by a follow-up", async () => {
@@ -86,5 +87,9 @@ describe.skipIf(!ADMIN_URL)("the done gate's figures in Postgres (plan13 Phase B
     // Both follow-ups failed: one run, still failing.
     await run("antigravity", [0, false], [1, false], [2, false]);
     expect((await usageReport(db, workspaceId, "today", "UTC")).health.gate).toEqual({ runs: 6, firstTry: 2, fixed: 2 });
+    // Claude's checks after its turn send it back by a follow-up too.
+    after = true;
+    await run("claude", [0, false], [1, true]);
+    expect((await usageReport(db, workspaceId, "today", "UTC")).health.gate).toEqual({ runs: 7, firstTry: 2, fixed: 3 });
   });
 });

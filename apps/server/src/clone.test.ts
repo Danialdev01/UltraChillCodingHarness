@@ -10,6 +10,7 @@ import {
   CREDENTIAL_HELPER,
   CloneReactor,
   detectStack,
+  ensureSyncTarget,
   ensureWorkspaceRoot,
   listRemoteBranches,
   parseRemoteRefs,
@@ -601,4 +602,19 @@ describe("CloneReactor: settings and development database", () => {
     await clones.drain();
     expect(emitted[0]?.databaseError).toMatch(/MySQL development server is not configured/);
   }, 60_000);
+});
+
+describe("ensureSyncTarget", () => {
+  it("makes an empty repository once, and never touches one that is there", async () => {
+    const dest = join(await mkdtemp(join(tmpdir(), "ucch-sync-")), "project");
+    const git = async (...args: string[]) => (await run("git", args, { cwd: dest })).stdout.trim();
+    await ensureSyncTarget(dest, "trunk");
+    expect(await git("branch", "--show-current")).toBe("trunk");
+    const head = await git("rev-parse", "HEAD");
+    await writeFile(join(dest, "kept.txt"), "kept");
+    await ensureSyncTarget(dest, "main");
+    expect(await git("rev-parse", "HEAD")).toBe(head);
+    expect(await readFile(join(dest, "kept.txt"), "utf8")).toBe("kept");
+    await rm(join(dest, ".."), { recursive: true, force: true });
+  });
 });

@@ -32,11 +32,15 @@ export interface SettingsGroup {
   entries: readonly SettingsEntry[];
   /** Listed only to an admin of the application (`me.isServerAdmin`). */
   adminOnly?: boolean;
+  /** Listed only in UCCH Native. */
+  inAppOnly?: boolean;
 }
 
 /** Who is looking: decides whether the admin-only groups are listed. */
 export interface SettingsViewer {
   isServerAdmin?: boolean;
+  /** In UCCH Native, new enough to show this computer's page. */
+  inApp?: boolean;
 }
 
 const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
@@ -57,6 +61,13 @@ const ACCOUNT_GROUPS: readonly SettingsGroup[] = [
       },
       { scope: "account", id: "activity", keywords: "activity log audit history" },
       { scope: "account", id: "usage", keywords: "my usage ai tokens cost requests models codex claude openrouter anonrouter" },
+    ],
+  },
+  {
+    label: "This computer",
+    inAppOnly: true,
+    entries: [
+      { scope: "account", id: "this-device", keywords: "this device computer native desktop local projects folders permission allow work sync sign in connection check doctor" },
     ],
   },
   {
@@ -132,7 +143,7 @@ const WORKSPACE_GROUPS: readonly SettingsGroup[] = [
 /** The groups of one settings tree that this viewer may see. */
 export function settingsGroups(scope: SettingsScope, viewer: SettingsViewer = {}): readonly SettingsGroup[] {
   const groups = scope === "account" ? ACCOUNT_GROUPS : scope === "admin" ? ADMIN_GROUPS : WORKSPACE_GROUPS;
-  return groups.filter((group) => !group.adminOnly || viewer.isServerAdmin);
+  return groups.filter((group) => (!group.adminOnly || viewer.isServerAdmin) && (!group.inAppOnly || viewer.inApp));
 }
 
 /** Every settings page of both trees this viewer may see, for the command palette. */

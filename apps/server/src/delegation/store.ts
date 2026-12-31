@@ -45,6 +45,10 @@ export interface OriginData {
   secrets?: string[];
   startedAt?: string;
   move?: OriginMove;
+  /** A `place`: it gets a branch and a folder of its own there. */
+  ownBranch?: boolean;
+  /** A `place`: the session there that this one shows, when it was there first. */
+  adopt?: string;
 }
 
 /** A session on its way out (plan17 D8). */
@@ -121,6 +125,7 @@ export interface HostData {
   /** The session's page here, as a path. */
   path?: string;
   move?: HostMove;
+  ownBranch?: boolean;
 }
 
 type Row = typeof delegations.$inferSelect;
@@ -236,7 +241,8 @@ export class DelegationStore<R extends DelegationRole> {
 
   /** Finished ones whose origin confirmed before `at`, or never did and is long gone. Not a session that moved here: its record says where its folder is. */
   async stale(ackedBefore: Date, finishedBefore: Date): Promise<Delegation<DataOf<R>>[]> {
-    return this.all(and(isNotNull(delegations.finishedAt), or(ne(delegations.state, "active"), isNull(delegations.threadId)), or(lt(delegations.ackedAt, ackedBefore), lt(delegations.finishedAt, finishedBefore)))!);
+    // Nor one in the project's own folder: its record says that the cloud has it too.
+    return this.all(and(isNotNull(delegations.finishedAt), ne(delegations.kind, "place"), or(ne(delegations.state, "active"), isNull(delegations.threadId)), or(lt(delegations.ackedAt, ackedBefore), lt(delegations.finishedAt, finishedBefore)))!);
   }
 
   async states(): Promise<{ state: string; count: number }[]> {

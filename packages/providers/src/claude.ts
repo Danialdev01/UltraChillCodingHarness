@@ -462,7 +462,8 @@ interface Line {
   parent_tool_use_id?: string | null;
   event?: {
     type?: string;
-    delta?: { type?: string; text?: string; thinking?: string; partial_json?: string };
+    /** `message_delta`'s says why the response ended (`stop_reason`). */
+    delta?: { type?: string; text?: string; thinking?: string; partial_json?: string; stop_reason?: string | null };
     /** `message_start`: the request's usage, with what it wrote to the cache by lifetime. */
     message?: { usage?: Record<string, unknown> };
     /** `message_delta`: the call's output so far, `output_tokens` among it. */
@@ -532,6 +533,8 @@ export class ClaudeNormaliser implements Normaliser {
   #io: CliIo | null = null;
   /** The response being assembled: blocks so far, keyed by message id. */
   #message: { id: string; content: unknown[] } | null = null;
+  /** The response being streamed ended the model's reply: nothing is left to join its message. */
+  #replyEnded = false;
   /** The turn met a usage limit: a refused `rate_limit_event`, or a response the API refused for one. */
   #limited = false;
   /** This turn's `Agent` / `Task` calls, by tool use id: what each subagent was asked. */
@@ -964,13 +967,17 @@ export class ClaudeNormaliser implements Normaliser {
         // as assistant lines below, and become its progress.
         if (line.parent_tool_use_id) return [];
         if (line.event?.type === "message_start") {
+          this.#replyEnded = false;
           this.#requestStarted(line.event.message?.usage);
           // The previous call's output is final; this one starts from its own.
           this.#outputDone += this.#outputCall;
           this.#outputCall = outputTokensOf(line.event.message?.usage);
           return [];
         }
+        // The finished answer is kept now: the CLI's `result` may wait on hooks or background commands.
+        if (line.event?.type === "message_stop") return this.#replyEnded ? this.#flushMessage() : [];
         if (line.event?.type === "message_delta") {
+          this.#replyEnded = line.event.delta?.stop_reason === "end_turn";
           const call = outputTokensOf(line.event.usage);
           if (call <= this.#outputCall) return [];
           this.#outputCall = call;

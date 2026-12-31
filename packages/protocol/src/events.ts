@@ -86,6 +86,8 @@ const ProjectCreated = z.object({
   framework: FrameworkChoiceSchema.optional(),
   /** The server it was put on by itself. Absent: its workspace's. */
   nodeId: z.string().optional(),
+  /** The person's own computer whose folder it is: nothing of it is on this server. */
+  homeNodeId: z.string().optional(),
 });
 
 const ProjectCloned = z.object({
@@ -178,6 +180,8 @@ const ThreadCreated = z.object({
   delegationId: z.string().uuid().optional(),
   /** It is being moved here from another UCCH, and cannot run until it has arrived. */
   arriving: z.literal(true).optional(),
+  /** With `delegationId`: it works in the project itself, not in a clone of what was sent. */
+  place: z.literal(true).optional(),
 });
 
 /** The session's worktree exists and is checked out on its branch. */

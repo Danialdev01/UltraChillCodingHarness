@@ -3,7 +3,7 @@
 import { ChevronRightIcon, EllipsisIcon, PlusIcon, Settings2Icon, Trash2Icon } from "lucide-react"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 
-import { ServerBadge } from "@/components/server-badge"
+import { PlaceBadge } from "@/components/place-badge"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import type { SidebarProject } from "@/lib/session-sidebar"
 import { cn } from "@/lib/utils"
@@ -64,7 +64,7 @@ export function ProjectGroupHeader({
           <ProjectStackIcon stack={project.stack} />
         </span>
         <span className="min-w-0 flex-1 truncate">{project.name}</span>
-        <ServerBadge projectId={project.id} className="max-w-24" />
+        <PlaceBadge project={project} compact />
         <span className="text-muted-foreground text-2xs tabular-nums" aria-label={`${count} sessions`}>
           {count}
         </span>

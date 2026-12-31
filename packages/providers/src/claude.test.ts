@@ -843,8 +843,11 @@ describe("ClaudeNormaliser on a text-only turn", () => {
     const types = events.map((e) => e.type);
     expect(types[0]).toBe("agent.session_started");
     expect(types.filter((t) => t === "agent.text_delta")).toHaveLength(2);
-    expect(types.at(-2)).toBe("agent.message");
     expect(types.at(-1)).toBe("agent.turn_completed");
+    // Kept as the reply ends, not with a `result` that may wait on hooks.
+    const lines = fixture("text").split("\n");
+    const early = feed(new ClaudeNormaliser({ ...ids, workspace: WORKSPACE }), lines.slice(0, lines.findIndex((line) => line.includes('"type":"message_stop"')) + 1).join("\n"));
+    expect(early.at(-1)!.type).toBe("agent.message");
 
     const session = events[0] as Extract<DomainEvent, { type: "agent.session_started" }>;
     expect(session).toMatchObject({ provider: "claude", sessionId: "b300e076-5338-4ecc-9939-0d9c8a72be70" });

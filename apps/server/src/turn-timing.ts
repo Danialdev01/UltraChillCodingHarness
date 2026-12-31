@@ -130,13 +130,13 @@ export class TurnClock {
     };
   }
 
-  /** Into the server's metrics, once the turn has ended. */
-  record(provider: string): void {
+  /** Into the server's metrics, once the turn has ended. `gate` is false when its checks run on, and are timed on their own (`recordGate`). */
+  record(provider: string, gate = true): void {
     const timing = this.summary();
     if (!timing) return;
     turnTime.observe({ provider, part: "model" }, timing.modelSeconds);
     turnTime.observe({ provider, part: "tools" }, timing.toolSeconds);
-    turnTime.observe({ provider, part: "gate" }, timing.gateSeconds);
+    if (gate) recordGate(provider, timing.gateSeconds);
   }
 
   #tick(): void {
@@ -146,4 +146,9 @@ export class TurnClock {
     this.#spent[part] += Math.max(0, now - this.#since);
     this.#since = now;
   }
+}
+
+/** What a turn's checks took, into the server's metrics. */
+export function recordGate(provider: string, seconds: number): void {
+  turnTime.observe({ provider, part: "gate" }, seconds);
 }

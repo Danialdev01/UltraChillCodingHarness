@@ -409,7 +409,8 @@ export function PopoverSelect<T extends string>({
   triggerClassName,
 }: {
   value: T;
-  options: readonly { value: T; label: string; hint?: string }[];
+  /** `mark`: a dot or an icon before the label, here and in the field once chosen. */
+  options: readonly { value: T; label: string; hint?: string; mark?: React.ReactNode }[];
   onChange: (value: T) => void;
   heading?: string;
   icon?: React.ComponentType<{ className?: string }>;
@@ -442,6 +443,7 @@ export function PopoverSelect<T extends string>({
         }
       >
         {Icon && <Icon className="size-3.5 shrink-0 text-(--fd-text-muted)" />}
+        {selected?.mark}
         <span className={cn("min-w-0 grow truncate", !selected && "text-(--fd-text-faint)")}>
           {selected?.label ?? placeholder}
         </span>
@@ -466,6 +468,7 @@ export function PopoverSelect<T extends string>({
                     setOpen(false);
                   }}
                 >
+                  {option.mark}
                   <span className="min-w-0 flex-1 truncate">{option.label}</span>
                   {option.hint && (
                     <span className="text-muted-foreground shrink-0 text-[10px]">{option.hint}</span>

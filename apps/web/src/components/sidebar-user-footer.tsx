@@ -29,7 +29,7 @@ import {
   ShieldIcon,
 } from "lucide-react"
 
-import { peerBridge, useAppUpdates, useDesktopSide, type UpdateStatus } from "@/lib/native-client"
+import { useAppUpdates, useLocalProjects, type UpdateStatus } from "@/lib/native-client"
 import { canInstall, clearPageCache, promptInstall, subscribeInstall } from "@/lib/pwa"
 import { clearUserCache } from "@/lib/query-client"
 import { ADMIN, settingsPageHref } from "@/lib/sections"
@@ -60,8 +60,8 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
   // Offered only while the browser says the app can be installed: never in
   // an installed window, and not in browsers without the prompt at all.
   const installable = useSyncExternalStore(subscribeInstall, canInstall, () => false)
-  // In UCCH Native, what only this computer can decide has a window of its own.
-  const inApp = useDesktopSide() !== null
+  // In UCCH Native, what only this computer can decide has a page of its own.
+  const inApp = useLocalProjects() !== undefined
   // An admin of the application gets Admin where Billing would be.
   const isServerAdmin = useMe()?.isServerAdmin ?? false
   const updates = useAppUpdates()
@@ -138,10 +138,10 @@ export function SidebarUserFooter({ user }: { user: SidebarUser }) {
                 Billing
               </DropdownMenuItem>
             )}
-            {inApp && peerBridge()?.openComputer && (
-              <DropdownMenuItem onClick={() => void peerBridge()?.openComputer?.()}>
+            {inApp && (
+              <DropdownMenuItem render={<TransitionLink href={settingsPageHref("this-device")} />}>
                 <LaptopIcon />
-                This computer…
+                This device
               </DropdownMenuItem>
             )}
             {updates && <UpdateItem status={updates.status} onRun={updates.run} />}

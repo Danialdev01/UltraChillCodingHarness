@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { delegationGrants, projects, type Database } from "@ucch/db";
-import { DELEGATION_GRANT_IDLE_MS, LOCAL_NODE_ID, type DelegateRequest, type DelegationAccess, type DelegationGrant } from "@ucch/protocol";
+import { DELEGATION_GRANT_IDLE_MS, LOCAL_NODE_ID, type DelegateRequest, type DelegationAccess, type DelegationGrant, type DelegationKind } from "@ucch/protocol";
 import type { Permission } from "./host.js";
 import type { DelegationStore } from "./store.js";
 
@@ -21,7 +21,12 @@ export interface NewGrant {
   askEachTime: boolean;
   remoteApproval: boolean;
   maxConcurrent: number;
+  /** Until it is taken away: a project of the person's own folder. Others end when they are not used. */
+  keep?: boolean;
 }
+
+/** An end no grant reaches. */
+export const FOREVER = new Date("9999-01-01T00:00:00.000Z");
 
 /** Where a person turns it on: said when a request has no grant. */
 export const HOW_TO_ALLOW = "Nothing was started. Its owner can allow it in UCCH on that computer, from its account menu: This computer, Work from the cloud";
@@ -79,7 +84,7 @@ export class DeviceGrants {
   }
 
   /** One for each project, and one for all: allowing again replaces what was allowed. */
-  async allow(grant: NewGrant): Promise<GrantRow | null> {
+  async allow({ keep, ...grant }: NewGrant): Promise<GrantRow | null> {
     let name: string | null = null;
     if (grant.projectId) {
       const [project] = await this.deps.db.select({ name: projects.name }).from(projects).where(and(eq(projects.id, grant.projectId), eq(projects.location, "native"))).limit(1);
@@ -89,7 +94,7 @@ export class DeviceGrants {
     const before = (await this.list()).filter((row) => row.projectId === grant.projectId).map((row) => row.id);
     const [made] = await this.deps.db
       .insert(delegationGrants)
-      .values({ ...grant, nodeId: LOCAL_NODE_ID, ownerUserId: this.deps.ownerUserId, projectName: name, expiresAt: new Date(this.#now() + DELEGATION_GRANT_IDLE_MS) })
+      .values({ ...grant, nodeId: LOCAL_NODE_ID, ownerUserId: this.deps.ownerUserId, projectName: name, expiresAt: keep ? FOREVER : new Date(this.#now() + DELEGATION_GRANT_IDLE_MS) })
       .returning();
     if (before.length) await this.revoke(before);
     this.deps.onChange();
@@ -117,7 +122,7 @@ export class DeviceGrants {
   }
 
   /** Whether a request may start, and how. The grant for its project comes before the one for all. */
-  async permit(input: { projectId: string; asked: DelegationAccess; id: string }): Promise<Permission> {
+  async permit(input: { projectId: string; asked: DelegationAccess; id: string; kind?: DelegationKind }): Promise<Permission> {
     const grants = await this.list();
     // Picked before it is looked at: a project's own old grant is refused, never passed over for a wider one.
     const grant = grants.find((row) => row.projectId === input.projectId) ?? grants.find((row) => row.projectId === null);
@@ -129,11 +134,12 @@ export class DeviceGrants {
         ? { ok: false, reason: "scope", message: `that computer does not take work for this project. ${HOW_TO_ALLOW}` }
         : { ok: false, reason: "no_grant", message: `that computer does not take work from the cloud. ${HOW_TO_ALLOW}` };
     }
-    const busy = (await this.deps.records.open()).filter((row) => row.id !== input.id && row.data.grantId === grant.id && row.state !== "returning").length;
-    if (busy >= grant.maxConcurrent) return { ok: false, reason: "busy", message: `that computer already does ${busy === 1 ? "one task" : `${busy} tasks`} for the cloud, the most its owner allows. Try again when it is done` };
+    const busy = (await this.deps.records.open()).filter((row) => row.id !== input.id && row.data.grantId === grant.id && row.state !== "returning" && row.kind !== "place").length;
+    // Sessions in the person's own folder stay open for months; how many turns run at once is the computer's own limit.
+    if (input.kind !== "place" && busy >= grant.maxConcurrent) return { ok: false, reason: "busy", message: `that computer already does ${busy === 1 ? "one task" : `${busy} tasks`} for the cloud, the most its owner allows. Try again when it is done` };
     await this.deps.db
       .update(delegationGrants)
-      .set({ lastUsedAt: new Date(this.#now()), expiresAt: new Date(this.#now() + DELEGATION_GRANT_IDLE_MS) })
+      .set({ lastUsedAt: new Date(this.#now()), ...(grant.expiresAt.getTime() >= FOREVER.getTime() ? {} : { expiresAt: new Date(this.#now() + DELEGATION_GRANT_IDLE_MS) }) })
       .where(eq(delegationGrants.id, grant.id));
     return { ok: true, access: grant.access, ask: grant.askEachTime, grantId: grant.id, approveFromOrigin: grant.remoteApproval };
   }

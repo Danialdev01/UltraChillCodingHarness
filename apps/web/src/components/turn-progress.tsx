@@ -9,6 +9,7 @@ import {
   easeToward,
   formatElapsed,
   formatTokens,
+  openingWord,
   turnTally,
   WORD_INTERVAL_MS,
   workingWord,
@@ -62,7 +63,7 @@ export function TurnProgress({
   }, [])
 
   const elapsed = active.startedAt === null ? null : now - active.startedAt
-  const word = workingWord(active.turnId, Math.floor((elapsed ?? 0) / WORD_INTERVAL_MS))
+  const word = openingWord(active, Boolean(message?.parts.length)) ?? workingWord(active.turnId, Math.floor((elapsed ?? 0) / WORD_INTERVAL_MS))
   // The provider's own count with what has streamed since it, or the
   // estimate alone; climbing, never jumping, never back.
   const { tokens: target, exact } = turnTokens(active)
@@ -161,6 +162,26 @@ export function TurnProgress({
       ) : (
         <span className={`text-text-subtle ${tally.length > 0 ? "lg:ml-1" : ""} ml-auto hidden shrink-0 sm:inline`}>esc to stop</span>
       )}
+    </div>
+  )
+}
+
+/** A message nothing has answered for this long is not starting any more. */
+const STARTING_MAX_MS = 2 * 60_000
+
+/** "Starting…", from the moment a message is sent until its turn opens and `TurnProgress` takes over in the same place. */
+export function StartingProgress({ since }: { since: number | null }) {
+  const [late, setLate] = React.useState(() => since !== null && Date.now() - since >= STARTING_MAX_MS)
+  React.useEffect(() => {
+    if (since === null) return
+    const timer = setTimeout(() => setLate(true), Math.max(0, since + STARTING_MAX_MS - Date.now()))
+    return () => clearTimeout(timer)
+  }, [since])
+  if (late) return null
+  return (
+    <div className={STRIP} role="status" data-testid="turn-starting">
+      <Loader2Icon className="size-3 shrink-0 animate-spin" aria-hidden />
+      <span className="ucch-working-text shrink-0 font-medium">Starting…</span>
     </div>
   )
 }

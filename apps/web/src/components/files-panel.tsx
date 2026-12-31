@@ -64,6 +64,8 @@ export interface FilesPanelContextValue {
   /** Whose panel this is (`panelKeyOf`); null while no project is open. */
   panelKey: string | null
   project: Project | null
+  /** The files are on a person's computer, which shows them and takes no changes from here. */
+  readOnly: boolean
 
   /**
    * The right-hand column: one slot, two possible contents.
@@ -720,6 +722,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     return {
       panelKey: key,
       project,
+      readOnly: Boolean(project?.onComputer),
       sidebar,
       filesOpen: sidebar === "files",
       searchOpen: sidebar === "search",
@@ -844,7 +847,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
           return
         }
         // A live file is written back by the collab service as it is typed.
-        if (!target || text === undefined || store.get(key).live.has(path)) return
+        if (!target || text === undefined || project?.onComputer || store.get(key).live.has(path)) return
         setSavingFiles((current) => new Set(current).add(path))
         try {
           const version = await saveFile(target, path, text, store.get(key).versions[path])

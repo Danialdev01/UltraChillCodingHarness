@@ -226,6 +226,12 @@ export interface Project {
    * project as the API returns it.
    */
   sessionHash?: string | null;
+  /**
+   * On that same copy, the name of the person's computer its folder is on:
+   * the files and changes are read from there, and nothing here can write
+   * them or run in them.
+   */
+  onComputer?: string | null;
   /** Which session's page this copy is for; set by the page, never by the API. See `lib/panel-state.ts`. */
   panelKey?: string;
 }

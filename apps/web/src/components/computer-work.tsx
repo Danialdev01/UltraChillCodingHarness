@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { CheckIcon, CloudIcon, Loader2Icon, SquareIcon, TriangleAlertIcon, XIcon } from "lucide-react"
+import { CloudIcon, SquareIcon, TriangleAlertIcon } from "lucide-react"
 import type { DelegationAccess } from "@ucch/protocol"
 import { DELEGATION_ACCESS_LABELS } from "@ucch/protocol/plain"
 
@@ -13,24 +13,28 @@ import { Button } from "@/components/ui/button"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { allowWork, answerWork, disallowWork, fetchComputerWork, stopWork, type HostedWork } from "@/lib/delegation-api"
+import { disallowWork, fetchComputerWork, stopWork } from "@/lib/delegation-api"
 import { ACCESS_HELP, ACCESS_LEVELS } from "@/lib/delegation-text"
-import { useDesktopSide } from "@/lib/native-client"
+import { desktopBridge, shellError, useDesktopSide } from "@/lib/native-client"
 import { qk } from "@/lib/query-keys"
 import { useLiveResource } from "@/lib/realtime"
-import { formatBytes } from "@/lib/stats-format"
 
 function useComputerWork() {
   const local = useDesktopSide() === "local"
+  const client = useQueryClient()
+  useLiveResource("delegation", () => void client.invalidateQueries({ queryKey: qk.delegation.computer }))
   const query = useQuery({ queryKey: qk.delegation.computer, queryFn: fetchComputerWork, enabled: local, networkMode: "always", retry: false })
   return { local, query }
 }
 
+/** Given to one folder for good, with the project (`FOREVER` in the server's `grants.ts`). */
+const isKept = (grant: { expiresAt: string }) => new Date(grant.expiresAt).getFullYear() > 9_000
+
 const limitText = (n: number) => (n === 1 ? "One task at a time" : `Up to ${n} tasks at a time`)
 
 /**
- * In UCCH Native's window for this computer (plan17 D5): whether the cloud may have work done here, for which project, and how
- * much. Off until its owner turns it on, and only here: the web cannot.
+ * On UCCH Native's "This device" (plan17 D5): whether the cloud may have work done here, for which project, and how
+ * much. Off until its owner turns it on, and only here: the web cannot. The app confirms each permission in a system dialog.
  */
 export function ComputerWorkSettings() {
   const { local, query } = useComputerWork()
@@ -47,11 +51,19 @@ export function ComputerWorkSettings() {
       await query.refetch()
       return label
     })
+  const allow = () =>
+    void run(async () => {
+      const given = await desktopBridge()!.computer.allow({ projectId: projectId || null, access, askEachTime: ask, maxConcurrent: many }).catch((error: unknown) => {
+        throw new Error(shellError(error))
+      })
+      await query.refetch()
+      return given ? "Allowed." : "Nothing was changed."
+    })
   return (
     <SettingsSection
       icon={CloudIcon}
       title="Work from the cloud"
-      description="Lets sessions and agents in your cloud account run on this computer, with your sign-ins and its tools. Only you can send work here. Everything is off until you allow it, and this window is the only place to do that."
+      description="Lets sessions and agents in your cloud account run on this computer, with your sign-ins and its tools. Only you can send work here. Everything is off until you allow it in this app."
     >
       {query.error ? (
         <div className="p-4"><InlineError>{query.error instanceof Error ? query.error.message : String(query.error)}</InlineError></div>
@@ -63,6 +75,11 @@ export function ComputerWorkSettings() {
         <SettingsRow label="Not signed in" description="Sign in to your cloud account first." />
       ) : (
         <>
+          {data.waiting.map((work) => (
+            <SettingsRow key={work.id} label={work.title} description={`Waits for you in ${work.project} · ${DELEGATION_ACCESS_LABELS[work.access]}`}>
+              <Button size="sm" disabled={busy} onClick={() => void desktopBridge()!.computer.answer()}>Answer…</Button>
+            </SettingsRow>
+          ))}
           {data.running.map((work) => (
             <SettingsRow key={work.id} label={work.title} description={`Running now in ${work.project} · ${DELEGATION_ACCESS_LABELS[work.access]}`}>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => act("Stopped.", () => stopWork(work.id))}><SquareIcon />Stop</Button>
@@ -76,8 +93,7 @@ export function ComputerWorkSettings() {
                 `${DELEGATION_ACCESS_LABELS[grant.access]}: ${ACCESS_HELP[grant.access]}`,
                 grant.askEachTime ? "Each task asks before it starts." : "Tasks start without asking.",
                 grant.remoteApproval ? "Its questions are answered in the cloud session." : "Paused: its questions are now answered in the cloud session. Allow it again below to go on.",
-                `${limitText(grant.maxConcurrent)}.`,
-                `Ends on ${new Date(grant.expiresAt).toLocaleDateString()} if it is not used.`,
+                ...(isKept(grant) ? ["Allowed until you remove it."] : [`${limitText(grant.maxConcurrent)}.`, `Ends on ${new Date(grant.expiresAt).toLocaleDateString()} if it is not used.`]),
               ].join(" ")}
             >
               <Button size="sm" variant="outline" disabled={busy} onClick={() => act("Taken away. What ran under it was stopped.", () => disallowWork(grant.id))}>Remove</Button>
@@ -109,10 +125,10 @@ export function ComputerWorkSettings() {
                 {access === "allow_all"
                   ? `Full access means an agent runs any command as you, on this whole computer${ask ? "" : ", without asking anyone"}. `
                   : "This is not a sandbox. The limit depends on the agent program, and its commands run as you and can read your files. "}
-                The agent&apos;s questions are answered in the cloud session, so someone who got into your cloud account could approve its commands. Work happens in a separate copy of the project, never in your own folder. The conversation, with any code in it, is also kept on the cloud server.
+                The agent&apos;s questions are answered in the cloud session, so someone who got into your cloud account could approve its commands. A project of this computer is worked on in its own folder; a cloud project, in a separate copy. The conversation, with any code in it, is also kept on the cloud server.
               </span>
             </p>
-            <Button size="sm" variant={access === "allow_all" ? "destructive" : "default"} disabled={busy} onClick={() => act("Allowed.", () => allowWork({ projectId: projectId || null, access, askEachTime: ask, maxConcurrent: many }))}>
+            <Button size="sm" variant={access === "allow_all" ? "destructive" : "default"} disabled={busy} onClick={allow}>
               Allow work from the cloud
             </Button>
           </div>
@@ -120,54 +136,5 @@ export function ComputerWorkSettings() {
       )}
       {(error || done) && <div className="px-4 pb-3"><Outcome error={error} done={done} /></div>}
     </SettingsSection>
-  )
-}
-
-/** The cloud asks for work on this computer: shown wherever its owner is in the app. */
-export function ComputerWorkPrompt() {
-  const { local, query } = useComputerWork()
-  const client = useQueryClient()
-  const [busy, setBusy] = React.useState<boolean | null>(null)
-  const [error, setError] = React.useState<string | null>(null)
-  useLiveResource("delegation", () => void client.invalidateQueries({ queryKey: qk.delegation.computer }))
-  const work: HostedWork | undefined = query.data?.waiting[0]
-  if (!local || !work) return null
-  const moves = work.kind === "move"
-  const answer = async (allow: boolean) => {
-    setBusy(allow)
-    setError(null)
-    try {
-      await answerWork(work.id, allow)
-      await query.refetch()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(null)
-    }
-  }
-  return (
-    <div role="alertdialog" aria-labelledby="computer-work-title" aria-describedby="computer-work-detail" className="bg-popover text-popover-foreground fixed right-4 bottom-4 z-50 flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-lg border p-4 shadow-lg">
-      <div className="flex items-start gap-3">
-        <CloudIcon className="text-warning mt-0.5 size-5 shrink-0" aria-hidden />
-        <div className="min-w-0">
-          <p id="computer-work-title" className="text-sm font-medium">{moves ? "Move this session to your computer?" : "Run this on your computer?"}</p>
-          <p className="mt-0.5 text-sm break-words">{work.title}</p>
-        </div>
-      </div>
-      <dl id="computer-work-detail" className="text-muted-foreground grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-        <dt>From</dt><dd className="text-foreground break-words">your account on {work.from ?? "the cloud server"}</dd>
-        <dt>Project</dt><dd className="text-foreground break-words">{work.project}</dd>
-        {!moves && <><dt>May do</dt><dd className="text-foreground">{DELEGATION_ACCESS_LABELS[work.access]}. {ACCESS_HELP[work.access]}</dd></>}
-        <dt>Receives</dt><dd className="text-foreground">{work.bytes ? `${formatBytes(work.bytes)} of ${moves ? "commits, conversation and files" : "commits"}` : "nothing new"}</dd>
-      </dl>
-      <p className="text-muted-foreground text-xs">{moves
-          ? "It becomes a session of your own here, in its own copy of the project, with your usual permission settings. The cloud keeps a read-only copy."
-          : "It works in its own copy of the project, as your user. The cloud server keeps the conversation."}</p>
-      {error && <p role="alert" className="text-danger text-xs">{error}</p>}
-      <div className="flex justify-end gap-2">
-        <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void answer(false)}>{busy === false ? <Loader2Icon className="animate-spin" /> : <XIcon />}Refuse</Button>
-        <Button size="sm" disabled={busy !== null} onClick={() => void answer(true)}>{busy === true ? <Loader2Icon className="animate-spin" /> : <CheckIcon />}Allow</Button>
-      </div>
-    </div>
   )
 }

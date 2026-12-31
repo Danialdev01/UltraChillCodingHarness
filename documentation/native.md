@@ -1,6 +1,6 @@
 # UCCH Native
 
-Download UCCH from **/download** on your UCCH server. The app shows your cloud account in a window of its own: the same projects and sessions as in the browser, on every computer. There is no separate local mode. If you allow it, sessions can also run on your computer.
+Download UCCH from **/download** on your UCCH server. The app shows your cloud account in a window of its own: the same projects and sessions as in the browser, on every computer. Projects can also live in a folder on your computer. They appear in the same sidebar, and you can follow them and send prompts from any browser.
 
 ## Install and sign in
 
@@ -21,25 +21,52 @@ bash scripts/arch.sh uninstall --purge   # deletes them too, after asking
 
 If no release is published, `install` builds the app from source. A source build cannot update itself: once a release is out, run `install` again to change to it.
 
-On the first start, enter your **server URL**: the address you open UCCH at in a browser, such as `https://ucch.example.com`. The app checks that a UCCH server answers there. Plain `http://` works only for a server on your own network. An app that was already signed in keeps its server and is not asked.
+On the first start, enter your **lead server URL**: the address you open UCCH at in a browser, such as `https://ucch.example.com`. The app checks that a UCCH server answers there. Plain `http://` works only for a server on your own network. An app that was already signed in keeps its server and is not asked.
 
-Then sign in to your UCCH account in the window, as you do in a browser. The first account to sign in owns this computer in the app, and signing in links the computer to it. See **Settings → Account → Desktop apps** for linked devices, to rename a computer or sign it out. A computer signed out there is not linked again until you choose **Link this computer** in the tray menu.
+Then sign in to your UCCH account in the window, as you do in a browser. The sign-in page shows the lead server, with **Change**. The first account to sign in owns this computer in the app, and signing in links the computer to it. See **Settings → Account → Desktop apps** for linked devices, to rename a computer or sign it out. A computer signed out there is not linked again until you choose **Link this computer** in the tray menu.
 
 - **Offline:** the app needs a connection to your server. Without one it says so, with **Try again** and **Change server**.
 - **Change server:** choose **Change server…** in the tray menu, or on the page shown when the server cannot be reached. After you confirm, you are signed out and this computer is unlinked from the old server. File sync with it stops. Folders stay where they are.
 
 To build the Linux app from source instead, run `bash scripts/desktop/build-linux.sh` in a checkout. That build does not update itself: pull and run the script again.
 
-## This computer
+## Projects on this computer
 
-Choose **This computer…** in the account menu or the tray menu. It opens a small window with what only this computer may decide. The cloud page can open the window, but cannot change anything in it.
+Choose **New project**. In the app, the dialog starts with **Project location**. **Cloud** is selected. A browser does not show this choice.
 
-- **Projects on this computer:** cloud projects that have a folder here, with file sync, and older projects that are only here.
+Choose **This device** and the same dialog asks for:
+
+- **Existing folder:** the folder is used as it is and stays where it is.
+- **Git:** cloned into `~/UCCH` with this computer's own Git sign-in.
+- **Empty:** a new folder in `~/UCCH`.
+
+**Enable cloud file sync** is off. Your server then keeps only the project's entry and its chats. With it on, the server also keeps a copy of the files.
+
+**Create project** opens a system dialog that asks what your cloud account may do in the folder: **Ask before risky commands**, **Full access** or **Cancel**. The permission lasts until you remove it, under **This device** or on the web.
+
+**New session** works for these projects in the app, in a browser and on your phone. The project's folder decides where the session runs. The harness and model come from the sign-ins on that computer.
+
+- Sessions work directly in the folder, so two of them can change the same file. Turn on **New branch for every session** in your preferences to give each its own branch and folder.
+- The web shows the chat, files and changes. Files are read-only there. The terminal and the preview are not available for these sessions yet.
+- The message box sends text. Pictures, files, plan mode and the other modes are not available for these sessions yet.
+- If the computer is offline, your message waits and is sent when it is back. The app must be running there.
+- Other members of the workspace can see the project and its chats. Only you can send prompts to your computer and read its files.
+
+In the sidebar, a cloud or laptop icon says where each project and session runs. The dot beside it is green while that machine is online and red while it is not.
+
+The folder is **not** a sandbox: an agent's commands run as your user and can read your other files. The conversation, with any code in it, is kept on the lead server.
+
+## This device
+
+Choose **Settings → This device**, or **This device…** in the tray menu. Only the app shows this page. It holds what only this computer may decide. The app draws it itself, so the cloud page around it cannot change anything in it.
+
+- **Only on this computer:** projects from before that are not in your account. Tick the ones to add. Their chats come along. The app offers this once after the update.
+- **Projects on this computer:** every project with a folder here, and file sync.
 - **Work from the cloud:** what sessions may do on this computer.
 - **AI sign-ins:** Claude Code, Codex and Antigravity (`agy`, on the PATH before UCCH starts). Sessions on this computer use these, not the ones on the server. The built-in loop uses your cloud account's keys, so prompts and relevant context go through the cloud.
 - **Connection:** checks the way to your server.
 
-File sync is optional. Review what the workspace will receive before enabling it. Stopping sync leaves both copies in place. Your computer decides which folders sync: when the server names a folder this computer has not approved, the app asks you once and shows the path. Git's settings and hooks never come from the server.
+Stopping file sync leaves both copies in place. Your computer decides which folders sync: when the server names a folder this computer has not approved, the app asks you once and shows the path. Git's settings and hooks never come from the server.
 
 ## Send work to the cloud
 
@@ -52,19 +79,17 @@ In a session that runs on this computer, ask the agent to run something on a ser
 
 ## Work from the cloud
 
-Off until you turn it on, and only on this computer: account menu → **This computer…** → **Work from the cloud**. Choose a project or all of them, what an agent may do, whether each task asks first, and how many may run at once. A permission ends after 30 days without use. The web shows these permissions and can remove them, not add them.
+A **cloud** project can also run a session on your computer. Open **New session** and choose the computer under **Where**, in the app, in the browser or on your phone. In the app on that computer, **Connect this project** appears when the project has no folder there. It asks for a clone of the same repository, or clones it into `~/UCCH`, and then for your permission.
 
-Then open **New session** and choose the computer under **Where**, in the app, in the browser or on your phone. In the app on that computer, **Connect this project** appears when the project has no folder there. **Clone it here** puts it in `~/UCCH` with your own Git sign-in; **Use a folder I have** takes a clone of the same repository, and refuses any other.
+Each project needs permission once, given on the computer in a system dialog. The web shows these permissions and can remove them, not add them. If a permission is set to ask each time, the computer asks **Run this on your computer?**. A request nobody answers ends after 10 minutes.
 
-The computer asks **Run this on your computer?** and shows the project, the level and the size. A request nobody answers ends after 10 minutes. You follow the session and answer its questions in the cloud. A permission made before that was the only place to answer is paused until you allow it again. **Finish and bring changes back** ends it and puts its changes on a branch.
+These sessions work in a separate copy of the project, unlike sessions of a project on this computer. **Finish and bring changes back** ends one and puts its changes on a branch. The copy is **not** a sandbox either.
 
 The tray menu shows what runs for the cloud, with **Stop all**.
 
-The work happens in a separate copy of the project, but it is **not** a sandbox: its commands run as your user and can read your files. The conversation, with any code in it, is also kept on the cloud server.
-
 ## Move older chats to the cloud
 
-Chats from before the app showed the cloud alone stay on this computer. In **This computer…**, open the project, then choose **Move to the cloud…** beside a chat. Import the project first if it is only here. Sessions do not move from the cloud to a computer: start one that runs on it instead.
+To go on with an older chat on the server instead of on this computer, open **This device**, open the project, then choose **Move to the cloud…** beside the chat. Import the project first if it has no cloud repository. Sessions do not move from the cloud to a computer: start one that runs on it instead.
 
 The conversation, commits and uncommitted changes go along. The dialog names the files git ignores and copies only those you tick. It asks before it sends more than 500 MB, or files that look like secrets. Pictures in earlier messages stay behind. The agent's next turn starts from a summary of the conversation. Only the person who started a session can move it this way.
 
@@ -82,7 +107,7 @@ A move to the cloud leaves your project folder as it is.
 
 ## Import a project to the cloud
 
-The app offers this once for projects that are only on this computer. Later, open **This computer…** and choose **Import to cloud** beside the project. Connect a Git account to your cloud account first, under **Settings → Git Provider**.
+This makes a separate cloud project from a folder. To keep working in the folder, add it to your account instead. Open **This device** and choose **Import to cloud** beside the project. Connect a Git account to your cloud account first, under **Settings → Git Provider**.
 
 Choose the Git provider, owner and repository name, and a project name. A project key is optional. UCCH then:
 
@@ -108,6 +133,6 @@ New versions are published for each push to main whose tests pass. See [release 
 
 If startup repeatedly fails, quit UCCH from the tray and preserve the entire application data directory before reinstalling. Keep the database and its backups together. Never send the keys directory or cached credentials in a support request.
 
-If this computer does not connect, open **This computer…** and choose **Check connection**. It checks the server's name, certificate, answer, clock and live connection, then the version and the disk, and says what to do about the first problem. **Copy report** copies the result for whoever runs the server. It includes the server's address, and no project, file or folder.
+If this computer does not connect, open **This device** and choose **Check connection**. It checks the server's name, certificate, answer, clock and live connection, then the version and the disk, and says what to do about the first problem. **Copy report** copies the result for whoever runs the server. It includes the server's address, and no project, file or folder.
 
 For a lost computer, revoke its entry in **Desktop apps** and rotate any credentials accessible on that machine. A disconnected computer cannot receive a revocation until it reconnects.

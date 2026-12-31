@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatElapsed,
   formatTokens,
+  openingWord,
   WORKING_WORDS,
   workingWord,
 } from "./turn-status.js";
@@ -145,5 +146,14 @@ describe("the climbing count", () => {
 
   it("never runs backwards", () => {
     expect(easeToward(500, 400)).toBe(500);
+  });
+});
+
+describe("the opening word", () => {
+  it("names what the turn waits for, until anything has come", () => {
+    expect(openingWord({ chars: 0 }, false)).toBe("Starting");
+    expect(openingWord({ chars: 0, connected: true }, false)).toBe("Thinking");
+    expect(openingWord({ chars: 4, connected: true }, false)).toBeNull();
+    expect(openingWord({ chars: 0, connected: true }, true)).toBeNull();
   });
 });

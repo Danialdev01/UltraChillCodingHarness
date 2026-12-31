@@ -2,6 +2,7 @@ import * as React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 
+import type { WorkPlace } from "@/lib/project-server"
 import type { SidebarSession } from "@/lib/session-sidebar"
 
 // Outside Next there is no router for the link to transition with.
@@ -10,9 +11,9 @@ vi.mock("@/lib/view-transitions", () => ({
     React.createElement("a", { href, ...props }, children),
 }))
 
-// Which server it is on is asked of the API.
-let server: { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean } | null = null
-vi.mock("@/lib/project-server", () => ({ useServerOf: () => server }))
+// Where it runs is asked of the API.
+let place: WorkPlace = { kind: "cloud", label: "Cloud", online: true, reconnecting: false, synced: false }
+vi.mock("@/lib/project-server", async (original) => ({ ...(await original<object>()), useWorkPlace: () => place }))
 
 let usage: { data?: number; isError: boolean } = { isError: false }
 vi.mock("@/lib/queries/workspace-sessions", () => ({ useSessionTokens: () => usage }))
@@ -89,17 +90,21 @@ describe("SessionCard", () => {
     expect(html).toMatch(/aria-describedby="[^"]+"/)
   })
 
-  it("names its server once the workspace uses several, and says when it is offline", () => {
-    expect(render("claude")).not.toContain("worker-2")
-    server = { id: "w", name: "worker-2", local: false, online: false }
-    const html = render("claude")
-    server = { ...server, reconnecting: true }
+  it("says where it runs, with a dot for whether that is online", () => {
+    const cloud = render("claude")
+    expect(cloud).toContain("Cloud")
+    expect(cloud).toContain("bg-success")
+    expect(cloud).toContain(">Online<")
+    place = { kind: "computer", label: "archlinux", online: false, reconnecting: false, synced: false }
+    const away = render("claude")
+    expect(away).toContain("archlinux")
+    expect(away).toContain("bg-destructive")
+    expect(away).toContain("archlinux is offline. Messages you send wait until it is back.")
+    place = { ...place, kind: "cloud", label: "worker-2", reconnecting: true }
     const back = render("claude")
-    server = null
-    expect(html).toContain("worker-2")
-    expect(html).toContain("offline")
     expect(back).toContain("reconnecting")
-    expect(back).not.toContain(">offline<")
+    expect(back).not.toContain("bg-destructive")
+    place = { kind: "cloud", label: "Cloud", online: true, reconnecting: false, synced: false }
   })
 
   it("leaves the project out inside its group", () => {

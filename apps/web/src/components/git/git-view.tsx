@@ -87,6 +87,8 @@ export function GitView({
   const [discarding, setDiscarding] = React.useState<string[] | "all" | null>(null)
   const [connecting, setConnecting] = React.useState(false)
   const hash = targetOf(project)
+  // On a person's computer the changes are only shown: committing is done there, or by asking in the session.
+  const readOnly = Boolean(project.onComputer)
 
   // Every change starts selected: a file the agent or anyone else changes
   // is staged the first time it shows, ready to commit; unchecking one
@@ -98,7 +100,7 @@ export function GitView({
   const mutate = git.mutate
   const checkout = `${project.hash}:${project.sessionHash ?? ""}`
   React.useEffect(() => {
-    if (!files || busy) return
+    if (!files || busy || readOnly) return
     const key = `ucch:git-seen:${checkout}`
     let current = seen.current
     if (current?.checkout !== checkout) {
@@ -116,7 +118,7 @@ export function GitView({
     if (fresh.length > 0) void mutate("Stage", () => gitStage(hash, fresh))
     // `hash` follows `checkout`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [files, busy, checkout, mutate])
+  }, [files, busy, checkout, mutate, readOnly])
 
   const open = (path: string) => {
     openFile(path)
@@ -156,7 +158,13 @@ export function GitView({
 
   return (
     <div data-slot="git-view" className="flex min-h-0 flex-1 flex-col">
-      <GitToolbar
+      {readOnly && (
+        <p className="text-muted-foreground flex items-center gap-2 border-b px-3 py-2 text-xs">
+          <GitBranchIcon className="size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{status.branch ?? "No branch"} on {project.onComputer}. Ask in the session to commit or push.</span>
+        </p>
+      )}
+      {!readOnly && <GitToolbar
         status={status}
         branches={git.branches}
         busy={git.busy}
@@ -193,8 +201,8 @@ export function GitView({
           base,
           onReview: (scope) => void reviews.run(scope),
         }}
-      />
-      {merging && (
+      />}
+      {merging && !readOnly && (
         <ConflictBanner
           unresolved={unresolved}
           rebase={status.rebaseInProgress}
@@ -210,7 +218,7 @@ export function GitView({
           </button>
         </div>
       )}
-      {onFixWithAI && (git.error || unresolved > 0 || merging) && !connecting && (
+      {onFixWithAI && !readOnly && (git.error || unresolved > 0 || merging) && !connecting && (
         <div className="flex items-center gap-3 border-b px-3 py-2 text-xs">
           <p className="text-muted-foreground min-w-0 flex-1">Open this session's chat to choose an AI harness and model, then send the Git issue for repair.</p>
           <Button variant="outline" size="sm" disabled={git.busy !== null} onClick={() => onFixWithAI(gitRepairPrompt(status, git.error))}>
@@ -246,7 +254,7 @@ export function GitView({
           // Hidden rather than unmounted: a commit message being written stays.
           className={cn("flex w-full shrink-0 flex-col gap-0 md:w-80 md:border-r", detail && "max-md:hidden")}
         >
-          <TabsList className="grid w-full grid-cols-3 rounded-none border-b bg-transparent p-0">
+          <TabsList className={cn("grid w-full rounded-none border-b bg-transparent p-0", readOnly ? "grid-cols-2" : "grid-cols-3")}>
             <TabsTab value="changes" className="rounded-none">
               Changes
               {status.files.length > 0 && (
@@ -258,9 +266,11 @@ export function GitView({
             <TabsTab value="history" className="rounded-none">
               History
             </TabsTab>
-            <TabsTab value="pulls" className="rounded-none" data-testid="pulls-tab">
-              Pull requests
-            </TabsTab>
+            {!readOnly && (
+              <TabsTab value="pulls" className="rounded-none" data-testid="pulls-tab">
+                Pull requests
+              </TabsTab>
+            )}
           </TabsList>
           <TabsPanel value="changes" className="flex min-h-0 flex-1 flex-col">
             <ChangesList
@@ -268,6 +278,7 @@ export function GitView({
               truncated={status.truncated}
               selection={git.selection}
               disabled={git.busy !== null}
+              readOnly={readOnly}
               onSelect={git.select}
               onStage={(paths) => void git.mutate("Stage", () => gitStage(hash, paths))}
               onUnstage={(paths) => void git.mutate("Unstage", () => gitUnstage(hash, paths))}
@@ -275,7 +286,7 @@ export function GitView({
               onResolve={(path, strategy) => void git.mutate("Resolve", () => gitResolve(hash, path, strategy))}
               onOpen={open}
             />
-            <CommitForm
+            {!readOnly && <CommitForm
               status={status}
               busy={git.busy === "Commit"}
               onCommit={async (summary, description) => {
@@ -283,7 +294,7 @@ export function GitView({
                 return result !== null
               }}
               onGenerate={() => gitCommitMessage(hash)}
-            />
+            />}
           </TabsPanel>
           <TabsPanel value="history" className="flex min-h-0 flex-1 flex-col">
             <HistoryList
@@ -340,7 +351,7 @@ export function GitView({
               selectedPath={git.selection.path}
               onSelectFile={(path) => git.select({ kind: "commit", sha: git.commit!.commit.sha, path })}
               reviewing={reviews.running}
-              onReview={() => void reviews.run("commit", git.commit!.commit.sha)}
+              onReview={readOnly ? undefined : () => void reviews.run("commit", git.commit!.commit.sha)}
             />
           ) : null}
           <div className={cn("relative min-h-0 flex-1 overflow-auto", commitFiles && "max-md:hidden")}>
@@ -435,7 +446,7 @@ function CommitPane({
   selectedPath: string | null
   onSelectFile(path: string): void
   reviewing: boolean
-  onReview(): void
+  onReview?: () => void
 }) {
   const { commit: meta, files } = commit
   return (
@@ -450,10 +461,10 @@ function CommitPane({
       <div className="px-4 pt-3 pb-2">
         <div className="flex items-start gap-2">
           <h2 className="min-w-0 flex-1 text-sm font-semibold">{meta.subject || "(no message)"}</h2>
-          <Button variant="outline" size="xs" data-testid="review-commit" disabled={reviewing || files.length === 0} onClick={onReview}>
+          {onReview && <Button variant="outline" size="xs" data-testid="review-commit" disabled={reviewing || files.length === 0} onClick={onReview}>
             {reviewing ? <Loader2Icon className="animate-spin" /> : <ShieldCheckIcon />}
             Review
-          </Button>
+          </Button>}
         </div>
         {meta.body && <p className="text-muted-foreground mt-1 text-xs whitespace-pre-wrap">{meta.body}</p>}
         <p className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-x-2 text-xs">

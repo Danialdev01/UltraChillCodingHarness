@@ -90,6 +90,7 @@ data: {"seq":42,"at":"...","projectId":"...","sessionId":"...","event":{"type":"
 
 - With no filter it covers every project you can open. `workspace=ID`, `project=HASH` or `session=ID` narrows it.
 - `types` takes [event types](./reference.md#events) separated by commas; `agent.*` is a group.
+- **Checks may come after the end.** `agent.turn_completed` with `checksPending` is followed by `agent.checks_finished`, which has the result (`gate`), or `cancelled`.
 - **One session's stream resumes.** Its messages have ids: reconnect with the last one as `Last-Event-ID` and nothing is missed. It also carries the answer as it is written (`agent.text_delta`).
 - **A wider stream is live only.** After reconnecting, ask `/status` for what changed meanwhile.
 - A comment line arrives every 15 seconds. Hearing nothing for longer means the connection is gone.

@@ -21,6 +21,7 @@ import {
   type SettingsScope,
 } from "@/lib/settings-index"
 import { TransitionLink } from "@/lib/view-transitions"
+import { useLocalProjects } from "@/lib/native-client"
 import { useMe, useWorkspaceHash } from "@/lib/workspace-context"
 
 /**
@@ -40,6 +41,7 @@ export function SettingsNav({
   const pathname = usePathname()
   const ws = useWorkspaceHash()
   const me = useMe()
+  const inApp = useLocalProjects() !== undefined
   const activeAccount = settingsPageFromPath(pathname)
   const activeAdmin = adminPageFromPath(pathname)
   const activeWorkspace = workspaceSettingsPageFromPath(pathname)
@@ -60,7 +62,7 @@ export function SettingsNav({
   }, [compact])
 
   const needle = query.trim().toLowerCase()
-  const groups = settingsGroups(scope, { isServerAdmin: me?.isServerAdmin }).map((group) => ({
+  const groups = settingsGroups(scope, { isServerAdmin: me?.isServerAdmin, inApp }).map((group) => ({
     ...group,
     entries: group.entries.filter((entry) => {
       // A workspace page needs a workspace to live under.

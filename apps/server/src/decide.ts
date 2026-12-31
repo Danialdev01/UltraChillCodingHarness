@@ -40,6 +40,8 @@ export interface ProjectSnapshot {
   sessionBranches?: boolean;
   /** `work` or `personal`: the only accounts its turns may run on. Null: any. */
   requiredContext?: string | null;
+  /** Its folder is on a person's computer: nothing of it is on this server. */
+  elsewhere?: true;
 }
 
 /** A subscription account a command names (`agent_profiles`). */
@@ -212,6 +214,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       // workspace boundary would be advisory rather than enforced.
       if (!state.workspace?.membership) return fail("not_found", "workspace not found");
       // The hidden skills workspace holds the one project the server makes.
+      if (command.homeNodeId && !ctx.internal) return fail("forbidden", "only the server adds a project of a computer");
       if (state.workspace.skills && !ctx.internal) return fail("forbidden", "projects cannot be created in the skills workspace");
       if (!can(state.workspace.membership, "project.create")) {
         return fail("forbidden", "your role in this workspace cannot create projects");
@@ -255,6 +258,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           database: command.database ?? null,
           sessionBranches: command.sessionBranches ?? true,
           ...(command.syncTarget ? { syncTarget: true } : {}),
+          ...(command.homeNodeId ? { homeNodeId: command.homeNodeId } : {}),
           ...(command.gitAccountId ? { gitAccountId: command.gitAccountId } : {}),
           ...(command.framework ? { framework: command.framework } : {}),
           ...(ctx.serverNodeId ? { nodeId: ctx.serverNodeId } : {}),
@@ -315,6 +319,9 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
 
       const hash = ctx.newHash();
       if (command.delegationId && !ctx.internal) return fail("forbidden", "only the server starts a session for another machine's work");
+      if (command.place && !ctx.internal) return fail("forbidden", "only the server starts a session on a person's computer");
+      // Its folder is not on this server: nothing could work in it here.
+      if (project.value.elsewhere && !command.place) return fail("conflict", "this project is on a computer: start a session that runs there");
       if (command.arriving && !command.delegationId) return fail("invalid", "only a session that is being moved here arrives");
       if (command.readOnly && !command.parentThreadId && !command.delegationId) return fail("invalid", "only a subagent's session is read-only");
       if (command.parentThreadId) {
@@ -418,7 +425,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         const refused = profileRefusal(state, command.profileId, ctx.userId);
         if (refused) return refused;
       }
-      const baseBranch = command.baseBranch ?? (command.delegationId ? project.value.defaultBranch ?? "main" : ctx.serverNodeId ? project.value.defaultBranch : undefined);
+      const baseBranch = command.baseBranch ?? (command.place ? undefined : command.delegationId ? project.value.defaultBranch ?? "main" : ctx.serverNodeId ? project.value.defaultBranch : undefined);
       if (ctx.serverNodeId && !baseBranch) {
         return fail("invalid", "a session on another server needs a base branch to start from");
       }
@@ -438,7 +445,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           // session works in the project's checkout like the first one does.
           // On another server it always has a branch: the clone is its own.
           // So has another machine's work, wherever it runs.
-          ...(command.delegationId ? { delegationId: command.delegationId, ...(command.readOnly ? { readOnly: true as const } : {}), ...(command.arriving ? { arriving: true as const } : {}) } : {}),
+          ...(command.delegationId ? { delegationId: command.delegationId, ...(command.readOnly ? { readOnly: true as const } : {}), ...(command.arriving ? { arriving: true as const } : {}), ...(command.place ? { place: true as const } : {}) } : {}),
           ...(baseBranch && (project.value.sessionBranches !== false || ctx.serverNodeId || command.delegationId)
             ? { baseBranch, branch: sessionBranch(hash) }
             : {}),

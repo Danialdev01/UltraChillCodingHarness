@@ -58,7 +58,8 @@ const RESOURCES: Record<LiveResource, CacheEffect> = {
   // or moved. In a session workspace the project carries the title too.
   sessions: { invalidate: [qk.sessions.all], deferred: [qk.bootstrap()] },
   commands: { invalidate: [qk.commands.all] },
-  delegation: { invalidate: [qk.delegation.all] },
+  // A computer came or went, too: the dots beside its projects follow.
+  delegation: { invalidate: [qk.delegation.all, qk.placement.all] },
   runtimes: { invalidate: [qk.runtimes.all] },
   // A terminal opened or closed, or a command button's command ended: the
   // header's Dev and Build buttons read the list again.

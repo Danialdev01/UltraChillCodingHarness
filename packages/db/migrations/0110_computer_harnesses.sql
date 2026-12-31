@@ -1,0 +1,1 @@
+ALTER TABLE "nodes" ADD COLUMN "harnesses" jsonb DEFAULT '[]'::jsonb NOT NULL;

@@ -9,8 +9,10 @@ import { BranchPicker } from "@/components/new-project-dialog"
 import { AUTO_SERVER } from "@ucch/protocol/plain"
 
 import { ServerSelect } from "@/components/server-select"
-import { ComputerSelect } from "@/components/computer-select"
+import { ComputerHarnessFields, ComputerSelect, pickOn, useComputers, type ComputerPick } from "@/components/computer-select"
+import { OnlineDot } from "@/components/place-badge"
 import { startComputerSession } from "@/lib/delegation-api"
+import { computerOf, useWorkspaceServers } from "@/lib/project-server"
 import { useProviders } from "@/components/provider-picker"
 import { Segmented } from "@/components/ui/segmented"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -21,7 +23,7 @@ import { getHarness } from "@/lib/harnesses"
 import { readLastModel, readLastProvider, rememberLastModel, rememberLastProvider } from "@/lib/model-preference"
 import { startProjectSession } from "@/lib/project-sessions"
 import { addPendingTasks, taskDraft } from "@/lib/task-draft"
-import { tasksSessionTitle, type Task } from "@/lib/tasks-api"
+import { startTask, tasksPrompt, tasksSessionTitle, type Task } from "@/lib/tasks-api"
 import { providerBlocker, type ProviderCard, type ProviderId } from "@/lib/providers-api"
 import { useRealtime, useToast } from "@/lib/realtime"
 import { projectHref, settingsPageHref } from "@/lib/sections"
@@ -93,18 +95,23 @@ export function NewSessionDialog({
   }, [open, givenKey])
   const work = order.length === given.length ? order : given
   const several = work.length > 1
-  const queued = several && runMode === "queue"
+  const workKey = work.map((t) => t.id).join(",")
+  const [projectId, setProjectId] = React.useState(initialProject.id)
+  React.useEffect(() => {
+    if (open) setProjectId(initialProject.id)
+  }, [open, initialProject.id])
+  const project = projects?.find((p) => p.id === projectId) ?? initialProject
+  // Its folder is on a person's computer: a session can only run there.
+  const servers = useWorkspaceServers()
+  const home = computerOf(servers, project)
+  // Computers have no queue of tasks: there they all go in one message.
+  const queued = several && runMode === "queue" && !home
   // What the server's queue refuses: only Planned tasks, and not an agent's.
   const unqueueable = work.filter((t) => t.stage !== "planned" || t.assignee?.kind === "agent")
   const queueProblem =
     queued && unqueueable.length > 0
       ? `Only Planned tasks assigned to a person can run one after another: ${unqueueable.map((t) => `“${t.title}”`).join(", ")}.`
       : null
-  const [projectId, setProjectId] = React.useState(initialProject.id)
-  React.useEffect(() => {
-    if (open) setProjectId(initialProject.id)
-  }, [open, initialProject.id])
-  const project = projects?.find((p) => p.id === projectId) ?? initialProject
   const { cards } = useProviders()
   // What the workspace's new sessions open on (Workspace Settings -> General).
   const workspaceDefaults = useWorkspaceSessionDefaults(project.workspaceId)
@@ -127,13 +134,23 @@ export function NewSessionDialog({
   /** One of the person's own computers, which runs the session instead of a server; and its first message. */
   const [computerId, setComputerId] = React.useState<string | null>(null)
   const [message, setMessage] = React.useState("")
+  const homeId = home?.id ?? null
   React.useEffect(() => {
-    if (open) setComputerId(null)
-  }, [open, project.id])
+    if (open) setComputerId(homeId)
+  }, [open, project.id, homeId])
+  const computer = useComputers().data?.find((c) => c.id === computerId)
+  const [wanted, setWanted] = React.useState<Partial<ComputerPick>>({})
+  const onComputer = pickOn(computer, wanted)
+  // A task's plan is its first message there, to edit before it is sent.
+  React.useEffect(() => {
+    if (open && homeId && workKey) setMessage(tasksPrompt(work))
+    // `work` is a new array each render; its ids are what matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, homeId, workKey])
 
   // Read afresh each time it opens: a branch made since is one to fork from.
   React.useEffect(() => {
-    if (!open || !ownBranch) return
+    if (!open || !ownBranch || homeId) return
     let cancelled = false
     setBranches(null)
     setBranch("")
@@ -157,7 +174,7 @@ export function NewSessionDialog({
     return () => {
       cancelled = true
     }
-  }, [open, ownBranch, project.hash, project.defaultBranch])
+  }, [open, ownBranch, project.hash, project.defaultBranch, homeId])
 
   // The workspace's default harness for new sessions, else the one this
   // project was last used with, else the first one that can take a turn.
@@ -184,21 +201,30 @@ export function NewSessionDialog({
     // `models` is read off `provider` and `cards`, which are the deps.
   }, [provider, cards, project.id, workspaceDefaults.provider, workspaceDefaults.model])
 
-  const ready = computerId ? message.trim().length > 0 : Boolean(client) && (ownBranch ? Boolean(branch) : branchSetting.data === false) && !queueProblem
+  const ready = computerId ? message.trim().length > 0 && Boolean(computer?.delegates) && !(home && computer?.places === false) : Boolean(client) && (ownBranch ? Boolean(branch) : branchSetting.data === false) && !queueProblem
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!client || !ready || pending || queueProblem) return
+    // One on a computer is asked for over HTTP, so it can wait for its computer whatever this window hears.
+    if ((!client && !computerId) || !ready || pending || queueProblem) return
     setPending(true)
     setError(null)
     try {
       if (computerId) {
-        const session = await startComputerSession(project.hash, { nodeId: computerId, text: message.trim() })
+        const session = await startComputerSession(project.hash, {
+          nodeId: computerId,
+          text: message.trim(),
+          ...(work.length > 0 ? { title: tasksSessionTitle(work) } : {}),
+          ...(onComputer ? { provider: onComputer.provider, ...(onComputer.model ? { model: onComputer.model } : {}) } : {}),
+        })
+        // Linked to the session, and In progress. The session runs without that too.
+        await Promise.allSettled(work.map((t) => startTask(t.id, session.threadId)))
         setMessage("")
         onOpenChange(false)
         router.push(projectHref(project.workspaceHash ?? ws, "project", project.hash, session.hash))
         return
       }
+      if (!client) return
       await client.whenReady()
       // The chat opens on these until its first message binds the thread.
       if (provider) {
@@ -264,7 +290,9 @@ export function NewSessionDialog({
       icon={GitBranchIcon}
       title={several ? `Start working on ${work.length} tasks` : work.length > 0 ? "Start working on the task" : "New session"}
       description={
-        queued
+        home
+          ? `A conversation in ${project.name}, on ${home.name}. You can follow it and reply from anywhere.`
+          : queued
           ? `One session in ${project.name}, ${where}. The tasks run one after the other in the order below, each sent once the one before it is answered.`
           : several
           ? `One session in ${project.name}, ${where}, with the ${work.length} tasks' plans and files in the message box. Edit them or add more, then send to start.`
@@ -276,12 +304,12 @@ export function NewSessionDialog({
       }
       onSubmit={(event) => void submit(event)}
       footer={
-        <FormDialogFooter busy={pending} disabled={!ready} {...(ownBranch ? { hint: "Forks a new branch from the base", hintIcon: GitForkIcon } : {})}>
-          {pending ? "Opening…" : queued ? `Run ${work.length} tasks` : several ? "Open with the plans" : work.length > 0 ? "Open with the plan" : "Start session"}
+        <FormDialogFooter busy={pending} disabled={!ready} {...(ownBranch && !computerId ? { hint: "Forks a new branch from the base", hintIcon: GitForkIcon } : {})}>
+          {pending ? "Opening…" : queued ? `Run ${work.length} tasks` : computerId ? "Start session" : several ? "Open with the plans" : work.length > 0 ? "Open with the plan" : "Start session"}
         </FormDialogFooter>
       }
     >
-      {several && (
+      {several && !home && (
         <FormField
           label="Run"
           labelId="new-session-run-label"
@@ -317,7 +345,10 @@ export function NewSessionDialog({
         <FormField label="Project" labelId="new-session-project-label">
           <PopoverSelect
             value={project.id}
-            options={projects.map((p) => ({ value: p.id, label: p.name }))}
+            options={projects.map((p) => {
+              const on = computerOf(servers, p)
+              return { value: p.id, label: p.name, ...(on ? { hint: on.name, mark: <OnlineDot online={servers ? on.online : null} /> } : {}) }
+            })}
             onChange={setProjectId}
             heading="Projects"
             icon={FolderIcon}
@@ -362,7 +393,7 @@ export function NewSessionDialog({
         </FormField>
       )}
 
-      {ownBranch && !computerId ? (
+      {ownBranch && !computerId && !home ? (
         <FormField
           label="Base branch"
           labelId="new-session-branch-label"
@@ -380,16 +411,23 @@ export function NewSessionDialog({
           />
         </FormField>
       ) : (
-        (error ?? branchSetting.error) && (
+        (error ?? (computerId ? null : branchSetting.error)) && (
           <p role="alert" className="text-destructive text-[11.5px]">
             {error ?? branchSetting.error?.message}
           </p>
         )
       )}
 
-      {open && work.length === 0 && <ComputerSelect project={project.hash} value={computerId} onChange={setComputerId} disabled={pending} />}
+      {open && (work.length === 0 || home) && (
+        <ComputerSelect project={project.hash} value={computerId} onChange={setComputerId} only={home} disabled={pending} />
+      )}
+      {computerId && <ComputerHarnessFields computer={computer} value={onComputer} onChange={setWanted} disabled={pending} />}
       {computerId && (
-        <FormField label="First message" labelId="new-session-message-label" helper={`Starts from the last commit on ${project.defaultBranch ?? "the base branch"}. The agent there uses that computer's sign-ins.`}>
+        <FormField
+          label="First message"
+          labelId="new-session-message-label"
+          helper={home ? undefined : `Starts from the last commit on ${project.defaultBranch ?? "the base branch"}. The agent there uses that computer's sign-ins.`}
+        >
           <textarea aria-labelledby="new-session-message-label" className={TEXTAREA} value={message} maxLength={60_000} disabled={pending} onChange={(e) => setMessage(e.target.value)} placeholder="What should it do?" />
         </FormField>
       )}

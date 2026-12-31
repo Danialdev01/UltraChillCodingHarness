@@ -91,7 +91,7 @@ export async function prepareFolder(path: string, gitInit: boolean) {
 export async function nativeFolders(app: FastifyInstance, db: Database, root: string, secret: string | undefined,
   userId: string, allows: (workspace: string) => Promise<boolean>, workspaces: Map<string, string>) {
   const rows = () => db.select({ id: projects.id, workspaceId: projects.workspaceId, hash: projects.hash,
-    path: projectDevices.localPath, distro: projectDevices.wslDistro })
+    path: projectDevices.localPath, distro: projectDevices.wslDistro, defaultBranch: projects.defaultBranch })
     .from(projects).innerJoin(projectDevices, eq(projectDevices.projectId, projects.id))
     .where(and(eq(projects.location, "native"), eq(projectDevices.nodeId, LOCAL_NODE_ID)));
   await db.update(projects).set({ remoteControl: false }).where(eq(projects.location, "native"));
@@ -105,7 +105,7 @@ export async function nativeFolders(app: FastifyInstance, db: Database, root: st
     if (!secret || !hasLocalSecret(secret, request.headers["x-ucch-picker"])) return reply.code(403).send({ error: "Use the desktop app" });
     const folder = (await rows()).find((row) => row.hash === request.params.hash);
     if (!folder || !(await allows(folder.workspaceId))) return reply.code(404).send({ error: "Unknown local project" });
-    return { path: folder.path, name: basename(folder.path) };
+    return { path: folder.path, name: basename(folder.path), defaultBranch: folder.defaultBranch };
   });
 
   let opening = false;

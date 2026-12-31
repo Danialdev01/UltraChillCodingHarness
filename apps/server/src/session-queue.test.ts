@@ -233,7 +233,7 @@ describe("SessionQueue.followUp", () => {
     return {
       queue, sends, errors, emit,
       end: (turnId: string, stopReason = "end_turn") => emit({ type: "agent.turn_completed", turnId, stopReason, usage: {}, costUsd: 0 }),
-      refuse: (result: EngineResult) => { refuse = result; },
+      refuse: (result: EngineResult | null) => { refuse = result; },
       /** Lets the grace period pass. */
       grace: async () => { wake(); await tick(); },
     };
@@ -269,6 +269,69 @@ describe("SessionQueue.followUp", () => {
     expect(queue.followUp(request("a", { followups: 1 }))).toBe(true);
     expect(queue.followUp(request("a", { followups: 2 }))).toBe(false);
     expect(queue.followUp(request("a", { report: " " }))).toBe(false);
+  });
+
+  describe("a report still to come, from checks running after the turn", () => {
+    const later = () => {
+      let answer!: (report: string | null) => void;
+      return { report: new Promise<string | null>((resolve) => (answer = resolve)), answer: (report: string | null) => answer(report) };
+    };
+
+    it("is waited for, then sent", async () => {
+      const s = session();
+      const checks = later();
+      expect(s.queue.followUp(request("a", { report: checks.report }))).toBe(true);
+      s.end("a");
+      await s.grace();
+      expect(s.sends).toEqual([]);
+      checks.answer("lint failed");
+      await tick();
+      await s.grace();
+      expect(s.sends[0]!.command.text).toMatch(/lint failed$/);
+    });
+
+    it("is dropped for a person's message, and when there is nothing to fix", async () => {
+      const s = session();
+      const overtaken = later();
+      s.queue.followUp(request("a", { report: overtaken.report }));
+      s.end("a");
+      s.emit({ type: "user.message", text: "mine" });
+      overtaken.answer("lint failed");
+      await tick();
+      await s.grace();
+      s.queue.followUp(request("b", { report: Promise.resolve(null) }));
+      s.end("b");
+      await tick();
+      await s.grace();
+      expect(s.sends).toEqual([]);
+    });
+
+    it("holds a queue's next task until it is in, the last round's too", async () => {
+      const s = session();
+      s.queue.start(THREAD, USER, [task(1), task(2)], { provider: "claude" });
+      await tick();
+      const checks = later();
+      s.queue.followUp(request("a", { followups: 2, report: checks.report }));
+      s.end("a");
+      await tick();
+      expect(s.sends).toHaveLength(1);
+      checks.answer("still failing");
+      await tick();
+      expect(s.sends.map(({ command }) => command.text)).toEqual(["Plan 1", "Plan 2"]);
+    });
+
+    it("tries again while the session is busy, until a person's message", async () => {
+      const s = session();
+      s.refuse({ ok: false, code: "conflict", message: "compacting" });
+      s.queue.followUp(request("a", { report: Promise.resolve("lint failed") }));
+      s.end("a");
+      await tick();
+      await s.grace();
+      s.refuse(null);
+      await s.grace();
+      expect(s.sends).toHaveLength(1);
+      expect(s.errors).toEqual([]);
+    });
   });
 
   it("gives way to a message sent before it, and to a busy session", async () => {

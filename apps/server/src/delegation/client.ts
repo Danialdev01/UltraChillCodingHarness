@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import { threads, type Database } from "@ucch/db";
+import { projects, threads, type Database } from "@ucch/db";
 import {
   DELEGATION_ACCESS_LABELS,
   DELEGATION_CHUNK,
@@ -291,6 +291,72 @@ export class DelegationClient {
   }
 
   /**
+   * A person's session in the project's own folder on their computer: a new
+   * one with its first message, or with `adopt` one that is there already.
+   * It stays until it is settled here, and nothing is sent but messages.
+   */
+  async startPlace(input: { projectId: string; userId: string; machine: Machine; title: string; text?: string; provider?: string | undefined; model?: string | undefined; access: DelegationAccess; ownBranch: boolean; adopt?: string }): Promise<{ id: string; threadId: string; hash: string } | { error: string }> {
+    const { projectId, machine } = input;
+    const [project] = await this.deps.db.select({ name: projects.name }).from(projects).where(eq(projects.id, projectId)).limit(1);
+    if (!project) return { error: "the project is gone" };
+    const title = input.title.slice(0, 200);
+    const created = await this.deps.dispatch({ userId: input.userId, sessionId: "delegation", scopes: ["exec"], internal: true }, { type: "thread.create", projectId, title, place: true });
+    const made = created.ok ? created.events.find((stored) => stored.event.type === "thread.created")?.event : undefined;
+    if (made?.type !== "thread.created" || !made.hash) return { error: created.ok ? "the session could not be made" : created.message };
+    const id = randomUUID();
+    await this.deps.records.create({
+      id,
+      kind: "place",
+      state: "requested",
+      access: input.access,
+      title,
+      threadId: made.threadId,
+      projectId,
+      ownerUserId: input.userId,
+      peerNodeId: machine.nodeId,
+      peerName: machine.name,
+      data: {
+        project: { cloudProjectId: projectId, name: project.name.slice(0, 200), roots: [] },
+        startedAt: new Date(this.#now()).toISOString(),
+        ...(input.text ? { task: input.text } : {}),
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.ownBranch ? { ownBranch: true } : {}),
+        ...(input.adopt ? { adopt: input.adopt } : {}),
+      },
+    });
+    this.#run(id);
+    return { id, threadId: made.threadId, hash: made.hash };
+  }
+
+  /** Goes on with a `place` that ended -- settled, or its permission was taken away -- in the same session there. */
+  async #reopen(row: OriginRow, text: string): Promise<void> {
+    const { project, ownBranch } = row.data;
+    const id = randomUUID();
+    // Written in again, so neither settled nor put away here either.
+    await this.deps.db.update(threads).set({ settleState: null, settleError: null, settleConflicts: null, settledAt: null, mergeCommitSha: null, archivedAt: null }).where(eq(threads.id, row.threadId!));
+    await this.deps.store.append({ projectId: row.projectId!, threadId: row.threadId! }, [{ type: "thread.updated", threadId: row.threadId!, archived: false }]);
+    await this.deps.records.create({
+      id, kind: "place", state: "requested", access: row.access, title: row.title, threadId: row.threadId, projectId: row.projectId,
+      ownerUserId: row.ownerUserId, peerNodeId: row.peerNodeId, peerName: row.peerName, cursor: row.cursor,
+      data: { ...(project ? { project } : {}), ...(ownBranch ? { ownBranch } : {}), adopt: row.remoteThreadId!, startedAt: new Date(this.#now()).toISOString(), outbox: [{ type: "send", messageId: randomUUID(), text }] },
+    });
+    this.#run(id);
+  }
+
+  /** A session was settled here: one in a folder on a computer is let go there. Its files stay as they are. */
+  async settled(threadId: string): Promise<void> {
+    const row = await this.deps.records.ofThread(threadId);
+    if (row?.kind === "place") await this.cancel(row.id);
+  }
+
+  /** The machine a `place` works on, and whose it is; null for any other session. */
+  async placeOf(threadId: string): Promise<{ id: string; nodeId: string; ownerUserId: string | null } | null> {
+    const row = await this.deps.records.ofThread(threadId);
+    return row?.kind === "place" && row.peerNodeId ? { id: row.id, nodeId: row.peerNodeId, ownerUserId: row.ownerUserId } : null;
+  }
+
+  /**
    * Moves a session itself to the other side (D8). It waits for the turn that
    * runs, is sent while nothing new starts, and is sealed here before the
    * other side may take over.
@@ -419,6 +485,14 @@ export class DelegationClient {
     const ok: EngineResult = { ok: true, events: [] };
     switch (command.type) {
       case "thread.send": {
+        // Only the text goes there. Leaving these out unsaid would edit files for someone who asked for a plan.
+        if (command.plan === "draft") return refuse(`plan mode does not work in a session on ${row.peerName} yet; ask for a plan in your message`);
+        if (command.mode) return refuse(`${command.mode} mode does not work in a session on ${row.peerName} yet`);
+        if (over && row.kind === "place" && row.remoteThreadId && row.state !== "returning") {
+          if (command.images?.length) return refuse(`pictures cannot be sent to a session on ${row.peerName} yet`);
+          await this.#reopen(row, command.text);
+          return ok;
+        }
         if (over) return refuse(`this work ran on ${row.peerName} and is over; start a new task to go on`);
         if (row.state === "cancelling") return refuse(`this work is being stopped on ${row.peerName}`);
         if (command.images?.length) return refuse(`pictures cannot be sent to a session on ${row.peerName} yet`);
@@ -434,7 +508,7 @@ export class DelegationClient {
       }
       case "thread.cancel":
         if (over) return refuse("nothing is running");
-        if (row.kind === "session") await this.#post(row.id, { type: "cancel-turn" });
+        if (row.kind !== "task") await this.#post(row.id, { type: "cancel-turn" });
         else await this.cancel(row.id);
         return ok;
       case "thread.permission_reply":
@@ -706,6 +780,7 @@ export class DelegationClient {
         ...(bytes === undefined ? {} : { bytes }),
       }, { deadlineMs: 5 * 60_000 });
     if (!data.offered) await this.deps.records.update(id, { data: { offered: true } });
+    if (row.kind === "place") return this.#sendPlace(row, link);
 
     let { bundle } = data;
     // Made again when the file did not survive.
@@ -896,6 +971,29 @@ export class DelegationClient {
   }
 
   /** News from the session there, stored here, until it ends. */
+  /** As `#send`, with nothing to pack: the project is there. */
+  async #sendPlace(row: OriginRow, link: DelegationLink): Promise<void> {
+    const { id, data } = row;
+    const from = ["requested", "waiting_consent", "sending"] as const;
+    const offered = await this.#call(link, "delegate.offer", {
+      id, kind: "place", title: row.title, from: this.deps.self(), project: data.project!, access: row.access, bytes: 0,
+      ...(data.ownBranch ? { ownBranch: true } : {}),
+      ...(this.deps.ownerUserId && row.ownerUserId ? { ownerUserId: this.deps.ownerUserId(row.ownerUserId) } : {}),
+    });
+    this.#refused(row, offered);
+    if (offered.state === "requested" || offered.state === "waiting_consent") {
+      const waiting = await this.deps.records.update(id, { state: "waiting_consent", ...(offered.access ? { access: offered.access } : {}) }, { from });
+      if (waiting) await this.#card(waiting);
+      return this.#sleep(id, Math.min(CONSENT_POLL_MS, this.deps.retry?.maxMs ?? CONSENT_POLL_MS));
+    }
+    const started = offered.state === "sending"
+      ? await this.#call(link, "delegate.start", { id, task: data.task ?? "Go on", ...(data.model ? { model: data.model } : {}), ...(data.provider ? { provider: data.provider } : {}), ...(data.adopt ? { adopt: data.adopt } : {}) })
+      : offered;
+    this.#refused(row, started);
+    const running = await this.deps.records.update(id, { state: "running", ...(started.access ? { access: started.access } : {}), ...(started.threadId ? { remoteThreadId: started.threadId } : {}), ...(started.hash ? { remoteHash: started.hash } : {}) }, { from });
+    if (running) await this.#card(running);
+  }
+
   async #follow(row: OriginRow, link: DelegationLink): Promise<void> {
     const { id } = row;
     if (row.state === "cancelling") {
@@ -1127,7 +1225,7 @@ export class DelegationClient {
     } else ended = (await this.deps.records.update(id, patch)) !== null;
     if (!ended) return;
     this.#cards.delete(id);
-    if (row.kind === "session") this.deps.onSession?.({ ...row, state: end.state });
+    if (row.kind !== "task") this.deps.onSession?.({ ...row, state: end.state });
     this.#tools.delete(id);
     if (row.threadId && row.projectId) await this.#idleMirror(row.projectId, row.threadId).catch(this.deps.onError);
     if (data.repo) await letGo(data.repo, id).catch(() => {});

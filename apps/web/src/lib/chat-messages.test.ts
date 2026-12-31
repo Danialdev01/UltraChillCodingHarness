@@ -302,6 +302,33 @@ describe("toMessages", () => {
     expect(messages.at(-1)).toMatchObject({ checksUnfinished: ["Tests"] });
   });
 
+  it("shows a finished turn's checks as they run on, and what came of them", () => {
+    const started: DomainEvent = { type: "turn.started", threadId: THREAD, turnId: TURN };
+    const ended: DomainEvent = { type: "agent.turn_completed", threadId: THREAD, turnId: TURN, stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }, costUsd: 0, checksPending: true };
+    const after = (more: Partial<Extract<DomainEvent, { type: "agent.checks_finished" }>>): DomainEvent => ({ type: "agent.checks_finished", threadId: THREAD, turnId: TURN, ...more });
+    const pending = log(started, ended);
+    expect(pending).toMatchObject({ running: false, active: null });
+    expect(pending.messages.at(-1)).toMatchObject({ streaming: false, checksAfter: "running" });
+    const failed = log(started, ended, after({ gate: { rounds: 0, passed: false, report: "a.ts" } })).messages.at(-1)!;
+    expect(failed.gate).toMatchObject({ passed: false });
+    expect(failed.checksAfter).toBeUndefined();
+    expect(log(started, ended, after({ cancelled: true })).messages.at(-1)!.checksAfter).toBe("stopped");
+    expect(log(started, ended, after({ checksUnfinished: ["Tests"] })).messages.at(-1)).toMatchObject({ checksUnfinished: ["Tests"] });
+    // A turn out of the window is not drawn for its checks alone.
+    expect(log(after({ gate: { rounds: 0, passed: true } })).messages).toEqual([]);
+  });
+
+  it("says a message is starting until its turn opens, and when its harness is ready", () => {
+    const said = { event: { type: "user.message", threadId: THREAD, text: "hi" } as DomainEvent, receivedAt: 5 };
+    const started = { event: { type: "turn.started", threadId: THREAD, turnId: TURN, provider: "claude" } as DomainEvent, receivedAt: 6 };
+    const ready = { event: { type: "agent.session_started", threadId: THREAD, turnId: TURN, provider: "claude", sessionId: "s" } as DomainEvent, receivedAt: 7 };
+    expect(toMessages([said]).startingSince).toBe(5);
+    expect(toMessages([said, started])).toMatchObject({ startingSince: null, active: { chars: 0 } });
+    expect(toMessages([said, started]).active!.connected).toBeUndefined();
+    expect(toMessages([said, started, ready]).active!.connected).toBe(true);
+    expect(toMessages([said, { event: { type: "turn.dequeued", threadId: THREAD, reason: "cancelled" } }]).startingSince).toBeNull();
+  });
+
   it("says how the checks went", () => {
     expect(describeGate({ rounds: 0, passed: true })).toBe("Checks passed");
     expect(describeGate({ rounds: 1, passed: true })).toBe("Checks fixed after 1 round");

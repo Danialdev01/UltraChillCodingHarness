@@ -1,7 +1,7 @@
 import { mkdir, rm as rmLocal } from "node:fs/promises";
 import { join } from "node:path";
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
-import { events as eventLog, threads, type Database } from "@ucch/db";
+import { events as eventLog, projects, threads, type Database } from "@ucch/db";
 import {
   DELEGATION_CHUNK,
   DELEGATION_CONSENT_MS,
@@ -85,13 +85,15 @@ export interface HostDeps {
   /** Why there is no room for so many bytes, or null. */
   room(bytes: number): Promise<string | null>;
   /** The harness and model for the task, chosen here: only this side knows what is signed in. */
-  route(userId: string, input: { model?: string | undefined; description: string; task: string }): Promise<{ provider: ProviderId; model: string | null } | { error: string }>;
+  route(userId: string, input: { model?: string | undefined; provider?: string | undefined; description: string; task: string }): Promise<{ provider: ProviderId; model: string | null } | { error: string }>;
   /** The folder is kept out of the person's own (`setSessionApart`). */
   apart?(hash: string, on: boolean): void;
   /** A session's page here, as a path; null when it has none to link to. */
   page?(threadId: string): Promise<string | null>;
   /** Deletes a session that was to move here and never did. */
   removeThread?(threadId: string): Promise<void>;
+  /** On a computer: reads a project's folder for its page in the cloud. */
+  read?(peer: DelegationPeer, input: DelegateRequest<"delegate.read">): Promise<{ status: number; body: string }>;
   /** Names of files the folder goes without. */
   leftOut?(projectId: string): Promise<string>;
   /** On main: a computer's list of what its owner allows. Answers with those taken away on the web. */
@@ -201,6 +203,10 @@ export class DelegationHost {
       await this.deps.revokeGrant(p.grantId);
       return { ok: true };
     },
+    "delegate.read": async (peer, p) => {
+      if (!this.deps.read || peer.nodeId) throw new NodeCallError("EUNSUPPORTED", "no folder to read here");
+      return this.deps.read(peer, p);
+    },
     "delegate.commit": (peer, p) => this.#lock(p.id, () => this.#commit(peer, p)),
   };
 
@@ -261,7 +267,12 @@ export class DelegationHost {
       if (!this.deps.enabled()) return refuse("disabled", "this machine does not take work from others");
       const account = await this.deps.account(peer, p.ownerUserId);
       if ("error" in account) return refuse("denied", account.error);
-      const project = await this.deps.findProject(account.userId, p.project);
+      const place = p.kind === "place";
+      if (place && peer.nodeId) return refuse("denied", "only a person's own computer has folders to work in");
+      if (!place && (!p.sha || !p.deadlineAt)) throw new NodeCallError("EINVAL", "this work names no commit to start from");
+      // The person's own folder is worked in: only the link they made names it, never a likeness.
+      const project = await this.deps.findProject(account.userId, place ? { name: p.project.name, roots: [], ...(p.project.cloudProjectId ? { cloudProjectId: p.project.cloudProjectId } : {}) } : p.project);
+      if ("reason" in project && place) return refuse("no_project", `${p.project.name} has no folder on that computer any more`);
       if ("reason" in project) return refuse(project.reason, project.message, project.choices);
       const allowed = await this.deps.permit({ userId: account.userId, projectId: project.id, kind: p.kind, asked: p.access, id: p.id });
       if (!allowed.ok) return refuse(allowed.reason, allowed.message);
@@ -281,12 +292,13 @@ export class DelegationHost {
         ownerUserId: account.userId,
         peerNodeId: peer.nodeId,
         peerName: peer.name,
-        baseSha: p.sha,
-        deadlineAt: new Date(Math.min(Date.parse(p.deadlineAt), this.#now() + FORGOTTEN_MS)),
+        baseSha: place ? null : p.sha!,
+        deadlineAt: place ? null : new Date(Math.min(Date.parse(p.deadlineAt!), this.#now() + FORGOTTEN_MS)),
         data: {
           from: p.from,
           project: p.project,
           approveFromOrigin: allowed.approveFromOrigin,
+          ...(place && p.ownBranch ? { ownBranch: true } : {}),
           ...(allowed.ask ? { ask: true } : {}),
           ...(allowed.grantId ? { grantId: allowed.grantId } : {}),
           ...(server ? { serverName: server.name, ...(server.nodeId ? { server: server.nodeId } : {}) } : {}),
@@ -303,7 +315,7 @@ export class DelegationHost {
       } else row = (await this.#update(p.id, { state: "sending", data: { bytes: p.bytes } })) ?? row;
     }
     const needs = row.state === "requested" || row.state === "waiting_consent" || row.state === "sending";
-    const have = needs && row.projectId && !row.data.full ? await tipsOf(this.deps.projectGit.repo(row.projectId), inboxOf(this.deps.workspaceRoot, row.projectId)) : [];
+    const have = needs && row.kind !== "place" && row.projectId && !row.data.full ? await tipsOf(this.deps.projectGit.repo(row.projectId), inboxOf(this.deps.workspaceRoot, row.projectId)) : [];
     return { ...this.#status(row), have };
   }
 
@@ -347,7 +359,8 @@ export class DelegationHost {
       if (row.state === "requested" || row.state === "waiting_consent") throw new NodeCallError("EINVAL", `this task may not start yet (${row.state})`);
       return this.#status(row);
     }
-    if (row.baseSha !== p.sha) throw new NodeCallError("EINVAL", "this task was offered from another commit");
+    if (row.kind === "place") return this.#startPlace(row, p);
+    if (!p.sha || row.baseSha !== p.sha) throw new NodeCallError("EINVAL", "this task was offered from another commit");
     if ((row.kind === "move") !== Boolean(p.move)) throw new NodeCallError("EINVAL", "a session that moves, and only that, comes with its history");
     if (row.data.move?.begun) return this.#status(row);
     const file = await this.arrived(row, "commits");
@@ -366,8 +379,23 @@ export class DelegationHost {
 
     if (p.move) return this.#status(await this.#receiveMove(row, p.move));
 
-    const existing = await this.#sessionOf(row.id);
-    const made = existing ?? (await this.#makeSession(row));
+    return this.#open(row, p, await this.#sessionOf(row.id) ?? (await this.#makeSession(row)));
+  }
+
+  /** A session in the project's own folder: a new one, or one that is there already. */
+  async #startPlace(row: HostRow, p: DelegateRequest<"delegate.start">): Promise<DelegateAnswer<"delegate.start">> {
+    if (!p.adopt) return this.#open(row, p, (await this.#sessionOf(row.id)) ?? (await this.#makeSession(row)));
+    const [thread] = await this.deps.db.select().from(threads).where(eq(threads.id, p.adopt)).limit(1);
+    if (!thread || thread.projectId !== row.projectId || thread.parentThreadId || thread.sealedBy) {
+      return this.#status((await this.#update(row.id, { state: "failed", reason: "not_found", error: "that session is no longer on that computer" })) ?? row);
+    }
+    const before = await this.deps.records.ofThread(thread.id);
+    // The cloud had it under another record, which is about to end: asked again in a moment.
+    if (before && before.id !== row.id && !isFinalDelegation(before.state) && before.state !== "returning") throw new NodeCallError("EBUSY", "that session is still being let go");
+    return this.#open(row, p, { threadId: thread.id, hash: thread.hash, branch: thread.branch ?? "" });
+  }
+
+  async #open(row: HostRow, p: DelegateRequest<"delegate.start">, made: { threadId: string; hash: string; branch: string } | { error: string }): Promise<DelegateAnswer<"delegate.start">> {
     if ("error" in made) return this.#status((await this.#update(row.id, { state: "failed", reason: "error", error: made.error })) ?? row);
     this.#access.set(made.threadId, row.access);
     row =
@@ -377,9 +405,10 @@ export class DelegationHost {
         remoteHash: made.hash,
         data: {
           startedAt: new Date(this.#now()).toISOString(),
-          branch: made.branch,
+          // What is in the person's own folder is never packed or taken back.
+          ...(row.kind === "place" ? {} : { branch: made.branch }),
           messages: [row.id],
-          queue: [{ messageId: row.id, text: p.task, first: true, ...(p.model ? { model: p.model } : {}), ...(p.provider ? { provider: p.provider } : {}) }],
+          queue: p.adopt ? [] : [{ messageId: row.id, text: p.task, first: true, ...(p.model ? { model: p.model } : {}), ...(p.provider ? { provider: p.provider } : {}) }],
         },
       })) ?? row;
     this.deps.audit("delegation.started", row, { access: row.access });
@@ -465,6 +494,7 @@ export class DelegationHost {
       projectId: row.projectId!,
       title: row.title || (row.kind === "move" ? "Session from another machine" : "Task from another machine"),
       delegationId: row.id,
+      ...(row.kind === "place" ? { place: true as const, ...(await this.#ownBase(row)) } : {}),
       ...(row.kind === "move" ? { arriving: true as const } : row.access === "readOnly" ? { readOnly: true as const } : {}),
       ...(row.data.server ? { serverNodeId: row.data.server } : {}),
     });
@@ -472,6 +502,14 @@ export class DelegationHost {
     const event = created.events.find((stored) => stored.event.type === "thread.created")?.event;
     if (event?.type !== "thread.created" || !event.hash) return { error: "its session could not be made" };
     return { threadId: event.threadId, hash: event.hash, branch: event.branch ?? "" };
+  }
+
+  /** A branch to fork from, when the person's sessions have their own and the folder has a commit. */
+  async #ownBase(row: HostRow): Promise<{ baseBranch?: string }> {
+    if (!row.data.ownBranch) return {};
+    const [project] = await this.deps.db.select({ branch: projects.defaultBranch }).from(projects).where(eq(projects.id, row.projectId!)).limit(1);
+    const has = project && (await this.deps.projectGit.commitOf(row.projectId!, project.branch).catch(() => null));
+    return has ? { baseBranch: project.branch } : {};
   }
 
   /** For `WorktreeReactor`: where the session's folder is cloned from. */
@@ -502,7 +540,7 @@ export class DelegationHost {
       let model = next.model;
       if (next.first) {
         const task = row.kind === "task";
-        const route = await this.deps.route(row.ownerUserId!, { model: next.model, description: row.title, task: next.text });
+        const route = await this.deps.route(row.ownerUserId!, { model: next.model, provider: next.provider, description: row.title, task: next.text });
         if ("error" in route) return this.#end(row, "failed", route.error);
         ({ provider } = route);
         model = route.model ?? undefined;
@@ -649,7 +687,7 @@ export class DelegationHost {
           this.#pumpSoon(id);
           break;
         case "thread.worktree_failed":
-          this.#settle(id, "failed", `its folder could not be made: ${event.error}`);
+          this.#settle(id, "failed", `its folder could not be made: ${event.error}`, true);
           break;
         case "agent.turn_completed":
           // Stopped for resources, or by a restart: it goes on by itself.
@@ -681,7 +719,7 @@ export class DelegationHost {
   }
 
   /** A turn is over: the task is too, unless something still waits for the session. */
-  #settle(id: string, status: DelegationResult["status"], text: string | null): void {
+  #settle(id: string, status: DelegationResult["status"], text: string | null, hopeless = false): void {
     void this.#lock(id, async () => {
       const row = await this.deps.records.get(id);
       if (!row || this.#closed || isFinalDelegation(row.state) || row.state === "returning") return;
@@ -689,7 +727,7 @@ export class DelegationHost {
       // Another message waits: an answer, or a person's next one.
       if (row.data.queue?.length && status !== "failed") return void this.#pumpSoon(id);
       // A person's session is over when they say so, not when a turn is.
-      if (row.kind !== "task") return this.#poke(id);
+      if (row.kind !== "task" && !hopeless) return this.#poke(id);
       if (row.data.question && status === "completed") return this.#poke(id);
       return this.#end(row, status, text);
     }).catch(this.deps.onError);
@@ -843,7 +881,8 @@ export class DelegationHost {
     for (const kept of await this.deps.records.withThread()) {
       // One that moved here is its owner's like any other.
       if (kept.kind !== "move") this.#access.set(kept.threadId, kept.access);
-      this.deps.apart?.(kept.hash, true);
+      // One in the person's own project is found like any other of theirs.
+      if (kept.kind !== "place") this.deps.apart?.(kept.hash, true);
     }
   }
 
@@ -873,7 +912,7 @@ export class DelegationHost {
     const [thread] = await this.deps.db.select({ hash: threads.hash, status: threads.status, tree: threads.worktreeState, error: threads.worktreeError }).from(threads).where(eq(threads.id, row.threadId!)).limit(1);
     if (!thread) return void (await this.#lock(row.id, () => this.#update(row.id, { state: "failed", reason: "not_found", error: "its session was deleted" })));
     if (thread.tree === "creating") return this.#remake(row, thread.hash);
-    if (thread.tree === "error") return this.#settle(row.id, "failed", `its folder could not be made: ${thread.error ?? "unknown error"}`);
+    if (thread.tree === "error") return this.#settle(row.id, "failed", `its folder could not be made: ${thread.error ?? "unknown error"}`, true);
     const history = (await this.deps.store.threadHistory(row.threadId!)).map(({ event }) => event);
     const last = history.findLast((event) => ["user.message", "agent.turn_completed", "agent.turn_failed", "turn.dequeued"].includes(event.type));
     const queue = row.data.queue ?? [];
@@ -903,11 +942,12 @@ export class DelegationHost {
     const projectId = row.projectId!;
     let made: DomainEvent;
     try {
-      const received = await this.received(row.id, hash);
-      if (!received) throw new Error("the commits it starts from are gone");
+      const received = row.kind === "place" ? null : await this.received(row.id, hash);
+      if (!received && row.kind !== "place") throw new Error("the commits it starts from are gone");
       const [thread] = await this.deps.db.select({ branch: threads.branch, base: threads.baseBranch }).from(threads).where(eq(threads.id, threadId)).limit(1);
       await rm(this.#treeOf(projectId, hash), { recursive: true, force: true });
-      await this.deps.projectGit.cloneReceived(projectId, hash, thread!.branch!, thread!.base!, received);
+      if (received) await this.deps.projectGit.cloneReceived(projectId, hash, thread!.branch!, thread!.base!, received);
+      else await this.deps.projectGit.addWorktree(projectId, hash, thread!.branch!, thread!.base!);
       made = { type: "thread.worktree_ready", threadId };
     } catch (error) {
       made = { type: "thread.worktree_failed", threadId, error: error instanceof Error ? error.message : String(error) };
@@ -977,7 +1017,7 @@ export class DelegationHost {
 }
 
 /** A person who ends their own session wants its changes: it is finished, not cut off. */
-const stoppedAs = (row: HostRow): DelegationResult["status"] => (row.kind === "session" && !row.data.stopSaid ? "completed" : "aborted");
+const stoppedAs = (row: HostRow): DelegationResult["status"] => ((row.kind === "session" || row.kind === "place") && !row.data.stopSaid ? "completed" : "aborted");
 const stopped = (row: HostRow) => (row.data.stopSaid ? `Stopped: ${row.data.stopSaid}.` : "Stopped.");
 
 async function known(peer: () => Promise<DelegationPeer | { error: string }>): Promise<DelegationPeer> {

@@ -35,6 +35,9 @@ export default async function Page({
     );
   }
 
+  // The app draws on all of it.
+  if (page === "this-device") return <SettingsPage page={page} />;
+
   if (page === "ai-provider" || page === "git-provider" || page === "skills") {
     // Their own frame: the providers card lays a list beside a detail panel,
     // which needs more room than a form column gives it.

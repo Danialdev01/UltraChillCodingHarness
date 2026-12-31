@@ -431,17 +431,3 @@ export function branchLine(session: SidebarSession): {
   if (session.branch) return { text: target(session.branch), tone: "normal" }
   return { text: base ?? "", tone: "normal" }
 }
-
-/**
- * The device chip on a card: where the session's project runs. Cloud is
- * main alone; Hybrid is main with clones on personal devices (`sync`);
- * Native is one device, named.
- */
-export function deviceChip(project: Pick<SidebarProject, "mode" | "homeNodeName">): {
-  kind: "cloud" | "hybrid" | "native"
-  label: string
-} {
-  if (project.mode === "sync") return { kind: "hybrid", label: "Hybrid" }
-  if (project.mode === "native") return { kind: "native", label: project.homeNodeName?.trim() || "Device" }
-  return { kind: "cloud", label: "Cloud" }
-}

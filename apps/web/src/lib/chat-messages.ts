@@ -371,6 +371,8 @@ export interface ChatMessage {
   gate?: { rounds: number; passed: boolean; report?: string | undefined };
   /** Checks that had not finished when the turn ended, by label. */
   checksUnfinished?: string[];
+  /** Its checks after the turn ended: still running, or stopped before they had an answer. */
+  checksAfter?: "running" | "stopped";
   error?: string;
   turnId?: string;
   /**
@@ -420,6 +422,8 @@ export interface TurnActivity {
   /** Characters the model has streamed back so far: prose, thinking, and
    * the arguments of every tool call. The basis of the token estimate. */
   chars: number;
+  /** The harness has its session open, so the wait is the model's from here. */
+  connected?: true;
   /**
    * The turn's output tokens as the provider counted them so far
    * (`agent.output_progress`), when it says. A report covers the calls that
@@ -451,6 +455,8 @@ export interface ChatState {
   running: boolean;
   /** Null unless a turn is running. */
   active: TurnActivity | null;
+  /** When the newest message was sent, while no turn has opened for it. */
+  startingSince: number | null;
   /**
    * Prompts the running turn is blocked on, oldest first. Empty once the
    * turn has ended: a `turn_completed` closes whatever was still open, and a
@@ -524,6 +530,7 @@ export function toMessages(
   const activity = new Map<string, TurnActivity>();
   let running = false;
   let activeTurn: string | null = null;
+  let startingSince: number | null = null;
   let compacting: "compact" | "handoff" | null = null;
   let compactionError: string | null = null;
   /** The open switch is a quiet handover (the server's own, past the fallback line). */
@@ -645,6 +652,8 @@ export function toMessages(
     const { event } = row;
     if (isDeliberationEvent(event)) {
       const opened = foldDeliberation(deliberations, event);
+      // Its card says what is going on before the turn.
+      startingSince = null;
       if (opened) messages.push({ role: "assistant", text: "", parts: [], streaming: false, deliberation: opened, startedAt: row.receivedAt ?? null, completedAt: null });
       continue;
     }
@@ -685,6 +694,7 @@ export function toMessages(
       }
       case "user.message": {
         scheduledResume = null;
+        startingSince = row.receivedAt ?? null;
         if (event.agentMessageIds?.length) break;
         if (event.peerReviewId) {
           const review = deliberations.get(event.peerReviewId);
@@ -752,6 +762,7 @@ export function toMessages(
         if (event.provider) turn(event.turnId).provider = event.provider;
         if (event.model) turn(event.turnId).model = event.model;
         running = true;
+        startingSince = null;
         activeTurn = event.turnId;
         compactionError = null;
         overtake();
@@ -759,8 +770,16 @@ export function toMessages(
           turnId: event.turnId,
           startedAt: row.receivedAt ?? null,
           chars: 0,
+          // The native loop has no CLI to start.
+          ...(event.provider === "native" ? { connected: true as const } : {}),
         });
         break;
+
+      case "agent.session_started": {
+        const current = activity.get(event.turnId);
+        if (current) current.connected = true;
+        break;
+      }
 
       case "agent.text_delta":
         openText(turn(event.turnId)).text += event.text;
@@ -1032,9 +1051,21 @@ export function toMessages(
         message.stopReason = event.stopReason;
         if (event.gate) message.gate = event.gate;
         if (event.checksUnfinished?.length) message.checksUnfinished = event.checksUnfinished;
+        if (event.checksPending) message.checksAfter = "running";
         running = false;
         frozen = null;
         prompts.clear();
+        break;
+      }
+
+      case "agent.checks_finished": {
+        // Only onto a turn that is shown: this is no start of one.
+        const message = turns.get(event.turnId);
+        if (!message) break;
+        if (event.cancelled) message.checksAfter = "stopped";
+        else delete message.checksAfter;
+        if (event.gate) message.gate = event.gate;
+        if (event.checksUnfinished?.length) message.checksUnfinished = event.checksUnfinished;
         break;
       }
 
@@ -1055,6 +1086,7 @@ export function toMessages(
         break;
 
       case "turn.dequeued":
+        startingSince = null;
         // The message was sent and no turn ever opened for it: stopped while
         // it waited, refused by the agent, or lost to a restart. A bubble of
         // its own, so the message does not read as still waiting.
@@ -1286,6 +1318,7 @@ export function toMessages(
     messages,
     running,
     active: running && activeTurn ? (activity.get(activeTurn) ?? null) : null,
+    startingSince: running || compacting || handingOff || switching ? null : startingSince,
     prompts: running ? [...prompts.values()] : [],
     compacting,
     compactionError,

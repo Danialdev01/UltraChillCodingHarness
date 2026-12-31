@@ -105,6 +105,7 @@ export function FilesTree() {
   React.useEffect(() => primeCollab(), [])
   const {
     project,
+    readOnly,
     closeFiles,
     tree,
     treeLoading,
@@ -276,7 +277,7 @@ export function FilesTree() {
           <span className="text-muted-foreground flex-1 truncate px-2 text-xs">
             {createTarget || "Project root"}
           </span>
-          <Button
+          {!readOnly && <><Button
             variant="ghost"
             size="icon"
             className="size-6 shrink-0"
@@ -295,7 +296,7 @@ export function FilesTree() {
           >
             <FolderPlusIcon />
             <span className="sr-only">New folder</span>
-          </Button>
+          </Button></>}
         </div>
 
       {/* Focusable so the tree's keys have somewhere to land: a click on a
@@ -330,7 +331,7 @@ export function FilesTree() {
         {...dropHandlers({ folder: "", panelRef })}
         onKeyDown={(e) => {
           // The name input owns its own keys.
-          if (e.target instanceof HTMLInputElement) return
+          if (e.target instanceof HTMLInputElement || readOnly) return
           // Paste what Copy put aside into the selected folder, or the root.
           if (e.code === "KeyV" && (e.ctrlKey || e.metaKey) && !e.altKey && clipboard.length > 0) {
             e.preventDefault()
@@ -358,6 +359,7 @@ export function FilesTree() {
       >
         {/* Its own tooltip group, so each row waits the full delay: the
             app's group opens at once, and one right after another would too. */}
+        <ReadOnlyTree value={readOnly}>
         <TooltipProvider delay={NAME_TOOLTIP_DELAY} timeout={0}>
           <SidebarGroup className="p-0">
             <SidebarGroupLabel className="h-(--tree-row-height) rounded-none px-(--tree-pad-x) text-[11px] font-normal tracking-[0.04em] uppercase">
@@ -396,6 +398,7 @@ export function FilesTree() {
             </SidebarGroupContent>
           </SidebarGroup>
         </TooltipProvider>
+        </ReadOnlyTree>
       </div>
     </>
   )
@@ -510,7 +513,8 @@ function dropHandlers({
 }): Pick<React.HTMLAttributes<HTMLElement>, "onDragOver" | "onDragLeave" | "onDrop"> {
   return {
     onDragOver: (e) => {
-      const { dragging, dropTarget, setDropTarget } = panelRef.current
+      const { dragging, dropTarget, setDropTarget, readOnly } = panelRef.current
+      if (readOnly) return
       // A row from the sidebar's Resources, or files from the desktop:
       // always a copy, into any folder.
       if (carriesResource(e.dataTransfer) || carriesDesktopFiles(e.dataTransfer)) {
@@ -541,7 +545,8 @@ function dropHandlers({
       if (dropTarget === folder) setDropTarget(null)
     },
     onDrop: (e) => {
-      const { dragging, setDropTarget, move, copyResource, uploadFiles } = panelRef.current
+      const { dragging, setDropTarget, move, copyResource, uploadFiles, readOnly } = panelRef.current
+      if (readOnly) return
       const resource = readResourceDrag(e.dataTransfer)
       if (resource) {
         e.preventDefault()
@@ -758,7 +763,10 @@ function RowMenu({ full, kind }: { full: string; kind: "file" | "folder" }) {
   // Until the row is reached, a button that looks the same and does nothing:
   // a folder of thousands of files would otherwise mount a menu (and its
   // subscription to the whole panel) for every one of them.
-  if (!React.useContext(RowArmed)) {
+  const readOnly = React.useContext(ReadOnlyTree)
+  const armed = React.useContext(RowArmed)
+  if (readOnly) return null
+  if (!armed) {
     return (
       <SidebarMenuAction
         className={ROW_MENU_CLASS}
@@ -772,6 +780,9 @@ function RowMenu({ full, kind }: { full: string; kind: "file" | "folder" }) {
   }
   return <RowMenuLive full={full} kind={kind} />
 }
+
+/** The files are only shown (`readOnly`): no row has actions. */
+const ReadOnlyTree = React.createContext(false)
 
 /** Whether a row has been hovered or focused yet, so its ⋯ menu is worth mounting. */
 const RowArmed = React.createContext(false)

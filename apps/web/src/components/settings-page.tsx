@@ -18,6 +18,7 @@ import { SummaryAgentSettings } from "@/components/summary-agent-settings"
 import { SyntaxSettings } from "@/components/syntax-settings"
 import { ThemePresets } from "@/components/theme-presets"
 import { ThemeSettings } from "@/components/theme-settings"
+import { ThisDevicePage } from "@/components/this-device-page"
 import { TypographySettings } from "@/components/typography-settings"
 import { WritingAssistSettings } from "@/components/writing-assist-settings"
 import type { SettingsPageId } from "@/lib/sections"
@@ -68,6 +69,8 @@ export function SettingsPage({ page }: { page: SettingsPageId }) {
           <ActivityFeed source={{ kind: "account" }} />
         </div>
       )
+    case "this-device":
+      return <ThisDevicePage />
     case "usage":
       return <MyUsage />
     case "appearance":

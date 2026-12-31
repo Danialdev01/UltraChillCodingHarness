@@ -827,7 +827,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       // and creating a thread needs one too.
       await client.whenReady();
       if (cancelled) return;
-      const id = opened?.id ?? (await createThread(client, project));
+      // A project on a computer starts its sessions there, from the New session dialog.
+      const id = opened?.id ?? (project.mode === "native" ? null : await createThread(client, project));
       if (cancelled || !id) return;
 
       // A thread that has run is bound to its provider; the picker shows it
@@ -908,7 +909,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // it still reads the session, but has no box to write in.
   const chatAllowed = useAccountAccess().chat;
   // A session on its starter's own subscription cannot run while they have none set up.
-  const credentialRefusal = useRunCheck(threadId);
+  /** The session works on a person's computer, with the sign-ins, harness and model it has there. */
+  const away = Boolean(project.onComputer) || project.mode === "native";
+  const credentialRefusal = useRunCheck(away ? null : threadId);
   const othersHere = threadId ? othersAt(viewers, `thread:${threadId}`) : [];
   const [remoteTypingAt, setRemoteTypingAt] = useState(0);
   const [, tick] = useState(0);
@@ -1848,6 +1851,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       windowTokens,
     );
     if (!text || !threadId || sending || worktreeBlocked) return;
+    // Files are kept on the server, where an agent on a person's computer cannot read them.
+    if (project.onComputer && attachments.some((a) => a.uploadId)) {
+      setError(`Files and pictures cannot be sent to a session on ${project.onComputer} yet. Remove them, or put the file in the project's folder there.`);
+      return;
+    }
     // The server would refuse it: the error under the box says why.
     if (parseDirectives(typed).errors.length > 0) return;
     if (planned) {
@@ -2335,6 +2343,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const settleAndContinue = useCallback(async () => {
     const client = clientRef.current;
     if (!client || !threadId || settling) return;
+    if (project.onComputer) return setError(`A session on ${project.onComputer} starts with a message. Use New session in the sidebar.`);
     const sessionWorkspace = project.workspaceKind === "session";
     if (!sessionWorkspace && !session?.hash) return;
     setSettling(true);
@@ -3747,7 +3756,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                           ? "What document should the agent write, edit or read?"
                           : session?.parentThreadId
                             ? "Ask this subagent…"
-                            : "Ask anything, @ files, $ skills, / commands"
+                            : away
+                              ? `Ask the agent on ${project.onComputer ?? "your computer"}…`
+                              : "Ask anything, @ files, $ skills, / commands"
                     : "Opening the thread…"
                 }
                 // Room to start writing before it has to grow.
@@ -3761,7 +3772,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                truncate rather than wrap. */
             footer={
             <>
-              <AttachMenu
+              {!away && <AttachMenu
                 disabled={!threadId || sending || running}
                 onAddFiles={() => fileRef.current?.click()}
                 untilDone={untilDone}
@@ -3769,7 +3780,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 onUntilDone={setUntilDone}
                 upcoming
                 {...(knowledgeWorkspace ? { knowledge: knowledgeChoice, onKnowledge: setKnowledgeChoice } : {})}
-              />
+              />}
               <MicButton
                 state={voice.state}
                 unavailable={voice.unavailable}
@@ -3777,7 +3788,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 onClick={toggleDictation}
               />
               {/* The bases, once the + menu's Knowledge is off Web only. */}
-              {knowledgeWorkspace && knowledgeChoice.mode !== "web" && (
+              {!away && knowledgeWorkspace && knowledgeChoice.mode !== "web" && (
                 <KnowledgeBaseSelect
                   workspaceId={knowledgeWorkspace}
                   value={knowledgeChoice}
@@ -3872,18 +3883,18 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 }}
               />
 
-              <ComposerDivider />
-              <ModelSelect
+              {!away && <ComposerDivider />}
+              {!away && <ModelSelect
                 models={catalogue}
                 value={activeModel}
                 onChange={chooseModel}
                 look="inline"
                 disabled={sending || running}
-              />
+              />}
               {/* Only where it means something: a model that takes effort,
                   under a harness that passes it on. */}
-              {effortLevels && <ComposerDivider />}
-              {effortLevels && (
+              {!away && effortLevels && <ComposerDivider />}
+              {!away && effortLevels && (
                 <EffortSelect
                   value={sentEffort}
                   levels={effortLevels}
@@ -3895,7 +3906,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               )}
               {/* What the agent may do before it asks: the account's setting,
                   changeable here where it matters, beside the model's effort. */}
-              <AccessSelect disabled={sending} />
+              {!away && <AccessSelect disabled={sending} />}
               {/* How full the context window is, and the handover when it nears the limit.
                   Only where the session card is not beside the chat: there
                   it reads out as a bar under the git rows instead. */}
@@ -3917,8 +3928,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               </span>
               <div className="ml-auto flex shrink-0 items-center gap-0.5 @lg:min-w-0 @lg:shrink">
                 {/* The pilot's quota, always in view for its one user (plan11). */}
-                {hasAntigravity(providers.cards) && <AntigravityQuotaIndicator running={running} />}
-                <ProviderSelect
+                {!away && hasAntigravity(providers.cards) && <AntigravityQuotaIndicator running={running} />}
+                {!away && <ProviderSelect
                   providers={providers}
                   value={provider}
                   locked={boundProvider}
@@ -3932,7 +3943,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   onModelKey={chooseModelKey}
                   look="inline"
                   disabled={sending || running}
-                />
+                />}
                 {running && draft.trim() && (
                   // Beside Stop while there is something to say: the message
                   // goes to the agent at its next step, and the turn goes on.

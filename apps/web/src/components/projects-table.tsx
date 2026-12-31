@@ -11,7 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { ServerBadge } from "@/components/server-badge";
+import { PlaceBadge } from "@/components/place-badge";
 import {
   compactNumber,
   describeContainerState,
@@ -142,12 +142,7 @@ export function ProjectsTable({ projects }: { projects: readonly Project[] }) {
                     <TransitionLink href={hrefOf(project.hash)} className="hover:text-ucch-active truncate font-medium">
                       {project.name}
                     </TransitionLink>
-                    <ServerBadge projectId={project.id} />
-                    {project.mode && project.mode !== "cloud" && (
-                      <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs capitalize">
-                        {project.mode}
-                      </span>
-                    )}
+                    <PlaceBadge project={project} />
                   </div>
                   <span className="text-muted-foreground block truncate text-xs">
                     {shortRepo(project.repoUrl)}

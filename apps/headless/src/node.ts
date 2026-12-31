@@ -48,7 +48,7 @@ export interface HeadlessNodeOptions {
 }
 
 /** Only a personal computer takes and gives work (plan17 D4): main drives a server itself. */
-const capabilitiesOf = (kind: NodeConfig["kind"]) => (kind === "personal" ? CAPABILITIES : CAPABILITIES.filter((name) => name !== NODE_FEATURES.delegate));
+const capabilitiesOf = (kind: NodeConfig["kind"]) => (kind === "personal" ? CAPABILITIES : CAPABILITIES.filter((name) => name !== NODE_FEATURES.delegate && name !== NODE_FEATURES.delegatePlace));
 
 export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds", "backup", "console", "journal", "project-placement", "tcp", "devdb", ...Object.values(NODE_FEATURES)];
 

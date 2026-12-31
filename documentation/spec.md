@@ -102,6 +102,8 @@ A **session** is a conversation (a `thread`) with an agent, at `/{ws}/p/{project
 
 **Starting.** A project's first session works in the project's own checkout. "New session" (the + on the project's sidebar row) picks a **base branch**. The session then gets its own git worktree on branch `ucch/{hash}` under `WORKSPACE_ROOT/.worktrees/{projectId}/{hash}` (`thread.worktree_ready`, or `thread.worktree_failed`), so sessions never touch each other's files.
 
+**Projects on a computer.** In the desktop app, "New project" offers a location: Cloud (selected) or This device. A project on a device (`projects.location = 'native'`, `home_node_id`) has its entry and chats here and its files there. Its sessions are delegations of kind `place`: they work in the folder itself, take text prompts from any browser, and queue them while the computer is offline. Files and changes are read from the computer, read-only. Each sidebar item has a dot for whether its machine is online. See [UCCH Native](native.md#projects-on-this-computer).
+
 **Sending a message.**
 1. The composer dispatches `thread.send { text, provider?, model?, effort?, mode?, attachments? }`.
 2. `decide()` claims the thread (`queued`) and appends `user.message`. A second send while one is in flight is refused: typed then, it steers the turn instead (below).

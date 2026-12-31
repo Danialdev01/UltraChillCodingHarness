@@ -13,8 +13,11 @@ import type { AgentPermissionMode } from "./permissions.js";
  * simply asked for again.
  */
 
-/** `task`: a subagent's, one answer. `session`: a person's, open until they end it. `move`: the session itself changes sides (D8). */
-export const DelegationKind = z.enum(["task", "session", "move"]);
+/**
+ * `task`: a subagent's, one answer. `session`: a person's, open until they end it. `move`: the session itself changes sides (D8).
+ * `place`: a person's, in the project's own folder on their computer. Nothing is copied, and nothing comes back.
+ */
+export const DelegationKind = z.enum(["task", "session", "move", "place"]);
 export type DelegationKind = z.infer<typeof DelegationKind>;
 
 /** How much the work may do on the host, lowest first. `strict` is shown as "Ask", `normal` as "Edit", `allow_all` as "Full". */
@@ -66,6 +69,8 @@ export const DELEGATION_CHUNK = 256 * 1024;
 export const DELEGATION_MAX_EVENTS_BYTES = 1024 ** 3;
 /** The most a host takes for one part. */
 export const DELEGATION_MAX_BYTES = 8 * 1024 ** 3;
+/** The most one read of a computer's folder answers. */
+export const DELEGATION_READ_MAX = 6 * 1024 * 1024;
 /** How long a request waits for the person at the host. */
 export const DELEGATION_CONSENT_MS = 10 * 60_000;
 /** How long a task may take in all. */
@@ -156,6 +161,13 @@ export type DelegationResult = z.infer<typeof DelegationResult>;
 export const DelegationQuestion = z.object({ id: z.string().uuid(), text: z.string().max(60_000) });
 export type DelegationQuestion = z.infer<typeof DelegationQuestion>;
 
+/** A harness signed in on a computer, with what it can run: the choices of a new session there. */
+export const ComputerHarness = z.object({
+  provider: z.string().min(1).max(40),
+  models: z.array(z.object({ id: z.string().min(1).max(200), name: z.string().max(200) })).max(200),
+});
+export type ComputerHarness = z.infer<typeof ComputerHarness>;
+
 /** What a computer's owner allows the cloud to have done there (D5). */
 export const DelegationGrant = z.object({
   id: z.string().uuid(),
@@ -190,10 +202,13 @@ export const DELEGATE_METHODS = {
       access: DelegationAccess,
       /** One of the host's servers by name, or `auto`. */
       server: z.string().max(100).optional(),
-      sha: Sha,
+      /** Absent for a `place` only: it starts from the folder as it is. */
+      sha: Sha.optional(),
+      /** A `place` only: the session gets a branch and a folder of its own on that computer. */
+      ownBranch: z.boolean().optional(),
       bytes: z.number().int().nonnegative().optional(),
-      /** The host ends it by itself then, whether or not the origin is there. */
-      deadlineAt: z.string().datetime(),
+      /** The host ends it by itself then, whether or not the origin is there. Absent for a `place`, which stays. */
+      deadlineAt: z.string().datetime().optional(),
     }),
     result: Status.extend({
       /** Commits the host has, newest first: what they reach need not be sent. */
@@ -217,7 +232,7 @@ export const DELEGATE_METHODS = {
   "delegate.start": {
     params: z.object({
       id: DelegationId,
-      sha: Sha,
+      sha: Sha.optional(),
       task: Text,
       model: z.string().min(1).max(200).optional(),
       provider: z.string().max(40).optional(),
@@ -226,6 +241,8 @@ export const DELEGATE_METHODS = {
        * Nothing runs: the copy is made, and the answer is `prepared`.
        */
       move: z.object({ head: Sha, start: Sha }).optional(),
+      /** A `place`: a session that is in the folder already. It is shown from its first message on, and `task` is not sent. */
+      adopt: z.string().uuid().optional(),
     }),
     result: Status.extend({ resend: z.boolean().default(false) }),
   },
@@ -275,11 +292,23 @@ export const DELEGATE_METHODS = {
   "delegate.commit": { params: z.object({ id: DelegationId, decision: z.enum(["activate", "abort"]) }), result: Status },
   /** A computer tells main what its owner allows there, and what it has. The answer names the grants the owner took away on the web meanwhile. */
   "delegate.grants": {
-    params: z.object({ grants: z.array(DelegationGrant).max(500), abilities: z.array(z.string().min(1).max(100)).max(20) }),
+    params: z.object({ grants: z.array(DelegationGrant).max(500), abilities: z.array(z.string().min(1).max(100)).max(20), harnesses: z.array(ComputerHarness).max(20).optional() }),
     result: z.object({ revoked: z.array(z.string().uuid()).max(500) }),
   },
   /** Main passes on that the owner took a grant away on the web. It can only take away. */
   "delegate.revoke": { params: z.object({ grantId: z.string().uuid() }), result: z.object({ ok: z.boolean() }) },
+  /** Reads a project's folder on its owner's computer, for the files and changes of its page. The path is one of the app's own, checked there. */
+  "delegate.read": {
+    params: z.object({
+      ownerUserId: z.string().uuid(),
+      cloudProjectId: z.string().uuid(),
+      /** The delegation whose session's folder is meant; absent, the project's. */
+      session: DelegationId.optional(),
+      route: z.string().min(1).max(200),
+      query: z.record(z.string().max(100), z.string().max(4_096)),
+    }),
+    result: z.object({ status: z.number().int().min(200).max(599), body: z.string().max(DELEGATION_READ_MAX) }),
+  },
 } as const;
 
 export type DelegateMethod = keyof typeof DELEGATE_METHODS;

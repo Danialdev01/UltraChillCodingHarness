@@ -135,6 +135,8 @@ export class TurnSupervisor {
     const watch = this.#watches.get(event.threadId);
     if (!watch || watch.stopped) return;
     if ("turnId" in event && event.turnId !== watch.turnId) return;
+    // The supervisor's own notice is not the agent's answer to it.
+    if (event.type === "agent.supervised") return;
     watch.lastActivity = this.#now();
     // Anything from the agent answers a nudge for being quiet.
     if (watch.nudged?.problem === "quiet") watch.nudged = null;
