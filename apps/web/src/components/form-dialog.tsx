@@ -409,8 +409,11 @@ export function PopoverSelect<T extends string>({
   triggerClassName,
 }: {
   value: T;
-  /** `mark`: a dot or an icon before the label, here and in the field once chosen. */
-  options: readonly { value: T; label: string; hint?: string; mark?: React.ReactNode }[];
+  /**
+   * `mark`: a dot or an icon before the label, here and in the field once chosen.
+   * `note`: a line under the label, in the list only.
+   */
+  options: readonly { value: T; label: string; hint?: string; mark?: React.ReactNode; note?: string; disabled?: boolean }[];
   onChange: (value: T) => void;
   heading?: string;
   icon?: React.ComponentType<{ className?: string }>;
@@ -463,13 +466,17 @@ export function PopoverSelect<T extends string>({
                   // and the id together.
                   value={`${option.label} ${option.value}`}
                   data-checked={option.value === value}
+                  disabled={option.disabled}
                   onSelect={() => {
                     onChange(option.value);
                     setOpen(false);
                   }}
                 >
                   {option.mark}
-                  <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{option.label}</span>
+                    {option.note && <span className="text-muted-foreground block text-[11px]">{option.note}</span>}
+                  </span>
                   {option.hint && (
                     <span className="text-muted-foreground shrink-0 text-[10px]">{option.hint}</span>
                   )}

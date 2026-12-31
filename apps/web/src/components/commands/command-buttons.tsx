@@ -46,10 +46,9 @@ export function useProjectCommands(project: Project) {
 }
 
 /**
- * The picker of the project's commands, opened from the run cluster's `›`
- * segment or with ⌘⇧P. Every command is here -- the ones the bar has no
- * room for too -- with what each is doing, and the way to add or change
- * them at the foot.
+ * The picker of the project's commands, opened from the bar's commands icon
+ * or with ⌘⇧P: every command with what it is doing, and the way to add or
+ * change them at the foot.
  */
 export function CommandsMenu({
   project,
@@ -112,8 +111,8 @@ export function CommandsMenu({
             })}
             {commands.length === 0 && !error && (
               <p className="text-muted-foreground px-2 pb-1.5 text-xs leading-snug">
-                No commands yet. Each one you add gets its own button in the bar, and runs in a terminal tab. They
-                are kept in <code>.agent/commands.json</code>.
+                No commands yet. Each one you add is listed here and runs in a terminal tab. They are kept
+                in <code>.agent/commands.json</code>.
               </p>
             )}
           </DropdownMenuGroup>

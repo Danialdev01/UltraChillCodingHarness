@@ -29,7 +29,7 @@ import {
   ShieldIcon,
 } from "lucide-react"
 
-import { useAppUpdates, useLocalProjects, type UpdateStatus } from "@/lib/native-client"
+import { updateText, useAppUpdates, useLocalProjects, type UpdateStatus } from "@/lib/native-client"
 import { canInstall, clearPageCache, promptInstall, subscribeInstall } from "@/lib/pwa"
 import { clearUserCache } from "@/lib/query-client"
 import { ADMIN, settingsPageHref } from "@/lib/sections"
@@ -172,20 +172,6 @@ function UserAvatar({ user }: { user: SidebarUser }) {
       </AvatarFallback>
     </Avatar>
   )
-}
-
-/** What the update is doing, in one line. */
-function updateText(status: Exclude<UpdateStatus, { state: "idle" }>): string {
-  switch (status.state) {
-    case "checking": return "Checking for updates…"
-    case "current": return `Up to date · ${status.version}`
-    case "downloading": return `Downloading update · ${status.percent}%`
-    case "installing": return "Installing update…"
-    case "waiting": return "Update installs when the agent finishes"
-    case "updated": return `Updated to ${status.version}`
-    case "restart": return `Restart to install ${status.version}`
-    case "error": return status.message
-  }
 }
 
 /** Checks for an app update and shows how it goes. The menu stays open: the answer appears in place. */

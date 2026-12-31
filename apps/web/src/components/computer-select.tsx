@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { CloudIcon, CpuIcon, LaptopIcon, Loader2Icon } from "lucide-react"
+import { CloudIcon, CpuIcon, LaptopIcon, Loader2Icon, RefreshCwIcon } from "lucide-react"
 import type { ProviderId } from "@/lib/providers-api"
 
 import { FormField, PopoverSelect } from "@/components/form-dialog"
@@ -11,13 +11,23 @@ import { OnlineDot } from "@/components/place-badge"
 import { Button } from "@/components/ui/button"
 import { fetchComputers, type Computer } from "@/lib/delegation-api"
 import { getHarness } from "@/lib/harnesses"
-import { peerBridge, shellError, useDesktopSide } from "@/lib/native-client"
+import { peerBridge, shellError, updateText, useAppUpdates, useDesktopSide } from "@/lib/native-client"
 import { qk } from "@/lib/query-keys"
 
 const HERE = "server"
 
 export function useComputers() {
-  return useQuery({ queryKey: qk.delegation.computers, queryFn: fetchComputers })
+  return useQuery({
+    queryKey: qk.delegation.computers,
+    queryFn: fetchComputers,
+    // One that is being updated can take work the moment it is back.
+    refetchInterval: (query) => (query.state.data?.some((c) => needsUpdate(c, true)) ? 10_000 : false),
+  })
+}
+
+/** Its UCCH is too old to run sessions from here; `inFolder`, in the project's own folder. */
+export function needsUpdate(computer: Computer, inFolder: boolean): boolean {
+  return !computer.delegates || (inFolder && computer.places === false)
 }
 
 /**
@@ -71,9 +81,10 @@ export function ComputerSelect({
       setConnecting(false)
     }
   }
+  const outdated = picked !== undefined && needsUpdate(picked, Boolean(only))
   const problem = picked
-    ? !picked.delegates || (only && picked.places === false)
-      ? `UCCH on ${picked.name} needs an update first.`
+    ? outdated
+      ? `UCCH on ${picked.name} is too old to run sessions from here.`
       : null
     : only && query.data
       ? `This project's folder is on ${only.name}. Only its owner can start sessions there.`
@@ -107,7 +118,8 @@ export function ComputerSelect({
         disabled={(disabled ?? false) || Boolean(only)}
         labelledBy="new-session-where-label"
       />
-      {missing && (
+      {outdated && <UpdateComputer computer={picked} />}
+      {missing && !outdated && (
         <div className="bg-muted/50 mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border px-3 py-2 text-xs">
           <p className="min-w-0 flex-1 basis-48">
             {missing.connected ? "This computer does not take work for this project yet." : "This project has no folder on this computer yet."}
@@ -119,6 +131,37 @@ export function ComputerSelect({
         </div>
       )}
     </FormField>
+  )
+}
+
+/** The way out for a computer whose UCCH is too old: update it from here in the app on it, or how to do it there. */
+function UpdateComputer({ computer }: { computer: Computer }) {
+  const updates = useAppUpdates()
+  const { data: device } = useQuery({
+    queryKey: qk.delegation.device,
+    queryFn: async () => (await peerBridge()?.projects?.device()) ?? null,
+    enabled: updates !== null,
+    retry: false,
+  })
+  const here = updates !== null && device?.nodeId === computer.id ? updates : null
+  const state = here?.status.state
+  const busy = state === "checking" || state === "downloading" || state === "installing" || state === "waiting"
+  return (
+    <div className="bg-muted/50 mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border px-3 py-2 text-xs">
+      <p role="status" className="min-w-0 flex-1 basis-48">
+        {here && here.status.state !== "idle"
+          ? updateText(here.status)
+          : here
+            ? "Update UCCH on this computer. It restarts by itself when the update is ready."
+            : `On ${computer.name}, open UCCH and choose Check updates in the account menu. If it cannot update itself, run the install script there again. Or start the session in the cloud.`}
+      </p>
+      {here && (
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={here.run}>
+          <RefreshCwIcon className={busy ? "motion-safe:animate-spin" : undefined} />
+          {state === "restart" ? "Restart to update" : "Update UCCH"}
+        </Button>
+      )}
+    </div>
   )
 }
 

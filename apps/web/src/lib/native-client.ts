@@ -168,11 +168,25 @@ export type UpdateStatus =
   | { state: "checking" }
   | { state: "current"; version: string }
   | { state: "downloading"; percent: number }
-  | { state: "installing" }
+  | { state: "installing"; building?: true }
   | { state: "waiting" }
   | { state: "updated"; version: string }
   | { state: "restart"; version: string }
   | { state: "error"; message: string }
+
+/** What the update is doing, in one line. */
+export function updateText(status: Exclude<UpdateStatus, { state: "idle" }>): string {
+  switch (status.state) {
+    case "checking": return "Checking for updates…"
+    case "current": return `Up to date · ${status.version}`
+    case "downloading": return `Downloading update · ${status.percent}%`
+    case "installing": return status.building ? "Building the update. This takes a few minutes…" : "Installing update…"
+    case "waiting": return "Update installs when the agent finishes"
+    case "updated": return `Updated to ${status.version}`
+    case "restart": return `Restart to install ${status.version}`
+    case "error": return status.message
+  }
+}
 
 export function peerBridge() {
   return typeof window === "undefined" ? undefined : (window as Window & { ucchDesktop?: PeerBridge }).ucchDesktop

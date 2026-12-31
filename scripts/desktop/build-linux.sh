@@ -2,7 +2,8 @@
 # Builds UCCH Native from this checkout and installs it for the current user:
 #   bash scripts/desktop/build-linux.sh
 # The steps of .github/workflows/desktop.yml for one Linux machine, without a
-# release key, so the result does not update itself: pull and run this again.
+# release key: on Arch the app updates by running scripts/arch.sh itself
+# (apps/desktop/src/update/source.ts); elsewhere, pull and run this again.
 # The app asks which server to use; UCCH_DEFAULT_MAIN=https://... pre-fills the answer.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

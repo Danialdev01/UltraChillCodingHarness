@@ -2,12 +2,12 @@
 
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { ChevronRightIcon, Loader2Icon, PlusIcon, SquareIcon, SquareTerminalIcon } from "lucide-react"
+import { Loader2Icon, SquareIcon, SquareTerminalIcon } from "lucide-react"
 import type { ProjectCommand } from "@ucch/protocol"
 
 import { CommandsMenu, useProjectCommands } from "@/components/commands/command-buttons"
 import { commandIcon } from "@/components/commands/command-icons"
-import { Hint, isCommandKey, shortcut, useIsMac } from "@/components/topbar/primitives"
+import { ICON_BUTTON, isCommandKey, shortcut, useIsMac } from "@/components/topbar/primitives"
 import { fetchPreviewStatus } from "@/lib/preview-api"
 import { qk } from "@/lib/query-keys"
 import { useProjectEvents, useRealtime } from "@/lib/realtime"
@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils"
 
 export type RunState = "stopped" | "starting" | "running" | "error"
 
-/** One command's live state, as a segment and the picker show it. */
+/** One command's live state, as the lists show it. */
 export interface CommandRun {
   command: ProjectCommand
   state: RunState
@@ -40,7 +40,7 @@ const STOPPED_BY_HAND = new Set([0, 129, 130, 143])
 
 /**
  * Which command is the dev server: by id first, then a play icon, then its
- * label. It leads the cluster and is the one whose port is shown.
+ * label. It leads the list and is the one whose port is shown.
  */
 function pickServer(commands: readonly ProjectCommand[]): ProjectCommand | null {
   const ids = ["dev", "start", "serve", "dev-server", "run-dev"]
@@ -81,7 +81,7 @@ function useWakeAt(at: number | null) {
  * command's tab says which command it runs and, once the shell has marked
  * the command's end, how it exited. The server nudges this list
  * (`resource.changed{terminals}`) as tabs open and close and as a command
- * ends, so the cluster follows without polling. The dev server counts as up
+ * ends, so the list follows without polling. The dev server counts as up
  * once something answers on the preview port (`port.opened`).
  */
 export function useCommandRuns(project: Project) {
@@ -121,7 +121,7 @@ export function useCommandRuns(project: Project) {
     }
   })
 
-  // A click waits for its tab to be listed; until then the segment says it is starting.
+  // A click waits for its tab to be listed; until then the command says it is starting.
   const [pending, setPending] = React.useState<Record<string, number>>({})
   const now = Date.now()
   const wakes: number[] = []
@@ -176,23 +176,13 @@ export function useCommandRuns(project: Project) {
   return { runs, error, loaded, toggle }
 }
 
-/** The project's commands, held once for both places that offer them: the bar's cluster and the narrow bar's view picker. */
+/** The project's commands, held once for both places that offer them: the bar's icon and the narrow bar's view picker. */
 export function useCommandBar(project: Project) {
   const [managing, setManaging] = React.useState<"add" | "edit" | null>(null)
   return { ...useCommandRuns(project), managing, setManaging }
 }
 
 export type CommandBar = ReturnType<typeof useCommandBar>
-
-const SEGMENT =
-  "focus-visible:ring-focus-ring/60 group/seg flex shrink-0 items-center justify-center gap-1.5 px-2 text-[13px] font-medium transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset"
-
-const LOOK: Record<RunState, string> = {
-  stopped: "text-muted-foreground hover:bg-muted hover:text-foreground dark:hover:bg-muted/50",
-  starting: "bg-warning/10 text-warning",
-  running: "bg-success/10 text-success hover:bg-success/15",
-  error: "bg-danger/10 text-danger hover:bg-danger/15",
-}
 
 /** A state's colour and word in the picker's rows; nothing at rest. */
 const PICKER: Record<RunState, { tone: string; word: string } | null> = {
@@ -202,7 +192,7 @@ const PICKER: Record<RunState, { tone: string; word: string } | null> = {
   error: { tone: "text-danger", word: "failed" },
 }
 
-/** The narrow bar's dot, on the view picker. */
+/** The dot on the commands icon, and on the narrow bar's view picker. */
 export const DOT: Record<RunState, string> = {
   stopped: "",
   starting: "bg-warning",
@@ -219,27 +209,6 @@ export function mostNotable(runs: readonly CommandRun[]): CommandRun | null {
   return null
 }
 
-/**
- * How many segments the bar has room for, by the bar's own width: the
- * first always, then one more at each step. The rest are in the picker.
- * Literal strings, so Tailwind sees every class.
- */
-const FITS = ["flex", "hidden @xl:flex", "hidden @3xl:flex", "hidden @5xl:flex", "hidden @7xl:flex"]
-
-function describe(run: CommandRun): string {
-  const name = run.command.label
-  switch (run.state) {
-    case "stopped":
-      return `Run ${name}`
-    case "starting":
-      return `${name} starting`
-    case "running":
-      return run.port ? `Stop ${name} (running on port ${run.port})` : `Stop ${name} (running)`
-    case "error":
-      return `${name} failed, run again`
-  }
-}
-
 /** A state's word, for a label. */
 export function runWord(state: RunState): string | null {
   return PICKER[state]?.word ?? null
@@ -251,17 +220,12 @@ export function runTone(state: RunState): string | null {
 }
 
 /**
- * The project's commands, joined into one control: what used to be a
- * second row under the bar.
+ * The project's commands, as one icon in the bar that opens the list of
+ * them. Picking one starts it, or stops it while it runs; the list also adds
+ * and changes them. A dot on the icon says one failed, is starting or runs.
+ * ⌘⇧P opens it too.
  *
- * One segment per command in `.agent/commands.json` -- its own icon, and
- * what its process is doing: starting, running (stop on hover), or failed.
- * The dev server leads, with its label and, once it answers, its port.
- * Segments the bar has no room for fold into the `›` picker, which lists
- * every command. The `+` segment adds one. With no commands, there is
- * only a dashed `+ Command`; ⌘⇧P still opens the picker.
- *
- * On a narrow bar none of it shows: the commands are in the view picker
+ * On a narrow bar it does not show: the commands are in the view picker
  * (`ViewModeToggle`). It stays mounted for ⌘⇧P, the editor and what a
  * screen reader is told.
  */
@@ -283,11 +247,10 @@ export function RunCluster({ project, bar }: { project: Project; bar: CommandBar
 
   useRunAnnouncements(runs)
 
-  const empty = runs.length === 0
+  // Nothing until the list is read.
+  if (!loaded) return null
   const notable = mostNotable(runs)
-  // Out of sight rather than unmounted, so the picker still has an anchor.
-  const narrow = "@max-xl:invisible @max-xl:-ml-2 @max-xl:w-0 @max-xl:min-w-0 @max-xl:overflow-hidden @max-xl:border-0"
-  const picker = (
+  return (
     <CommandsMenu
       project={project}
       open={menuOpen}
@@ -311,97 +274,19 @@ export function RunCluster({ project, bar }: { project: Project; bar: CommandBar
           aria-label={notable ? `Commands, ${notable.command.label} ${PICKER[notable.state]?.word}` : "Commands"}
           title={`Commands  ${shortcut(mac, "P", true)}`}
           aria-keyshortcuts={mac ? "Meta+Shift+P" : "Control+Shift+P"}
-          // With nothing to show the picker still needs somewhere to open from.
-          // `invisible` also keeps it from the keyboard and screen readers.
-          className={cn(
-            SEGMENT,
-            LOOK.stopped,
-            "aria-expanded:bg-muted aria-expanded:text-foreground",
-            empty && "invisible size-0 overflow-hidden p-0",
-          )}
+          // Out of sight on a narrow bar rather than unmounted, so the list still has an anchor.
+          className={cn(ICON_BUTTON, "relative @max-xl:invisible @max-xl:-ml-2 @max-xl:w-0 @max-xl:overflow-hidden")}
         >
-          <ChevronRightIcon className="size-3.5" />
+          <SquareTerminalIcon />
+          {notable && <span aria-hidden className={cn("absolute top-1 right-1 size-2 rounded-full", DOT[notable.state])} />}
         </button>
       }
     />
   )
-
-  const add = (
-    <Hint label="Add a command">
-      <button
-        type="button"
-        aria-label="Add a command"
-        onClick={() => setManaging("add")}
-        className={cn(SEGMENT, LOOK.stopped, empty && "gap-1 px-2.5")}
-      >
-        <PlusIcon className="size-3.5" />
-        {empty && <span className="hidden @xl:inline">Command</span>}
-      </button>
-    </Hint>
-  )
-
-  // Nothing until the list is read. With no commands, no buttons for
-  // commands the project does not have -- only the way to add one.
-  if (empty) {
-    if (!loaded) return null
-    return (
-      <div className={cn("border-border light:border-border-strong flex h-8 shrink-0 items-stretch overflow-hidden rounded-[9px] border border-dashed", narrow)}>
-        {add}
-        {picker}
-      </div>
-    )
-  }
-
-  return (
-    <div
-      role="group"
-      aria-label="Commands"
-      className={cn(
-        "border-border light:border-border-strong divide-border light:divide-border-strong flex h-8 min-w-0 shrink-0 items-stretch divide-x overflow-hidden rounded-[9px] border",
-        narrow,
-      )}
-    >
-      {runs.slice(0, FITS.length).map((run, i) => (
-        <Segment key={run.command.id} run={run} lead={i === 0} className={FITS[i]} onClick={() => toggle(run.command)} />
-      ))}
-      {add}
-      {picker}
-    </div>
-  )
-}
-
-function Segment({
-  run,
-  lead,
-  className,
-  onClick,
-}: {
-  run: CommandRun
-  lead: boolean
-  className?: string
-  onClick: () => void
-}) {
-  const label = describe(run)
-  return (
-    <Hint label={label}>
-      <button
-        type="button"
-        aria-label={label}
-        onClick={onClick}
-        className={cn(SEGMENT, LOOK[run.state], lead && "px-2.5", className)}
-      >
-        <RunGlyph run={run} />
-        {/* The lead segment names itself once the bar has room; the rest
-            are their icons, named by the tooltip. */}
-        {lead && <span className="hidden max-w-28 truncate @xl:inline">{run.command.label}</span>}
-        {lead && run.port && <span className="hidden font-mono text-[11px] @xl:inline">:{run.port}</span>}
-      </button>
-    </Hint>
-  )
 }
 
 /**
- * A segment's mark: the command's own icon at rest or failed, a spinner
+ * A command's mark in a list: the command's own icon at rest or failed, a spinner
  * while it starts, and while it runs a dot (the dev server) or a spinner
  * (a task) that turns into stop under the pointer.
  */

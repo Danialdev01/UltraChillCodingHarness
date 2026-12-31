@@ -110,9 +110,8 @@ function CloseSettingsButton() {
  *
  * Left, where you are: on a project session, the project and its branch
  * over the session's harness and title (which opens the session's menu).
- * Centre, on a project: the view switcher. Right: the run cluster (Dev,
- * Build and the commands picker, which used to be a second row under the
- * bar), the web preview, and the browser, files, search and settings
+ * Centre, on a project: the view switcher. Right: the project's
+ * commands (one icon that opens their list), the web preview, and the browser, files, search and settings
  * utilities.
  *
  * Where you are is read off the URL rather than told by the page. The shell
@@ -357,7 +356,7 @@ function ViewSwitcher({ children }: { children: React.ReactNode }) {
   return <div className="flex flex-1 items-center justify-end @xl:justify-center @xl:px-2">{children}</div>
 }
 
-/** One reading of the project's commands for both the picker and the cluster. */
+/** One reading of the project's commands for both the view picker and the commands icon. */
 function WithCommands({ project, children }: { project: Project; children: (commands: CommandBar) => React.ReactNode }) {
   return children(useCommandBar(project))
 }

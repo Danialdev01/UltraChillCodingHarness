@@ -90,6 +90,21 @@ describe("work on a person's own computer", () => {
     expect(laptop.host.modeOf(row.threadId!)).toBe(modeOfAccess("normal"));
   });
 
+  it("runs on the harness and model picked for it", async () => {
+    const { server, laptop, grants } = await open();
+    await grants.allow(ALL);
+    laptop.script = async () => "ok";
+    const routed: unknown[] = [];
+    const deps = (laptop.host as unknown as { deps: { route(userId: string, input: unknown): Promise<unknown> } }).deps;
+    const route = deps.route;
+    deps.route = (userId, input) => (routed.push(input), route(userId, input));
+    const made = await server.client.startSession({ projectId: server.projectId, userId: server.userId, machine: { nodeId: "device-1", name: "laptop" }, title: "Try it", text: "do it", provider: "codex", model: "some-model", access: "normal", repo: server.git.repo(server.projectId), sha: run(server.project, "rev-parse", "main") });
+    if ("error" in made) throw new Error(made.error);
+    await at(server, made.id, "running");
+    await until("its routing", async () => routed.length || null);
+    expect(routed[0]).toMatchObject({ provider: "codex", model: "some-model" });
+  });
+
   it("asks the person there first, and takes no answer from the other side", async () => {
     const { server, laptop, grants } = await open();
     await grants.allow({ ...ALL, askEachTime: true, maxConcurrent: 3 });

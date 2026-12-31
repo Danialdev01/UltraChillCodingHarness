@@ -4,7 +4,8 @@ export type UpdateStatus =
   | { state: "checking" }
   | { state: "current"; version: string }
   | { state: "downloading"; percent: number }
-  | { state: "installing" }
+  /** `building`: made from source here, which takes minutes. */
+  | { state: "installing"; building?: true }
   /** Downloaded; installs when the running agent finishes. */
   | { state: "waiting" }
   | { state: "updated"; version: string }

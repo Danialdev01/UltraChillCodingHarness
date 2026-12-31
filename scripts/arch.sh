@@ -162,7 +162,7 @@ do_install() {
 
   say "Installed. Open UCCH from your app menu, or run: ucch"
   case ":$PATH:" in *":$BIN:"*) ;; *) say "$BIN is not in your PATH, so the full command is $LINK" ;; esac
-  if [ "$from_source" = 1 ]; then say "A source build cannot update itself. To update it, pull and run this again."; fi
+  if [ "$from_source" = 1 ]; then say "To update it later, choose Check updates in the app, or run this again."; fi
   if [ -n "$(running)" ]; then say "UCCH is open: quit it from its tray menu and start it again to use this version."; fi
 }
 

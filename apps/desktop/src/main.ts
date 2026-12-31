@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, stat } from "node:fs/promises";
@@ -27,6 +28,8 @@ import { IdleTracker } from "./update/idle.js";
 import { DEFAULT_RELEASE_REPO, parsePublicKey } from "./update/manifest.js";
 import { UpdateScheduler } from "./update/scheduler.js";
 import { ShellUpdater, type AutoUpdaterLike } from "./update/shell.js";
+import { InstallScript, newestCommit, releaseVersion } from "./update/source-install.js";
+import { outsideEnv, SourceUpdater } from "./update/source.js";
 import type { UpdateStatus } from "./update/status.js";
 
 /**
@@ -77,6 +80,9 @@ let runtimeStarted = false;
 let showWhenStarted = !HIDDEN_START;
 let scheduler: UpdateScheduler | null = null;
 let shellUpdater: ShellUpdater | null = null;
+/** Instead of the two above, in a copy built from source. */
+let sourceUpdater: SourceUpdater | null = null;
+let installScript: InstallScript | null = null;
 let signInAbort: AbortController | null = null;
 
 // Under a window manager Chromium does not recognise, it skips a running
@@ -256,7 +262,7 @@ async function adoptBundledLayer(): Promise<boolean> {
 
 function startUpdates(): void {
   if (!RELEASE_KEY) {
-    log("no release key built in: updates are off");
+    startSourceUpdates();
     return;
   }
   shellUpdater = new ShellUpdater({
@@ -280,13 +286,56 @@ function startUpdates(): void {
   scheduler.start();
 }
 
+/** Where `scripts/arch.sh` installs the app. */
+const INSTALLED_APP = join(homedir(), ".local", "bin", "UCCH.AppImage");
+
+/** A copy built from source has no release key: it updates by running the install script again. */
+function startSourceUpdates(): void {
+  const script = join(process.resourcesPath, "arch.sh");
+  if (!app.isPackaged || process.platform !== "linux" || !existsSync(script) || !existsSync("/usr/bin/pacman")) {
+    log("no release key built in: updates are off");
+    return;
+  }
+  installScript = new InstallScript({ script, repo: RELEASE_REPO, logFile: join(layout.root, "update.log") });
+  sourceUpdater = new SourceUpdater({
+    release: () => releaseVersion(RELEASE_REPO),
+    newest: () => newestCommit(RELEASE_REPO),
+    current: () => layers.currentLayer().catch(() => null),
+    install: () => installScript!.run(),
+    restart: () => void restartInstalled(),
+    working: () => idle.working,
+    onStatus: sendUpdateStatus,
+    log,
+  });
+}
+
+/** Starts the copy the install script put in place, once this one is closed. */
+async function restartInstalled(): Promise<void> {
+  if (quitting) return;
+  quitting = true;
+  // As in `restartForUpdate`: the new copy must not find this one running.
+  await runtime.stop();
+  runtimeStopped = true;
+  app.releaseSingleInstanceLock();
+  const next = spawn(INSTALLED_APP, [], { env: outsideEnv(process.env), detached: true, stdio: "ignore" });
+  next.on("error", (error) => {
+    log(`could not start the new version: ${error.message}`);
+    app.exit(1);
+  });
+  next.on("spawn", () => {
+    next.unref();
+    app.exit(0);
+  });
+}
+
 function sendUpdateStatus(status: UpdateStatus): void {
   for (const page of [cloudView, deviceView]) page?.webContents.send("ucch:update-status", status);
 }
 
 function checkForUpdates(): void {
   if (scheduler) void scheduler.checkNow();
-  else sendUpdateStatus({ state: "error", message: "This copy was built from source, so it cannot update itself. Install the released version once, from the download page. After that, updates work here." });
+  else if (sourceUpdater) void sourceUpdater.checkNow();
+  else sendUpdateStatus({ state: "error", message: "This copy cannot update itself. Install UCCH again from the download page." });
 }
 
 /** Installs the downloaded shell and starts it again. */
@@ -1145,7 +1194,7 @@ function registerIpc(): void {
 
   ipcMain.handle("ucch:update-status", (event): UpdateStatus => {
     sideOf(event);
-    return scheduler?.status ?? { state: "idle" };
+    return (scheduler ?? sourceUpdater)?.status ?? { state: "idle" };
   });
   ipcMain.handle("ucch:update-check", (event) => {
     sideOf(event);
@@ -1153,7 +1202,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("ucch:restart-for-update", (event) => {
     sideOf(event);
-    scheduler?.restartNow();
+    (scheduler ?? sourceUpdater)?.restartNow();
   });
 
   // The cloud page only. It asks; the person answers in system dialogs.
@@ -1233,6 +1282,8 @@ function registerIpc(): void {
 app.on("before-quit", () => {
   quitting = true;
   scheduler?.stop();
+  sourceUpdater?.stop();
+  installScript?.stop();
 });
 let runtimeStopped = false;
 app.on("will-quit", (event) => {

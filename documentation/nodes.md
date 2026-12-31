@@ -266,7 +266,7 @@ An intermittent server cannot hold the second copy.
 A server needs release 0.2.0 or later for this; an older one shows **Update
 available** and cannot be picked. Personal devices are not in the server list.
 
-**A project.** **New project** has a server picker when there is more than
+**A project.** **New project** has a **Server** select when there is more than
 one server, with the least loaded one chosen (free memory first, then CPU
 load). A project put on its workspace's own server simply follows the
 workspace. One with a server of its own stays there when the workspace

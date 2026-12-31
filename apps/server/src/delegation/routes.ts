@@ -227,6 +227,7 @@ export function registerDelegationRoutes(
       machine: { nodeId: node.id, name: node.name },
       title: body.data.title || body.data.text.split("\n")[0]!.slice(0, 80),
       text: body.data.text,
+      provider: body.data.provider,
       model: body.data.model,
       access: mode.success ? mode.data : "strict",
       repo,

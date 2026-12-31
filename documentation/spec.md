@@ -356,7 +356,7 @@ The server caches reads per working tree (`git-cache.ts`) and invalidates them o
 
 **UI.** Terminal tabs in the project view (xterm.js), as many as the caps allow. Full-screen programs, colours and job control all work. Each terminal's working directory is the project (or the session's worktree).
 
-On a touch screen a row of keys sits under the terminal: Esc, Tab, Ctrl, the arrows and Ctrl+C. Ctrl is held for the next character typed. On a phone the header's project commands are one terminal-icon button, with a dot while something runs or after it failed.
+On a touch screen a row of keys sits under the terminal: Esc, Tab, Ctrl, the arrows and Ctrl+C. Ctrl is held for the next character typed. The header's project commands are one terminal-icon button that opens their list, with a dot while something runs or after it failed. On a phone they are in the view picker.
 
 **Flow.**
 1. `terminal.create` → the server spawns a PTY (`@lydell/node-pty`) running a login shell as the server user, with a rebuilt environment and child priority (OOM score ≤ 500, nice ≤ 5).

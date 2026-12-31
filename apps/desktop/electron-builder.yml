@@ -32,6 +32,10 @@ nsis:
   allowElevation: false
   deleteAppDataOnUninstall: false
 linux:
+  extraResources:
+    # A copy built from source updates itself with it (src/update/source.ts).
+    - from: ../../scripts/arch.sh
+      to: arch.sh
   target: [{ target: AppImage, arch: [x64] }]
   artifactName: UCCH-linux-x64.AppImage
   category: Development

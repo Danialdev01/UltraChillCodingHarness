@@ -38,14 +38,16 @@ describe("workPlace", () => {
   it("knows a computer's project before the server has answered, and does not guess whether it is online", () => {
     expect(workPlace(undefined, { id: "p3", mode: "native", homeNodeName: "archlinux" }, undefined, true)).toMatchObject({ kind: "computer", label: "archlinux", online: null })
   })
-  it("says Cloud with one server, and the server's name with several", () => {
-    expect(workPlace({ ...servers, servers: [main] }, { id: "p1" }, undefined, true)).toMatchObject({ kind: "cloud", label: "Cloud", online: true })
+  it("names the server, the only one too, and says Cloud until it is known", () => {
+    expect(workPlace({ ...servers, servers: [main] }, { id: "p1" }, undefined, true)).toMatchObject({ kind: "cloud", label: "Main", online: true })
+    expect(workPlace(undefined, { id: "p1" }, undefined, true)).toMatchObject({ kind: "cloud", label: "Cloud", online: null })
+    expect(workPlace(servers, { id: "p1" }, "s1", true)).toMatchObject({ label: "worker-2" })
     expect(workPlace(servers, { id: "p2" }, undefined, true)).toMatchObject({ label: "worker-2", online: false })
   })
   it("is offline while this window cannot reach the lead server", () => {
     const lost = workPlace(all, { id: "p1" }, undefined, false)
     expect(lost.online).toBe(false)
     expect(workPlace(all, { id: "p3" }, undefined, false).online).toBe(false)
-    expect(describePlace({ ...lost, label: "Cloud" })).toContain("cannot reach the lead server")
+    expect(describePlace(lost)).toContain("cannot reach the lead server")
   })
 })

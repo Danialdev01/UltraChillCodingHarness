@@ -10,7 +10,6 @@ import {
   LockIcon,
   LaptopIcon,
   Loader2Icon,
-  PlusIcon,
   SearchIcon,
 } from "lucide-react";
 import {
@@ -123,6 +122,9 @@ const DATABASE_OPTIONS: { value: DatabaseEngine | ""; label: string }[] = [
   })),
 ];
 
+/** The repository and its branch on one line, where there is room; the same columns as Mode and Database. */
+const REPO_ROW = "grid grid-cols-1 items-start gap-3 sm:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] sm:gap-4";
+
 type Visibility = "private" | "public";
 
 const VISIBILITY_OPTIONS = [
@@ -149,9 +151,9 @@ const repoKey = (repo: GitRepo) => `${repo.accountId}:${repo.fullName}`;
 /**
  * Starting a project, from one of three places.
  *
- * Where its code comes from comes first, then what the project is -- its name,
- * its mode and, for a development project, the database it gets on the shared
- * dev server.
+ * Where its code comes from comes first, then what the project is -- its mode
+ * and, for a development project, the database it gets on the shared dev
+ * server. An imported project takes its repository's name.
  *
  * - **Git** imports an existing repository: chosen from every connected
  *   account's repositories in one list, or pasted as a URL from anywhere.
@@ -194,10 +196,8 @@ export function NewProjectDialog({
   /** The server it goes on; null with only one, or before the choices are in. */
   const [serverId, setServerId] = React.useState<string | null>(null);
 
-  /** The name the project takes, whichever tab its code comes from. */
+  /** Typed, for a project whose repository does not exist yet; the Git tab takes its repository's name. */
   const [name, setName] = React.useState("");
-  /** True once the name has been edited, so a repository stops overwriting it. */
-  const [nameTouched, setNameTouched] = React.useState(false);
 
   // -- What the project is ----------------------------------------------------
   const [mode, setMode] = React.useState<ProjectMode>("development");
@@ -267,7 +267,6 @@ export function NewProjectDialog({
     setStage("idle");
     setError(null);
     setName("");
-    setNameTouched(false);
     setMode("development");
     setEngine("");
     setDbName("");
@@ -475,25 +474,18 @@ export function NewProjectDialog({
     return () => clearTimeout(timer);
   }, [repoUrl]);
 
-  // The name follows whichever repository the Git tab names, until it is
-  // edited and then it is yours.
-  React.useEffect(() => {
-    if (nameTouched || source !== "git") return;
-    setName(gitMode === "list" ? picked?.name ?? "" : deriveProjectName(repoUrl));
-  }, [source, gitMode, picked, repoUrl, nameTouched]);
+  const projectName = source !== "git" ? name : gitMode === "list" ? (picked?.name ?? "") : deriveProjectName(repoUrl);
 
   // The database is named after the project until somebody names it.
   React.useEffect(() => {
-    if (!dbNameTouched) setDbName(suggestDevDatabaseName(name));
-  }, [name, dbNameTouched]);
+    if (!dbNameTouched) setDbName(suggestDevDatabaseName(projectName));
+  }, [projectName, dbNameTouched]);
 
   /** The database to ask for, or null for none -- also null outside development. */
   const database = mode === "development" && engine ? { engine, name: dbName } : null;
   const dbNameValid = !database || DEV_DATABASE_NAME.test(dbName);
 
   const busy = stage !== "idle";
-  /** The tabs whose name is also a repository's, and so must be a valid one. */
-  const nameIsRepoName = source === "create" || source === "empty";
 
   /**
    * What this tab would send, or null when it is not ready to send anything.
@@ -524,13 +516,13 @@ export function NewProjectDialog({
         : {};
     const what = { mode, ...(database ? { database } : {}), ...chosen };
     if (source === "git" && gitMode === "list") {
-      if (!picked || !name.trim()) return null;
-      return { repoUrl: picked.cloneUrl, ...accountOf(picked.accountId), name: name.trim(), branch: pickedBranch || picked.defaultBranch, ...what };
+      if (!picked || !projectName.trim()) return null;
+      return { repoUrl: picked.cloneUrl, ...accountOf(picked.accountId), name: projectName.trim(), branch: pickedBranch || picked.defaultBranch, ...what };
     }
     if (source === "git") {
       const url = repoUrl.trim();
-      if (!looksLikeRepoUrl(url) || !name.trim()) return null;
-      return { repoUrl: url, name: name.trim(), ...(branch ? { branch } : {}), ...what };
+      if (!looksLikeRepoUrl(url) || !projectName.trim()) return null;
+      return { repoUrl: url, name: projectName.trim(), ...(branch ? { branch } : {}), ...what };
     }
     if (source === "create" && (!hostUsable || !repoOwner)) return null;
     // No `repoUrl` at all: the server reads its absence as "start one".
@@ -538,7 +530,7 @@ export function NewProjectDialog({
     return { name: name.trim(), ...what };
     // `database` is rebuilt each render; its parts are the real dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, gitMode, picked, name, pickedBranch, repoUrl, branch, mode, engine, dbName, dbNameValid, hostUsable, repoOwner, framework, frameworkOptions, starter, frameworkServer?.scaffold]);
+  }, [source, gitMode, picked, name, projectName, pickedBranch, repoUrl, branch, mode, engine, dbName, dbNameValid, hostUsable, repoOwner, framework, frameworkOptions, starter, frameworkServer?.scaffold]);
 
   // Blank is fine: the key is optional. Typed, it must be one that can be set up.
   const projectKeyError = projectKey || projectKeyConfirm ? newKeyProblem(projectKey, projectKeyConfirm) : null;
@@ -625,11 +617,11 @@ export function NewProjectDialog({
     }
   }
 
-  /** Within the New Repo tab it sits under the host, with the owner; otherwise below the tabs. */
+  /** For the New Repo tab, with the owner before it, and the Empty tab. */
   const nameField = (
     <div className="flex flex-col gap-1.5">
       <label htmlFor="new-project-name" className={LABEL}>
-        Project name
+        {source === "create" ? "Repository name" : "Project name"}
       </label>
       <div className="relative flex h-[34px] overflow-hidden rounded-[8px] border border-(--fd-border-field) bg-(--fd-field) transition-[border-color,box-shadow] focus-within:border-(--fd-accent) focus-within:ring-[3px] focus-within:ring-(--fd-ring)">
         {source === "create" && repoOwners === null && ownerErrors.length === 0 && (
@@ -664,12 +656,9 @@ export function NewProjectDialog({
         <input
           id="new-project-name"
           value={name}
-          onChange={(e) => {
-            setNameTouched(true);
-            // A new repository's name is its directory's name, so it is
-            // corrected as it is typed, as GitHub does.
-            setName(nameIsRepoName ? suggestRepoName(e.target.value) : e.target.value);
-          }}
+          // A new repository's name is its directory's name, so it is
+          // corrected as it is typed, as GitHub does.
+          onChange={(e) => setName(suggestRepoName(e.target.value))}
           placeholder="my-project"
           spellCheck={false}
           autoComplete="off"
@@ -678,13 +667,11 @@ export function NewProjectDialog({
           className="fd-mono min-w-0 grow bg-transparent px-2.5 text-[12.5px] text-(--fd-text) outline-none placeholder:text-(--fd-text-disabled) focus-visible:outline-none"
         />
       </div>
-      {source !== "git" && (
-        <p className={HELPER}>
-          {source === "create"
-            ? "Letters, numbers, dots, dashes and underscores. It also names the repository created for it."
-            : "Letters, numbers, dots, dashes and underscores. It also names the local repository."}
-        </p>
-      )}
+      <p className={HELPER}>
+        {source === "create"
+          ? "Letters, numbers, dots, dashes and underscores. The project takes the same name."
+          : "Letters, numbers, dots, dashes and underscores. It also names the local repository."}
+      </p>
       {source === "create" &&
         ownerErrors.map((message, i) => (
           <p key={i} role="alert" className="text-destructive text-[11.5px]">
@@ -744,7 +731,7 @@ export function NewProjectDialog({
             <>
               <RepoPicker repos={repos} value={device.repo} onChange={device.setRepo} disabled={busy} error={reposError} labelledBy="new-project-device-repo-label" />
               {reposError && <p role="alert" className="text-destructive text-[11.5px]">{reposError}</p>}
-              {repos !== null && gitAccounts.length === 0 && <p className={HELPER}>No Git account is connected. Use a Git URL instead.</p>}
+              {repos !== null && gitAccounts.length === 0 && <p className={HELPER}>No Git account is connected. Use a Git URL.</p>}
             </>
           }
         />
@@ -756,14 +743,6 @@ export function NewProjectDialog({
                 setSource(value);
                 // A repository is detected by default; a start from nothing asks.
                 setFramework((current) => (value === "git" ? (current ?? "other") : current === "other" ? null : current));
-                // An untouched name is re-derived by the effect above rather
-                // than carried over; a typed one is kept, made fit to name a
-                // repository where the tab needs one.
-                if (value === "create" || value === "empty") {
-                  setName((current) => suggestRepoName(current));
-                } else if (!nameTouched) {
-                  setName("");
-                }
                 setError(null);
               }}
               label="Source code"
@@ -774,24 +753,11 @@ export function NewProjectDialog({
 
               <OptionPanel value="git">
                 {gitMode === "list" ? (
-                  <>
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between gap-2.5">
-                        <span id="new-project-repo-label" className={LABEL}>
-                          Repository
-                        </span>
-                        {gitAccounts.length > 0 && (
-                          <span className="flex min-w-0 items-center gap-2 text-[11px] text-(--fd-text-muted)">
-                            {gitAccounts.map((a) => (
-                              <span key={a.id} title={a.name} className="flex min-w-0 items-center gap-1">
-                                <ProviderMark provider={a.provider} className="size-3 shrink-0" />
-                                <span className="truncate">{a.login}</span>
-                              </span>
-                            ))}
-                            <span className="shrink-0">· {repos?.length ?? 0} repos</span>
-                          </span>
-                        )}
-                      </div>
+                  <div className={REPO_ROW}>
+                    <div className="flex min-w-0 flex-col gap-1.5">
+                      <span id="new-project-repo-label" className={LABEL}>
+                        Repository
+                      </span>
                       <RepoPicker
                         repos={repos}
                         value={picked}
@@ -812,7 +778,7 @@ export function NewProjectDialog({
                       ))}
                     </div>
 
-                    <div className="flex flex-col gap-1.5">
+                    <div className="flex min-w-0 flex-col gap-1.5">
                       <span
                         id="new-project-picked-branch-label"
                         className={cn(LABEL, !picked && "text-(--fd-text-faint)")}
@@ -825,11 +791,11 @@ export function NewProjectDialog({
                         onChange={setPickedBranch}
                         disabled={busy || !picked}
                         loading={pickedBranchesLoading}
-                        placeholder="Select a repository first"
+                        placeholder="Pick a repo"
                         labelledBy="new-project-picked-branch-label"
                       />
                     </div>
-                  </>
+                  </div>
                 ) : (
                   <>
                     {repos !== null && gitAccounts.length === 0 && accountErrors.length === 0 && (
@@ -837,78 +803,93 @@ export function NewProjectDialog({
                         Connect GitHub, GitLab or Gitea to pick from your repositories. A URL from any host the server can reach works without one.
                       </NoGitAccount>
                     )}
-                    <div className="flex flex-col gap-1.5">
-                      <label htmlFor="new-project-url" className={LABEL}>
-                        Git URL
-                      </label>
-                      <input
-                        id="new-project-url"
-                        value={repoUrl}
-                        onChange={(e) => setRepoUrl(e.target.value)}
-                        placeholder="https://gitlab.example.com/team/repo.git"
-                        spellCheck={false}
-                        autoComplete="off"
-                        disabled={busy}
-                        className={cn(FIELD, "fd-mono text-[11.5px] placeholder:text-(--fd-text-disabled)")}
-                      />
-                      {checking ? (
-                        <p className={cn(HELPER, "flex items-center gap-1.5")}>
-                          <Loader2Icon className="size-3 animate-spin" />
-                          Reading the repository&apos;s branches…
-                        </p>
-                      ) : refsError ? (
-                        <p role="alert" className="text-destructive text-[11.5px]">
-                          {refsError}
-                        </p>
-                      ) : (
-                        <p className={HELPER}>HTTPS or SSH, from any host the server can reach.</p>
-                      )}
-                    </div>
+                    <div className={REPO_ROW}>
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <label htmlFor="new-project-url" className={LABEL}>
+                          Git URL
+                        </label>
+                        <input
+                          id="new-project-url"
+                          value={repoUrl}
+                          onChange={(e) => setRepoUrl(e.target.value)}
+                          placeholder="https://gitlab.example.com/team/repo.git"
+                          spellCheck={false}
+                          autoComplete="off"
+                          disabled={busy}
+                          className={cn(FIELD, "fd-mono text-[11.5px] placeholder:text-(--fd-text-disabled)")}
+                        />
+                        {checking ? (
+                          <p className={cn(HELPER, "flex items-center gap-1.5")}>
+                            <Loader2Icon className="size-3 animate-spin" />
+                            Reading the repository&apos;s branches…
+                          </p>
+                        ) : refsError ? (
+                          <p role="alert" className="text-destructive text-[11.5px]">
+                            {refsError}
+                          </p>
+                        ) : (
+                          <p className={HELPER}>HTTPS or SSH, from any host the server can reach.</p>
+                        )}
+                      </div>
 
-                    <div className="flex flex-col gap-1.5">
-                      <span
-                        id="new-project-branch-label"
-                        className={cn(LABEL, branches.length === 0 && "text-(--fd-text-faint)")}
-                      >
-                        Branch
-                      </span>
-                      <BranchPicker
-                        branches={branches}
-                        value={branch}
-                        onChange={setBranch}
-                        disabled={busy}
-                        loading={checking}
-                        placeholder="Paste a Git URL first"
-                        labelledBy="new-project-branch-label"
-                      />
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <span
+                          id="new-project-branch-label"
+                          className={cn(LABEL, branches.length === 0 && "text-(--fd-text-faint)")}
+                        >
+                          Branch
+                        </span>
+                        <BranchPicker
+                          branches={branches}
+                          value={branch}
+                          onChange={setBranch}
+                          disabled={busy}
+                          loading={checking}
+                          placeholder="Paste a URL"
+                          labelledBy="new-project-branch-label"
+                        />
+                      </div>
                     </div>
                   </>
                 )}
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setGitMode((m) => (m === "list" ? "url" : "list"));
-                    setError(null);
-                  }}
-                  className={cn(
-                    "flex w-fit items-center gap-1.5 rounded-[4px] text-[11.5px] text-(--fd-text-muted) hover:text-(--fd-text) disabled:opacity-60",
-                    FOCUS,
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setGitMode((m) => (m === "list" ? "url" : "list"));
+                      setError(null);
+                    }}
+                    className={cn(
+                      "flex w-fit shrink-0 items-center gap-1.5 rounded-[4px] text-[11.5px] text-(--fd-text-muted) hover:text-(--fd-text) disabled:opacity-60",
+                      FOCUS,
+                    )}
+                  >
+                    {gitMode === "list" ? (
+                      <>
+                        <LinkIcon className="size-3" />
+                        Use a Git URL
+                      </>
+                    ) : (
+                      <>
+                        <SearchIcon className="size-3" />
+                        Choose from your connected accounts
+                      </>
+                    )}
+                  </button>
+                  {gitMode === "list" && gitAccounts.length > 0 && (
+                    <span className="flex min-w-0 items-center gap-2 text-[11px] text-(--fd-text-muted)">
+                      {gitAccounts.map((a) => (
+                        <span key={a.id} title={a.name} className="flex min-w-0 items-center gap-1">
+                          <ProviderMark provider={a.provider} className="size-3 shrink-0" />
+                          <span className="truncate">{a.login}</span>
+                        </span>
+                      ))}
+                      <span className="shrink-0">· {repos?.length ?? 0} repos</span>
+                    </span>
                   )}
-                >
-                  {gitMode === "list" ? (
-                    <>
-                      <LinkIcon className="size-3" />
-                      Use a Git URL instead
-                    </>
-                  ) : (
-                    <>
-                      <SearchIcon className="size-3" />
-                      Choose from your connected accounts
-                    </>
-                  )}
-                </button>
+                </div>
               </OptionPanel>
 
               <OptionPanel value="create">
@@ -961,17 +942,11 @@ export function NewProjectDialog({
               </OptionPanel>
 
               <OptionPanel value="empty">
-                <Callout icon={PlusIcon} accent className="p-3">
-                  An empty repository named after the project is started in the workspace, on{" "}
-                  <Code>main</Code> with one commit, and no remote. Add one and push whenever
-                  you&apos;re ready.
-                </Callout>
+                {nameField}
               </OptionPanel>
             </OptionTabs>
 
             <div role="separator" className="h-px bg-(--fd-border-subtle)" />
-
-            {source !== "create" && nameField}
 
             {/* Mode is the wider column: it has three options to the database's one trigger. */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
@@ -1007,36 +982,6 @@ export function NewProjectDialog({
                 />
               </div>
             </div>
-
-            {mode === "development" && (
-              <div className="flex flex-col gap-2.5">
-                <span id="new-project-framework-label" className={LABEL}>
-                  Framework <span className="text-(--fd-text-disabled)">· sets up its runtime, commands and preview</span>
-                </span>
-                <FrameworkPicker value={framework} onChange={setFramework} disabled={busy} labelledBy="new-project-framework-label" />
-                {framework && framework !== "other" && (
-                  <>
-                    <FrameworkOptionsFields
-                      id={framework}
-                      values={frameworkOptions}
-                      onChange={setFrameworkOptions}
-                      source={source === "git" ? "repo" : "empty"}
-                      disabled={busy}
-                      idPrefix="new-project-framework"
-                    />
-                    {source !== "git" && frameworkServer?.scaffold && (
-                      <div className="flex items-center justify-between gap-3 rounded-[8px] border border-(--fd-border-subtle) bg-(--fd-field-muted) px-2.5 py-2">
-                        <span id="new-project-starter-label" className={LABEL}>
-                          Generate a starter project
-                        </span>
-                        <Switch checked={starter} onCheckedChange={setStarter} disabled={busy} aria-labelledby="new-project-starter-label" />
-                      </div>
-                    )}
-                    <FrameworkSummary id={framework} values={frameworkOptions} fromRepo={source === "git"} />
-                  </>
-                )}
-              </div>
-            )}
 
             {mode !== "development" && (
               <Callout className="-mt-2">
@@ -1078,13 +1023,14 @@ export function NewProjectDialog({
             )}
 
             {open && (
-              <ServerSelect of={{ workspaceId }} prefer="best" value={serverId} onChange={setServerId} disabled={busy}>
-                {(cards) => (
-                  <fieldset className="flex flex-col gap-1.5" disabled={busy}>
-                    <legend className={cn(LABEL, "mb-1.5")}>Server</legend>
-                    {cards}
-                    <p className={HELPER}>Its files, terminals and agents run here. You can move it later under Manage → Server.</p>
-                  </fieldset>
+              <ServerSelect of={{ workspaceId }} prefer="best" value={serverId} onChange={setServerId} disabled={busy} labelledBy="new-project-server-label">
+                {(select) => (
+                  <div className="flex flex-col gap-1.5">
+                    <span id="new-project-server-label" className={LABEL}>
+                      Server
+                    </span>
+                    {select}
+                  </div>
                 )}
               </ServerSelect>
             )}
@@ -1132,6 +1078,35 @@ export function NewProjectDialog({
               )}
             </div>
 
+            {mode === "development" && (
+              <div className="flex flex-col gap-2.5">
+                <span id="new-project-framework-label" className={LABEL}>
+                  Framework <span className="text-(--fd-text-disabled)">· sets up its runtime, commands and preview</span>
+                </span>
+                <FrameworkPicker value={framework} onChange={setFramework} disabled={busy} labelledBy="new-project-framework-label" />
+                {framework && framework !== "other" && (
+                  <>
+                    <FrameworkOptionsFields
+                      id={framework}
+                      values={frameworkOptions}
+                      onChange={setFrameworkOptions}
+                      source={source === "git" ? "repo" : "empty"}
+                      disabled={busy}
+                      idPrefix="new-project-framework"
+                    />
+                    {source !== "git" && frameworkServer?.scaffold && (
+                      <div className="flex items-center justify-between gap-3 rounded-[8px] border border-(--fd-border-subtle) bg-(--fd-field-muted) px-2.5 py-2">
+                        <span id="new-project-starter-label" className={LABEL}>
+                          Generate a starter project
+                        </span>
+                        <Switch checked={starter} onCheckedChange={setStarter} disabled={busy} aria-labelledby="new-project-starter-label" />
+                      </div>
+                    )}
+                    <FrameworkSummary id={framework} values={frameworkOptions} fromRepo={source === "git"} />
+                  </>
+                )}
+              </div>
+            )}
       </>
       )}
       {error && (
@@ -1375,7 +1350,7 @@ export function BranchPicker({
         )}
       </PopoverTrigger>
 
-      <PopoverContent className="w-(--anchor-width) p-0">
+      <PopoverContent className="w-(--anchor-width) min-w-64 p-0">
         <Command shouldFilter={false}>
           <CommandInput placeholder="Search branches…" value={query} onValueChange={setQuery} />
           <CommandList className="max-h-56">

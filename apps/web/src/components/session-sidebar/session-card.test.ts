@@ -12,7 +12,7 @@ vi.mock("@/lib/view-transitions", () => ({
 }))
 
 // Where it runs is asked of the API.
-let place: WorkPlace = { kind: "cloud", label: "Cloud", online: true, reconnecting: false, synced: false }
+let place: WorkPlace = { kind: "cloud", label: "D1CVPS", online: true, reconnecting: false, synced: false }
 vi.mock("@/lib/project-server", async (original) => ({ ...(await original<object>()), useWorkPlace: () => place }))
 
 let usage: { data?: number; isError: boolean } = { isError: false }
@@ -81,7 +81,7 @@ describe("SessionCard", () => {
     const html = render("claude")
     expect(html).toContain("BakeryShop")
     expect(html).toContain("Identify project purpose")
-    expect(html).toContain(">Cloud<")
+    expect(html).toContain(">D1CVPS<")
     // The harness's letters are gone; its mark stays.
     expect(html).not.toContain(">CC<")
     expect(html).toContain("6h")
@@ -92,7 +92,8 @@ describe("SessionCard", () => {
 
   it("says where it runs, with a dot for whether that is online", () => {
     const cloud = render("claude")
-    expect(cloud).toContain("Cloud")
+    expect(cloud).toContain("D1CVPS")
+    expect(cloud.indexOf("bg-success")).toBeLessThan(cloud.indexOf("lucide-cloud"))
     expect(cloud).toContain("bg-success")
     expect(cloud).toContain(">Online<")
     place = { kind: "computer", label: "archlinux", online: false, reconnecting: false, synced: false }
@@ -104,7 +105,7 @@ describe("SessionCard", () => {
     const back = render("claude")
     expect(back).toContain("reconnecting")
     expect(back).not.toContain("bg-destructive")
-    place = { kind: "cloud", label: "Cloud", online: true, reconnecting: false, synced: false }
+    place = { kind: "cloud", label: "D1CVPS", online: true, reconnecting: false, synced: false }
   })
 
   it("leaves the project out inside its group", () => {

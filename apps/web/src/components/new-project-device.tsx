@@ -36,8 +36,8 @@ export function useDeviceProject(open: boolean) {
   const [gitMode, setGitMode] = React.useState<"list" | "url">("list")
   const [repo, setRepo] = React.useState<GitRepo | null>(null)
   const [url, setUrl] = React.useState("")
-  /** Null until edited: the name then follows the folder or repository. */
-  const [typed, setTyped] = React.useState<string | null>(null)
+  /** For an empty project; the others take the name of their folder or repository. */
+  const [typed, setTyped] = React.useState("")
   const [gitInit, setGitInit] = React.useState(true)
   const [sync, setSync] = React.useState(false)
 
@@ -49,7 +49,7 @@ export function useDeviceProject(open: boolean) {
       setGitMode("list")
       setRepo(null)
       setUrl("")
-      setTyped(null)
+      setTyped("")
       setGitInit(true)
       setSync(false)
       return
@@ -62,7 +62,7 @@ export function useDeviceProject(open: boolean) {
   }, [open, bridge])
 
   const cloneUrl = gitMode === "list" ? (repo?.cloneUrl ?? "") : url.trim()
-  const name = typed ?? (source === "folder" ? (folder?.name ?? "") : source === "git" ? (gitMode === "list" ? (repo?.name ?? "") : deriveProjectName(url)) : "")
+  const name = source === "folder" ? (folder?.name ?? "") : source === "git" ? (gitMode === "list" ? (repo?.name ?? "") : deriveProjectName(url)) : typed
   const from: NewLocalProject["source"] | null =
     source === "folder"
       ? folder && { kind: "folder", folder: folder.id, gitInit: !folder.git && gitInit }
@@ -169,30 +169,29 @@ export function DeviceProjectFields({ of, repoPicker, disabled }: { of: DevicePr
             onClick={() => of.setGitMode(of.gitMode === "list" ? "url" : "list")}
             className={cn("flex w-fit items-center gap-1.5 rounded-[4px] text-[11.5px] text-(--fd-text-muted) hover:text-(--fd-text) disabled:opacity-60", FOCUS)}
           >
-            {of.gitMode === "list" ? <><LinkIcon className="size-3" />Use a Git URL instead</> : <><SearchIcon className="size-3" />Choose from your connected accounts</>}
+            {of.gitMode === "list" ? <><LinkIcon className="size-3" />Use a Git URL</> : <><SearchIcon className="size-3" />Choose from your connected accounts</>}
           </button>
         </OptionPanel>
         <OptionPanel value="empty">
           <Callout icon={FolderIcon} accent className="p-3">A new folder named after the project is made in your {device?.folder ?? "UCCH"} folder on this computer.</Callout>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="new-project-device-name" className={LABEL}>Project name</label>
+            <input
+              id="new-project-device-name"
+              value={of.name}
+              onChange={(e) => of.setName(e.target.value)}
+              placeholder="my-project"
+              spellCheck={false}
+              autoComplete="off"
+              maxLength={100}
+              disabled={disabled}
+              className={cn(FIELD, "fd-mono placeholder:text-(--fd-text-disabled)")}
+            />
+          </div>
         </OptionPanel>
       </OptionTabs>
 
       <div role="separator" className="h-px bg-(--fd-border-subtle)" />
-
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor="new-project-device-name" className={LABEL}>Project name</label>
-        <input
-          id="new-project-device-name"
-          value={of.name}
-          onChange={(e) => of.setName(e.target.value)}
-          placeholder="my-project"
-          spellCheck={false}
-          autoComplete="off"
-          maxLength={100}
-          disabled={disabled}
-          className={cn(FIELD, "fd-mono placeholder:text-(--fd-text-disabled)")}
-        />
-      </div>
 
       <div className="flex flex-col divide-y divide-(--fd-border-subtle) rounded-[8px] border border-(--fd-border-subtle) bg-(--fd-field-muted)">
         {offersGit && (

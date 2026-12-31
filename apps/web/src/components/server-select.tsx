@@ -2,10 +2,12 @@
 
 import * as React from "react"
 
-import { GaugeIcon } from "lucide-react"
+import { GaugeIcon, ServerIcon } from "lucide-react"
 import { AUTO_SERVER } from "@ucch/protocol/plain"
 
-import { ServerCard } from "@/components/server-picker"
+import { HELPER, PopoverSelect } from "@/components/form-dialog"
+import { OnlineDot } from "@/components/place-badge"
+import { gb, ServerCard } from "@/components/server-picker"
 import { getWorkChoices, type ServerChoice } from "@/lib/project-server"
 import { cn } from "@/lib/utils"
 
@@ -22,6 +24,7 @@ export function ServerSelect({
   value,
   onChange,
   disabled,
+  labelledBy,
   children,
 }: {
   of: { workspaceId: string } | { projectId: string }
@@ -29,8 +32,10 @@ export function ServerSelect({
   value: string | null
   onChange: (serverId: string | null) => void
   disabled?: boolean
-  /** Drawn around the cards: the label, in the dialog's own style. */
-  children: (cards: React.ReactNode) => React.ReactNode
+  /** Draws one select, named by this element, in place of the cards. */
+  labelledBy?: string
+  /** Drawn around the choices: the label, in the dialog's own style. */
+  children: (choices: React.ReactNode) => React.ReactNode
 }) {
   const key = "workspaceId" in of ? of.workspaceId : of.projectId
   const kind = "workspaceId" in of ? "project" : "session"
@@ -60,6 +65,33 @@ export function ServerSelect({
   }, [kind, key, prefer])
 
   if (choices.length < 2) return null
+  if (labelledBy) {
+    const chosen = choices.find((choice) => choice.id === value)
+    return children(
+      <>
+        <PopoverSelect
+          value={value ?? ""}
+          options={choices.map((choice) => ({
+            value: choice.id,
+            label: choice.name,
+            note: serverNote(choice),
+            disabled: Boolean(choice.blocked),
+            mark: (
+              <>
+                <OnlineDot online={choice.online} className="size-2" />
+                <ServerIcon className="size-3.5 shrink-0 text-(--fd-text-muted)" aria-hidden />
+              </>
+            ),
+          }))}
+          onChange={onChange}
+          placeholder="Choose a server"
+          disabled={disabled}
+          labelledBy={labelledBy}
+        />
+        {chosen?.availability === "intermittent" && <p className={HELPER}>This computer may be off; work on it waits while it is.</p>}
+      </>,
+    )
+  }
   return children(
     <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto">
       {prefer === "current" && choices.some((c) => !c.blocked && c.id !== home) && (
@@ -82,4 +114,9 @@ export function ServerSelect({
       ))}
     </div>,
   )
+}
+
+/** Why a server cannot be chosen, or the room it has. */
+function serverNote({ blocked, capacity }: ServerChoice): string | undefined {
+  return blocked ?? (capacity ? `${gb(capacity.diskFree)} disk and ${gb(capacity.memFree)} memory free` : undefined)
 }

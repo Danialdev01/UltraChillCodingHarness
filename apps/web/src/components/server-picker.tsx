@@ -29,7 +29,7 @@ async function fetchChoices(role: "primary" | "secondary", primary?: string): Pr
   return ((await response.json()) as { choices: ServerChoice[] }).choices;
 }
 
-function gb(bytes: number): string {
+export function gb(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(bytes < 10 * 1024 ** 3 ? 1 : 0)} GB`;
 }
 

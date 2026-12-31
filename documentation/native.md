@@ -52,7 +52,7 @@ Choose **This device** and the same dialog asks for:
 - If the computer is offline, your message waits and is sent when it is back. The app must be running there.
 - Other members of the workspace can see the project and its chats. Only you can send prompts to your computer and read its files.
 
-In the sidebar, a cloud or laptop icon says where each project and session runs. The dot beside it is green while that machine is online and red while it is not.
+In the sidebar, a cloud or laptop icon says where each project and session runs. Beside it is that machine's name, as Admin → Servers has it. The dot in front is green while that machine is online and red while it is not.
 
 The folder is **not** a sandbox: an agent's commands run as your user and can read your other files. The conversation, with any code in it, is kept on the lead server.
 

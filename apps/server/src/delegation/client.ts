@@ -258,7 +258,7 @@ export class DelegationClient {
    * stays open for their next messages until they finish it, and has no
    * parent to tell.
    */
-  async startSession(input: { projectId: string; userId: string; machine: Machine; title: string; text: string; model?: string | undefined; access: DelegationAccess; repo: string; sha: string }): Promise<{ id: string; threadId: string; hash: string } | { error: string }> {
+  async startSession(input: { projectId: string; userId: string; machine: Machine; title: string; text: string; provider?: string | undefined; model?: string | undefined; access: DelegationAccess; repo: string; sha: string }): Promise<{ id: string; threadId: string; hash: string } | { error: string }> {
     const { projectId, machine } = input;
     const project = await this.deps.describe(projectId);
     if (!project) return { error: "the project is gone" };
@@ -284,7 +284,7 @@ export class DelegationClient {
       peerName: machine.name,
       baseSha: input.sha,
       deadlineAt: new Date(this.#now() + SESSION_DEADLINE_MS),
-      data: { task: input.text, project, repo: input.repo, branch: `ucch/${made.hash}`, startedAt: new Date(this.#now()).toISOString(), ...(input.model ? { model: input.model } : {}) },
+      data: { task: input.text, project, repo: input.repo, branch: `ucch/${made.hash}`, startedAt: new Date(this.#now()).toISOString(), ...(input.provider ? { provider: input.provider } : {}), ...(input.model ? { model: input.model } : {}) },
     });
     this.#run(id);
     return { id, threadId: made.threadId, hash: made.hash };
@@ -810,7 +810,7 @@ export class DelegationClient {
       if (move?.events) await this.#upload(id, "events", move.events, link);
       if (move?.files) await this.#upload(id, "files", move.files, link);
       if (move && (await this.deps.records.get(id))?.state !== "sending") return;
-      const started = await this.#call(link, "delegate.start", { id, sha: row.baseSha!, task: data.task ?? "Move this session", ...(data.model ? { model: data.model } : {}), ...(move ? { move: { head: move.head!, start: move.start! } } : {}) }, { deadlineMs: 30 * 60_000 });
+      const started = await this.#call(link, "delegate.start", { id, sha: row.baseSha!, task: data.task ?? "Move this session", ...(data.model ? { model: data.model } : {}), ...(data.provider ? { provider: data.provider } : {}), ...(move ? { move: { head: move.head!, start: move.start! } } : {}) }, { deadlineMs: 30 * 60_000 });
       if (started.resend) {
         await this.deps.records.update(id, { state: "requested", data: { bundle: null, full: true } }, { from: ["sending"] });
         return;

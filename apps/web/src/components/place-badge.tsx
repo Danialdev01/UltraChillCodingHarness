@@ -33,8 +33,8 @@ export function PlaceBadge({
   const Icon = place.kind === "computer" ? LaptopIcon : CloudIcon
   return (
     <span className={cn("text-muted-foreground inline-flex min-w-0 shrink items-center gap-1 text-2xs", className)} title={describePlace(place)} data-testid="place">
-      <Icon className="size-3 shrink-0" aria-hidden />
       <OnlineDot online={place.online} reconnecting={place.reconnecting} />
+      <Icon className="size-3 shrink-0" aria-hidden />
       <span className={compact ? "sr-only" : "min-w-0 truncate"}>{place.label}</span>
       {place.reconnecting && !compact && <span className="text-warning shrink-0">reconnecting</span>}
     </span>

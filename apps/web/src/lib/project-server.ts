@@ -88,12 +88,14 @@ export function useServerOf(projectId: string | undefined, threadId?: string): H
 /** Where a project or session runs, as its item in a list shows it. */
 export interface WorkPlace {
   kind: "cloud" | "computer"
-  /** "Cloud", or the name of the server or computer. */
+  /** The name of the server or computer, as Admin → Servers has it; "Cloud" until the server has said. */
   label: string
   /** Null until it is known. */
   online: boolean | null
   /** Offline, and its agent goes on there. */
   reconnecting: boolean
+  /** This window does not hear from the lead server, so its state there is not known. */
+  unreachable?: true
   /** Its files are also kept in the cloud or on a computer. */
   synced: boolean
 }
@@ -116,9 +118,10 @@ export function workPlace(servers: WorkspaceServers | undefined, project: Placed
   const server = several ?? servers?.servers.find((s) => s.id === servers.home)
   return {
     kind: "cloud",
-    label: several && servers!.servers.length > 1 ? several.name : "Cloud",
+    label: server?.name.trim() || "Cloud",
     online: !connected ? false : servers ? (server?.online ?? true) : null,
     reconnecting: connected && several?.reconnecting === true,
+    ...(connected ? {} : { unreachable: true as const }),
     synced,
   }
 }
@@ -133,7 +136,7 @@ export function describePlace(place: WorkPlace): string {
       ? null
       : online
         ? cloud ? "Online." : `${label} is online.`
-        : cloud
+        : cloud || place.unreachable
           ? "Offline: this window cannot reach the lead server."
           : place.kind === "computer"
             ? `${label} is offline. Messages you send wait until it is back.`

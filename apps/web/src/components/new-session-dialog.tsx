@@ -9,7 +9,7 @@ import { BranchPicker } from "@/components/new-project-dialog"
 import { AUTO_SERVER } from "@ucch/protocol/plain"
 
 import { ServerSelect } from "@/components/server-select"
-import { ComputerHarnessFields, ComputerSelect, pickOn, useComputers, type ComputerPick } from "@/components/computer-select"
+import { ComputerHarnessFields, ComputerSelect, needsUpdate, pickOn, useComputers, type ComputerPick } from "@/components/computer-select"
 import { OnlineDot } from "@/components/place-badge"
 import { startComputerSession } from "@/lib/delegation-api"
 import { computerOf, useWorkspaceServers } from "@/lib/project-server"
@@ -139,6 +139,8 @@ export function NewSessionDialog({
     if (open) setComputerId(homeId)
   }, [open, project.id, homeId])
   const computer = useComputers().data?.find((c) => c.id === computerId)
+  /** Nothing can start there until it is updated, so nothing more is asked. */
+  const outdated = computer !== undefined && needsUpdate(computer, home !== null)
   const [wanted, setWanted] = React.useState<Partial<ComputerPick>>({})
   const onComputer = pickOn(computer, wanted)
   // A task's plan is its first message there, to edit before it is sent.
@@ -201,7 +203,7 @@ export function NewSessionDialog({
     // `models` is read off `provider` and `cards`, which are the deps.
   }, [provider, cards, project.id, workspaceDefaults.provider, workspaceDefaults.model])
 
-  const ready = computerId ? message.trim().length > 0 && Boolean(computer?.delegates) && !(home && computer?.places === false) : Boolean(client) && (ownBranch ? Boolean(branch) : branchSetting.data === false) && !queueProblem
+  const ready = computerId ? message.trim().length > 0 && computer !== undefined && !outdated : Boolean(client) && (ownBranch ? Boolean(branch) : branchSetting.data === false) && !queueProblem
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -421,8 +423,8 @@ export function NewSessionDialog({
       {open && (work.length === 0 || home) && (
         <ComputerSelect project={project.hash} value={computerId} onChange={setComputerId} only={home} disabled={pending} />
       )}
-      {computerId && <ComputerHarnessFields computer={computer} value={onComputer} onChange={setWanted} disabled={pending} />}
-      {computerId && (
+      {computerId && !outdated && <ComputerHarnessFields computer={computer} value={onComputer} onChange={setWanted} disabled={pending} />}
+      {computerId && !outdated && (
         <FormField
           label="First message"
           labelId="new-session-message-label"

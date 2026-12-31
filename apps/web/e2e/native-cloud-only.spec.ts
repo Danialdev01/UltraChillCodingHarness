@@ -15,6 +15,7 @@ async function open(page: Page, baseURL: string, native: boolean): Promise<strin
 }
 
 function bridge(nodeId: string) {
+  let tell = (_status: unknown) => {};
   Object.assign(window, {
     ucchDesktop: {
       side: "cloud",
@@ -22,6 +23,12 @@ function bridge(nodeId: string) {
       computerFor: async () => null,
       placeDevice: async (area: unknown) => { document.documentElement.dataset.area = JSON.stringify(area); },
       server: { host: async () => "ucch.example.com", change: async () => { document.documentElement.dataset.change = "asked"; } },
+      updates: {
+        status: async () => ({ state: "idle" }),
+        check: async () => tell({ state: "installing", building: true }),
+        restart: async () => {},
+        onStatus: (listener: typeof tell) => { tell = listener; return () => {}; },
+      },
       projects: {
         device: async () => ({ nodeId, name: "thinkpad", problem: null, folder: "UCCH" }),
         chooseFolder: async () => ({ id: "picked", name: "notes-app", git: false }),
@@ -64,14 +71,16 @@ test("the app makes a project on this computer in the same dialog as a cloud one
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await expect(dialog.getByText("Enable cloud file sync")).toBeVisible();
   await dialog.getByText("Choose a folder…").click();
-  await expect(dialog.getByLabel("Project name")).toHaveValue("notes-app");
+  await expect(dialog.getByText("notes-app")).toBeVisible();
+  // It takes the folder's name.
+  await expect(dialog.getByLabel("Project name")).toHaveCount(0);
   await expect(dialog.getByRole("switch", { name: "Enable cloud file sync" })).not.toBeChecked();
   await shot(page, "project-device");
 
   await dialog.getByRole("button", { name: "Create project" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-created", /"kind":"folder","folder":"picked"/);
   // Nothing was made, so what was filled in is still there.
-  await expect(dialog.getByLabel("Project name")).toHaveValue("notes-app");
+  await expect(dialog.getByText("notes-app")).toBeVisible();
 
   await place("Cloud").click();
   await expect(dialog.getByText("Enable cloud file sync")).toHaveCount(0);
@@ -110,3 +119,39 @@ test("every project in the sidebar says whether its machine is online", async ({
   await expect(page.getByTestId("place").first()).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId("place").first().locator("[data-online]")).toBeAttached({ timeout: 30_000 });
 });
+
+for (const native of [true, false]) {
+  test(`a computer that is too old says how to update it, ${native ? "with a button in the app on it" : "in a browser"}`, async ({ page, baseURL }) => {
+    let old = true;
+    await page.route("**/api/account/computers", (route) =>
+      route.fulfill({ json: { computers: [{ id: NODE, name: "thinkpad", online: true, delegates: !old, places: !old, abilities: [], harnesses: [] }] } }),
+    );
+    await open(page, baseURL!, native);
+    const dialog = page.getByRole("dialog");
+    await expect(async () => {
+      if (!(await dialog.isVisible())) await page.getByRole("button", { name: /^New session/ }).first().click({ timeout: 10_000 });
+      await expect(dialog.getByRole("combobox", { name: "Where" })).toBeVisible({ timeout: 10_000 });
+    }).toPass({ timeout: 60_000 });
+    await dialog.getByRole("combobox", { name: "Where" }).click();
+    await page.getByRole("option", { name: "thinkpad" }).click();
+    await expect(dialog.getByText("UCCH on thinkpad is too old to run sessions from here.")).toBeVisible();
+    await expect(dialog.getByText("No AI sign-in is known")).toHaveCount(0);
+    await expect(dialog.getByText("First message")).toHaveCount(0);
+    await shot(page, `session-old-${native ? "app" : "browser"}`);
+    if (native) {
+      await dialog.getByRole("button", { name: "Update UCCH" }).click();
+      await expect(dialog.getByText("Building the update.")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Update UCCH" })).toBeDisabled();
+      await shot(page, "session-old-updating");
+    } else {
+      await expect(dialog.getByRole("button", { name: "Update UCCH" })).toHaveCount(0);
+      await expect(dialog.getByText("On thinkpad, open UCCH and choose Check updates")).toBeVisible();
+    }
+    // Updated meanwhile: the dialog goes on without being opened again.
+    old = false;
+    await expect(dialog.getByText("First message")).toBeVisible({ timeout: 15_000 });
+    await dialog.getByPlaceholder("What should it do?").fill("Say hello");
+    await expect(dialog.getByRole("button", { name: "Start session" })).toBeEnabled();
+    await shot(page, `session-new-${native ? "app" : "browser"}`);
+  });
+}

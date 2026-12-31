@@ -7,7 +7,8 @@
  *   UCCH_RELEASE_REPO           owner/name of the GitHub repository with the releases
  *   DESKTOP_RELEASE_PUBLIC_KEY  base64 raw Ed25519 key the manifests are signed with
  *
- * Without a public key the app runs but never updates (main.ts logs it).
+ * Without a public key the app has no release updates; on Arch it rebuilds itself
+ * instead (src/update/source.ts).
  */
 import { build } from "esbuild";
 
