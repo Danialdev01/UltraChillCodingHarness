@@ -22,14 +22,6 @@ import type { TreeTarget } from "./trees.js";
  * together.
  */
 
-/** Extensions Collabora opens, by the kind of editor, for the client's choice. */
-export const COLLABORA_EXTENSIONS = [
-  "doc", "docx", "odt", "rtf",
-  "xls", "xlsx", "ods",
-  "ppt", "pptx", "odp",
-  "pdf",
-] as const;
-
 const TOKEN_TTL_MS = 10 * 60 * 60 * 1000;
 const DISCOVERY_TTL_MS = 60 * 60 * 1000;
 

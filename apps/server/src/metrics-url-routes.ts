@@ -449,8 +449,3 @@ export function registerMetricsUrlRoutes(app: FastifyInstance, deps: MetricsUrlR
     return view;
   });
 }
-
-/** Whether a request path is the live-metrics URL's shape, before the secret is checked. */
-export function looksLikeMetricsPath(pathname: string): boolean {
-  return METRIC_PATH.test(pathname);
-}

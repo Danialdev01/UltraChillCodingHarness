@@ -220,13 +220,6 @@ export function attachmentBudgetChars(windowTokens: number | null | undefined): 
   return attachmentBudgetTokens(windowTokens) * CHARS_PER_TOKEN;
 }
 
-/** About how many tokens of this message the attachments' text will take. */
-export function inlineTokens(attachments: readonly Attachment[], windowTokens: number | null | undefined): number {
-  const lengths = attachments.map((file) => (file.status === "failed" ? 0 : (file.text?.length ?? 0)));
-  const given = allocateBudget(lengths, attachmentBudgetChars(windowTokens));
-  return Math.ceil(given.reduce((sum, n) => sum + n, 0) / CHARS_PER_TOKEN);
-}
-
 /**
  * The text actually sent: what was typed, then the attachment block.
  *

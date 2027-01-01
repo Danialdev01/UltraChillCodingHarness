@@ -25,7 +25,6 @@ export type ProfileAuthStatus = "unknown" | "signed_in" | "signed_out";
  * through `extraProviders`.
  */
 export const PROFILE_PROVIDERS: readonly ProfileProvider[] = ["claude", "codex"];
-export const PROFILE_CONTEXTS: readonly ProfileContext[] = ["personal", "work"];
 export const DEFAULT_PROFILE_LABEL = "Default";
 export const PROFILE_LABEL_MAX = 40;
 /** More than anyone signs in to, few enough that a list of them stays a list. */

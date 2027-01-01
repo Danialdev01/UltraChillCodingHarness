@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { readdirSync, rmSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { NextConfig } from "next";
 import { PHASE_PRODUCTION_BUILD } from "next/constants";
@@ -16,6 +16,13 @@ import withSerwistInit from "@serwist/next";
  */
 const SERVER_ORIGIN = process.env.SERVER_ORIGIN ?? "http://127.0.0.1:3001";
 const WS_ORIGIN = process.env.NEXT_PUBLIC_WS_ORIGIN ?? SERVER_ORIGIN;
+
+/**
+ * Libraries only ever loaded with `await import()` in code a browser runs: an
+ * effect, or a click. Without this webpack compiles and traces a copy for the
+ * server too, where nothing can reach it.
+ */
+const BROWSER_ONLY = ["mermaid", "exceljs", "mammoth", "docx-preview", "harper.js"];
 
 const config: NextConfig = {
   // A second build directory, so a production build (the e2e suite's) can
@@ -44,6 +51,7 @@ const config: NextConfig = {
   transpilePackages: ["@ucch/protocol"],
   poweredByHeader: false,
   experimental: {
+    webpackBuildWorker: true,
     // How long the router keeps a page it has rendered (or prefetched) and
     // shows it again without asking the server: a return to a page within
     // half a minute is instant, and its data revalidates through the client
@@ -97,7 +105,7 @@ const config: NextConfig = {
       },
     },
   },
-  webpack(config) {
+  webpack(config, { isServer }) {
     // `@ucch/protocol` is NodeNext TypeScript: its internal imports carry
     // explicit `.js` specifiers that resolve to `.ts` files on disk. The
     // server compiles this natively; webpack needs to be told.
@@ -105,6 +113,7 @@ const config: NextConfig = {
       ".js": [".ts", ".tsx", ".js"],
       ".mjs": [".mts", ".mjs"],
     };
+    if (isServer) for (const name of BROWSER_ONLY) config.resolve.alias[name] = false;
     return config;
   },
   async redirects() {
@@ -168,6 +177,37 @@ function removeStaleWorker() {
   }
 }
 
+const BUILD_KEY_DAYS = 14;
+
+/**
+ * Lets a second build reuse the first one's work inside a container.
+ *
+ * Next's key for server actions is part of the build cache's version. Next
+ * keeps it in `<distDir>/cache`, except in a container, where it makes a new
+ * one for each build -- so there the cache is written in full and never read.
+ * This keeps it in the same place for as long as Next does. The app has no
+ * server actions, and a key set in the environment still wins.
+ */
+function keepBuildKey(distDir: string) {
+  if (process.env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY) return;
+  const dir = path.join(distDir, "cache");
+  const file = path.join(dir, "build-key.json");
+  let saved: { key?: unknown; expiresAt?: unknown } | null = null;
+  try {
+    saved = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    // The first build here, or a file cut short: a new key replaces it.
+  }
+  let key = saved?.key;
+  if (typeof key !== "string" || Buffer.from(key, "base64").length !== 32 || !(Number(saved?.expiresAt) > Date.now())) {
+    key = randomBytes(32).toString("base64");
+    mkdirSync(dir, { recursive: true });
+    rmSync(file, { force: true });
+    writeFileSync(file, JSON.stringify({ key, expiresAt: Date.now() + BUILD_KEY_DAYS * 86_400_000 }), { mode: 0o600 });
+  }
+  process.env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY = key as string;
+}
+
 const withSerwist = withSerwistInit({
   swSrc: "src/app/sw.ts",
   swDest: "public/sw.js",
@@ -181,6 +221,9 @@ const withSerwist = withSerwistInit({
 });
 
 export default function nextConfig(phase: string): NextConfig {
-  if (phase === PHASE_PRODUCTION_BUILD && !PWA) removeStaleWorker();
+  if (phase === PHASE_PRODUCTION_BUILD) {
+    if (!PWA) removeStaleWorker();
+    keepBuildKey(config.distDir!);
+  }
   return withSerwist(withBundleAnalyzer(config));
 }

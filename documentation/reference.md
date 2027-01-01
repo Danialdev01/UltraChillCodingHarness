@@ -651,4 +651,4 @@ People keep skills in Settings → Skills (`user_skills`; each load is counted i
 
 **In the container**: `ucch-backup` (dump and `secret_key` to `/data/backups/<ts>`, keep `BACKUP_KEEP`), `ucch-restore <dir|dump>`.
 
-**`apps/web/scripts/bundle-budget.mjs --check`**: fails when a route's first-load JS exceeds its budget (run in CI).
+**`apps/web/scripts/bundle-budget.mjs --check`**: fails when a route's first-load JS grows more than 10% over the saved baseline, or passes its fixed ceiling, which `--write` cannot raise (run in CI).

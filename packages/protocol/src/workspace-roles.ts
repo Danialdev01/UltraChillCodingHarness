@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { WORKSPACE_PERMISSIONS, WORKSPACE_ROLES } from "./plain.js";
 
+export type { Membership } from "./plain.js";
+
 /**
  * Who a person is in a workspace.
  *
@@ -32,12 +34,5 @@ export type CredentialPolicy = z.infer<typeof CredentialPolicy>;
 
 export const CredentialSource = z.enum(["member", "workspace"]);
 export type CredentialSource = z.infer<typeof CredentialSource>;
-
-export interface Membership {
-  role: WorkspaceRole;
-  /** Null follows the role's default. */
-  canCreateProject: boolean | null;
-  canCreateSession: boolean | null;
-}
 
 // What each role may do, and who may manage whom: `plain.ts`, for the browser.

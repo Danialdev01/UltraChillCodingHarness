@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "@ucch/protocol": "workspace:*",
-    "@ucch/sync": "workspace:*",
     "electron-updater": "^6.8.11"
   },
   "devDependencies": {

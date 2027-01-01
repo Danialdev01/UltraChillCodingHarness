@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReasoningEffort } from "./basics.js";
 import { ProjectDatabase } from "./database.js";
 import { MessageImage, MessageMode, PlanStage, ProjectMode, ProviderId, ReviewerDirectiveSchema, ReviewScope } from "./events.js";
 import { PEER_REVIEW_MAX_REVIEWERS } from "./plain.js";
@@ -6,6 +7,8 @@ import { BranchName, PreviewHash, ThreadHash } from "./ids.js";
 import { MessageKnowledge } from "./knowledge.js";
 import { FrameworkChoiceSchema } from "./framework-file.js";
 import { RunBudget, RunContextPolicy, RunEvaluate, RunFeatureChange, RunImport } from "./runs.js";
+
+export { ReasoningEffort };
 
 /**
  * Commands are the only way a client changes anything.
@@ -125,17 +128,6 @@ const ThreadCreate = z.object({
    */
   serverNodeId: ServerNodeId.optional(),
 });
-
-/**
- * How hard a reasoning model should think before answering. Models that do
- * not reason ignore it, so it is safe to send either way.
- *
- * `xhigh` and `max` are Claude Code's levels above `high`; OpenRouter stops
- * at `high`, and the native loop clamps to it. Under a CLI, `off` means "no
- * flag": the CLI's own default for the model, not reasoning switched off.
- */
-export const ReasoningEffort = z.enum(["off", "low", "medium", "high", "xhigh", "max"]);
-export type ReasoningEffort = z.infer<typeof ReasoningEffort>;
 
 /** Queues an agent turn. The turn itself runs in `AgentTurnReactor`. */
 const AgentMessageSend = z.object({

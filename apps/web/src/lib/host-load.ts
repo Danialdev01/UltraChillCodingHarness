@@ -4,6 +4,15 @@ import { formatBytes } from "@/lib/stats-format"
 
 export type { WorkspaceHostLoad }
 
+/** The server samples every few seconds; a gauge glanced at needs no more than this. */
+export const HOST_POLL_MS = 15_000
+
+export async function fetchHostLoad(workspaceId: string, signal: AbortSignal, threadId?: string): Promise<WorkspaceHostLoad> {
+  const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/host${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`, { credentials: "include", signal })
+  if (!response.ok) throw new Error(`host load: ${response.status}`)
+  return (await response.json()) as WorkspaceHostLoad
+}
+
 export type HostResource = "cpu" | "memory" | "disk"
 
 export interface HostReading {

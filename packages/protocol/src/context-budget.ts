@@ -1,4 +1,4 @@
-import type { ProviderId, TokenUsage } from "./events.js";
+import type { ProviderId, TokenUsage } from "./basics.js";
 import { CHARS_PER_TOKEN } from "./tokens.js";
 
 /**

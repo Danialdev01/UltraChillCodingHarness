@@ -1,6 +1,6 @@
 import { readdir, stat } from "@ucch/workspace-fs/fs";
 import { join } from "node:path";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { codeIndexProjects, codeIndexWorkspaces, projects, workspaces, type Database } from "@ucch/db";
 import {
   buildWorkspaceMap,
@@ -92,6 +92,10 @@ type Job =
   | { kind: "delete"; projectId: string; cbmName: string }
   | { kind: "cross"; workspaceId: string; attempt: number };
 
+/** The states a project's index rests in between jobs, and what a look at its HEAD needs of the row. */
+const SETTLED = inArray(codeIndexProjects.state, ["ready", "stale"]);
+const HEAD_COLUMNS = { projectId: codeIndexProjects.projectId, rootPath: codeIndexProjects.rootPath, indexedSha: codeIndexProjects.indexedSha };
+
 const jobKey = (job: Job) => (job.kind === "cross" ? `cross:${job.workspaceId}` : `project:${job.projectId}`);
 
 const jobsTotal = metrics.counter("code_index_jobs_total", "Code index jobs, by kind and outcome", ["kind", "outcome"]);
@@ -108,6 +112,7 @@ export class CodeIndexService {
   readonly #retryTimers = new Set<NodeJS.Timeout>();
   #heldTimer: NodeJS.Timeout | null = null;
   #headTimer: NodeJS.Timeout | null = null;
+  #headCheck: Promise<void> | null = null;
   #disk: { at: number; bytes: number | null } | null = null;
   #stopped = false;
   #idle: Array<() => void> = [];
@@ -346,7 +351,13 @@ export class CodeIndexService {
    * HEAD moved, so check it now rather than at the next interval.
    */
   async settled(projectId: string): Promise<void> {
-    await this.#checkHead(projectId).catch((error: unknown) => this.#deps.log?.("code index HEAD check failed", { projectId, error: String(error) }));
+    if (this.unavailable() || this.#stopped) return;
+    try {
+      const [row] = await this.#deps.db.select(HEAD_COLUMNS).from(codeIndexProjects).where(and(eq(codeIndexProjects.projectId, projectId), SETTLED));
+      if (row) await this.#checkHead(row);
+    } catch (error) {
+      this.#deps.log?.("code index HEAD check failed", { projectId, error: String(error) });
+    }
   }
 
   /** The workspace's settings changed: follow its switches. */
@@ -392,26 +403,35 @@ export class CodeIndexService {
     this.#headTimer.unref();
   }
 
-  /** Every ready project's HEAD against its indexed commit. */
-  async checkHeads(): Promise<void> {
-    if (this.unavailable() || this.#stopped) return;
-    const rows = await this.#deps.db
-      .select({ projectId: codeIndexProjects.projectId })
-      .from(codeIndexProjects)
-      .where(inArray(codeIndexProjects.state, ["ready", "stale"]));
-    for (const { projectId } of rows) {
-      await this.#checkHead(projectId).catch((error: unknown) => this.#deps.log?.("code index HEAD check failed", { projectId, error: String(error) }));
-    }
+  /** Every ready project's HEAD against its indexed commit. A pass still going is joined, not doubled. */
+  checkHeads(): Promise<void> {
+    this.#headCheck ??= this.#checkHeads().finally(() => (this.#headCheck = null));
+    return this.#headCheck;
   }
 
-  async #checkHead(projectId: string): Promise<void> {
+  async #checkHeads(): Promise<void> {
     if (this.unavailable() || this.#stopped) return;
-    const [row] = await this.#deps.db.select().from(codeIndexProjects).where(eq(codeIndexProjects.projectId, projectId)).limit(1);
-    if (!row || (row.state !== "ready" && row.state !== "stale")) return;
-    const head = await this.#deps.head(row.rootPath);
-    if (!head || head === row.indexedSha) return;
-    await this.#deps.db.update(codeIndexProjects).set({ state: "stale", updatedAt: new Date() }).where(eq(codeIndexProjects.projectId, projectId));
-    await this.index(projectId, "head moved");
+    const rows = await this.#deps.db.select(HEAD_COLUMNS).from(codeIndexProjects).where(SETTLED);
+    for (const row of rows) await this.#checkHead(row);
+  }
+
+  async #checkHead(row: { projectId: string; rootPath: string; indexedSha: string | null }): Promise<void> {
+    if (this.unavailable() || this.#stopped) return;
+    const { projectId } = row;
+    try {
+      const head = await this.#deps.head(row.rootPath);
+      if (!head || head === row.indexedSha) return;
+      // Only while the row is as it was read: an index that ran meanwhile has the last word on it.
+      const unchanged = row.indexedSha === null ? isNull(codeIndexProjects.indexedSha) : eq(codeIndexProjects.indexedSha, row.indexedSha);
+      const marked = await this.#deps.db
+        .update(codeIndexProjects)
+        .set({ state: "stale", updatedAt: new Date() })
+        .where(and(eq(codeIndexProjects.projectId, projectId), SETTLED, unchanged))
+        .returning({ projectId: codeIndexProjects.projectId });
+      if (marked.length > 0) await this.index(projectId, "head moved");
+    } catch (error) {
+      this.#deps.log?.("code index HEAD check failed", { projectId, error: String(error) });
+    }
   }
 
   /** Resolves once nothing is queued, running or waiting on a timer to retry. */

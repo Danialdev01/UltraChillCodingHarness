@@ -4,8 +4,8 @@ import { readFile, rm, writeFile, mkdir, stat } from "@ucch/workspace-fs/fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { and, asc, eq, sql } from "drizzle-orm";
-import { knowledgeBases, knowledgeDocuments, notes, projects, threads, type Database } from "@ucch/db";
+import { and, eq, sql } from "drizzle-orm";
+import { notes, projects, threads, type Database } from "@ucch/db";
 import {
   normalizeResourceKey,
   parseNoteQuery,
@@ -14,7 +14,7 @@ import {
 } from "@ucch/protocol";
 import type { ToolResult } from "@ucch/agent";
 import { noteToMarkdown } from "./agent-notes.js";
-import { baseRef, noteRef, resourceRef, SHORT_ID, storeRef } from "./knowledge-catalog.js";
+import { baseRef, noteRef, resourceRef, SHORT_ID } from "./knowledge-catalog.js";
 import type { KnowledgeService } from "./knowledge.js";
 import { markdownToNote, richMarkdown } from "./note-markdown.js";
 import type { NoteOwner, NotesService, NoteSummary } from "./notes.js";
@@ -718,5 +718,3 @@ const MEDIA: Record<string, string> = {
 function mediaTypeOf(key: string): string {
   return MEDIA[key.slice(key.lastIndexOf(".") + 1).toLowerCase()] ?? "text/plain";
 }
-
-export { storeRef };

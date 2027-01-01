@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright-core";
+import type { Browser, BrowserContext, CDPSession, Page } from "playwright-core";
 import type { BrowserCapture, BrowserOp, BrowserResult, BrowserSessionInfo, BrowserTabInfo } from "./tools.js";
 import { browserSpec } from "./tools.js";
 import { inPage, runOp } from "./ops.js";
@@ -696,8 +696,9 @@ export class BrowserManager {
 
   async #launch(): Promise<Browser> {
     if (!this.#browser) {
-      this.#browser = chromium
-        .launch({
+      // Loaded with the first browser: half a second of a server's start otherwise.
+      this.#browser = import("playwright-core")
+        .then(({ chromium }) => chromium.launch({
           executablePath: this.options.executablePath,
           headless: this.options.headless ?? true,
           args: [
@@ -724,7 +725,7 @@ export class BrowserManager {
             "--renderer-process-limit=4",
             "--js-flags=--max-old-space-size=512",
           ],
-        })
+        }))
         .then((browser) => {
           browser.on("disconnected", () => {
             this.#browser = null;

@@ -1,4 +1,4 @@
-import type { ProviderId } from "./events.js";
+import type { ProviderId } from "./basics.js";
 
 /**
  * Which harness runs a model someone named in plain words ("opus 5.5",

@@ -287,10 +287,5 @@ export function useCollabUser(): { name: string; color: string; colorLight: stri
   }, [name, userId])
 }
 
-/** A file's document: `file:{projectId}:{worktreeId}:{path}`, the worktree "" for the checkout. */
-export function fileDocumentName(projectId: string, worktreeId: string | null | undefined, path: string): string {
-  return `file:${projectId}:${worktreeId ?? ""}:${path}`
-}
-
 /** The `Y.Text` a file's document keeps its text in. */
 export const FILE_FIELD = "text"

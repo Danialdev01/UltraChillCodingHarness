@@ -1,6 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import type { AppLayerManager } from "./app-layer.js";
-import { currentPlatform, fetchManifest, selectUpdate, type FetchLike, type Manifest, type Selection } from "./manifest.js";
+import { currentPlatform, fetchManifest, selectUpdate, type FetchLike, type Selection } from "./manifest.js";
 import type { ShellState, ShellUpdater } from "./shell.js";
 import { updateErrorMessage, type UpdateStatus } from "./status.js";
 

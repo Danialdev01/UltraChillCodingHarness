@@ -246,17 +246,6 @@ export function setAgentSettings(
   });
 }
 
-/** Settings → Admin → Usage: the workspace's bill over a range, in the reader's time zone. */
-export function fetchUsageReport(
-  workspaceId: string,
-  range: UsageRange,
-  timeZone: string,
-  billing: UsageBilling = "all",
-): Promise<UsageReport> {
-  const params = new URLSearchParams({ range, tz: timeZone, billing });
-  return json(`/api/workspaces/${workspaceId}/usage-report?${params}`);
-}
-
 /** Every workspace's usage, or one person's (`userId`): server admins only. */
 export function fetchServerUsageReport(
   range: UsageRange,

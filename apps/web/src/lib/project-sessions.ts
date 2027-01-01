@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import type { DomainEvent } from "@ucch/protocol"
 
 import type { UcchClient } from "@/lib/client"
 import { useCachedState } from "@/lib/queries/cached-state"
@@ -10,8 +9,6 @@ import { useRealtime } from "@/lib/realtime"
 import type { ProjectSession } from "@/lib/session"
 
 export type { ProjectSession }
-
-export { fetchProjectSessions } from "@/lib/queries/project-data"
 
 /**
  * Starts a session in a project and answers with its address.
@@ -130,22 +127,9 @@ export async function fetchSettleCheck(projectHash: string, sessionHash: string)
 
 export { keepSession, removeWhenLeft } from "./empty-session-cleanup"
 
-/** What changes a project's session list: one starting or going, its worktree, its turns. */
-const SESSION_EVENTS: ReadonlySet<DomainEvent["type"]> = new Set([
-  "thread.created",
-  "thread.removed",
-  "thread.settled",
-  "thread.worktree_ready",
-  "thread.worktree_failed",
-  "thread.moved",
-  "thread.arrived",
-  "turn.started",
-  "agent.turn_completed",
-  "agent.turn_failed",
-])
-
 /**
- * A project's sessions, kept current from the socket.
+ * A project's sessions, kept current from the socket: this asks for the
+ * project's events, and `realtime-cache.ts` says which of them read the list again.
  *
  * `null` until the first answer, so a caller can draw a skeleton rather than
  * flash "no sessions". Pass a null hash to fetch nothing -- a folded sidebar
@@ -171,18 +155,7 @@ export function useProjectSessions(
   React.useEffect(() => {
     if (!client || !projectId) return
     void client.subscribe({ name: "project", projectId, quiet: true }).catch(() => {})
-    // Several of these arrive together when a turn ends; one refetch covers them.
-    let timer: number | undefined
-    const off = client.onEvent(({ event, projectId: from }) => {
-      if (from !== projectId || !SESSION_EVENTS.has(event.type)) return
-      window.clearTimeout(timer)
-      timer = window.setTimeout(refresh, 150)
-    })
-    return () => {
-      window.clearTimeout(timer)
-      off()
-    }
-  }, [client, projectId, refresh])
+  }, [client, projectId])
 
   // A failed first load reads as empty rather than as a skeleton forever.
   const sessions = listed ?? (state.error ? [] : null)

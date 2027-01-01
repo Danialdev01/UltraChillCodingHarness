@@ -25,6 +25,9 @@ export function nodeBundle(dir, manifest, entries) {
     target: "node22",
     format: "esm",
     sourcemap: "linked",
+    // Stack traces need only the positions. Node keeps the whole map in memory
+    // once it has printed one: 40 MB less for the server without the sources.
+    sourcesContent: false,
     logLevel: "info",
     // The workspace's own TypeScript imports its siblings with `.js` specifiers.
     resolveExtensions: [".ts", ".tsx", ".js", ".mjs", ".json"],

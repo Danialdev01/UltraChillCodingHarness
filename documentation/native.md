@@ -19,7 +19,7 @@ bash scripts/arch.sh uninstall           # keeps your projects and settings
 bash scripts/arch.sh uninstall --purge   # deletes them too, after asking
 ```
 
-If no release is published, `install` builds the app from source. A source build cannot update itself: once a release is out, run `install` again to change to it.
+If no release is published, `install` builds the app from source. **Check updates** in the app updates such a build too; see [Updates and recovery](#updates-and-recovery).
 
 On the first start, enter your **lead server URL**: the address you open UCCH at in a browser, such as `https://ucch.example.com`. The app checks that a UCCH server answers there. Plain `http://` works only for a server on your own network. An app that was already signed in keeps its server and is not asked.
 
@@ -28,7 +28,7 @@ Then sign in to your UCCH account in the window, as you do in a browser. The sig
 - **Offline:** the app needs a connection to your server. Without one it says so, with **Try again** and **Change server**.
 - **Change server:** choose **Change server…** in the tray menu, or on the page shown when the server cannot be reached. After you confirm, you are signed out and this computer is unlinked from the old server. File sync with it stops. Folders stay where they are.
 
-To build the Linux app from source instead, run `bash scripts/desktop/build-linux.sh` in a checkout. That build does not update itself: pull and run the script again.
+To build the Linux app from source instead, run `bash scripts/desktop/build-linux.sh` in a checkout. On Arch Linux that build can [update itself](#updates-and-recovery). On other systems, pull and run the script again.
 
 ## Projects on this computer
 
@@ -38,7 +38,7 @@ Choose **This device** and the same dialog asks for:
 
 - **Existing folder:** the folder is used as it is and stays where it is.
 - **Git:** cloned into `~/UCCH` with this computer's own Git sign-in.
-- **Empty:** a new folder in `~/UCCH`.
+- **Empty:** a new folder in `~/UCCH`, with the name you type. The other two take the name of the folder or repository.
 
 **Enable cloud file sync** is off. Your server then keeps only the project's entry and its chats. With it on, the server also keeps a copy of the files.
 
@@ -79,7 +79,7 @@ In a session that runs on this computer, ask the agent to run something on a ser
 
 ## Work from the cloud
 
-A **cloud** project can also run a session on your computer. Open **New session** and choose the computer under **Where**, in the app, in the browser or on your phone. In the app on that computer, **Connect this project** appears when the project has no folder there. It asks for a clone of the same repository, or clones it into `~/UCCH`, and then for your permission.
+A **cloud** project can also run a session on your computer. Open **New session** and choose the computer under **Where**, in the app, in the browser or on your phone. If the app on that computer is too old, the dialog says so. In the app on that computer it offers **Update UCCH**; elsewhere it says how to update it. **Connect this project** appears, in the app on that computer, when the project has no folder there. It asks for a clone of the same repository, or clones it into `~/UCCH`, and then for your permission.
 
 Each project needs permission once, given on the computer in a system dialog. The web shows these permissions and can remove them, not add them. If a permission is set to ask each time, the computer asks **Run this on your computer?**. A request nobody answers ends after 10 minutes.
 
@@ -127,7 +127,9 @@ Choose **Check updates** in the account menu. If there is a newer version on Git
 
 The projects, chats and settings you see come from your server. **Check updates** also loads the server's newest version of them. A change on GitHub reaches them when the server is deployed.
 
-The app also checks every 15 minutes. What it finds by itself is installed in a quiet moment and never restarts the app; choose **Restart to update** when it appears, or quit UCCH later. **Check for updates** in the tray menu does the same as the button. A build from source cannot update itself: install the released version once. If the new application fails its health check, the updater attempts to restore the previous version.
+The app also checks every 15 minutes. What it finds by itself is installed in a quiet moment and never restarts the app; choose **Restart to update** when it appears, or quit UCCH later. **Check for updates** in the tray menu does the same as the button. If the new application fails its health check, the updater attempts to restore the previous version.
+
+**A build from source, on Arch Linux:** **Check updates** installs the released version if there is one. Otherwise it downloads the newest code on `main`, builds it and restarts. The build takes minutes and runs in the background; you can keep working. It starts only when you choose it, never by itself. It does not touch your own checkout, so changes there that are not on `main` are not in the new version. If a build fails, the installed version stays, and `update.log` in the application data directory says why. A copy installed before this was added needs `bash scripts/arch.sh install` once more.
 
 New versions are published for each push to main whose tests pass. See [release signing](nodes.md#personal-devices) for the key this needs.
 

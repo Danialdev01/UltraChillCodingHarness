@@ -66,6 +66,8 @@ export interface ClientEvent {
 }
 
 type Listener = () => void;
+/** `replayed` when the event was read back from a thread's history rather than heard as it happened. */
+type EventListener = (event: ClientEvent, replayed: boolean) => void;
 
 /** A connection nothing came over for this long is asked whether it is still there. */
 const QUIET_MS = 30_000;
@@ -87,7 +89,7 @@ export class UcchClient {
   #scopes: Scope[] = [];
   #events: ClientEvent[] = [];
   #listeners = new Set<Listener>();
-  #eventListeners = new Set<(event: ClientEvent) => void>();
+  #eventListeners = new Set<EventListener>();
   /** Where this tab said it was in each project, re-sent after a reconnect. */
   #presence = new Map<string, { location: string | null; editing: boolean }>();
   #pending = new Map<string, { resolve: (v: StoredEvent[]) => void; reject: (e: Error) => void }>();
@@ -153,7 +155,7 @@ export class UcchClient {
   }
 
   /** Every event as it arrives, including the live ones `events` does not keep. */
-  onEvent(listener: (event: ClientEvent) => void): () => void {
+  onEvent(listener: EventListener): () => void {
     this.#eventListeners.add(listener);
     return () => this.#eventListeners.delete(listener);
   }
@@ -606,7 +608,7 @@ export class UcchClient {
         }
         this.#toHolds(frame.subscriptionId, rows);
         this.#toHistory(frame.subscriptionId, [], frame.done);
-        this.#keep(rows.filter((row) => this.#take(row)));
+        this.#keep(rows.filter((row) => this.#take(row, true)));
         break;
       }
 
@@ -638,7 +640,7 @@ export class UcchClient {
   }
 
   /** Tells the event listeners of an event not heard before; whether it goes in the history. */
-  #take(row: ClientEvent): boolean {
+  #take(row: ClientEvent, replayed = false): boolean {
     const { seq, event } = row;
     // (scope, seq) is what the server's unique index enforces, so it is what
     // identifies an event here too. Transient events carry no sequence and
@@ -657,7 +659,7 @@ export class UcchClient {
 
     for (const listener of this.#eventListeners) {
       try {
-        listener(row);
+        listener(row, replayed);
       } catch {
         // One broken view must not stop the others hearing.
       }

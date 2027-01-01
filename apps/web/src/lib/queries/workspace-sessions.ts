@@ -65,11 +65,6 @@ export function useSessionTokens(workspaceId: string, threadId: string) {
   })
 }
 
-/** Which session each live `project.activity` last said something about, and what. */
-export interface LiveTurns {
-  states: ReadonlyMap<string, { state: LiveTurnState; at: number }>
-}
-
 /**
  * What an event says about a session's turn, dated by this computer's clock:
  * it is weighed against when the list was read (`freshLive`), which is too.
@@ -248,14 +243,4 @@ export function useCollapsedProjects(workspaceId: string): [ReadonlySet<string>,
     [key],
   )
   return [collapsed, toggle]
-}
-
-/** Debounced copy of a value: the search box filters after typing pauses. */
-export function useDebounced<T>(value: T, ms: number): T {
-  const [debounced, setDebounced] = React.useState(value)
-  React.useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), ms)
-    return () => window.clearTimeout(timer)
-  }, [value, ms])
-  return debounced
 }

@@ -1,5 +1,5 @@
 import { LOCAL_NODE_ID } from "@ucch/protocol";
-import { TurnScheduler, type TurnKind, type TurnRequest, type WaitReason } from "./turn-scheduler.js";
+import { TurnScheduler, type TurnRequest, type WaitReason } from "./turn-scheduler.js";
 
 /**
  * One turn scheduler per server, so a worker adds room for more agents
@@ -190,5 +190,3 @@ export class FleetScheduler implements TurnSlots {
     return scheduler;
   }
 }
-
-export type { TurnKind };

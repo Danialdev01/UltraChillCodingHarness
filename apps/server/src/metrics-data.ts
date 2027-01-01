@@ -35,10 +35,6 @@ const DEFAULT_TEXT = 2_000;
 const FULL_TEXT = 200_000;
 export const QUERY_TIMEOUT_MS = 5_000;
 
-export interface DataColumn {
-  name: string;
-  type: string;
-}
 interface TableInfo {
   name: string;
   table: PgTable;

@@ -129,7 +129,7 @@ async function timed(name, url, init) {
     const total = performance.now() - started;
     if (!response.ok && response.status !== 304) countError(`${name}:${response.status}`);
     return { response, body, firstByte, total };
-  } catch (error) {
+  } catch {
     countError(`${name}:network`);
     return null;
   }

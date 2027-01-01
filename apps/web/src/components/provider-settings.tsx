@@ -12,7 +12,6 @@ import {
   MoreHorizontalIcon,
   RefreshCwIcon,
   StarIcon,
-  TerminalIcon,
 } from "lucide-react"
 
 import type { LoginProgram } from "@/components/login-terminal-dialog"

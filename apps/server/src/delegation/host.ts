@@ -1025,5 +1025,3 @@ async function known(peer: () => Promise<DelegationPeer | { error: string }>): P
   if ("error" in found) throw new NodeCallError("EACCES", found.error);
   return found;
 }
-
-export type { HostData };

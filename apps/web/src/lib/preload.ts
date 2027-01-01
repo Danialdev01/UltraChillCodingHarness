@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query"
 
 import { ON_DEMAND } from "@/components/on-demand"
 import { saveData } from "@/components/prefetch"
+import { loadWorkspace } from "@/lib/load-workspace"
 import { projectQueries, type ProjectQuery } from "@/lib/queries/project-data"
 import type { ProjectKind } from "@/lib/sections"
 import type { ProjectSession } from "@/lib/session"
@@ -42,8 +43,10 @@ const DATA_LANES = 3
  * changes nothing on screen. Left out on purpose: the terminal and tldraw,
  * which bring global CSS with them, and mermaid, which is large enough that
  * keeping it in memory for a diagram that may never be opened is not worth it.
+ * Empty on the server, so its build does not compile every editor for a list
+ * only a browser reads.
  */
-const CHUNKS: ReadonlyArray<() => Promise<unknown>> = [
+const CHUNKS: ReadonlyArray<() => Promise<unknown>> = typeof window === "undefined" ? [] : [
   ...ON_DEMAND,
   () => import("@/lib/highlight-lines"),
   () => import("@/components/code-editor"),
@@ -92,6 +95,9 @@ async function run(options: PreloadOptions): Promise<void> {
   // Asked to save data: nothing speculative.
   if (saveData()) return
 
+  // 0. The chat, which most clicks open.
+  void loadWorkspace().catch(() => {})
+
   // 1. Which session each project opens on, so its links are the
   //    conversation itself rather than a redirect to it.
   const listed = sessionListHashes({ pathname, workspace, projectHashes, budget })
@@ -130,6 +136,7 @@ export function prefetchProject(client: QueryClient, hash: string): void {
 
 /** A project's sessions, for a click on one of them to open it without asking the server first. */
 export function prefetchSessions(client: QueryClient, hash: string): void {
+  void loadWorkspace().catch(() => {})
   void prefetchData(client, projectQueries.sessions(hash))
 }
 

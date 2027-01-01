@@ -8,9 +8,6 @@
  * they share with it from here, so the two cannot drift. Types are imported
  * as types only, which leaves nothing of those modules at runtime.
  */
-import type { DatabaseEngine } from "./database.js";
-import type { ProjectMode } from "./events.js";
-import type { Membership, WorkspacePermission, WorkspaceRole } from "./workspace-roles.js";
 
 export * from "./tokens.js";
 export * from "./paths.js";
@@ -64,6 +61,7 @@ export const AUTO_SERVER = "auto";
 
 /** What a project can be for; `ProjectMode` is the schema. */
 export const PROJECT_MODES = ["research", "development", "creative_design"] as const;
+type ProjectMode = (typeof PROJECT_MODES)[number];
 
 export const PROJECT_MODE_LABELS: Record<ProjectMode, string> = {
   research: "Research",
@@ -99,6 +97,7 @@ export const REPLAY_TAIL_TURNS = 3;
 
 /** The servers a connection can be to; `DatabaseEngine` is the schema. */
 export const DATABASE_ENGINES = ["mysql", "postgresql"] as const;
+type DatabaseEngine = (typeof DATABASE_ENGINES)[number];
 
 export const DEFAULT_DB_PORTS: Record<DatabaseEngine, number> = {
   mysql: 3306,
@@ -159,6 +158,16 @@ export const WORKSPACE_PERMISSIONS = [
   "project.write",
   "session.create",
 ] as const;
+
+type WorkspaceRole = (typeof WORKSPACE_ROLES)[number];
+type WorkspacePermission = (typeof WORKSPACE_PERMISSIONS)[number];
+
+export interface Membership {
+  role: WorkspaceRole;
+  /** Null follows the role's default. */
+  canCreateProject: boolean | null;
+  canCreateSession: boolean | null;
+}
 
 const ALL: readonly WorkspacePermission[] = WORKSPACE_PERMISSIONS;
 

@@ -7,7 +7,6 @@
  */
 
 import type {
-  ProjectTask,
   Task,
   TaskAssignee,
   TaskPriority,
@@ -21,7 +20,7 @@ import { planForAgent } from "@ucch/protocol/plain"
 import { FieldConflictError } from "./field-edit"
 import { qk } from "./query-keys"
 
-export type { ProjectTask, Task, TaskAssignee, TaskPriority, TaskReference, TaskRunSchedule, TaskStage }
+export type { Task, TaskAssignee, TaskPriority, TaskReference, TaskRunSchedule, TaskStage }
 
 /** Inbox, or Planned: the board of every task past the Inbox. */
 export type TaskView = "inbox" | "planned"

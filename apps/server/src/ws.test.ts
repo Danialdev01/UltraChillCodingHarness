@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { Command, Scope, ServerFrame } from "@ucch/protocol";
@@ -476,6 +476,29 @@ describe("thread replay", () => {
     const sizes = alice.frames.flatMap((f, i) => (f.kind === "replay" ? [alice.sizes[i]!] : []));
     expect(Math.max(...sizes)).toBeLessThanOrEqual(256 * 1024);
     expect(frames.filter((f) => f.kind === "push" && f.event.type === "user.message")).toEqual([]);
+  });
+
+  it("waits for a client that stops reading, then sends it the rest once, in order", async () => {
+    history = log(1000, 20_000);
+    const connection = new Promise<Socket>((resolve) => server.once("connection", resolve));
+    const alice = await connect(ALICE, "&caps=replay1");
+    const socket = await connection;
+    const client = sockets.at(-1)!;
+    client.pause();
+    alice.send(subscribe);
+    // Held once two looks in a row find the same amount waiting.
+    let held = -1;
+    await vi.waitFor(() => {
+      const before = held;
+      held = socket.writableLength;
+      expect(held).toBeGreaterThan(0);
+      expect(held).toBe(before);
+    }, { interval: 100, timeout: 5000 });
+    // Of 20 MB: what a replay may leave unsent, and the frame that passed it.
+    expect(held).toBeLessThan(1.5 * 1024 * 1024);
+    client.resume();
+    const frames = await alice.acked("s");
+    expect(frames.flatMap(seqsOf)).toEqual(history.map((r) => r.seq));
   });
 
   it("follows it with what was published meanwhile, once each", async () => {

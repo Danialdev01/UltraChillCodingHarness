@@ -3,9 +3,8 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 
-import { useTransitionRouter } from "@/lib/view-transitions"
 import { HarnessIcon } from "@/components/harness-icon"
-import { KindTile } from "@/components/model-key-settings"
+import { KindTile } from "@/components/kind-tile"
 import { PickerChevron, pickerTrigger, type ModelSource, type PickerLook } from "@/components/model-picker"
 import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command"

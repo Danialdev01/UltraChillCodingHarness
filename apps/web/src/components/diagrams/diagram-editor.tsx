@@ -8,7 +8,8 @@ import { MermaidPreview } from "@/components/diagrams/mermaid-preview"
 import { PresenceBadge } from "@/components/presence-badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { FILE_FIELD, fileDocumentName, useCollabDocument, useCollabUser } from "@/lib/collab"
+import { FILE_FIELD, useCollabDocument, useCollabUser } from "@/lib/collab"
+import { fileDocumentName } from "@/lib/collab-name"
 import {
   DIAGRAM_FILES,
   awaitDiagram,

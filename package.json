@@ -20,7 +20,7 @@
     "typecheck:tsc": "pnpm -r --workspace-concurrency=2 typecheck:tsc",
     "lint": "oxlint .",
     "knip": "knip",
-    "deps:check": "depcruise --ignore-known .dependency-cruiser-known-violations.json --config .dependency-cruiser.cjs apps/*/src packages/*/src",
+    "deps:check": "depcruise --config .dependency-cruiser.cjs apps/*/src packages/*/src",
     "lint:ast": "ast-grep scan apps packages",
     "clones": "jscpd --baseline-from-ref origin/main --fail-on-new-clones",
     "lint:debt": "tsx scripts/lint-debt.ts",

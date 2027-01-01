@@ -48,7 +48,6 @@ import {
   type PullListState,
   type PullMergeMethod,
   type PullReviewEvent,
-  type PullState,
   type PullSummary,
 } from "@/lib/pulls-api"
 import { usePulls } from "@/lib/queries/pulls"

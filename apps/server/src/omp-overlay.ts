@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { CONTEXT_HANDOVER_RATIO, type AgentPermissionMode } from "@ucch/protocol";
 import { OMP_FOREIGN_SOURCES, OMP_TOOL_TIERS, type OmpTier } from "@ucch/providers";
 
-export { OMP_TOOL_TIERS, type OmpTier };
+export { OMP_TOOL_TIERS };
 
 /**
  * The per-turn OMP overlay (solution §4): a `config.yml`-style file passed

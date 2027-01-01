@@ -1,5 +1,6 @@
 import { FAILURE_CATEGORIES } from "./failure.js";
 import { z } from "zod";
+import { CliProviderId, ProviderId, TokenUsage } from "./basics.js";
 import { DelegationAccess, DelegationState } from "./delegation.js";
 import { ProjectDatabase } from "./database.js";
 import { FileDiff } from "./file-diff.js";
@@ -22,6 +23,8 @@ import {
   RunSpent,
   RunWaitReason,
 } from "./runs.js";
+
+export { CliProviderId, ProviderId, TokenUsage };
 
 /** A row carried whole in an event: checked only for being an object, its type is the server's. */
 const isRecord = (value: unknown): boolean => typeof value === "object" && value !== null;
@@ -660,22 +663,6 @@ const ContextInjected = z.object({
 // -- Agent turn --------------------------------------------------------------
 
 /**
- * Which backend answers a turn.
- *
- * `native` is the harness's own loop against OpenRouter. `claude` and `codex`
- * are the vendors' CLIs, run as processes and billed to the person's own
- * subscription. `omp` is the oh-my-pi agent, also a process, billed to the
- * workspace's OpenRouter key like `native`, which it replaces. `antigravity`
- * is Google's Antigravity CLI (`agy acp`), spoken to over the Agent Client
- * Protocol and billed to the pilot user's own Google entitlement (plan11);
- * it is enabled for one configured user only. Every provider
- * normalises into the same events below: the browser never needs to know
- * which one produced a line, and must not.
- */
-export const ProviderId = z.enum(["native", "claude", "codex", "omp", "antigravity"]);
-export type ProviderId = z.infer<typeof ProviderId>;
-
-/**
  * `thread.handoff_to` was accepted: the thread is busy while its brief is
  * written, until `thread.handed_off` or `thread.handoff_failed`.
  */
@@ -773,10 +760,6 @@ const ThreadHarnessSwitchFailed = z.object({
   threadId: z.string().uuid(),
   error: z.string().max(2_000),
 });
-
-/** The providers that keep a session of their own to resume. */
-export const CliProviderId = z.enum(["claude", "codex", "omp", "antigravity"]);
-export type CliProviderId = z.infer<typeof CliProviderId>;
 
 /**
  * A turn has begun. The reactor mints the `turnId` and emits this before the
@@ -1121,23 +1104,6 @@ const AgentToolResult = z.object({
   /** The stored output's handle when the result was captured (`out_…`). */
   outputId: z.string().optional(),
 });
-
-/**
- * What a call or a turn used, the same way for every provider:
- * `inputTokens` is the **uncached** input only, and the cache's reads and
- * writes are counted apart in `cacheReadInputTokens` and
- * `cacheCreationInputTokens` -- Anthropic's own split. Providers that report
- * input including the cache (Codex, OpenRouter) have the cached part taken
- * out when they are mapped, so the four parts never overlap and their sum is
- * everything the provider processed (`project_stats.tokens`).
- */
-export const TokenUsage = z.object({
-  inputTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
-  cacheReadInputTokens: z.number().int().nonnegative(),
-  cacheCreationInputTokens: z.number().int().nonnegative(),
-});
-export type TokenUsage = z.infer<typeof TokenUsage>;
 
 /**
  * The complete assistant content blocks for one API response, stored verbatim.

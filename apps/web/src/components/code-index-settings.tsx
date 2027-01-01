@@ -2,9 +2,10 @@
 
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { NetworkIcon, RefreshCwIcon, ScanIcon, ScanSearchIcon } from "lucide-react"
-import type { CodeIndexProjectStatus, CodeIndexState, CodeIndexWorkspaceStatus, CodeLink, CodeLinkEnd } from "@ucch/protocol"
+import { NetworkIcon, RefreshCwIcon, ScanSearchIcon } from "lucide-react"
+import type { CodeIndexProjectStatus, CodeIndexState, CodeLink, CodeLinkEnd } from "@ucch/protocol"
 
+import { busyState, codeIndexKey, useCodeIndexStatus } from "@/components/code-index-indicator"
 import { useFilesPanel } from "@/components/files-panel"
 import { SettingsSection } from "@/components/layout/settings-section"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
@@ -14,7 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { projectHref } from "@/lib/sections"
 import { useTransitionRouter } from "@/lib/view-transitions"
-import { fetchCodeIndexStatus, fetchCodeLinks, reindexCode, setAgentSettings, type WorkspaceHarnessSettings } from "@/lib/workspace-api"
+import { fetchCodeLinks, reindexCode, setAgentSettings, type WorkspaceHarnessSettings } from "@/lib/workspace-api"
 import { useShell } from "@/lib/workspace-context"
 
 /**
@@ -23,22 +24,7 @@ import { useShell } from "@/lib/workspace-context"
  * switches, each project's index, and the links found between projects.
  */
 
-const codeIndexKey = (workspaceId: string) => ["code-index", workspaceId] as const
 const codeLinksKey = (workspaceId: string) => ["code-index-links", workspaceId] as const
-
-/** While a job runs, the list follows it. */
-const busyState = (state: CodeIndexState) => state === "queued" || state === "indexing"
-
-export function useCodeIndexStatus(workspaceId: string) {
-  return useQuery({
-    queryKey: codeIndexKey(workspaceId),
-    queryFn: () => fetchCodeIndexStatus(workspaceId),
-    refetchInterval: (query) => {
-      const data = query.state.data as CodeIndexWorkspaceStatus | undefined
-      return data && (data.projects.some((p) => busyState(p.state)) || data.cross.state === "running" || data.cross.state === "queued") ? 3_000 : false
-    },
-  })
-}
 
 const STATE_LABEL: Record<CodeIndexState, string> = {
   none: "Not indexed",
@@ -312,25 +298,5 @@ function LinkEnd({ workspaceHash, end }: { workspaceHash: string; end: CodeLinkE
     >
       <span className="text-foreground">{end.projectName}</span> {label}
     </button>
-  )
-}
-
-/**
- * The session header's quiet note of the project's code index: whether the
- * session's agent has the `code_*` tools to lean on.
- */
-export function CodeIndexIndicator({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
-  const status = useCodeIndexStatus(workspaceId)
-  if (status.isPending) return <Skeleton className="size-3 shrink-0 rounded-full" aria-hidden />
-  const data = status.data
-  if (!data) return null
-  const project = data.projects.find((p) => p.projectId === projectId)
-  const off = !data.available || !data.enabled || !project || project.state === "disabled" || project.state === "none" || project.state === "error"
-  const label = off ? "off" : project.state === "ready" || project.state === "stale" ? "ready" : project.indexedAt ? "ready, updating" : "building"
-  return (
-    <span className="text-text-subtle flex shrink-0 items-center" title={`Code index: ${label}`} data-testid="code-index-indicator" data-state={label}>
-      {off ? <ScanIcon className="size-3" aria-hidden /> : <ScanSearchIcon className="size-3" aria-hidden />}
-      <span className="sr-only">Code index: {label}</span>
-    </span>
   )
 }

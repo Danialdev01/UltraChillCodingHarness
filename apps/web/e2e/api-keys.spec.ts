@@ -145,7 +145,7 @@ test("a revealed key hides itself when the tab is hidden", async ({ page, baseUR
 
 test("Copy puts the key on the clipboard without ever showing it", async ({ page, baseURL, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(baseURL!).origin })
-  const field = await open(page, baseURL!)
+  await open(page, baseURL!)
   // Watch every frame for the key anywhere on the page: text or field value.
   await page.evaluate((key) => {
     const w = window as unknown as { __keySeen: boolean }

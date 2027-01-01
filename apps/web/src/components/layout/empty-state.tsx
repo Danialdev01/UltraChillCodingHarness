@@ -1,7 +1,5 @@
 import * as React from "react"
-import { SparklesIcon } from "lucide-react"
 
-import { SoonBadge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 
 /**
@@ -44,31 +42,5 @@ export function EmptyState({
       {description && <p className="text-muted-foreground max-w-sm text-sm">{description}</p>}
       {action && <div className="mt-2 flex flex-wrap items-center justify-center gap-2">{action}</div>}
     </div>
-  )
-}
-
-/** The page or pane of a feature that has not been built yet. */
-export function ComingSoon({
-  icon,
-  title,
-  description,
-  className,
-  framed = true,
-}: {
-  icon?: React.ComponentType<{ className?: string }>
-  title: React.ReactNode
-  description?: React.ReactNode
-  className?: string
-  framed?: boolean
-}) {
-  return (
-    <EmptyState
-      icon={icon ?? SparklesIcon}
-      title={title}
-      description={description}
-      badge={<SoonBadge />}
-      framed={framed}
-      className={className}
-    />
   )
 }

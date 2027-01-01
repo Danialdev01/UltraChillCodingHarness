@@ -20,9 +20,6 @@ export const DEFAULT_MOBILE_FONT_SIZE = 14;
 export const MIN_MOBILE_FONT_SIZE = 11;
 export const MAX_MOBILE_FONT_SIZE = 18;
 
-/** The widest viewport that counts as a phone: `md` is 768px, as in `hooks/use-mobile.ts`. */
-export const MOBILE_MAX_WIDTH = 767;
-
 export const MOBILE_FONT_SIZE = fontSizePreference({
   defaultSize: DEFAULT_MOBILE_FONT_SIZE,
   min: MIN_MOBILE_FONT_SIZE,

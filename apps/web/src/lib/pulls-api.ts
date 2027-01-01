@@ -86,8 +86,6 @@ async function call<T>(hash: ProjectTarget, path: string, fallback: string, init
   return body as T
 }
 
-export const pullsKey = (hash: ProjectTarget, state: PullListState) => ["pulls", String(hash), state] as const
-
 export const fetchPulls = (hash: ProjectTarget, state: PullListState = "open") =>
   call<PullList>(hash, `pulls?state=${state}`, "Could not list pull requests.")
 

@@ -178,12 +178,6 @@ export function knowledgePageHref(ws: string, page: "graph" | "search" | "bases"
   return `/${ws}/knowledge/${page}`;
 }
 
-/** The workspace note a URL is on; null on the root page, or off the notes. */
-export function workspaceNoteIdFromPath(pathname: string): string | null {
-  const match = /^\/knowledge\/notes\/([0-9a-f-]{36})(?:\/|$)/i.exec(inWorkspace(pathname)?.rest ?? "");
-  return match?.[1] ?? null;
-}
-
 /** Which of the Knowledge section's pages a URL is on. */
 export function knowledgePageOf(pathname: string): "notes" | "graph" | "search" | "bases" {
   const rest = inWorkspace(pathname)?.rest ?? "";

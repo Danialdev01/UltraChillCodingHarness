@@ -24,7 +24,6 @@ import {
   PROJECT_KEY_MIN,
 } from "@ucch/protocol/plain";
 import type {
-  DevDatabaseName,
   GitAccount,
   GitProvider,
   ProjectMode,

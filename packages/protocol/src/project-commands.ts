@@ -59,3 +59,9 @@ export const ProjectCommandsFile = z
     path: ["commands"],
   });
 export type ProjectCommandsFile = z.infer<typeof ProjectCommandsFile>;
+
+/** What `GET /api/projects/:hash/commands` answers: the list, and why the file was not read when it was not. */
+export interface ProjectCommandsResponse {
+  commands: ProjectCommand[];
+  error: string | null;
+}

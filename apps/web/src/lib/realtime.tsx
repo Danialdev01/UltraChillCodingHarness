@@ -12,7 +12,7 @@ import {
   type AgentStatus,
 } from "@/lib/agent-activity"
 import { UcchClient, type ClientEvent } from "@/lib/client"
-import { cacheEffect, cacheSink } from "@/lib/realtime-cache"
+import { cacheEffect, cacheSink, isOldNews } from "@/lib/realtime-cache"
 import { patchCached } from "@/lib/session-rows"
 import { TAB_ID, installTabHeader } from "@/lib/tab-id"
 import { useActiveWorkspace } from "@/lib/workspace-context"
@@ -299,17 +299,21 @@ function CacheBridge({ client }: { client: UcchClient | null }) {
     // Several changes in a burst -- a turn ending, a form saving three
     // fields -- are one refetch of each key. A hidden tab only marks its
     // copies stale; it refetches them when it is shown again.
-    const sink = cacheSink((key) => {
-      void queryClient.invalidateQueries({ queryKey: key, refetchType: document.hidden ? "none" : "active" })
+    const sink = cacheSink((key, at) => {
+      void queryClient.invalidateQueries({
+        queryKey: key,
+        refetchType: document.hidden ? "none" : "active",
+        predicate: (query) => !isOldNews(query.state.dataUpdatedAt, at),
+      })
     })
     // Back from a drop: nothing that happened meanwhile was pushed here, so
     // everything on screen refetches (only what is open; the rest is marked
     // stale for when it is next shown).
     const offReconnect = client.onReconnect(() => void queryClient.invalidateQueries())
-    const off = client.onEvent(({ event }) => {
+    const off = client.onEvent(({ event, receivedAt }, replayed) => {
       const effect = cacheEffect(event)
       for (const { key, update } of effect.patch ?? []) patchCached(queryClient, key, update)
-      sink.push(effect)
+      sink.push(effect, replayed ? receivedAt : undefined)
     })
     return () => {
       off()

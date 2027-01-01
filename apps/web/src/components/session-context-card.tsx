@@ -33,9 +33,8 @@ import { SessionProgressChip } from "@/components/session-progress-chip"
 import { formatDuration } from "@/lib/chat-messages"
 import { requestHandover, useContextReading, useProjectThread } from "@/lib/context-meter-store"
 import { fetchGitChanges, fetchGitStatus } from "@/lib/git-api"
-import { fetchHostLoad, HOST_POLL_MS } from "@/components/host-rail"
 import { qk } from "@/lib/query-keys"
-import { meterTone } from "@/lib/host-load"
+import { fetchHostLoad, HOST_POLL_MS, meterTone } from "@/lib/host-load"
 import { formatBytes } from "@/lib/stats-format"
 import { formatUsd } from "@/lib/stats-format"
 import {
@@ -49,7 +48,6 @@ import {
   type LineageEntry,
 } from "@/lib/subagent-lineage"
 import { targetOf } from "@/lib/project-target"
-import { projectPageHref } from "@/lib/sections"
 import type { Project, ProjectSession } from "@/lib/session"
 import { useSessionActivity } from "@/lib/session-activity"
 import { cn } from "@/lib/utils"

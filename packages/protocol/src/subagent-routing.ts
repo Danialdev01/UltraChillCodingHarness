@@ -1,4 +1,4 @@
-import type { ProviderId } from "./events.js";
+import type { ProviderId } from "./basics.js";
 import { modelProfile } from "./model-profiles.js";
 import { canTake, modelTokens, parseModelRequest, resolveHarness, type CatalogueModel, type Routing, type RoutingInput } from "./model-routing.js";
 

@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 
-import { SessionPane } from "@/components/workspace-page";
+import { SessionPane } from "@/components/session-pane";
 import { ProjectSeed } from "@/lib/queries/project";
 import { HASH } from "@/lib/sections";
 import { listProjectSessions } from "@/lib/session";

@@ -101,10 +101,6 @@ export function fetchApprovalStatus(): Promise<ApprovalStatus> {
   return call<ApprovalStatus>("/api/auth/approval-status")
 }
 
-export async function approveDeviceByCode(code: string): Promise<void> {
-  await call("/api/account/devices/approve", { method: "POST", body: JSON.stringify({ code }) })
-}
-
 export async function approveDevice(id: string): Promise<void> {
   await call(`/api/account/devices/${encodeURIComponent(id)}/approve`, { method: "POST" })
 }

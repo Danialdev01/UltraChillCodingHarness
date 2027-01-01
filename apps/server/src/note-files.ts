@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "@ucch/workspace-fs/fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname } from "node:path";
 import { NOTE_CONTENT_MAX_BYTES } from "@ucch/protocol";
 import type { MirroredNote } from "./agent-notes.js";
 import { agentPath, writeIfChanged } from "./agent-sync.js";

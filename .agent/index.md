@@ -20,6 +20,7 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 
 - Tests need a clean environment, or inherited host settings cause false failures: `env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 pnpm exec vitest run <files>`.
 - `pnpm typecheck`, `pnpm lint` and `pnpm lint:ast` (project conventions). If imports read as `any`, run `pnpm install`.
+- CI also fails on unused code (`pnpm knip`), import cycles (`pnpm deps:check`) and a page over its size ceiling (`apps/web/scripts/bundle-budget.mjs --check`). Speed and memory comparisons: `.optimization/benchmarks.md`.
 - After changing dependencies, build scripts or migrations: `SMOKE_DATABASE_URL=<empty scratch database> pnpm smoke:server`.
 - A package imported in the server's bundle must be in `apps/server/package.json`, even when Knip calls it unused.
 

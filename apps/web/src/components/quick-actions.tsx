@@ -16,9 +16,8 @@ import type { Project, Workspace } from "@/lib/session";
 import { useIsMac } from "@/lib/use-is-mac";
 import { useNewSession } from "@/lib/use-new-session";
 import { cn } from "@/lib/utils";
-import { projectHashFromPath, projectPageHref } from "@/lib/sections";
+import { projectHashFromPath } from "@/lib/sections";
 import { useTransitionRouter } from "@/lib/view-transitions";
-import { useWorkspaceHash } from "@/lib/workspace-context";
 import { useAccountAccess } from "@/lib/account-access";
 
 /**
@@ -54,7 +53,6 @@ export function QuickActions({
   const [connecting, setConnecting] = useState(false);
   const [newSessionFor, setNewSessionFor] = useState<Project | null>(null);
   const router = useTransitionRouter();
-  const ws = useWorkspaceHash();
   const openProjectHash = projectHashFromPath(usePathname());
   const mac = useIsMac();
 

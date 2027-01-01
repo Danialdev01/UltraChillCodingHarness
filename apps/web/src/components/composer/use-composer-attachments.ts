@@ -12,14 +12,6 @@ export interface ComposerUpload {
   size: number;
 }
 
-/** Where a staged file has got to. `done` is an `Attachment`'s `staged`. */
-export type ComposerAttachmentStatus = "uploading" | "done" | "failed";
-
-/** The status in the words this hook's callers use. */
-export function attachmentStatus(file: Attachment): ComposerAttachmentStatus {
-  return file.status === "staged" ? "done" : file.status;
-}
-
 /**
  * Files staged in a composer: picked, pasted or dropped, each uploaded at
  * once through `upload`, and tracked so a send can wait for them.

@@ -55,7 +55,7 @@ describe("env.val", () => {
   });
 
   it("says a tampered value is unreadable rather than returning garbage", async () => {
-    const { vault, key } = await initVault("correct horse");
+    const { key } = await initVault("correct horse");
     const variable = newVar({ name: "A", value: "one" }, key);
     const [iv, tag] = variable.value.split(".");
     variable.value = [iv, tag, Buffer.from("other").toString("base64url")].join(".");

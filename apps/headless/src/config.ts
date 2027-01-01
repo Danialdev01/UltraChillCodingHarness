@@ -103,7 +103,7 @@ export interface NodeConfig {
   protocol?: number;
   appVersion?: string | null;
   shellVersion?: string | null;
-  /** `<dataDir>/tools`: portable Git and the agent CLIs (services/shell.ts, cli-tools.ts). */
+  /** `<dataDir>/tools`: portable Git and the agent CLIs (`@ucch/providers`: native-shell, cli-tools). */
   toolsDir?: string;
   /** Where the OMP bridge relay listens: a named pipe on Windows. Default `<runDir>/scheduler.sock`. */
   bridgeSocket?: string;

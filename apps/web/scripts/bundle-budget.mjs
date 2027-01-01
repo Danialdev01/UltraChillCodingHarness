@@ -4,7 +4,8 @@
  *
  *   node scripts/bundle-budget.mjs [distDir]            print the table
  *   node scripts/bundle-budget.mjs [distDir] --write    also save e2e/results/bundle-baseline.json
- *   node scripts/bundle-budget.mjs [distDir] --check    fail when a route grew >10% over that baseline
+ *   node scripts/bundle-budget.mjs [distDir] --check    fail when a route grew >10% over that baseline,
+ *                                                       or passed its ceiling (CEILINGS)
  *
  * A route's first load is what the browser needs before the page runs: the
  * framework's root chunks, every layout above the page, and the page itself
@@ -22,6 +23,21 @@ const dist = args.find((a) => !a.startsWith("--")) ?? process.env.NEXT_DIST_DIR 
 const here = dirname(fileURLToPath(import.meta.url));
 const baselineFile = join(here, "..", "e2e", "results", "bundle-baseline.json");
 const GROWTH = 1.1;
+
+/**
+ * The most a route may ever load first, in kB: the first pattern that matches.
+ * `--write` accepts any growth, 10% at a time; these are changed only by
+ * hand. A page that passes one most likely imports the chat, an editor or a
+ * settings form that `components/on-demand.tsx` should load instead.
+ */
+const CEILINGS = [
+  [/\/(?:\[sessionHash\]|\(chat\))$/, 640],
+  [/^\/\(app\)\/(?:admin|setting)\/\[page\]$/, 740],
+  [/^\/\(app\)\/task(?:\/|$)/, 600],
+  [/^\/\(app\)\//, 500],
+  [/^\/(?:computer|s\/\[token\])$/, 400],
+  [/./, 260],
+];
 
 const root = JSON.parse(readFileSync(join(dist, "build-manifest.json"), "utf8")).rootMainFiles ?? [];
 
@@ -97,7 +113,13 @@ if (args.includes("--check")) {
   if (over.length) {
     console.error("\nover budget (>10% above baseline):");
     for (const [route, kb] of over) console.error(`  ${route}: ${baseline[route]} -> ${kb} kB`);
-    process.exit(1);
+    process.exitCode = 1;
   }
-  console.log("\nwithin budget");
+  const high = rows.map(([route, kb]) => [route, kb, CEILINGS.find(([pattern]) => pattern.test(route))[1]]).filter(([, kb, max]) => kb > max);
+  if (high.length) {
+    console.error("\nover the ceiling (CEILINGS in this script):");
+    for (const [route, kb, max] of high) console.error(`  ${route}: ${kb} kB, at most ${max}`);
+    process.exitCode = 1;
+  }
+  if (!process.exitCode) console.log("\nwithin budget");
 }

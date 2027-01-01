@@ -54,7 +54,7 @@ jobs:
 
       # Oxlint with @cloudflare/oxlint-config (oxlint.config.ts), type-aware.
       - run: pnpm lint
-      - run: pnpm knip --no-exit-code
+      - run: pnpm knip
       - run: pnpm deps:check
       - run: pnpm exec ast-grep test --skip-snapshot-tests
       - run: pnpm lint:ast
@@ -79,6 +79,13 @@ jobs:
           [ "$root" = /usr/local/lib/node_modules ] || sudo ln -sfn "$root/typescript" /usr/local/lib/node_modules/typescript
 
       - run: pnpm test
+
+      # Webpack's own cache checks what changed, so an older one is safe to start from.
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/.next/cache
+          key: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
       # As the image builds it: the API on the container's loopback, and the
       # browser's WebSocket on the page's own host.

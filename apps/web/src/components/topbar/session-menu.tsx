@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { useSearchParams } from "next/navigation"
 import { CopyIcon, ExternalLinkIcon, FolderIcon, SearchIcon, SettingsIcon, Trash2Icon } from "lucide-react"
 
 import { useFilesPanel } from "@/components/files-panel"

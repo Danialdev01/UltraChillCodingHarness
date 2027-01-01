@@ -1,0 +1,16 @@
+id: chat-stays-its-own-chunk
+language: Tsx
+severity: error
+files: ["apps/web/src/**/*.tsx"]
+ignores:
+  - "**/*.test.*"
+  - "apps/web/src/components/session-pane.tsx"
+  - "apps/web/src/components/project-workspace.tsx"
+message: Importing the chat here puts it in this page's first load. Use loadWorkspace() from lib/load-workspace.ts, or `import type`.
+rule:
+  kind: import_statement
+  has:
+    field: source
+    regex: components/project-(workspace|chat)["']$
+  not:
+    regex: ^import type

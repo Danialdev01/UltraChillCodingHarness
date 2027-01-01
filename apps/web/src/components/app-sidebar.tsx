@@ -26,7 +26,7 @@ import { useShellPathname } from "@/lib/view-transitions"
 import { useShell } from "@/lib/workspace-context"
 import { useWorkspaceSessionStats } from "@/lib/queries/workspace-sessions"
 import { useResourcesPanel } from "@/lib/resources-panel"
-import { ResourcesPanel } from "@/components/resources/resources-panel"
+import { ResourcesPanel } from "@/components/on-demand"
 import { FolderIcon } from "lucide-react"
 import { sectionVisible, useAccountAccess } from "@/lib/account-access"
 

@@ -225,15 +225,9 @@ export async function contextLengthFor(model: string): Promise<number | null> {
  * the HTTP, the agent package owns the shapes both sides agree on.
  */
 export type {
-  Annotation,
   ChatMessage,
-  Complete,
   CompletionRequest,
   CompletionResult,
-  Plugin,
-  ToolCall,
-  ToolChoice,
-  ToolSchema,
 } from "@ucch/agent";
 
 /**

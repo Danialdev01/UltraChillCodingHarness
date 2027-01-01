@@ -2683,7 +2683,11 @@ export const toolOutputs = pgTable(
     exitCode: integer("exit_code"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("tool_outputs_thread_idx").on(t.threadId, t.createdAt)],
+  (t) => [
+    index("tool_outputs_thread_idx").on(t.threadId, t.createdAt),
+    // Deleting a chat deletes its turns, and each one looks here for its outputs.
+    index("tool_outputs_turn_idx").on(t.turnId),
+  ],
 );
 
 /**

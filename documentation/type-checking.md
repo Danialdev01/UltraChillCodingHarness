@@ -84,6 +84,14 @@ checks took 25.1 s.
 
   `PRECACHE` in `next.config.ts` and `scripts/bundle-budget.mjs` also match webpack chunk names.
   Moving the build to Turbopack is separate work.
+- **What keeps the web build short**, all in `next.config.ts` (measured 2026-12-31, 6 cores):
+  - `keepBuildKey`: in a container Next makes a new server-actions key for each build. The key is part of
+    webpack's cache version, so the cache was never used. Kept, a repeated build takes 162 s rather than 417 s.
+  - `BROWSER_ONLY` and the empty `CHUNKS` on the server: the server build leaves out Mermaid, ExcelJS and the
+    editors. Its output went from 40 MB to 15 MB, and a clean build from 417 s to about 300 s.
+  - `webpackBuildWorker`: peak memory 3.0 GB rather than 4.6 GB, in the same time.
+  - The rest of the tracing time (about 65 s) is Next reading its own server. Leaving parts of that out would
+    save about 15 s and could break at run time after an upgrade, so it is not done.
 - Turbopack has no `extensionAlias`. `turbopack.rules` in `next.config.ts` runs
   `apps/web/scripts/ts-specifiers-loader.cjs` instead, on files in `packages/protocol/src` and
   `apps/web/src/lib` that import with `.js`. A file elsewhere that does so fails with "Can't resolve './x.js'":

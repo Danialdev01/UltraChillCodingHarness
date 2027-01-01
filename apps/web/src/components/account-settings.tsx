@@ -35,7 +35,6 @@ import {
   updateName,
   updatePassword,
   type Account,
-  type Device,
 } from "@/lib/account-api"
 import { relativeTime } from "@/lib/stats-format"
 import { describeUserAgent, type DeviceKind } from "@/lib/user-agent"

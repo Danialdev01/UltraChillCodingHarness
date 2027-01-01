@@ -356,7 +356,7 @@ Index each mention on save like `note_links`, so "every page that mentions this 
   - spinners only for actions in flight;
   - warm data, never pre-render pages.
 - **Code splitting.** `components/on-demand.tsx` wraps about 20 dialogs and panels in `dynamic(..., { ssr: false })`. `lib/preload.ts` preloads them when the shell is idle, and `lib/warmup.ts` plans which data to warm.
-- **The bundle budget.** `apps/web/scripts/bundle-budget.mjs --check` fails CI if a route's gzipped first-load JS grows more than 10% over `e2e/results/bundle-baseline.json`.
+- **The bundle budget.** `apps/web/scripts/bundle-budget.mjs --check` fails CI if a route's gzipped first-load JS grows more than 10% over `e2e/results/bundle-baseline.json`, or passes the fixed `CEILINGS` in the script.
 - **PWA.** The manifest and icons always. A Serwist service worker (`app/sw.ts`) only with `NEXT_PUBLIC_PWA=1`: network-only for RSC, cache-first for static files, network-first with a 3 s timeout for pages and then `/offline`, and nothing for `/api`, `/ws` or `/collab`. `skipWaiting: false`, so the update toast decides (§5).
 
 **Files to copy or study.** Everything named above. Start with `apps/web/CLAUDE.md`, `globals.css`, `lib/color-engine.ts`, `lib/theme.ts`, `components/ui/`, `components/app-shell.tsx`, `lib/view-transitions.tsx`, `lib/ui-color-lint.test.ts`, `app/navigation.test.ts`.

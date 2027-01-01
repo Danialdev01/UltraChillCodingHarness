@@ -80,8 +80,6 @@ export type UploadRefusal =
 /** Passages put in front of a turn. */
 const TURN_HITS = 12;
 
-export class KnowledgeError extends Error {}
-
 export interface GraphModel {
   complete: Complete;
   model: string;

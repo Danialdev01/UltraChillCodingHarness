@@ -120,15 +120,6 @@ export async function refreshProviders(): Promise<ProvidersResponse> {
   return data;
 }
 
-export async function signOutProvider(id: "claude" | "codex"): Promise<void> {
-  await check(
-    await fetch(`/api/providers/${id}/credentials`, {
-      method: "DELETE",
-      credentials: "include",
-    }),
-  );
-}
-
 export async function saveDefaultProvider(provider: ProviderId | null): Promise<void> {
   await check(
     await fetch("/api/settings/default-provider", {

@@ -1,17 +1,75 @@
 {
-  "ignore": ["**/fixtures/**"],
+  "ignore": [
+    "**/fixtures/**"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "rules": {
+    "duplicates": "off"
+  },
   "workspaces": {
     ".": {
-      "entry": ["scripts/**/*.{js,mjs,cjs,ts}", "tests/**/*.ts", "vitest.*.config.ts"],
-      "ignoreDependencies": ["tsc-rs", "ws", "@playwright/test"]
+      "entry": [
+        "scripts/**/*.{js,mjs,cjs,ts}",
+        "tests/**/*.ts",
+        "vitest.*.config.ts",
+        ".optimization/bench/*.mjs"
+      ],
+      "ignoreDependencies": [
+        "tsc-rs",
+        "ws",
+        "@playwright/test",
+        "playwright-core",
+        "fastify"
+      ],
+      "ignoreBinaries": [
+        "omp"
+      ]
     },
-    "apps/desktop": { "electron-builder": false },
-    "apps/headless": { "entry": ["src/main.ts", "build.mjs"] },
-    "apps/server": { "entry": ["src/index.ts", "src/docker-gateway-main.ts", "scripts/*.ts"], "ignoreDependencies": ["playwright-core"] },
+    "apps/desktop": {
+      "entry": [
+        "src/{preload,account-preload,connect-preload}.ts"
+      ],
+      "electron-builder": false
+    },
+    "apps/server": {
+      "entry": [
+        "src/docker-gateway-main.ts",
+        "scripts/*.ts"
+      ],
+      "ignoreDependencies": [
+        "playwright-core"
+      ],
+      "ignoreBinaries": [
+        "pdftotext",
+        "pdftoppm",
+        "fish"
+      ]
+    },
     "apps/web": {
-      "entry": ["src/app/**/{page,layout,route,loading,error,not-found,template,default,global-error}.{ts,tsx}", "src/app/sw.ts", "scripts/*.{ts,mjs}"],
-      "ignoreDependencies": ["material-icon-theme"]
+      "entry": [
+        "src/app/**/{page,layout,route,loading,error,not-found,template,default,global-error}.{ts,tsx}",
+        "src/app/sw.ts",
+        "scripts/*.{ts,mjs}",
+        "src/components/ui/*.tsx",
+        "src/components/admin-connect-settings.tsx"
+      ],
+      "ignoreDependencies": [
+        "material-icon-theme"
+      ]
     },
-    "packages/*": { "entry": ["src/index.ts", "build.mjs", "src/capture-cli.ts", "src/capture-hook.ts"] }
+    "packages/browser": {
+      "ignoreBinaries": [
+        "ffprobe"
+      ]
+    },
+    "packages/*": {
+      "entry": [
+        "src/index.ts",
+        "build.mjs",
+        "src/capture-cli.ts",
+        "src/capture-hook.ts",
+        "src/done-hook.ts"
+      ]
+    }
   }
 }

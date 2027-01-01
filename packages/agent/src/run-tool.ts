@@ -1,7 +1,7 @@
 import { parseToolArguments } from "./arguments.js";
 import type { ToolCall } from "./completion.js";
 import { bindDocuments } from "./documents.js";
-import type { TurnInput } from "./loop.js";
+import type { TurnInput } from "./turn.js";
 import { namedToolset, toolByName } from "./registry.js";
 import { bindResearch } from "./research.js";
 import type { AnyTool, ToolContext, ToolImage, ToolResult } from "./tool.js";

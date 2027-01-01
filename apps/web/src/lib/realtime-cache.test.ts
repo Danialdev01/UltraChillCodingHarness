@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { DomainEvent } from "@ucch/protocol"
 
-import { BURST_MS, HERD_JITTER_MS, HERD_MS, cacheEffect, cacheSink, prefixOf } from "./realtime-cache"
+import { BURST_MS, HERD_JITTER_MS, HERD_MS, cacheEffect, cacheSink, isOldNews, prefixOf } from "./realtime-cache"
 
 const P = "33333333-3333-3333-3333-333333333333"
 const ev = (e: object) => e as DomainEvent
@@ -35,6 +35,7 @@ describe("cacheEffect", () => {
     expect(cacheEffect(ev({ type: "git.committed", projectId: P })).invalidate).toEqual([["git"]])
     expect(cacheEffect(ev({ type: "git.pushed", projectId: P })).invalidate).toEqual([["git"]])
     expect(cacheEffect(ev({ type: "thread.created", projectId: P })).invalidate).toEqual([["sessions"]])
+    expect(cacheEffect(ev({ type: "turn.started", threadId: P })).invalidate).toEqual([["sessions", "list"]])
     // A session titled by its first message: every sidebar list at once.
     expect(cacheEffect(ev({ type: "resource.changed", projectId: P, resource: "sessions" }))).toEqual({
       invalidate: [["sessions"]],
@@ -120,6 +121,19 @@ describe("turn edges", () => {
   })
 })
 
+describe("isOldNews", () => {
+  it("is what a copy read well after the event already holds, and never a live event", () => {
+    const read = 10 * 60_000
+    expect(isOldNews(read, read - 5 * 60_000)).toBe(true)
+    // Within the slack between two clocks, or after the read: read it again.
+    expect(isOldNews(read, read - 30_000)).toBe(false)
+    expect(isOldNews(read, read + 1)).toBe(false)
+    expect(isOldNews(read, undefined)).toBe(false)
+    // Never read.
+    expect(isOldNews(0, read)).toBe(false)
+  })
+})
+
 describe("cacheSink", () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
@@ -138,6 +152,27 @@ describe("cacheSink", () => {
     expect(invalidate).not.toHaveBeenCalled()
     vi.advanceTimersByTime(50)
     expect(invalidate.mock.calls).toEqual([[["tasks"]]])
+    sink.dispose()
+  })
+
+  it("says when a past event happened, unless a live one is behind the same key", () => {
+    const invalidate = vi.fn()
+    const sink = cacheSink(invalidate)
+    sink.push({ invalidate: [["sessions"], ["git"]] }, 1_000)
+    sink.push({ invalidate: [["sessions"]] }, 3_000)
+    sink.push({ invalidate: [["git"]] })
+    vi.advanceTimersByTime(BURST_MS)
+    expect(invalidate.mock.calls).toEqual([[["sessions"], 3_000], [["git"]]])
+    sink.dispose()
+  })
+
+  it("keeps a live event's deferred refetch when only a past one was flushed", () => {
+    const invalidate = vi.fn()
+    const sink = cacheSink(invalidate, () => 0)
+    sink.push({ invalidate: [], deferred: [["quotas"]] })
+    sink.push({ invalidate: [["quotas"]] }, 1_000)
+    vi.advanceTimersByTime(HERD_MS)
+    expect(invalidate.mock.calls).toEqual([[["quotas"], 1_000], [["quotas"]]])
     sink.dispose()
   })
 

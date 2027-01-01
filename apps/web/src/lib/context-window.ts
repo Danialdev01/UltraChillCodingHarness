@@ -7,14 +7,7 @@
  * rather than three magic numbers inside a className.
  */
 
-import { CONTEXT_FORCE_RATIO, CONTEXT_HANDOVER_RATIO } from "@ucch/protocol/plain";
-
-/**
- * Where OMP and the native loop fold their context mid-turn
- * (`CONTEXT_HANDOVER_RATIO`). Claude Code and Codex compact at their own
- * defaults, which their readings report (`thresholdTokens`).
- */
-export const HANDOVER_RATIO = CONTEXT_HANDOVER_RATIO;
+import { CONTEXT_FORCE_RATIO } from "@ucch/protocol/plain";
 
 /**
  * Where the session is folded next, as a share of the window: the line the

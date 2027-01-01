@@ -18,14 +18,12 @@ import {
   MinusIcon,
   UserRoundIcon,
 } from "lucide-react"
-import { TASK_PRIORITY_LABELS, TASK_STAGE_LABELS, describeSchedule } from "@ucch/protocol/plain"
+import { TASK_PRIORITY_LABELS, describeSchedule } from "@ucch/protocol/plain"
 import type { Task, TaskPriority, TaskStage } from "@ucch/protocol"
 
 import { HarnessIcon } from "@/components/harness-icon"
 import { getHarness } from "@/lib/harnesses"
 import { cn } from "@/lib/utils"
-
-export { TASK_STAGE_LABELS }
 
 const STAGE_ICONS: Record<TaskStage, { icon: React.ComponentType<{ className?: string }>; className: string }> = {
   inbox: { icon: CircleDashedIcon, className: "text-muted-foreground" },

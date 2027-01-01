@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getTableColumns, getTableName, type Table } from "drizzle-orm";
 import { codeIndexProjects, codeIndexWorkspaces, projects, workspaces } from "@ucch/db";
 import { readServerCodeIndex, type ServerCodeIndexSettings } from "@ucch/protocol";
@@ -101,7 +101,10 @@ function memoryDb() {
     update(table: Table) {
       return {
         set: (values: Record<string, unknown>) => ({
-          where: () => Promise.resolve().then(() => rowsOf(table).forEach((row) => Object.assign(row, values))),
+          where: () => {
+            const done = Promise.resolve().then(() => rowsOf(table).map((row) => Object.assign(row, values)));
+            return Object.assign(done, { returning: () => done });
+          },
         }),
       };
     },
@@ -280,6 +283,19 @@ describe("CodeIndexService", () => {
     await service.drain();
     expect(calls.some((c) => c.name === "index_repository" && c.args.async)).toBe(true);
     expect(row()).toMatchObject({ state: "ready", indexedSha: "sha2" });
+  });
+
+  it("joins a HEAD check still going, and reads the rows once for it", async () => {
+    await service.index(P1, "cloned");
+    await service.drain();
+    const select = vi.spyOn(db, "select");
+    const first = service.checkHeads();
+    expect(service.checkHeads()).toBe(first);
+    await first;
+    expect(select).toHaveBeenCalledTimes(1);
+    const next = service.checkHeads();
+    expect(next).not.toBe(first);
+    await next;
   });
 
   it("does nothing while the binary is missing or the admin switched it off", async () => {

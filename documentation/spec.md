@@ -68,6 +68,8 @@ Per member, an owner or admin can allow or refuse **creating projects** and **st
 - **New Repo**: create a repository on a connected account (`/api/git/accounts/:id/{owners,repos}`), then clone it.
 - **Empty**: a local repository with no remote.
 
+Only **Empty** asks for a project name. A **Git** project takes its repository's name, and a **New Repo** project the name given to the new repository.
+
 A **mode** (`research`, `development`, `creative_design`) is chosen too. A `development` project can also get a **dev database**: an engine and a name, created on the embedded Postgres or MariaDB as the `dev` user.
 
 A `development` project can also pick a **framework**: Laravel, Next.js, React, ASP.NET, Rust or Other. Each has a few options (runtime version, package manager, bundler, dev server, test runner, …) and a "Will set up" summary of what it adds: runtime versions, command buttons, the preview port and the first download size. For an Empty or New Repo project a **Generate starter** switch runs the framework's own generator before the first commit; for a Git source the repository's own requirements win over the choices. What is set up lives in `.agent/framework.json`, `.agent/runtimes.json` and `.agent/commands.json`, so it travels with the repository. A starter that fails is reported as a toast and the project is created without it.

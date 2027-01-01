@@ -7,8 +7,8 @@ import { useQueryClient } from "@tanstack/react-query"
 import { PanelScope } from "@/components/files-panel"
 import { DashboardPending } from "@/components/dashboard-pending"
 import { ProjectSkeleton } from "@/components/page-skeletons"
-import { ProjectWorkspace } from "@/components/project-workspace"
 import { MAIN_CONTENT_ID } from "@/components/skip-link"
+import { useWorkspaceComponent } from "@/lib/load-workspace"
 import { pageInFrom, playPageIn } from "@/lib/motion"
 import { projectQueries } from "@/lib/queries/project-data"
 import { qk } from "@/lib/query-keys"
@@ -29,7 +29,8 @@ interface Pane {
 }
 
 type Show = (project: Project, session?: ProjectSession) => void
-const StageContext = React.createContext<Show | null>(null)
+/** How a session's route hands its session to the stage (`components/session-pane.tsx`). */
+export const StageContext = React.createContext<Show | null>(null)
 
 let visits = 0
 
@@ -147,7 +148,7 @@ export function WorkspacePage({ children }: { children: React.ReactNode }) {
         {panes.map((pane) => (
           <React.Activity key={pane.key} mode={pane === active ? "visible" : "hidden"}>
             <PanelScope panelKey={pane.key}>
-              <ProjectWorkspace panelKey={pane.key} project={pane.project} session={pane.session} />
+              <PaneWorkspace pane={pane} />
             </PanelScope>
           </React.Activity>
         ))}
@@ -156,14 +157,12 @@ export function WorkspacePage({ children }: { children: React.ReactNode }) {
   )
 }
 
-/**
- * What a session's route renders: the project and session it has checked,
- * handed to the stage before the first paint. The skeleton is what the server
- * sends on a hard load, until then.
- */
-export function SessionPane({ project, session }: { project: Project; session?: ProjectSession }) {
-  const show = React.useContext(StageContext)
-  if (!show) throw new Error("SessionPane must be rendered inside <WorkspacePage>.")
-  React.useLayoutEffect(() => show(project, session), [show, project, session])
-  return <ProjectSkeleton />
+/** A session's view, or its skeleton while the code for one is still arriving. */
+function PaneWorkspace({ pane }: { pane: Pane }) {
+  const ProjectWorkspace = useWorkspaceComponent()
+  return (
+    <React.Suspense fallback={<ProjectSkeleton />}>
+      <ProjectWorkspace panelKey={pane.key} project={pane.project} session={pane.session} />
+    </React.Suspense>
+  )
 }

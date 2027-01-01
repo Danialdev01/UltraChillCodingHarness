@@ -12,7 +12,6 @@ import { ProjectGroupHeader } from "@/components/session-sidebar/project-group"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useRealtime } from "@/lib/realtime"
 import { useQueryClient } from "@tanstack/react-query"
 import { prefetchSessions } from "@/lib/preload"
@@ -50,7 +49,7 @@ import { useInvalidate } from "@/lib/use-invalidate"
 import { useNewSession } from "@/lib/use-new-session"
 import { useMinuteClock } from "@/lib/uptime"
 import { cn } from "@/lib/utils"
-import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
+import { useTransitionRouter } from "@/lib/view-transitions"
 import { useWorkspaceHash } from "@/lib/workspace-context"
 import { useMe } from "@/lib/workspace-context"
 import { useAccountAccess } from "@/lib/account-access"
@@ -483,39 +482,5 @@ function EmptyState({
         )
       )}
     </div>
-  )
-}
-
-export function IconAction({
-  label,
-  onClick,
-  disabled,
-  children,
-  className,
-}: {
-  label: string
-  onClick?: () => void
-  disabled?: boolean
-  children: React.ReactNode
-  className?: string
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClick}
-            disabled={disabled}
-            aria-label={label}
-            className={className}
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipContent side="bottom">{label}</TooltipContent>
-    </Tooltip>
   )
 }

@@ -21,8 +21,7 @@
  *    tool (`model-routing.ts`, `widgets.ts`) and are added only where it is
  *    offered.
  */
-import type { CliProviderId } from "./events.js";
-import type { ReasoningEffort } from "./commands.js";
+import type { CliProviderId, ReasoningEffort } from "./basics.js";
 
 /**
  * How every reply in the chat is written. Its own constant because the

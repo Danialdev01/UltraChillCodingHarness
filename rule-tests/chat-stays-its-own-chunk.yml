@@ -1,0 +1,8 @@
+id: chat-stays-its-own-chunk
+valid:
+  - 'import type { BrowserReference } from "@/components/project-chat"'
+  - 'const load = () => import("@/components/project-workspace")'
+  - 'import { ProjectChatInput } from "@/components/project-chat-input"'
+invalid:
+  - 'import { ProjectWorkspace } from "@/components/project-workspace"'
+  - 'import { ProjectChat, type BrowserReference } from "@/components/project-chat"'

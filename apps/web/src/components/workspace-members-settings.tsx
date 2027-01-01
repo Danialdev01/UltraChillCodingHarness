@@ -73,7 +73,7 @@ export function WorkspaceMembersSettings({
   currentUserId: string
 }) {
   // Cached, and refreshed live when anyone changes the membership (R2/R3).
-  const [members, setMembers, load, loadState] = useCachedState<WorkspaceMember[]>(
+  const [members, , load, loadState] = useCachedState<WorkspaceMember[]>(
     qk.members.list(workspace.id),
     () => listMembers(workspace.id),
     { persist: true },

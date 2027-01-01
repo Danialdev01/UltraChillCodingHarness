@@ -91,11 +91,6 @@ export function outstandingWork(input: {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
-/** True when something is still under way: the session is not finished. */
-export function stillWorking(work: OutstandingWork): boolean {
-  return work.agents.length > 0 || work.undelivered > 0
-}
-
 /**
  * What is left, in a line: "1 subagent still working · 1 command ended
  * without a result". Null when nothing is.

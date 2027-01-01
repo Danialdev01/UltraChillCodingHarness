@@ -19,7 +19,6 @@ import type { NodeStore, ReplicaRow } from "./store.js";
 
 /** A copy is `in_sync` while its last sync is this recent and this little is waiting. */
 export const IN_SYNC_MS = 60_000;
-export const IN_SYNC_BYTES = 50 * 1024 * 1024;
 const PAGE = 2_000;
 
 export interface ReplicaEndpoint {

@@ -38,7 +38,7 @@ import {
 } from "@/lib/files-api"
 import { targetOf, type ProjectTarget } from "@/lib/project-target"
 import { startFileTiming } from "@/lib/editor-timing"
-import { fileDocumentName, warmCollabDocument } from "@/lib/collab"
+import { fileDocumentName, warmDocument } from "@/lib/collab-name"
 import { saveData } from "@/components/prefetch"
 import { projectQueries, treeKey } from "@/lib/queries/project-data"
 import { qk } from "@/lib/query-keys"
@@ -52,8 +52,6 @@ import { codeReference, type CodeReference } from "@/lib/code-chat"
 import { panelKeyOf, PanelStore, unsavedPaths, type Sidebar, type ViewMode } from "@/lib/panel-state"
 import { timeOpening } from "@/lib/vitals"
 
-
-export type { FileNode as Node }
 
 /** The transfer type a row drag carries, so a folder ignores anything else dropped on it. */
 export const DRAG_TYPE = "application/x-ucch-file"
@@ -702,7 +700,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       // The shared copy too, so the editor is live on the click rather than after it.
       // Only for a file not already open: an open one has its copy.
       if (project && !store.get(key).tabs.includes(path)) {
-        warmCollabDocument(fileDocumentName(project.id, project.sessionHash, path))
+        warmDocument(fileDocumentName(project.id, project.sessionHash, path))
       }
       if (store.get(key).buffers[path] !== undefined) return
       readingAhead.current = true

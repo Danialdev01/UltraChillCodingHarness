@@ -3,7 +3,7 @@
 import * as React from "react"
 import { CheckIcon, Loader2Icon, PencilIcon, PlusIcon, StarIcon, TrashIcon, WalletIcon, XIcon } from "lucide-react"
 
-import { OpenRouterMark } from "@/components/brand-marks"
+import { KindTile } from "@/components/kind-tile"
 import { InlineError } from "@/components/layout/inline-error"
 import { Button } from "@/components/ui/button"
 import { NativeSelect } from "@/components/ui/native-select"
@@ -33,25 +33,6 @@ const fieldClass = cn(
   "focus-visible:border-ring focus-visible:ring-ring focus-visible:ring-3 disabled:opacity-50",
   "aria-invalid:border-destructive",
 )
-
-/** A kind's tile: OpenRouter's own mark, AnonRouter's initials. */
-export function KindTile({ kind, className }: { kind: ModelKeyKind; className?: string }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "bg-background text-foreground flex size-8 shrink-0 items-center justify-center rounded-md border",
-        className,
-      )}
-    >
-      {kind === "openrouter" ? (
-        <OpenRouterMark className="size-4" />
-      ) : (
-        <span className="text-[11px] font-semibold tracking-tight">AR</span>
-      )}
-    </span>
-  )
-}
 
 /**
  * Providers -> Custom -> Named keys.

@@ -30,6 +30,9 @@ enforces the mechanical parts.
   them and keeps the last 3 mounted (1 on a phone), hidden with `Activity`.
   A session's route only checks access and hands over through `SessionPane`.
   Limits and address rules are in `lib/session-stage.ts`.
+  The chat is a chunk of its own, out of the other pages' first load: a session route brings it
+  (`session-pane.tsx`), any other page takes it with `loadWorkspace()` (`lib/load-workspace.ts`).
+  Import a type from it, never a value; `pnpm lint:ast` checks.
   - Coming back to a session runs every effect in it again. An effect that
     resets state or adds to the draft uses `useEffectOnChange`. A subscription
     that must keep listening while hidden uses `park`/`unpark`.
@@ -55,5 +58,9 @@ enforces the mechanical parts.
 - **Preload data, never pages.** `lib/warmup.ts` plans it within a small budget and
   `lib/preload.ts` fetches it. A new per-project list belongs in
   `lib/queries/project-data.ts`; a new large `dynamic()` import belongs in `CHUNKS`.
+- **A small thing in a large file costs every page the file.** Give an indicator, tile or hook that the
+  shell uses its own module. `scripts/bundle-budget.mjs --check` holds each route under a ceiling.
+- **Libraries only a browser runs** (`await import()` in an effect or a click) go in `BROWSER_ONLY` in
+  `next.config.ts`, or the server build compiles and traces them too.
   Do not warm modules that import global CSS.
 - `next dev` does not prefetch, so judge speed on `npm run build && npm start`.

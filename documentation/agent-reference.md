@@ -102,7 +102,7 @@ write; the pen in the path bar switches to the source. YAML frontmatter is kept 
 `pnpm lint` runs Oxlint with `@cloudflare/oxlint-config`, type-aware via tsrs ([oxlint.config.ts](../oxlint.config.ts)); CI runs it.
 The rules that failed on adoption are temporarily off in `failingOnAdoption`; take them on one rule at a time.
 `SMOKE_DATABASE_URL=<empty scratch database> pnpm smoke:server` packages the server as the Dockerfile does and starts it; run it after changing dependencies, build scripts or migrations, as tests and types resolve packages the image does not have. A package imported anywhere in the server's bundle must be in `apps/server/package.json` (`scripts/bundle-node.mjs` fails the build otherwise), even when Knip calls it unused.
-`pnpm lint:ast` checks project conventions. Run `pnpm deps:check` for import boundaries, `pnpm clones` for new duplication, `pnpm knip` for unused code and `pnpm lint:debt` for disabled rules by cost.
+`pnpm lint:ast` checks project conventions. Run `pnpm deps:check` for import boundaries, `pnpm clones` for new duplication, `pnpm knip` for unused code (CI fails on it; an export used in its own file is not counted) and `pnpm lint:debt` for disabled rules by cost.
 Type-aware rules need workspace packages linked: run `pnpm install` first, or imports read as `any`.
 
 ## Live metrics

@@ -8,9 +8,8 @@ import type { DbTarget } from "./db-manager/adapter.js";
  * routes read as they always did: test the credentials, list what is there.
  */
 export type ProbeTarget = DbTarget;
-export { DbConnectError as ProbeError } from "./db-manager/adapter.js";
 
-/** Connects, runs a trivial query, and disconnects. Throws `ProbeError` on any failure. */
+/** Connects, runs a trivial query, and disconnects. Throws `DbConnectError` on any failure. */
 export function probe(target: ProbeTarget): Promise<void> {
   return adapterFor(target, null).ping();
 }

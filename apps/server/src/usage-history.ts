@@ -111,13 +111,6 @@ function add(into: UsageDayFigures, more: UsageDayFigures): void {
   for (const key of FIGURE_KEYS) into[key] = (into[key] ?? 0) + (more[key] ?? 0);
 }
 
-/** Keeps only the figures, whatever else the object carries. */
-function figuresOf(from: UsageDayFigures): UsageDayFigures {
-  const out = zero();
-  add(out, from);
-  return out;
-}
-
 function turnFigures(row: UsageTurnRow): UsageDayFigures {
   const usage = row.usage;
   const input = usage?.inputTokens ?? 0;

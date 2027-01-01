@@ -507,6 +507,11 @@
   animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
+/* In a shut panel nobody sees the pulse, but the browser would still draw it. */
+[inert] .ucch-skeleton {
+  animation: none;
+}
+
 /* The agent icon on a project row: it shakes while a turn is running, then
    holds green for a few seconds once the work is done. The colour change is
    what carries the meaning, so it survives reduced motion; the shake does not. */
@@ -1214,23 +1219,33 @@
     right: 0;
     width: 180px;
     height: 180px;
+    overflow: hidden;
     pointer-events: none;
 }
 
+/* Each moving part is an SVG of its own over the last, not a group in one:
+   the browser then draws it once and only moves it, where a group inside an
+   SVG has the whole picture, noise filter included, drawn again every frame.
+   So the pivots are in the box's own pixels. */
+.ucch-sun > svg {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: visible;
+}
+
 .ucch-sun-surface {
-    transform-box: fill-box;
-    transform-origin: center;
+    transform-origin: 168px 12px;
     animation: ucch-sun-turn 54s linear infinite;
 }
 
 .ucch-sun-flare {
-    transform-box: fill-box;
-    transform-origin: right center;
+    transform-origin: 132px 21px;
     animation: ucch-sun-curl 4.6s ease-in-out -1.4s infinite alternate;
 }
 
 .ucch-sun-flare-low {
-    transform-origin: center top;
+    transform-origin: 167.45px 44px;
     animation: ucch-sun-lift 5.8s ease-in-out -4s infinite alternate;
 }
 

@@ -76,11 +76,8 @@ import {
   type Attachment,
 } from "@/lib/attachments";
 import { UploadTracker } from "@/lib/upload-tracker";
-import {
-  AttachmentPreviewDialog,
-  type PreviewableAttachment,
-} from "@/components/attachment-preview";
-import { ImageEditorDialog } from "@/components/on-demand";
+import type { PreviewableAttachment } from "@/components/attachment-preview";
+import { AttachmentPreviewDialog, ImageEditorDialog } from "@/components/on-demand";
 import { useVoiceInput } from "@/lib/use-voice-input";
 import { insertTranscript } from "@/lib/voice-transcribe";
 import { discardUpload, stageLink, stageUpload } from "@/lib/uploads-api";
@@ -140,7 +137,7 @@ import {
   rememberLastProvider,
 } from "@/lib/model-preference";
 import { ProviderSelect, useAccounts, useProviders } from "@/components/provider-picker";
-import { AntigravityQuotaIndicator } from "@/components/antigravity-settings";
+import { AntigravityQuotaIndicator } from "@/components/antigravity-quota";
 import { ChoicePromptCard } from "@/components/choice-prompt";
 import { PausedBySidebar, PausedCard, ResumeCard } from "@/components/resume-card";
 import { describeRetry } from "@/lib/session-sidebar";
@@ -323,6 +320,9 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * cannot be opened twice over itself.
    */
   const [previewing, setPreviewing] = useState<PreviewableAttachment | null>(null);
+  // Mounted from the first preview on, and then kept, so it can animate shut.
+  const [previewed, setPreviewed] = useState(false);
+  if (previewing && !previewed) setPreviewed(true);
   /**
    * The image being drawn on or cropped, or null.
    *
@@ -396,7 +396,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * subscription that is already open (`openThread`), and an open file the
    * model rewrote is reread underneath the editor.
    */
-  const { workspaces, me } = useShell();
+  const { me } = useShell();
   const { noteChanged, tree, setMode: setView, openFile } = useFilesPanel();
   const noteChangedRef = useRef(noteChanged);
   noteChangedRef.current = noteChanged;
@@ -1968,18 +1968,15 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * fix"). Sending goes through the draft, so it is the same `send` as the
    * button: set the text, then send once it has landed.
    */
-  const [widgetsEnabled, setWidgetsEnabled] = useState(true);
-  useEffect(() => {
-    if (!project.workspaceId) return;
-    let live = true;
-    fetchHarnessSettings(project.workspaceId).then(
-      (settings) => live && setWidgetsEnabled(settings.agent.widgets?.enabled !== false),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [project.workspaceId]);
+  const { data: widgetsEnabled = true } = useQuery({
+    // The copy the new session defaults read (`lib/session-defaults.ts`), read again at each visit.
+    queryKey: qk.workspaceSettings(project.workspaceId ?? ""),
+    queryFn: () => fetchHarnessSettings(project.workspaceId!),
+    enabled: Boolean(project.workspaceId),
+    select: (settings) => settings.agent.widgets?.enabled !== false,
+    staleTime: 0,
+    retry: false,
+  });
   // The queued send, once every upload has settled. Runs after the render
   // that put the staged chips in `attachments`, so `send` composes with them.
   useEffect(() => {
@@ -3309,18 +3306,20 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       {/* One dialog for the panel, opened by a message tag or a composer chip.
           Mounted here rather than inside either so it is not unmounted by the
           list re-rendering underneath it. */}
-      <AttachmentPreviewDialog
-        hash={project.hash}
-        attachment={previewing}
-        onClose={() => setPreviewing(null)}
-        onEdit={(source) => {
-          setPreviewing(null);
-          // Opened from a composer chip, the edit replaces that chip; opened
-          // from a sent message, it becomes a new attachment.
-          const chip = attachments.find((a) => a.uploadId && a.uploadId === source.uploadId);
-          setEditing({ source, replaceId: chip?.id ?? null });
-        }}
-      />
+      {previewed && (
+        <AttachmentPreviewDialog
+          hash={project.hash}
+          attachment={previewing}
+          onClose={() => setPreviewing(null)}
+          onEdit={(source) => {
+            setPreviewing(null);
+            // Opened from a composer chip, the edit replaces that chip; opened
+            // from a sent message, it becomes a new attachment.
+            const chip = attachments.find((a) => a.uploadId && a.uploadId === source.uploadId);
+            setEditing({ source, replaceId: chip?.id ?? null });
+          }}
+        />
+      )}
       <ImageEditorDialog
         hash={project.hash}
         source={editing?.source ?? null}

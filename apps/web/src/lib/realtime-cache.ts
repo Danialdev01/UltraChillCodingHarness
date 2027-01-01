@@ -116,6 +116,9 @@ export function cacheEffect(event: DomainEvent): CacheEffect {
     // for the project list's counts and dots, waits and spreads out.
     case "thread.created":
       return { invalidate: [qk.sessions.all], deferred: [qk.bootstrap()] }
+    // Its row says it is running. The sidebar draws that from the event itself.
+    case "turn.started":
+      return { invalidate: [[...qk.sessions.all, "list"]] }
     // A turn's end also moves its account's usage.
     case "agent.turn_completed":
     case "agent.turn_failed":
@@ -164,6 +167,18 @@ export function prefixOf(key: QueryKey): QueryKey {
   return key[0] === "bootstrap" ? ["bootstrap"] : key
 }
 
+/** How far apart the server's clock and this one may be before a past event is misjudged. */
+const CLOCK_SLACK_MS = 60_000
+
+/**
+ * Whether a copy read at `readAt` already holds what happened at `at`.
+ * Opening a chat reads its last turns back, and their ends are not news to
+ * lists read since: without this every chat opened read them all again.
+ */
+export function isOldNews(readAt: number, at: number | undefined): boolean {
+  return at !== undefined && readAt - at > CLOCK_SLACK_MS
+}
+
 /** Other invalidations wait this long for the rest of their burst. */
 export const BURST_MS = 200
 
@@ -184,39 +199,48 @@ export const HERD_JITTER_MS = 2000
  * the keys arriving inside it go with it. The window does not restart, so
  * a steady stream of turn ends still refetches every few seconds, never
  * more often than every `HERD_MS`.
+ *
+ * `at` is for events read back from a thread's history: when the newest
+ * one behind a key happened, for `isOldNews`. A key any live event is
+ * behind comes without it: that is news whatever the two clocks say.
  */
-export function cacheSink(invalidate: (key: QueryKey) => void, random: () => number = Math.random) {
-  const soon = new Map<string, QueryKey>()
-  const later = new Map<string, QueryKey>()
+export function cacheSink(invalidate: (key: QueryKey, at?: number) => void, random: () => number = Math.random) {
+  type Stale = { key: QueryKey; at: number }
+  const soon = new Map<string, Stale>()
+  const later = new Map<string, Stale>()
   let soonTimer: ReturnType<typeof setTimeout> | undefined
   let laterTimer: ReturnType<typeof setTimeout> | undefined
 
-  const add = (into: Map<string, QueryKey>, keys: QueryKey[] | undefined) => {
-    for (const key of (keys ?? []).map(prefixOf)) into.set(JSON.stringify(key), key)
+  const add = (into: Map<string, Stale>, keys: QueryKey[] | undefined, at: number) => {
+    for (const key of (keys ?? []).map(prefixOf)) {
+      const id = JSON.stringify(key)
+      into.set(id, { key, at: Math.max(at, into.get(id)?.at ?? -Infinity) })
+    }
   }
+  const tell = ({ key, at }: Stale) => (at === Infinity ? invalidate(key) : invalidate(key, at))
   const flushSoon = () => {
-    for (const [id, key] of soon) {
-      invalidate(key)
+    for (const [id, stale] of soon) {
+      tell(stale)
       // Refetched now: the window has nothing left to do for it.
-      later.delete(id)
+      if ((later.get(id)?.at ?? -Infinity) <= stale.at) later.delete(id)
     }
     soon.clear()
   }
   const flushLater = () => {
     laterTimer = undefined
-    for (const key of later.values()) invalidate(key)
+    for (const stale of later.values()) tell(stale)
     later.clear()
   }
 
   return {
-    push(effect: CacheEffect): void {
+    push(effect: CacheEffect, at = Infinity): void {
       if (effect.invalidate.length) {
-        add(soon, effect.invalidate)
+        add(soon, effect.invalidate, at)
         clearTimeout(soonTimer)
         soonTimer = setTimeout(flushSoon, BURST_MS)
       }
       if (effect.deferred?.length) {
-        add(later, effect.deferred)
+        add(later, effect.deferred, at)
         laterTimer ??= setTimeout(flushLater, HERD_MS + random() * HERD_JITTER_MS)
       }
     },

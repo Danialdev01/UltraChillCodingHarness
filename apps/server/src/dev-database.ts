@@ -6,7 +6,6 @@ import {
   PROJECT_MODE_LABELS,
   type DatabaseEngine,
   type DomainEvent,
-  type ProjectDatabase,
 } from "@ucch/protocol";
 import { MAX_INSTRUCTIONS_BYTES, MAX_KNOWLEDGE_ENTRIES, renderKnowledge } from "@ucch/agent";
 import { adapterFor as defaultAdapterFor, type DbAdapter, type DbTarget } from "./db-manager/index.js";

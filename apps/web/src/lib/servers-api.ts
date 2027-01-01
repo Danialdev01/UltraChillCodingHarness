@@ -5,8 +5,6 @@
 
 import { ApiError } from "@/lib/connect-api"
 
-export { needsReauth } from "@/lib/connect-api"
-
 export interface NodeCapacity {
   diskTotal: number
   diskFree: number

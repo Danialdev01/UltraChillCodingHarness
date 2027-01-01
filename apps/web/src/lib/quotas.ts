@@ -32,13 +32,6 @@ export type SessionQuota =
 
 export type SessionQuotas = Record<QuotaProvider, SessionQuota>;
 
-/** The order the rail draws them in, top to bottom, with the two-letter tag each bar wears. */
-export const QUOTA_PROVIDERS: ReadonlyArray<{ id: QuotaProvider; label: string; tag: string }> = [
-  { id: "claude", label: "Claude Code", tag: "CC" },
-  { id: "codex", label: "Codex", tag: "CX" },
-  { id: "native", label: "OpenRouter", tag: "OR" },
-];
-
 /**
  * The window the bar draws.
  *

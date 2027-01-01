@@ -291,6 +291,23 @@ describe("UcchClient history", () => {
     expect(client.events.map((row) => row.event.type)).toEqual(["user.message"])
   })
 
+  it("says which events were read back, and counts the answer to a command as news", async () => {
+    const { client, socket } = await readyClient()
+    const THREAD = "44444444-4444-4444-4444-444444444444"
+    const heard: Array<[number | null, boolean]> = []
+    client.onEvent(({ seq }, replayed) => heard.push([seq, replayed]))
+    const at = "2026-01-01T00:00:00.000Z"
+    const event = { type: "user.message", threadId: THREAD, text: "hi" }
+    for (const frame of [
+      { kind: "replay", subscriptionId: "0", events: [{ seq: 0, at, projectId: PROJECT, event }], done: true },
+      { kind: "push", subscriptionId: "0", seq: 1, at, event },
+      { kind: "ack", id: "9", events: [{ id: "2", seq: 2, projectId: PROJECT, threadId: THREAD, createdAt: at, event }] },
+    ]) {
+      socket.onmessage!({ data: JSON.stringify(frame) })
+    }
+    expect(heard).toEqual([[0, true], [1, false], [2, false]])
+  })
+
   it("tells its change listeners once a frame", async () => {
     vi.useFakeTimers()
     try {

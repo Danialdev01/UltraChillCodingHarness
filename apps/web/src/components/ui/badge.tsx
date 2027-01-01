@@ -33,13 +33,4 @@ function Badge({
   return <span data-slot="badge" className={cn(badgeVariants({ tone }), className)} {...props} />
 }
 
-/** The marker on anything whose feature has not landed yet. */
-function SoonBadge({ className }: { className?: string }) {
-  return (
-    <Badge tone="outline" className={className}>
-      Soon
-    </Badge>
-  )
-}
-
-export { Badge, SoonBadge, badgeVariants }
+export { Badge, badgeVariants }

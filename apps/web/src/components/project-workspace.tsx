@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation"
 import { useQueryClient } from "@tanstack/react-query"
 import { ArrowLeftIcon } from "lucide-react"
 
-import { FrameworkSuggestion } from "@/components/framework-settings"
+import { FrameworkSuggestion } from "@/components/framework-suggestion"
 import { ChatDock, ChatPortal } from "@/components/chat-dock"
 import { useCurrentProject, useFilesPanel, type ViewMode } from "@/components/files-panel"
 import type { DocLocation } from "@/components/notes/notes-workspace"

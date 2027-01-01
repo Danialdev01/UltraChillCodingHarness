@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic"
 
-import { TreeRowsSkeleton } from "@/components/page-skeletons"
+import { ListRowsSkeleton, TreeRowsSkeleton } from "@/components/page-skeletons"
 import { Skeleton } from "@/components/ui/skeleton"
 
 /**
@@ -20,7 +20,8 @@ import { Skeleton } from "@/components/ui/skeleton"
  * The boot preload (`lib/preload.ts`) loads them all (`ON_DEMAND`), so the
  * first click finds them there.
  *
- * `ssr: false` because none of them is open in a server render.
+ * `ssr: false` because none of them is open in a server render -- except a
+ * section's own list in the sidebar, which its page is sent with.
  */
 
 const loaders = {
@@ -44,6 +45,11 @@ const loaders = {
   s3Store: () => import("@/components/resources/s3-store-dialog"),
   resourceName: () => import("@/components/resources/name-dialog"),
   knowledgeBase: () => import("@/components/knowledge/knowledge-base-dialog"),
+  attachmentPreview: () => import("@/components/attachment-preview"),
+  connectionsPanel: () => import("@/components/database/connections-panel"),
+  sshHostsPanel: () => import("@/components/terminal/ssh-hosts-panel"),
+  knowledgePanel: () => import("@/components/knowledge/knowledge-panel"),
+  resourcesPanel: () => import("@/components/resources/resources-panel"),
   imageEditor: () => import("@/components/image-editor-dialog"),
   filesTree: () => import("@/components/files-tree"),
 }
@@ -68,6 +74,7 @@ export const SshHostDialog = dynamic(() => loaders.sshHost().then((m) => m.SshHo
 export const S3StoreDialog = dynamic(() => loaders.s3Store().then((m) => m.S3StoreDialog), { ssr: false })
 export const NameDialog = dynamic(() => loaders.resourceName().then((m) => m.NameDialog), { ssr: false })
 export const KnowledgeBaseDialog = dynamic(() => loaders.knowledgeBase().then((m) => m.KnowledgeBaseDialog), { ssr: false })
+export const AttachmentPreviewDialog = dynamic(() => loaders.attachmentPreview().then((m) => m.AttachmentPreviewDialog), { ssr: false })
 export const ImageEditorDialog = dynamic(() => loaders.imageEditor().then((m) => m.ImageEditorDialog), { ssr: false })
 
 /** Rows of a picker list while its chunk is on the way. */
@@ -103,3 +110,11 @@ export const SearchPanel = dynamic(() => loaders.search().then((m) => m.SearchPa
     </div>
   ),
 })
+
+// -- One section's list in the sidebar, for the other sections to do without --
+
+const sectionLoading = () => <ListRowsSkeleton className="px-4 py-2" />
+export const ConnectionsPanel = dynamic(() => loaders.connectionsPanel().then((m) => m.ConnectionsPanel), { loading: sectionLoading })
+export const SshHostsPanel = dynamic(() => loaders.sshHostsPanel().then((m) => m.SshHostsPanel), { loading: sectionLoading })
+export const KnowledgePanel = dynamic(() => loaders.knowledgePanel().then((m) => m.KnowledgePanel), { loading: sectionLoading })
+export const ResourcesPanel = dynamic(() => loaders.resourcesPanel().then((m) => m.ResourcesPanel), { loading: sectionLoading })

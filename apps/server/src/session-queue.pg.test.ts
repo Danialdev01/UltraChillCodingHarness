@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { events, openDatabase, projects, runMigrations, sessionQueues, threads, users, workspaces, type Database } from "@ucch/db";
+import { openDatabase, projects, runMigrations, sessionQueues, threads, users, workspaces, type Database } from "@ucch/db";
 import type { DomainEvent } from "@ucch/protocol";
 import { EventBus } from "./bus.js";
 import { EventStore } from "./eventstore.js";

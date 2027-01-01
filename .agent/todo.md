@@ -30,20 +30,7 @@ _Nothing here._
 
 _Nothing here._
 
-## Done (18)
-
-### Update the sidebar item
-
-<!-- task:3d40e979-728e-4c14-bf32-50ccf67ab93c -->
-- stage: done · status: idle · updated: 2026-12-24T09:06:23.791Z
-
-Remove the CC/CX/{harnness type} beside the icon.  
-replace the branch indicator into device indicator. there is 3 types. Cloud, Hybrid, or {Device name}(Native). refer the example.
-
-References:
-
-- ![ArcoLinux_2026-12-22_19-13-48.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-13-48.png)
-- ![ArcoLinux_2026-12-22_19-16-09.png](references/todo/3d40e979-728e-4c14-bf32-50ccf67ab93c/ArcoLinux_2026-12-22_19-16-09.png)
+## Done (12)
 
 ### Performance increase
 
@@ -291,49 +278,6 @@ References:
 
 - ![ArcoLinux_2026-12-24_17-35-43.png](references/todo/cb62edbc-0094-489d-81b8-00b903069c2b/ArcoLinux_2026-12-24_17-35-43.png)
 - ![ArcoLinux_2026-12-24_17-35-30.png](references/todo/cb62edbc-0094-489d-81b8-00b903069c2b/ArcoLinux_2026-12-24_17-35-30.png)
-
-### Remove the workspace ai sub for team.
-
-<!-- task:955b0ac0-ec33-4325-bd78-bc4520cdcb8f -->
-- stage: done · status: idle · updated: 2026-12-24T09:06:22.207Z
-
-.
-
-### Fix the task is not running but it says its running.
-
-<!-- task:faa4efee-80c3-4a35-a80f-85f27abe6d15 -->
-- stage: done · status: idle · updated: 2026-12-24T09:06:20.572Z
-
-If the device running the application resource limit is reached. set the status as queued. make it yellow like pause but set it as queued.
-
-References:
-
-- ![ArcoLinux_2026-12-20_11-13-40.png](references/todo/faa4efee-80c3-4a35-a80f-85f27abe6d15/ArcoLinux_2026-12-20_11-13-40.png)
-
-### Make it so that the /metrics api function knows everything
-
-<!-- task:24b179c6-4c60-4a99-9e20-cdf1c97cce0e -->
-- stage: done · status: idle · updated: 2026-12-24T09:06:19.040Z
-
-I can give the /metrics api to my ai agent for it to debug my system logs and usage. i want it to have all available resources and logs to improve the quality of the application. I want it to have the production data. But all of it is mostly read only for now.
-
-### Make it so that every planned item after done it will be archived.
-
-<!-- task:19957258-a745-4757-a124-7efe9526c619 -->
-- stage: done · status: idle · updated: 2026-12-24T09:06:17.687Z
-
-All done item that is draged from the progress to done inside the kanban will have a waiting period of 1 week, then it will be stored inside the system log. it will store the title, description, project name, and when is the task completed. it will store the info in a log file. its for future reference.
-
-### Fix inside the ai provider section the layout is broken.
-
-<!-- task:fee447c4-8a97-416f-9302-ad663fca7010 -->
-- stage: done · status: idle · updated: 2026-12-24T09:06:16.023Z
-
-.
-
-References:
-
-- ![ArcoLinux_2026-12-18_15-57-59.png](references/todo/fee447c4-8a97-416f-9302-ad663fca7010/ArcoLinux_2026-12-18_15-57-59.png)
 
 ### inside the /task/planned page, for the planned item, make it so that i can multi select items then i can set when will they start create new session and complete the tasks.
 

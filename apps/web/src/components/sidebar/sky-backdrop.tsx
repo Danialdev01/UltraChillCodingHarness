@@ -342,47 +342,61 @@ function resolveColour(from: Element, variable: string): RGB | null {
 
 // -- The light-mode sun --------------------------------------------------------
 
+const SUN_LAYER = { viewBox: "0 0 180 180", width: 180, height: 180, focusable: false } as const
+
 function CornerSun() {
   const id = React.useId()
   return (
-    <svg className="ucch-sun hidden light:block" viewBox="0 0 180 180" aria-hidden focusable="false">
-      <defs>
-        <radialGradient id={`${id}-corona`}>
-          <stop offset=".42" stopColor="#ffb34d" stopOpacity=".55" />
-          <stop offset=".53" stopColor="#ffc56c" stopOpacity=".22" />
-          <stop offset="1" stopColor="#ffda96" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={`${id}-limb`}>
-          <stop offset="0" stopColor="#fff2ab" stopOpacity=".55" />
-          <stop offset=".72" stopColor="#ffdd85" stopOpacity=".14" />
-          <stop offset=".95" stopColor="#df691c" stopOpacity=".34" />
-          <stop offset="1" stopColor="#ffe398" stopOpacity=".9" />
-        </radialGradient>
-        <filter id={`${id}-granules`} colorInterpolationFilters="sRGB">
-          <feTurbulence type="fractalNoise" baseFrequency=".18 .24" numOctaves="3" seed="14" />
-          <feColorMatrix type="saturate" values="0" />
-          <feComponentTransfer>
-            <feFuncR type="table" tableValues=".63 .83 .99 1 1" />
-            <feFuncG type="table" tableValues=".22 .38 .63 .83 .95" />
-            <feFuncB type="table" tableValues=".05 .08 .18 .41 .70" />
-            <feFuncA type="linear" slope="0" intercept="1" />
-          </feComponentTransfer>
-          <feComposite in2="SourceGraphic" operator="in" />
-        </filter>
-      </defs>
-      <g transform="translate(168 12)">
-        <circle r="96" fill={`url(#${id}-corona)`} />
-        <g className="ucch-sun-flare" fill="#f8ad52">
+    <div className="ucch-sun hidden light:block">
+      <svg {...SUN_LAYER}>
+        <defs>
+          <radialGradient id={`${id}-corona`}>
+            <stop offset=".42" stopColor="#ffb34d" stopOpacity=".55" />
+            <stop offset=".53" stopColor="#ffc56c" stopOpacity=".22" />
+            <stop offset="1" stopColor="#ffda96" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <circle cx="168" cy="12" r="96" fill={`url(#${id}-corona)`} />
+      </svg>
+      <svg {...SUN_LAYER} className="ucch-sun-flare">
+        <g transform="translate(168 12)" fill="#f8ad52">
           <path d="M-41 -4 C-47 1 -54 4 -51 11 C-49 17 -43 13 -38 22 L-36 18 C-41 10 -48 15 -49 9 C-51 5 -44 4 -40 1 Z" />
           <path d="M-43 3 Q-56 11 -45 14 Q-53 10 -43 5 Z" />
         </g>
-        <g className="ucch-sun-flare ucch-sun-flare-low" fill="#ffbf64">
+      </svg>
+      <svg {...SUN_LAYER} className="ucch-sun-flare ucch-sun-flare-low">
+        <g transform="translate(168 12)" fill="#ffbf64">
           <path d="M-24 32 C-25 44 -18 43 -17 51 C-13 44 -19 40 -11 37 L-13 35 C-21 39 -16 42 -18 45 Q-23 40 -21 34 Z" />
           <path d="M1 39 Q8 47 14 39 Q18 33 23 34 Q17 32 12 39 Q8 44 5 38 Z" />
         </g>
-        <circle className="ucch-sun-surface" r="42" fill="#ffc067" filter={`url(#${id}-granules)`} />
-        <circle r="42" fill={`url(#${id}-limb)`} />
-      </g>
-    </svg>
+      </svg>
+      <svg {...SUN_LAYER} className="ucch-sun-surface">
+        <defs>
+          <filter id={`${id}-granules`} colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency=".18 .24" numOctaves="3" seed="14" />
+            <feColorMatrix type="saturate" values="0" />
+            <feComponentTransfer>
+              <feFuncR type="table" tableValues=".63 .83 .99 1 1" />
+              <feFuncG type="table" tableValues=".22 .38 .63 .83 .95" />
+              <feFuncB type="table" tableValues=".05 .08 .18 .41 .70" />
+              <feFuncA type="linear" slope="0" intercept="1" />
+            </feComponentTransfer>
+            <feComposite in2="SourceGraphic" operator="in" />
+          </filter>
+        </defs>
+        <circle r="42" transform="translate(168 12)" fill="#ffc067" filter={`url(#${id}-granules)`} />
+      </svg>
+      <svg {...SUN_LAYER}>
+        <defs>
+          <radialGradient id={`${id}-limb`}>
+            <stop offset="0" stopColor="#fff2ab" stopOpacity=".55" />
+            <stop offset=".72" stopColor="#ffdd85" stopOpacity=".14" />
+            <stop offset=".95" stopColor="#df691c" stopOpacity=".34" />
+            <stop offset="1" stopColor="#ffe398" stopOpacity=".9" />
+          </radialGradient>
+        </defs>
+        <circle cx="168" cy="12" r="42" fill={`url(#${id}-limb)`} />
+      </svg>
+    </div>
   )
 }

@@ -1,12 +1,11 @@
 "use client"
 
 import * as React from "react"
-import { ArrowRightLeftIcon, FoldVerticalIcon, BrainIcon, GitForkIcon, ListChecksIcon, Loader2Icon, PlugIcon, SparklesIcon } from "lucide-react"
+import { ArrowRightLeftIcon, FoldVerticalIcon, BrainIcon, GitForkIcon, ListChecksIcon, PlugIcon, SparklesIcon } from "lucide-react"
 import type { ProviderId } from "@ucch/protocol"
 
 import { CodeIndexSection, ProjectLinksSection } from "@/components/code-index-settings"
 import { Outcome, useOutcome } from "@/components/settings-outcome"
-import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { NativeSelect } from "@/components/ui/native-select"
 import type { Workspace } from "@/lib/session"

@@ -8,9 +8,6 @@ import {
   PlusIcon,
 } from "lucide-react"
 
-import { ConnectionsPanel } from "@/components/database/connections-panel"
-import { SshHostsPanel } from "@/components/terminal/ssh-hosts-panel"
-import { KnowledgePanel } from "@/components/knowledge/knowledge-panel"
 import { SessionSidebar } from "@/components/session-sidebar/session-sidebar"
 import {
   SidebarGroup,
@@ -38,7 +35,7 @@ import { countLabel } from "@/lib/workspace-api"
 import type { DatabaseConnectionSummary } from "@ucch/protocol"
 import { TransitionLink } from "@/lib/view-transitions"
 import { useProjectHref } from "@/lib/workspace-context"
-import { NewSessionDialog } from "@/components/on-demand"
+import { ConnectionsPanel, KnowledgePanel, NewSessionDialog, SshHostsPanel } from "@/components/on-demand"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { SettingsNav } from "@/components/settings-nav"

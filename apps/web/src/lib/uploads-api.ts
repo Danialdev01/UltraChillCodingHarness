@@ -122,27 +122,6 @@ export async function fetchUploadText(hash: string, uploadId: string): Promise<U
 }
 
 /**
- * Moves a staged file into the project working directory.
- *
- * `path` is optional: with none, the file lands at the workspace root under
- * its own name.
- */
-export async function attachUpload(
-  hash: string,
-  uploadId: string,
-  path?: string,
-): Promise<{ path: string; size: number }> {
-  const response = await fetch(`/api/projects/${hash}/uploads/${uploadId}/attach`, {
-    method: "POST",
-    credentials: "include",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(path ? { path } : {}),
-  });
-  if (!response.ok) await fail(response, "Could not add the file to the project.");
-  return (await response.json()) as { path: string; size: number };
-}
-
-/**
  * Drops a staged file.
  *
  * Best-effort by design: this is called when a chip is removed from the

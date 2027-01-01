@@ -134,7 +134,6 @@ export function stepUpCheck(deps: Pick<NodeRouteDeps, "hasPassword" | "stepUp" |
 }
 
 export function registerNodeRoutes(app: FastifyInstance, deps: NodeRouteDeps): void {
-  const now = deps.now ?? Date.now;
   const insecure = () => deps.mainUrl().startsWith("http://");
 
   const admin = async (request: FastifyRequest, reply: FastifyReply): Promise<Principal | null> => {

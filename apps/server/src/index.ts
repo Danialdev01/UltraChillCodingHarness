@@ -81,7 +81,6 @@ import { projectIdOfPath, projectOf, projectRoot, sessionTree, treeFor, worktree
 import { removeSessionArtifacts, sessionArtifactPaths } from "./session-artifacts.js";
 import {
   ConflictError,
-  isSecretPath,
   PathError,
   StaleWriteError,
   WorkspaceFiles,

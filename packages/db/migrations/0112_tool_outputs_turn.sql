@@ -1,0 +1,1 @@
+CREATE INDEX "tool_outputs_turn_idx" ON "tool_outputs" USING btree ("turn_id");

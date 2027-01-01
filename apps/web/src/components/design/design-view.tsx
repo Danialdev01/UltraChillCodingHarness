@@ -29,7 +29,6 @@ import {
   rawFileUrl,
   saveFile,
   uploadIntoProject,
-  type FileNode,
 } from "@/lib/files-api"
 import { targetOf } from "@/lib/project-target"
 import { isOwnChange, useProjectEvents, useToast } from "@/lib/realtime"

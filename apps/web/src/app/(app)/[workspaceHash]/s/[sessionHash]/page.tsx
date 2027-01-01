@@ -1,4 +1,4 @@
-import { SessionPane } from "@/components/workspace-page";
+import { SessionPane } from "@/components/session-pane";
 import { requireProject } from "@/lib/workspace-route";
 
 /**

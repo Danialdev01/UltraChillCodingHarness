@@ -26,7 +26,6 @@ export const failingOnAdoption = {
   "no-unsafe-optional-chaining": "off", // 1
   "no-unused-expressions": "off", // 3
   "no-unused-private-class-members": "off", // 1
-  "no-unused-vars": "off", // 29
   "no-useless-assignment": "off", // 7
   "no-useless-escape": "off", // 15
   "prefer-const": "off", // 2

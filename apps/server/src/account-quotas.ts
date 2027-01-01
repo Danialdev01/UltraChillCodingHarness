@@ -5,20 +5,6 @@ import type { ModelKeyKind, ModelKeyMeta } from "./model-keys.js";
 import type { ProfileRef } from "./profile-ref.js";
 import type { SessionQuota } from "./quotas.js";
 
-/**
- * Every account's usage, for the icon rail's meter: each Claude Code and
- * Codex subscription account (`agent_profiles`) and each OpenRouter and
- * AnonRouter key (`model_keys`), grouped by vendor.
- *
- * `/api/account/quotas` stays as it is -- one reading per harness, the
- * Default account's -- because the Tasks board's auto-run and the session
- * card ask it that question. This one answers "how is each of my accounts
- * doing", which is what someone with two Claude logins and a work key
- * glances at before picking one.
- */
-
-export type AccountQuotaGroup = "claude" | "codex" | "openrouter" | "anonrouter";
-
 export interface SubscriptionAccountQuota {
   id: string;
   label: string;

@@ -70,11 +70,6 @@ export interface BrowserCapture {
   image: string
 }
 
-/** The browser session a chat session's agent has to itself, as the server names it. */
-export function privateSessionName(threadId: string): string {
-  return `private-${threadId.slice(0, 8)}`
-}
-
 /**
  * The tabs that count against a chat session's limit: all of its private
  * session's, and those its agent opened in shared ones. Without a chat

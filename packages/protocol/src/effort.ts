@@ -1,4 +1,4 @@
-import type { ReasoningEffort } from "./commands.js";
+import type { ReasoningEffort } from "./basics.js";
 
 /**
  * What a Claude Code turn runs at when none is picked (`off` or unset).

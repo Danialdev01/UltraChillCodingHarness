@@ -102,15 +102,6 @@ export interface WorkspaceSecrets {
   resourceStoreSecrets: { storeId: string; secret: string }[];
 }
 
-export const EMPTY_SECRETS: WorkspaceSecrets = {
-  openrouterKey: null,
-  projectSecrets: [],
-  projectKeys: [],
-  sshHosts: [],
-  databaseConnections: [],
-  resourceStoreSecrets: [],
-};
-
 /** What the import could not bring back, for the checklist it answers with. */
 export interface ImportReport {
   workspaceId: string;
