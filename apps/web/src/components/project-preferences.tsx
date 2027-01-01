@@ -134,8 +134,8 @@ function GitSettings({ project }: { project: Project }) {
       description={
         <>
           Sessions work on the base branch. With <em>New branch for every session</em> on in your account&apos;s
-          Preferences, each works on its own branch, <span className="font-mono">ucch/…</span>, forked from the base
-          and merged back when it is settled.
+          Preferences, each works in its own copy of the files, and its work is merged into the branch it was started
+          from when you open its changes or settle it. The branches this takes stay inside UCCH.
         </>
       }
       bare

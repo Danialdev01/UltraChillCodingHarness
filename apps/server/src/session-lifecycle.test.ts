@@ -174,9 +174,9 @@ describe("settle", () => {
     expect(result).toMatchObject({ state: "settled", baseBranch: "main" });
     const sha = (result as { mergeCommitSha: string }).mergeCommitSha;
     expect(await log("main", "%H")).toBe(sha);
-    expect(await log("main", "%P")).toContain(" "); // a merge commit: two parents
+    expect(await log("main", "%P")).not.toContain(" "); // main had not moved: no merge commit
     expect(await sh(["show", "main:new.txt"])).toBe("work\n");
-    expect(await log(`${sha}^2`)).toBe("Settle session: Fix the thing");
+    expect(await log(sha)).toBe("Fix the thing");
     // The row stays, marked; the worktree and branch go.
     expect(deleted).toEqual([]);
     expect(marked).toEqual([expect.objectContaining({ state: "settled", mergeCommitSha: sha })]);

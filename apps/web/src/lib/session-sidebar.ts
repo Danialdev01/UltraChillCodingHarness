@@ -4,6 +4,7 @@
  * the filters keep. `components/session-sidebar/` draws what this decides.
  */
 
+import { shownBranch } from "@/lib/session-branch"
 import { harnessIdOf, sessionModelLabel, type HarnessId } from "./harnesses"
 
 /** One session as `GET /api/workspaces/:id/sessions` lists it. */
@@ -251,7 +252,7 @@ export function searchFields(session: SidebarSession, names?: ReadonlyMap<string
   return {
     title: session.title,
     project: session.project.name,
-    branch: [session.branch, session.settleBaseBranch ?? session.baseBranch ?? session.project.baseBranch]
+    branch: [shownBranch(session.branch, null), session.settleBaseBranch ?? session.baseBranch ?? session.project.baseBranch]
       .filter(Boolean)
       .join(" "),
     model: sessionModelLabel(session.provider, session.model, names),
@@ -418,16 +419,13 @@ export function branchLine(session: SidebarSession): {
   text: string
   tone: "normal" | "merged" | "failed"
 } {
-  const base = session.settleBaseBranch ?? session.project.baseBranch ?? session.baseBranch ?? null
+  const base = session.settleBaseBranch ?? session.baseBranch ?? session.project.baseBranch ?? null
+  const branch = shownBranch(session.branch, base) ?? base ?? ""
   if (session.settleState === "settled") {
     const sha = session.mergeCommitSha ? ` @ ${session.mergeCommitSha.slice(0, 7)}` : ""
     return { text: `merged into ${base ?? "base"}${sha}`, tone: "merged" }
   }
   if (session.sealed) return { text: "moved, read-only here", tone: "normal" }
-  const target = (branch: string) => (base && base !== branch ? `${branch} → ${base}` : branch)
-  if (session.settleState === "failed") {
-    return { text: `${target(session.branch ?? "?")} · settle failed`, tone: "failed" }
-  }
-  if (session.branch) return { text: target(session.branch), tone: "normal" }
-  return { text: base ?? "", tone: "normal" }
+  if (session.settleState === "failed") return { text: `${branch || "?"} · settle failed`, tone: "failed" }
+  return { text: branch, tone: "normal" }
 }

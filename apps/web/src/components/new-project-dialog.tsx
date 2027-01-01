@@ -1022,7 +1022,7 @@ export function NewProjectDialog({
             )}
 
             {open && (
-              <ServerSelect of={{ workspaceId }} prefer="best" value={serverId} onChange={setServerId} disabled={busy} labelledBy="new-project-server-label">
+              <ServerSelect workspaceId={workspaceId} value={serverId} onChange={setServerId} disabled={busy} labelledBy="new-project-server-label">
                 {(select) => (
                   <div className="flex flex-col gap-1.5">
                     <span id="new-project-server-label" className={LABEL}>

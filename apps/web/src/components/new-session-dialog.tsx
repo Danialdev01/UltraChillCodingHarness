@@ -1,15 +1,12 @@
 "use client"
 
 import * as React from "react"
-import { CpuIcon, FolderIcon, GitBranchIcon, GitForkIcon } from "lucide-react"
+import { CpuIcon, FolderIcon, MessageSquarePlusIcon } from "lucide-react"
 
 import { FOCUS, FormDialog, FormDialogFooter, FormField, PopoverSelect, TEXTAREA } from "@/components/form-dialog"
 import { HarnessIcon } from "@/components/harness-icon"
 import { BranchPicker } from "@/components/new-project-dialog"
-import { AUTO_SERVER } from "@ucch/protocol/plain"
-
-import { ServerSelect } from "@/components/server-select"
-import { ComputerHarnessFields, ComputerSelect, needsUpdate, pickOn, useComputers, type ComputerPick } from "@/components/computer-select"
+import { ComputerHarnessFields, needsUpdate, pickOn, useComputers, WhereSelect, type ComputerPick, type Place } from "@/components/where-select"
 import { OnlineDot } from "@/components/place-badge"
 import { startComputerSession } from "@/lib/delegation-api"
 import { computerOf, useWorkspaceServers } from "@/lib/project-server"
@@ -49,11 +46,12 @@ export const HARNESS_CHOICES: HarnessChoice[] = ["claude", "codex", "native"]
 const modelKey = (projectId: string, provider: ProviderId) => (provider === "native" ? projectId : `${projectId}:${provider}`)
 
 /**
- * Starts a session in a project, forked from the branch picked here.
+ * Starts a session in a project, on the branch and in the place picked here.
  *
- * Every session gets a branch and a worktree of its own (`ucch/{hash}`), so
- * picking the same base for two is fine: they run side by side, each on its
- * own copy. The project's current branch is picked to begin with.
+ * The branch is where its work goes: the project's default one to begin with.
+ * Whether that takes a hidden branch and a folder of its own -- on another
+ * server, on another branch than the project's folder is on, or by the
+ * person's own setting -- is the server's business, and is not asked.
  */
 export function NewSessionDialog({
   project: initialProject,
@@ -121,22 +119,21 @@ export function NewSessionDialog({
   const toast = useToast()
   const router = useTransitionRouter()
   const ws = useWorkspaceHash()
-  // Off, the session works in the project's checkout and there is no base to pick.
+  // Off, sessions share the project's folder, as long as it is on the branch picked.
   const branchSetting = useSessionBranches(open)
-  const ownBranch = branchSetting.data === true
-  const where = ownBranch ? "on its own branch" : "on the project's base branch"
   const [branches, setBranches] = React.useState<string[] | null>(null)
   const [branch, setBranch] = React.useState("")
+  /** The branch the project's folder is on; null when that is none of its own. */
+  const [current, setCurrent] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
-  /** The server it runs on; null leaves it on the project's. */
-  const [serverId, setServerId] = React.useState<string | null>(null)
-  /** One of the person's own computers, which runs the session instead of a server; and its first message. */
-  const [computerId, setComputerId] = React.useState<string | null>(null)
+  /** The server it runs on (null: the project's own), or one of the person's computers. */
+  const [{ computerId, serverId }, setPlace] = React.useState<Place>({ computerId: null, serverId: null })
+  /** The first message of a session on a computer. */
   const [message, setMessage] = React.useState("")
   const homeId = home?.id ?? null
   React.useEffect(() => {
-    if (open) setComputerId(homeId)
+    if (open) setPlace({ computerId: homeId, serverId: null })
   }, [open, project.id, homeId])
   const computer = useComputers().data?.find((c) => c.id === computerId)
   /** Nothing can start there until it is updated, so nothing more is asked. */
@@ -152,7 +149,7 @@ export function NewSessionDialog({
 
   // Read afresh each time it opens: a branch made since is one to fork from.
   React.useEffect(() => {
-    if (!open || !ownBranch || homeId) return
+    if (!open || homeId) return
     let cancelled = false
     setBranches(null)
     setBranch("")
@@ -160,12 +157,15 @@ export function NewSessionDialog({
     fetchGitBranches(project.hash).then(
       (list) => {
         if (cancelled) return
-        const names = [...list.local, ...list.remote].map((b) => b.name)
+        // One that is only on origin goes by its own name: a local one is made of it.
+        const names = [...new Set([...list.local.map((b) => b.name), ...list.remote.map((b) => b.name.replace(/^[^/]+\//, ""))])]
+        const on = list.currentIsSession ? null : list.current
         setBranches(names)
+        setCurrent(on)
         // The project's base branch (Project Settings), not whatever the
         // checkout happens to be on.
         const base = project.defaultBranch
-        setBranch(base && names.includes(base) ? base : (list.current ?? names[0] ?? ""))
+        setBranch(base && names.includes(base) ? base : (on ?? names[0] ?? ""))
       },
       (e: unknown) => {
         if (cancelled) return
@@ -176,7 +176,7 @@ export function NewSessionDialog({
     return () => {
       cancelled = true
     }
-  }, [open, ownBranch, project.hash, project.defaultBranch, homeId])
+  }, [open, project.hash, project.defaultBranch, homeId])
 
   // The workspace's default harness for new sessions, else the one this
   // project was last used with, else the first one that can take a turn.
@@ -203,7 +203,10 @@ export function NewSessionDialog({
     // `models` is read off `provider` and `cards`, which are the deps.
   }, [provider, cards, project.id, workspaceDefaults.provider, workspaceDefaults.model])
 
-  const ready = computerId ? message.trim().length > 0 && computer !== undefined && !outdated : Boolean(client) && (ownBranch ? Boolean(branch) : branchSetting.data === false) && !queueProblem
+  const ownFolder = branchSetting.data === false && branch !== "" && branch !== current
+  /** It works beside others in the project's own folder. */
+  const shares = !computerId && !serverId && branchSetting.data === false && !ownFolder
+  const ready = computerId ? message.trim().length > 0 && computer !== undefined && !outdated : Boolean(client) && branches !== null && (branchSetting.data === true || Boolean(serverId) ? Boolean(branch) : branchSetting.data === false) && !queueProblem
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -234,11 +237,9 @@ export function NewSessionDialog({
         if (model) rememberLastModel(modelKey(project.id, provider), model)
       }
       const session = await startProjectSession(client, project, {
-        ...(ownBranch ? { baseBranch: branch } : {}),
+        ...(branch ? { baseBranch: branch, ownFolder } : {}),
         ...(work.length > 0 ? { title: tasksSessionTitle(work) } : {}),
-        // Away from the project's checkout it has a branch of its own whatever the setting.
-        // On "Automatic" the server decides both, once it knows which one it is.
-        ...(serverId ? { serverNodeId: serverId, ...(ownBranch || serverId === AUTO_SERVER || !project.defaultBranch ? {} : { baseBranch: project.defaultBranch }) } : {}),
+        serverNodeId: serverId,
       })
       if (queued) {
         // Sent by the server, one task per message, in this order; the
@@ -289,24 +290,24 @@ export function NewSessionDialog({
       open={open}
       onOpenChange={onOpenChange}
       busy={pending}
-      icon={GitBranchIcon}
+      icon={MessageSquarePlusIcon}
       title={several ? `Start working on ${work.length} tasks` : work.length > 0 ? "Start working on the task" : "New session"}
       description={
         home
           ? `A conversation in ${project.name}, on ${home.name}. You can follow it and reply from anywhere.`
           : queued
-          ? `One session in ${project.name}, ${where}. The tasks run one after the other in the order below, each sent once the one before it is answered.`
+          ? `One session in ${project.name}. The tasks run one after the other in the order below, each sent once the one before it is answered.`
           : several
-          ? `One session in ${project.name}, ${where}, with the ${work.length} tasks' plans and files in the message box. Edit them or add more, then send to start.`
+          ? `One session in ${project.name}, with the ${work.length} tasks' plans and files in the message box. Edit them or add more, then send to start.`
           : work.length > 0
-          ? `A session in ${project.name}, ${where}, with the task's plan and files in the message box. Edit it or add more, then send to start.`
-          : ownBranch
-            ? `A conversation of its own in ${project.name}, on its own branch and worktree, running alongside the others.`
-            : `A conversation of its own in ${project.name}, on the project's base branch. Sessions there share the same files.`
+          ? `A session in ${project.name}, with the task's plan and files in the message box. Edit it or add more, then send to start.`
+          : shares
+            ? `A conversation of its own in ${project.name}. Sessions on ${branch || "its branch"} share the same files.`
+            : `A conversation of its own in ${project.name}. Its work goes into ${branch || "the branch you pick"}.`
       }
       onSubmit={(event) => void submit(event)}
       footer={
-        <FormDialogFooter busy={pending} disabled={!ready} {...(ownBranch && !computerId ? { hint: "Forks a new branch from the base", hintIcon: GitForkIcon } : {})}>
+        <FormDialogFooter busy={pending} disabled={!ready}>
           {pending ? "Opening…" : queued ? `Run ${work.length} tasks` : computerId ? "Start session" : several ? "Open with the plans" : work.length > 0 ? "Open with the plan" : "Start session"}
         </FormDialogFooter>
       }
@@ -343,24 +344,46 @@ export function NewSessionDialog({
         </FormField>
       )}
 
-      {projects && projects.length > 1 && (
+      <div className="grid gap-3 sm:grid-cols-2">
         <FormField label="Project" labelId="new-session-project-label">
           <PopoverSelect
             value={project.id}
-            options={projects.map((p) => {
+            options={(projects?.length ? projects : [project]).map((p) => {
               const on = computerOf(servers, p)
               return { value: p.id, label: p.name, ...(on ? { hint: on.name, mark: <OnlineDot online={servers ? on.online : null} /> } : {}) }
             })}
             onChange={setProjectId}
             heading="Projects"
             icon={FolderIcon}
-            disabled={pending}
+            disabled={pending || !projects || projects.length < 2}
             labelledBy="new-session-project-label"
             searchable
             searchPlaceholder="Search projects…"
             emptyText="No project matches that."
           />
         </FormField>
+        <FormField label="Branch" labelId="new-session-branch-label">
+          <BranchPicker
+            branches={computerId ? (project.defaultBranch ? [project.defaultBranch] : []) : (branches ?? [])}
+            value={computerId ? (project.defaultBranch ?? "") : branch}
+            onChange={setBranch}
+            disabled={pending || computerId !== null}
+            loading={!computerId && branches === null}
+            placeholder="No branches yet"
+            labelledBy="new-session-branch-label"
+          />
+        </FormField>
+      </div>
+
+      {open && (
+        <WhereSelect
+          project={project}
+          value={{ computerId, serverId }}
+          onChange={setPlace}
+          only={home}
+          serversOnly={work.length > 0 ? "Tasks start on a server" : null}
+          disabled={pending}
+        />
       )}
 
       {!computerId && <FormField
@@ -395,34 +418,12 @@ export function NewSessionDialog({
         </FormField>
       )}
 
-      {ownBranch && !computerId && !home ? (
-        <FormField
-          label="Base branch"
-          labelId="new-session-branch-label"
-          helper="The session gets a new branch of its own, forked from this one. Sessions can share a base."
-          error={error}
-        >
-          <BranchPicker
-            branches={branches ?? []}
-            value={branch}
-            onChange={setBranch}
-            disabled={pending}
-            loading={branches === null}
-            placeholder="This project has no branches yet"
-            labelledBy="new-session-branch-label"
-          />
-        </FormField>
-      ) : (
-        (error ?? (computerId ? null : branchSetting.error)) && (
-          <p role="alert" className="text-destructive text-[11.5px]">
-            {error ?? branchSetting.error?.message}
-          </p>
-        )
+      {(error ?? (computerId ? null : branchSetting.error)) && (
+        <p role="alert" className="text-destructive text-[11.5px]">
+          {error ?? branchSetting.error?.message}
+        </p>
       )}
 
-      {open && (work.length === 0 || home) && (
-        <ComputerSelect project={project.hash} value={computerId} onChange={setComputerId} only={home} disabled={pending} />
-      )}
       {computerId && !outdated && <ComputerHarnessFields computer={computer} value={onComputer} onChange={setWanted} disabled={pending} />}
       {computerId && !outdated && (
         <FormField
@@ -432,16 +433,6 @@ export function NewSessionDialog({
         >
           <textarea aria-labelledby="new-session-message-label" className={TEXTAREA} value={message} maxLength={60_000} disabled={pending} onChange={(e) => setMessage(e.target.value)} placeholder="What should it do?" />
         </FormField>
-      )}
-
-      {open && !computerId && (
-        <ServerSelect of={{ projectId: project.id }} prefer="current" value={serverId} onChange={setServerId} disabled={pending}>
-          {(cards) => (
-            <FormField label="Run on" labelId="new-session-server-label" helper="On another server the session works in its own copy of the repository. Settling brings its commits back.">
-              {cards}
-            </FormField>
-          )}
-        </ServerSelect>
       )}
     </FormDialog>
   )

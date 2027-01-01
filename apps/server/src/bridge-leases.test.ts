@@ -55,6 +55,18 @@ describe("BridgeLeases", () => {
     expect(scheduler.stats().running.omp).toBe(0);
   });
 
+  it("refuses a waiting agent's token until its turn starts, and after it is revoked", async () => {
+    const { path, leases } = await serve(2);
+    const reserved = leases.reserve({ ownerId: "u1", threadId: "t1" });
+    const call = () => ask(path, JSON.stringify({ type: "lease", token: reserved.token })).answer;
+    expect(await call()).toMatchObject({ type: "refused" });
+    reserved.activate("turn-1");
+    expect(await call()).toEqual({ type: "granted" });
+    reserved.revoke();
+    reserved.activate("turn-2");
+    expect(await call()).toMatchObject({ type: "refused" });
+  });
+
   it("with OMP_TURN_TOTAL=1, a second concurrent call waits, then is told busy", async () => {
     const { path, scheduler, leases } = await serve(1, 150);
     const { token } = leases.register({ ownerId: "u1", threadId: "t1" });

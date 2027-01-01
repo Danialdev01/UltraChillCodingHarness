@@ -46,6 +46,7 @@ import {
 import type { Project, Workspace } from "@/lib/session"
 import type { SidebarSession } from "@/lib/session-sidebar"
 import type { DatabaseConnectionSummary } from "@ucch/protocol"
+import { shownBranch } from "@/lib/session-branch"
 import { cn } from "@/lib/utils"
 import { TransitionLink, useShellPathname, useTransitionRouter } from "@/lib/view-transitions"
 import { useShell, useWorkspaceHash } from "@/lib/workspace-context"
@@ -250,7 +251,8 @@ function ProjectContext({
   const inSession = sessionWorkspace || Boolean(sessionHash)
   const title = sessionWorkspace ? (card?.title ?? project?.name ?? "Session") : (card?.title ?? listed?.title ?? "Session")
   const provider = card?.provider ?? listed?.provider ?? null
-  const branch = card?.branch ?? git.branch ?? (project?.defaultBranch || null)
+  const base = card?.baseBranch ?? listed?.baseBranch ?? (project?.defaultBranch || null)
+  const branch = shownBranch(card?.branch ?? git.branch, base) ?? base
   // A hash the list does not know is a project you have just created, or one
   // that will 404 in a moment: there is nothing better to call it.
   const name = project?.name ?? "Project"

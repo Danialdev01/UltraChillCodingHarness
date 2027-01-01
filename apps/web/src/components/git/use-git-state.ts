@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import type { GitBranchList, GitCommitDetail, GitDiff, GitLogPage, GitStatus } from "@ucch/protocol"
+import type { GitBranchList, GitCommitDetail, GitDiff, GitLanding, GitLogPage, GitStatus } from "@ucch/protocol"
+import { isSessionBranch } from "@ucch/protocol/plain"
 
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
@@ -13,8 +14,10 @@ import {
   fetchGitCommit,
   fetchGitCommitDiff,
   fetchGitDiff,
+  fetchGitLanding,
   fetchGitLog,
   fetchGitStatus,
+  gitLand,
 } from "@/lib/git-api"
 import { targetOf } from "@/lib/project-target"
 import type { Project } from "@/lib/session"
@@ -51,17 +54,14 @@ export interface GitState {
   mutate<T extends GitStatus | { status: GitStatus }>(label: string, work: () => Promise<T>): Promise<T | null>
   clearError(): void
   /**
-   * In a session's worktree: the branch the project's own repository (its
-   * main checkout) is on, which is where the session's work gets merged.
-   * Null outside a session, or until it is read.
+   * For a session with a folder of its own: the branch its work is for, and
+   * what is waiting. `status` already speaks of that branch. Null otherwise.
    */
-  projectRepo: ProjectRepoBranch | null
-}
-
-export interface ProjectRepoBranch {
-  branch: string | null
-  detached: boolean
-  unborn: boolean
+  landing: GitLanding | null
+  /** The first merge of this visit has not been answered yet. */
+  settling: boolean
+  /** Merges what is waiting. With `update`, origin's commits are taken in too. */
+  land(update?: boolean): Promise<void>
 }
 
 /** The pages of history read past the first, and which first page they follow. */
@@ -91,32 +91,32 @@ export function useGitState(project: Project): GitState {
   const hash = React.useMemo(() => targetOf({ hash: projectHash, sessionHash }), [projectHash, sessionHash])
   const queryClient = useQueryClient()
   const statusKey = qk.git.read("status", projectHash, sessionHash)
-  const branchesKey = qk.git.read("branches", projectHash, sessionHash)
   const logKey = qk.git.read("log", projectHash, sessionHash)
   // Never stale by time, but read again on opening the view: what changed
   // while it was closed was not necessarily heard.
   const live = { staleTime: Infinity, refetchOnMount: "always", refetchOnWindowFocus: false, retry: false } as const
   const statusQuery = useQuery({ queryKey: statusKey, queryFn: () => fetchGitStatus(hash), ...live })
-  const branchesQuery = useQuery({ queryKey: branchesKey, queryFn: () => fetchGitBranches(hash), ...live })
   const logQuery = useQuery({ queryKey: logKey, queryFn: () => fetchGitLog(hash, 0, 50), ...live })
-  // The main checkout's status, beside a session's: only its branch is
-  // shown. Same key as the project's own Git view, so the two share it, and
-  // `qk.git.all` invalidates it like the rest. Its failure is not the view's.
-  const projectStatusQuery = useQuery({
-    queryKey: qk.git.read("status", projectHash, null),
-    queryFn: () => fetchGitStatus(projectHash),
-    enabled: sessionHash !== null,
+  const rawStatus = statusQuery.data ?? null
+  // A folder of its own is on a branch only UCCH uses. Everything here then
+  // speaks of the branch its work is for, and lists the project's branches:
+  // on another server the folder is a clone that knows few of them.
+  const own = sessionHash !== null && isSessionBranch(rawStatus?.branch ?? "")
+  const branchesOf = own ? null : sessionHash
+  const branchesKey = qk.git.read("branches", projectHash, branchesOf)
+  const branchesQuery = useQuery({
+    queryKey: branchesKey,
+    queryFn: () => fetchGitBranches(own ? projectHash : hash),
+    enabled: sessionHash === null || rawStatus !== null,
     ...live,
   })
-  const projectStatus = sessionHash !== null ? (projectStatusQuery.data ?? null) : null
-  const projectRepo = React.useMemo<ProjectRepoBranch | null>(
-    () =>
-      projectStatus
-        ? { branch: projectStatus.branch, detached: projectStatus.detached, unborn: projectStatus.unborn }
-        : null,
-    [projectStatus],
-  )
-  const status = statusQuery.data ?? null
+  const landingKey = qk.git.landing(projectHash, sessionHash)
+  const landingQuery = useQuery({ queryKey: landingKey, queryFn: () => fetchGitLanding(hash), enabled: own, ...live })
+  const landing = own ? (landingQuery.data ?? null) : null
+  // A subagent's work goes back to its session, and a computer's stays there: neither is merged from here.
+  const goesElsewhere = landingQuery.error instanceof GitApiError && landingQuery.error.status === 409
+  const fallbackBranch = project.defaultBranch ?? null
+  const status = React.useMemo(() => (own && rawStatus ? presented(rawStatus, landing, fallbackBranch) : rawStatus), [own, rawStatus, landing, fallbackBranch])
   const branches = branchesQuery.data ?? null
   const log0 = logQuery.data ?? null
 
@@ -139,7 +139,7 @@ export function useGitState(project: Project): GitState {
   // A failed read stays failed until it is read again; dismissing it hides that one failure.
   const [dismissed, setDismissed] = React.useState<unknown>(null)
 
-  const readError = statusQuery.error ?? branchesQuery.error ?? logQuery.error
+  const readError = statusQuery.error ?? branchesQuery.error ?? logQuery.error ?? (own && !goesElsewhere ? landingQuery.error : null)
   const notRepo = readError instanceof GitApiError && readError.notRepo
   const error =
     localError ??
@@ -153,10 +153,11 @@ export function useGitState(project: Project): GitState {
   const refresh = React.useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: qk.git.read("status", projectHash, sessionHash) })
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: qk.git.read("branches", projectHash, sessionHash) }),
+      queryClient.invalidateQueries({ queryKey: qk.git.read("branches", projectHash, branchesOf) }),
       queryClient.invalidateQueries({ queryKey: qk.git.read("log", projectHash, sessionHash) }),
+      queryClient.invalidateQueries({ queryKey: qk.git.landing(projectHash, sessionHash) }),
     ])
-  }, [queryClient, projectHash, sessionHash])
+  }, [queryClient, projectHash, sessionHash, branchesOf])
 
   // The diff on screen is read again when its file changes: its entry in the
   // status moves (staged, committed, reverted), or the file itself is
@@ -253,8 +254,10 @@ export function useGitState(project: Project): GitState {
         const result = await work()
         queryClient.setQueryData(qk.git.read("status", projectHash, sessionHash), "status" in result ? result.status : result)
         // Branches and history can both have moved; the status alone does not say.
-        void queryClient.invalidateQueries({ queryKey: qk.git.read("branches", projectHash, sessionHash) })
+        void queryClient.invalidateQueries({ queryKey: qk.git.read("branches", projectHash, branchesOf) })
         void queryClient.invalidateQueries({ queryKey: qk.git.read("log", projectHash, sessionHash) })
+        if ("landing" in result) queryClient.setQueryData(qk.git.landing(projectHash, sessionHash), result.landing)
+        else void queryClient.invalidateQueries({ queryKey: qk.git.landing(projectHash, sessionHash) })
         return result
       } catch (caught) {
         setLocalError(caught instanceof Error ? caught.message : `Could not ${label.toLowerCase()}.`)
@@ -265,8 +268,44 @@ export function useGitState(project: Project): GitState {
         setBusy(null)
       }
     },
-    [queryClient, projectHash, sessionHash, refresh],
+    [queryClient, projectHash, sessionHash, branchesOf, refresh],
   )
+
+  const land = React.useCallback(
+    async (update = false) => {
+      await mutate("Merge", () =>
+        gitLand(hash, update).catch(async (error: unknown) => {
+          // Someone who may only read sees what is waiting, and merges nothing.
+          if (!(error instanceof GitApiError) || error.status !== 403) throw error
+          const [current, waiting] = await Promise.all([fetchGitStatus(hash), fetchGitLanding(hash)])
+          return { status: current, landing: waiting }
+        }),
+      )
+    },
+    [hash, mutate],
+  )
+
+  // Opening the changes is what merges them: once per visit, and again when
+  // an agent that was at work meanwhile is. A merge that failed waits for an answer.
+  const [settled, setSettled] = React.useState<string | null>(null)
+  const visit = `${projectHash}:${sessionHash ?? ""}`
+  const ready = landing !== null
+  const wanted = ready && !landing.merging && (landing.waiting || landing.outdated)
+  const wantedRef = React.useRef(wanted)
+  wantedRef.current = wanted
+  React.useEffect(() => {
+    if (!ready) return
+    let here = true
+    void (wantedRef.current ? land() : Promise.resolve()).then(() => here && setSettled(visit))
+    return () => {
+      here = false
+      setSettled(null)
+    }
+  }, [ready, visit, land])
+  const atWork = landing?.busy === true && !landing.pending && settled === visit
+  React.useEffect(() => {
+    if (atWork) void land()
+  }, [atWork, land])
 
   const loadMoreHistory = React.useCallback(async () => {
     if (!log0 || !log?.hasMore) return
@@ -302,7 +341,22 @@ export function useGitState(project: Project): GitState {
       setLocalError(null)
       setDismissed(readError)
     },
-    projectRepo,
+    landing,
+    settling: own && !landingQuery.error && settled !== visit,
+    land,
+  }
+}
+
+/** A session folder's status, told of the branch its work is for. */
+function presented(status: GitStatus, landing: GitLanding | null, fallback: string | null): GitStatus {
+  const branch = landing?.branch ?? fallback
+  return {
+    ...status,
+    branch,
+    upstream: (landing ? landing.published : true) && branch ? `origin/${branch}` : null,
+    ahead: landing?.ahead ?? 0,
+    behind: landing?.behind ?? 0,
+    hasRemote: landing?.hasRemote ?? status.hasRemote,
   }
 }
 

@@ -279,9 +279,10 @@ compares the two copies and switches. A failure before the switch changes
 nothing. The old copy is deleted a day later. Projects that also live on a
 device cannot move.
 
-**A session.** **New session → Run on** starts a session on another server
-than its project. It works in a clone of its own, on its `ucch/…` branch;
-settling brings the commits to the project and merges them as usual. Files
+**A session.** **New session → Where** starts a session on another server
+than its project, or on one of your devices. It works in a clone of its own, on its `ucch/…` branch;
+opening its changes, or settling it, brings the commits to the project and
+merges them. That branch is never pushed. Files
 git ignores, such as `.env` and `node_modules`, are not in the clone. A
 session stays where it was started unless you move it.
 
@@ -297,7 +298,7 @@ while its subagents run, or when other sessions share its folder. To move one
 from a personal computer to the cloud, see
 [UCCH Native](native.md#move-older-chats-to-the-cloud). `SESSION_MOVE=false` turns moves off.
 
-**Automatic.** Choose **Automatic** under **Run on**, or ask for a subagent
+**Automatic.** Choose **Automatic** under **Where**, or ask for a subagent
 "on whichever server has room". UCCH then picks the server with the most idle
 CPU cores, free memory and free places for agents, and says which one and
 why. It leaves out personal devices and servers that are offline, draining,

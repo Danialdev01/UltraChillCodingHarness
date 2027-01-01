@@ -616,15 +616,16 @@ export class GitService {
     }));
   }
 
-  /** Pushes the current branch, publishing it when it has no upstream yet. */
-  // TODO: decide whether Publish should push a session's own `ucch/*`
-  // branch at all. It is how `origin/ucch/*` refs reach the remote (and every
-  // other clone); branch lists hide them, but they still pile up on origin.
+  /**
+   * Pushes the current branch, publishing it when it has no upstream yet. A
+   * session's own `ucch/*` branch is refused: it is merged, never published.
+   */
   push(projectId: GitTarget, auth: GitAuth | null): Promise<{ branch: string; remoteSha: string }> {
     return this.#serial(projectId, async (cwd) => {
       await this.#widenRefspec(cwd);
       const branch = (await this.#git(cwd, ["branch", "--show-current"])).trim();
       if (!branch) throw new GitRefError("cannot push a detached HEAD");
+      if (isSessionBranch(branch)) throw new GitRefError(`${RESERVED_PREFIX} and is not pushed`);
       const upstream = await this.#git(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
         okExitCodes: [0, 128],
       });

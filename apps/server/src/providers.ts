@@ -108,6 +108,8 @@ export class ProviderService {
   #generation = 0;
   /** A named (non-Default) account's probe, by `profileKey`. */
   readonly #profileCache = new Map<string, { at: number; card: ProviderCard }>();
+  /** Told when a subject's sign-ins may have changed. */
+  onInvalidated: ((userId: string) => void) | null = null;
   /** Each subject's plan usage, as its CLIs report it. */
   readonly quotas = new SubscriptionQuotaService({
     rateLimits: async (subject, id, profile) => {
@@ -673,6 +675,7 @@ export class ProviderService {
    * account of the subject, unless one is named.
    */
   invalidate(userId: string, id?: CliProviderId, profile?: ProfileRef | null): void {
+    this.onInvalidated?.(userId);
     if (id && profile && !isDefaultProfile(id, profile)) {
       const key = profileKey(userId, id, profile);
       this.#profileCache.delete(key);

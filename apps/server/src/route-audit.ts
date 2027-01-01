@@ -437,6 +437,15 @@ const TABLE: Record<string, Describe> = {
     targetId: str(b?.path) ?? null,
     summary: `Resolved a conflict${str(b?.path) ? ` in ${str(b?.path)}` : ""}`,
   }),
+  "POST /api/projects/:hash/git/landing": () => ({ action: "git.land", targetType: "git", summary: "Merged a session's work" }),
+  "POST /api/projects/:hash/git/landing/branch": (_p, b) => ({
+    action: "git.branch",
+    targetType: "branch",
+    targetId: str(b?.name) ?? null,
+    summary: b?.create === true ? `Saved a session's work as the branch ${str(b.name) ?? ""}`.trim() : `Moved a session to ${str(b?.name) ?? "another branch"}`,
+  }),
+  "POST /api/projects/:hash/git/landing/fix": () => ({ action: "git.land_fix", targetType: "git", summary: "Asked the agent to resolve a merge" }),
+  "POST /api/projects/:hash/git/landing/push": () => ({ action: "git.push", targetType: "git", summary: "Pushed" }),
   "POST /api/projects/:hash/git/merge/abort": () => ({ action: "git.merge_abort", targetType: "git", summary: "Aborted the merge" }),
   "POST /api/projects/:hash/git/merge": (_p, b) => ({
     action: "git.merge",

@@ -1,5 +1,5 @@
 import { nativeRouter } from "./native-router.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ReportingRunMap } from "./native-shell.js";
 import { pullRefsOf } from "./pull-mentions.js";
 import { GATE_BUDGET_MS, type GateObserver } from "./done-gate.js";
@@ -99,7 +99,8 @@ import {
   type MessageImage,
   type MessageMode,
   type MessageKnowledge,
-  type ProviderId,
+  ProviderId,
+  type ComposerDraft,
   type ReasoningEffort,
   type TokenUsage,
   type WorkspaceAgentSettings,
@@ -152,6 +153,7 @@ import { ANTIGRAVITY_UNAVAILABLE } from "./decide.js";
 import { applyProjection, readingOf, type ReviewResult } from "./engine.js";
 import { projectRoot, treeFor, worktreeIdOf } from "./trees.js";
 import { TurnSnapshots } from "./turn-snapshot.js";
+import { WarmRuns, type WarmEntry } from "./warm-runs.js";
 import type { Principal } from "./auth.js";
 import type { EngineResult } from "./engine.js";
 import { cliTranscriptExistsFor } from "./cli-session-files.js";
@@ -261,6 +263,11 @@ export interface AgentOptions {
    */
   outputs?: AgentOutputs;
   effortByIntent?: boolean;
+  /**
+   * Agents started while their message is typed (`warm-runs.ts`). `room`:
+   * whether the server has any to spare. Absent, every turn starts its own.
+   */
+  warm?: { max: number; idleMs: number; room?: () => boolean };
   verification?: {
     run(input: {
       executor: Executor;
@@ -487,8 +494,24 @@ export interface OmpBridgeOptions {
   /** `OMP_BRIDGE_MAX_SECONDS`. */
   maxSeconds: number;
   /** One token per turn, revoked when it ends (`bridge-leases.ts`). */
-  leases: { register(holder: { ownerId: string; threadId: string; turnId?: string; remote?: boolean }): { token: string; revoke(): void } };
+  leases: {
+    register(holder: { ownerId: string; threadId: string; turnId?: string; remote?: boolean }): { token: string; revoke(): void };
+    /** A token refused until its turn starts (`BridgeLeases.reserve`). Absent: no agent is started ahead of its message. */
+    reserve?(holder: { ownerId: string; threadId: string }): { token: string; activate(turnId: string): void; revoke(): void };
+  };
 }
+
+/** The bridge of one CLI run: what its argv names, and the files and token behind it. */
+type OpenedBridge = Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "captureHook"> & {
+  doneHook?: { command: string };
+  captureEnv?: Record<string, string>;
+  omp: boolean;
+  /** Its MCP server as the CLI is told of it, the token aside: part of what a warm run is matched on. */
+  config: string;
+  /** A reserved bridge starts answering, for this turn. */
+  activate(turnId: string): void;
+  dispose(): Promise<void>;
+};
 
 /** How a turn was asked for: carried on the command, not the event. */
 interface TurnOptions {
@@ -760,6 +783,18 @@ const turnPhaseSeconds = metrics.histogram(
 const observePhase = (provider: string, phase: string, since: number) =>
   turnPhaseSeconds.observe({ provider, phase }, (performance.now() - since) / 1000);
 
+/**
+ * The wait as the person has it: from the message being taken up to the first
+ * sign of the reply (`first`: `thinking`, when the model thinks first, and
+ * `text`), and whether the CLI was waiting for it (`start`: `warm` or `cold`).
+ */
+const firstOutputSeconds = metrics.histogram(
+  "turn_first_output_seconds",
+  "Time from a message to the first thinking and the first word of its reply, by provider and start (warm or cold)",
+  [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20, 30, 60, 120],
+  ["provider", "start", "first"],
+);
+
 /** `/btw`: how long a side question may take, and how long its answer may run. */
 const ASIDE_TIMEOUT_MS = 120_000;
 const ASIDE_MAX_TOKENS = 2_000;
@@ -897,6 +932,8 @@ export class AgentTurnReactor {
   /** A Sync project's turn running here, per thread, as its lease records it. */
   readonly #syncTurns = new Map<string, string>();
   readonly #spawnCalls = new Map<string, { turnId: string; calls: { toolUseId: string; task: string | null }[] }>();
+  /** Agents started while their message is typed; null when turned off. */
+  readonly #warm: WarmRuns<OpenedBridge | null> | null;
 
   constructor(
     private readonly db: Database,
@@ -905,6 +942,7 @@ export class AgentTurnReactor {
     private readonly onError: (error: unknown) => void,
   ) {
     this.#snapshots = new TurnSnapshots(options.workspaceRoot);
+    this.#warm = options.warm ? new WarmRuns({ max: options.warm.max, idleMs: options.warm.idleMs, onError }) : null;
     this.#supervisor =
       options.supervisor === false
         ? null
@@ -2199,6 +2237,111 @@ export class AgentTurnReactor {
   }
 
   /**
+   * Someone is writing a message: starts the agent that will answer it, so
+   * the reply does not wait for the CLI to load (`warm-runs.ts`). `maySend`
+   * is asked once per agent started, not at every keystroke.
+   */
+  composing(threadId: string, draft: Pick<ComposerDraft, "provider" | "model" | "effort" | "mode" | "research">, userId: string, maySend: () => Promise<boolean>): void {
+    const warm = this.#warm;
+    if (!warm || this.#stopping || this.#running.has(threadId)) return;
+    if (draft.research || (draft.provider !== undefined && draft.provider !== "claude")) return void warm.drop(threadId).catch(this.onError);
+    if (!(this.options.warm?.room?.() ?? true)) return;
+    const asked = JSON.stringify([draft.provider ?? null, draft.model ?? null, draft.effort ?? null, draft.mode ?? null]);
+    warm.offer(threadId, userId, asked, async () => ((await maySend()) ? this.#prepareWarm(threadId, draft, userId) : null));
+  }
+
+  /** The message being written was sent or given up. */
+  composed(threadId: string): void {
+    if (!this.#running.has(threadId)) this.#warm?.emptied(threadId);
+  }
+
+  /** The session's waiting agent, if any, no longer fits: it was cleared, moved, archived or deleted. */
+  dropWarm(threadId: string): void {
+    void this.#warm?.drop(threadId).catch(this.onError);
+  }
+
+  /** A person's sign-ins changed: agents waiting on them are ended. */
+  dropWarmOf(ownerId: string): void {
+    this.#warm?.dropOwner(ownerId);
+  }
+
+  /** Ends the agents waiting for a message, for their memory. How many there were. */
+  async reclaimWarm(): Promise<number> {
+    return (await this.#warm?.clear()) ?? 0;
+  }
+
+  /**
+   * The agent a message to this session would start now, started and waiting;
+   * null for a turn that is not an ordinary Claude Code one on this server.
+   * It makes the choices `#turn` will make: one made differently there only
+   * means the turn starts its own.
+   */
+  async #prepareWarm(
+    threadId: string,
+    draft: Pick<ComposerDraft, "provider" | "model" | "effort" | "mode">,
+    userId: string,
+  ): Promise<WarmEntry<OpenedBridge | null> | null> {
+    const providers = this.options.providers;
+    if (!providers || !this.options.cliEnabled || draft.mode === "research") return null;
+    const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread || thread.status !== "idle" || thread.readOnly || thread.parentThreadId || thread.archivedAt) return null;
+    // Its folder is still being made, or is gone.
+    if (thread.worktreeState && thread.worktreeState !== "ready") return null;
+    const [project] = await this.db
+      .select({
+        agent: workspaces.agentSettings,
+        ompTrusted: projects.ompTrusted,
+        location: projects.location,
+        workspaceKind: workspaces.kind,
+      })
+      .from(projects)
+      .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+      .where(eq(projects.id, thread.projectId))
+      .limit(1);
+    if (project) this.#skillProjects.set(thread.projectId, project.workspaceKind === "skills");
+    const owner = project && project.location !== "sync" ? await this.#owner(thread.projectId, thread, userId) : null;
+    if (!project || !owner) return null;
+    const asked = ProviderId.safeParse(draft.provider);
+    const provider = resolveProvider(asked.success ? asked.data : undefined, thread.provider, owner.defaultProvider, { ompEnabled: this.options.ompEnabled ?? false, antigravityEnabled: false });
+    if (provider !== "claude" || (await this.#serverOf(thread)) !== LOCAL_NODE_ID) return null;
+    if (!(await this.#harnesses(userId)).some((harness) => harness.provider === "claude" && harness.usable)) return null;
+    const resumeToken = thread.providerSessionId;
+    // These start from a recap, or may be compacted first: a new session either way.
+    if (resumeToken && (thread.credentialUserId !== owner.id || thread.placementGeneration > 1 || offerCompactOnResume(thread.contextReading, Date.now()))) return null;
+    const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
+    const profile = account ? toRef(account) : null;
+    const workspace = treeFor(this.options.workspaceRoot, thread.projectId, thread);
+    if (resumeToken && !(await cliTranscriptExistsFor(providers.credsRoot, providers.credsDir(owner.id, provider, profile), provider, resumeToken, workspace))) return null;
+    const isRepo = await stat(join(workspace, ".git")).then(() => true, () => false);
+    // Reads the files changed since the last turn now, so the scan at the send has only the rest.
+    // Not under running checks: they compare against what this could tidy away.
+    if (isRepo && !this.#afterChecks.has(threadId)) void this.#snapshots.capture(thread.projectId, workspace).catch(this.onError);
+    let entry: WarmEntry<OpenedBridge | null> | null = null;
+    await this.#runCli(provider, {
+      ownerId: owner.id,
+      owner,
+      profile,
+      threadId,
+      // Names its files; the turn that claims it has an id of its own.
+      turnId: randomUUID(),
+      projectId: thread.projectId,
+      workspace,
+      text: "",
+      resumeToken,
+      model: draft.model,
+      effort: draft.effort,
+      signal: new AbortController().signal,
+      append: async () => {},
+      agentSettings: readAgentSettings(project.agent),
+      trusted: project.ompTrusted === true,
+      ...(draft.mode ? { mode: draft.mode } : {}),
+      session: { sessionPrefix: thread.sessionPrefix, contextReading: thread.contextReading },
+      prepare: { checks: isRepo && Boolean(this.options.verification), keep: (made) => (entry = made) },
+    });
+    return entry;
+  }
+
+  /**
    * Stops every run of `provider` on `ownerId`'s login, as the stop button
    * does: an Antigravity sign-out ends the profile's runs (plan11). The
    * turns end cancelled; their history stays.
@@ -2238,6 +2381,7 @@ export class AgentTurnReactor {
     this.#reviewer?.running.shutdown();
     this.#council?.running.shutdown();
     this.#subagents?.shutdown();
+    await this.#warm?.close();
     await Promise.all([...this.#cliRuns].map((run) => run.kill().catch(() => {})));
   }
 
@@ -2283,6 +2427,7 @@ export class AgentTurnReactor {
         if (this.#syncTurns.get(threadId) === report.turnId) this.#syncTurns.delete(threadId);
         await this.options.sync?.mainTurnEnded(threadId, report.turnId).catch(this.onError);
       }
+      await this.#warm?.turnEnded(threadId);
       // Only if it is still ours: a turn that overran its own cancellation
       // must not clear a controller the next turn has already registered.
       if (this.#running.get(threadId) === controller) this.#running.delete(threadId);
@@ -4277,6 +4422,9 @@ export class AgentTurnReactor {
         return { skillChat, matched };
       })();
 
+      // Needed only once the CLI is set up, but asked with the rest. Never rejects.
+      const previewReady = provider === "native" || (thread.readOnly && !evaluator?.browser) ? null : this.#livePreview(thread.projectId, project);
+
       const [tree, turnKnowledge, turnPulls, turnEnv, { skillChat, matched }] = await Promise.all([treeReady, knowledgeReady, pullsReady, envReady, skillsAsked]);
       const pictures = tree.placed;
       snapshot = tree.captured;
@@ -4680,8 +4828,9 @@ export class AgentTurnReactor {
           ...(turnKnowledge?.dirs.length ? { readDirs: turnKnowledge.dirs } : {}),
           ...(researched ? { researched } : {}),
           ...(pictures.length ? { images: pictures } : {}),
-          ...(thread.readOnly && !evaluator?.browser ? {} : { preview: await this.#livePreview(thread.projectId, project) }),
+          ...(previewReady ? { preview: await previewReady } : {}),
           session,
+          sentAt: turnBegan,
         });
         // A plan's usage limit (Claude Code, Codex) or the OpenRouter key's (OMP).
         return limited ? { provider, resetsAt: limitResetsAt } : undefined;
@@ -5940,6 +6089,14 @@ export class AgentTurnReactor {
        * front of the command, no log of the instructions, no retention.
        */
       compaction?: boolean;
+      /** When the message was taken up (`performance.now()`), for `turn_first_output_seconds`. */
+      sentAt?: number;
+      /**
+       * Starts the CLI and hands it over, waiting, instead of running a turn
+       * (`#prepareWarm`). `checks`: whether the turn will have a done gate,
+       * whose hook is part of the launch.
+       */
+      prepare?: { checks: boolean; keep: (entry: WarmEntry<OpenedBridge | null>) => void };
       /**
        * What the thread keeps of its CLI session (`threads.session_prefix`,
        * `threads.context_reading`), from the row the caller read.
@@ -5964,7 +6121,7 @@ export class AgentTurnReactor {
     let run: AgentRun | undefined;
     let overlay: { dispose(): Promise<void> } | undefined;
     let recall: OpenedMemory | undefined;
-    let bridge: (Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "captureHook"> & { doneHook?: { command: string }; captureEnv?: Record<string, string>; omp: boolean; dispose(): Promise<void> }) | null = null;
+    let bridge: OpenedBridge | null = null;
     const setupBegan = performance.now();
     try {
       // Started now and awaited with the lookups below: none of them waits
@@ -6073,11 +6230,11 @@ export class AgentTurnReactor {
       // started without skills gets them in its next session.
       const skillTools = !input.sealed && (stored ? stored.tools.skills === true : skills !== null);
       const codeIndexTools = code.on;
-      if (codeIndexTools) await this.#tagCodeIndexTurn(input.turnId);
+      if (codeIndexTools && !input.prepare) await this.#tagCodeIndexTurn(input.turnId);
       // Pictures through the bridge for Claude Code alone: Codex draws with
       // its subscription's own image generation (codex-images.ts).
       const imageTools = provider === "claude" && Boolean(this.#images) && !input.sealed && !input.readOnly;
-      const checkHooks = bridged && this.#checks.has(input.turnId);
+      const checkHooks = bridged && (input.prepare ? input.prepare.checks : this.#checks.has(input.turnId));
       if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools || runTools || evaluatorTools || envTools)) {
         bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools, runs: runTools, evaluator: evaluatorTools, env: envTools });
       }
@@ -6221,8 +6378,9 @@ export class AgentTurnReactor {
       observePhase(provider, "cli_setup", setupBegan);
       const spawnedAt = performance.now();
       let heard = false;
+      let thought = false;
       let spoke = false;
-      run = resolved.provider.run({
+      const launch: ProviderRunInput = {
         ctx: withCaptureEnv(resolved.ctx(input.workspace, { threadId: input.threadId }), bridge?.captureEnv),
         ...(input.subagentId ? { subagentId: input.subagentId } : {}),
         ...(input.subagentHandle ? { subagentHandle: input.subagentHandle } : {}),
@@ -6246,7 +6404,42 @@ export class AgentTurnReactor {
         ...(bridge?.captureHook ? { captureHook: bridge.captureHook } : {}),
         ...(bridge?.doneHook ? { doneHook: bridge.doneHook } : {}),
         ...host,
-      });
+      };
+      // OMP's tools on the bridge open files of their own for each turn: never shared.
+      const key = !bridge?.omp && resolved.provider.warm && resolved.provider.launchKey
+        ? createHash("sha256").update(`${resolved.provider.launchKey(launch)}\n${bridge?.config ?? ""}`).digest("hex")
+        : null;
+      if (input.prepare) {
+        if (!key) return;
+        const waiting = resolved.provider.warm!(launch);
+        const held = bridge;
+        // Its files and token are the entry's now, not this call's to free.
+        bridge = null;
+        input.prepare.keep({
+          key,
+          run: waiting,
+          extra: held,
+          dispose: async () => {
+            await waiting.dispose();
+            await held?.dispose();
+          },
+        });
+        return;
+      }
+      const ready = (await this.#warm?.claim(input.threadId, key ?? "")) ?? null;
+      if (ready) {
+        ready.extra?.activate(input.turnId);
+        const started = ready.run.start(launch);
+        // What the turn set up for itself goes, or the entry's does when its process had just ended.
+        const unused = started ? bridge : ready.extra;
+        if (started) {
+          run = started;
+          bridge = ready.extra;
+        }
+        await unused?.dispose().catch(this.onError);
+      }
+      const start = run ? "warm" : "cold";
+      run ??= resolved.provider.run(launch);
       this.#cliRuns.add(run);
       this.#cliRunOwners.set(run, { ownerId: input.ownerId, provider });
       this.#cliByThread.set(input.threadId, run);
@@ -6284,6 +6477,11 @@ export class AgentTurnReactor {
           if (!spoke && (event.type === "agent.text_delta" || event.type === "agent.message")) {
             spoke = true;
             observePhase(provider, "first_text", spawnedAt);
+            if (input.sentAt !== undefined) firstOutputSeconds.observe({ provider, start, first: "text" }, (performance.now() - input.sentAt) / 1000);
+          }
+          if (!thought && !spoke && event.type === "agent.thinking_delta") {
+            thought = true;
+            if (input.sentAt !== undefined) firstOutputSeconds.observe({ provider, start, first: "thinking" }, (performance.now() - input.sentAt) / 1000);
           }
           if (event.type === "agent.message") answer = messageText(event.content) ?? answer;
           else if (event.type === "agent.turn_completed") completed = true;
@@ -6514,10 +6712,11 @@ export class AgentTurnReactor {
       workspace: string;
       agentSettings?: WorkspaceAgentSettings;
       trusted?: boolean;
+      prepare?: { checks: boolean };
     },
     /** What the bridge carries: OMP's tools (the workspace's bridge), `ucch_agent`, `show_widget`, in any mix. */
     offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean; outputs?: boolean; runs?: boolean; evaluator?: boolean; env?: boolean },
-  ): Promise<(Pick<ProviderRunInput, "mcpConfigPath" | "codexMcp" | "captureHook"> & { doneHook?: { command: string }; captureEnv?: Record<string, string>; omp: boolean; dispose(): Promise<void> }) | null> {
+  ): Promise<OpenedBridge | null> {
     const options = this.options.ompBridge;
     const providers = this.options.providers;
     if (!options || !providers) return null;
@@ -6531,7 +6730,7 @@ export class AgentTurnReactor {
         openrouterKey = null;
       }
     }
-    const checkHooks = this.#checks.has(input.turnId);
+    const checkHooks = input.prepare ? input.prepare.checks : this.#checks.has(input.turnId);
     if (!checkHooks && !openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images && !offer.skills && !offer.outputs && !offer.runs) return null;
     // A bridge for `ucch_agent` alone is offered to every Claude Code and
     // Codex turn, so a server without the bundle must not hand the CLI an
@@ -6568,7 +6767,10 @@ export class AgentTurnReactor {
         webSearch: false,
       });
       if (overlay) disposers.push(() => overlay.dispose());
-      const lease = options.leases.register({ ownerId: input.ownerId, threadId: input.threadId, turnId: input.turnId });
+      const reserved = input.prepare ? options.leases.reserve?.({ ownerId: input.ownerId, threadId: input.threadId }) : undefined;
+      if (input.prepare && !reserved) throw new Error("a waiting agent needs a token that is not live yet");
+      const lease = reserved ?? options.leases.register({ ownerId: input.ownerId, threadId: input.threadId, turnId: input.turnId });
+      const activate = (turnId: string) => reserved?.activate(turnId);
       disposers.push(() => lease.revoke());
       const server = bridgeServer({
         node: process.execPath,
@@ -6597,6 +6799,7 @@ export class AgentTurnReactor {
         trusted: input.trusted === true,
         memory: Boolean(overlay) && memory.enabled,
       });
+      const config = JSON.stringify({ ...server, env: { ...server.env, UCCH_BRIDGE_TOKEN: "" } });
       const runDir = providers.cliRunDir(input.ownerId, provider, input.profile);
       // The capture hook and wrapper (plan12 Phase 3), bundled beside the
       // bridge. Only with the tools that read an output back.
@@ -6614,11 +6817,11 @@ export class AgentTurnReactor {
       if (provider === "codex") {
         const codex = await writeCodexBridge(runDir, input.turnId, server, options.maxSeconds, offer.subagents);
         disposers.push(() => codex.dispose());
-        return { codexMcp: codex.mcp, ...capture, omp: Boolean(overlay), dispose };
+        return { codexMcp: codex.mcp, ...capture, omp: Boolean(overlay), config, activate, dispose };
       }
-      const config = await writeClaudeMcpConfig(runDir, input.turnId, server);
-      disposers.push(() => config.dispose());
-      return { mcpConfigPath: config.path, ...capture, omp: Boolean(overlay), dispose };
+      const file = await writeClaudeMcpConfig(runDir, input.turnId, server);
+      disposers.push(() => file.dispose());
+      return { mcpConfigPath: file.path, ...capture, omp: Boolean(overlay), config, activate, dispose };
     } catch (error) {
       await dispose().catch(this.onError);
       throw error;

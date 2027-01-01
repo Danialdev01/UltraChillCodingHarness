@@ -149,6 +149,78 @@ export const GitCommitResult = z.object({
 });
 export type GitCommitResult = z.infer<typeof GitCommitResult>;
 
+/** How the last merge of a session's work into its branch went. */
+export const GitLandingOutcome = z.union([
+  z.object({
+    state: z.literal("landed"),
+    files: z.number().int().min(0),
+    sha: z.string(),
+    pushed: z.boolean(),
+    /** The merge stands; only the push failed. */
+    pushError: z.string().nullable(),
+  }),
+  z.object({
+    state: z.literal("failed"),
+    /**
+     * `conflict`: both sides changed the same lines. `overlap`: the project's
+     * own folder has uncommitted edits to the same files. `refused`: it could
+     * not start, for the reason in `error`.
+     */
+    reason: z.enum(["conflict", "overlap", "refused"]),
+    files: z.array(z.string()),
+    error: z.string(),
+  }),
+]);
+export type GitLandingOutcome = z.infer<typeof GitLandingOutcome>;
+
+/**
+ * Where a session's work goes. A session with a folder of its own works on a
+ * branch only UCCH knows (`ucch/*`); this is the branch the person knows,
+ * which that work is merged into, and what stands between the two.
+ */
+export const GitLanding = z.object({
+  /** The branch the session works for: what every view names. */
+  branch: z.string(),
+  /** Edits or commits the branch does not have yet. */
+  waiting: z.boolean(),
+  /** The branch has moved on from where the session's folder is. */
+  outdated: z.boolean(),
+  /** A merge in the session's folder still has to be finished. */
+  merging: z.boolean(),
+  /** An agent is working in the folder, so nothing is merged now. */
+  busy: z.boolean(),
+  /** Asked for while busy: it is merged when the agent finishes. */
+  pending: z.boolean(),
+  /** An agent was asked to resolve the conflict, and has not finished. */
+  fixing: z.boolean(),
+  hasRemote: z.boolean(),
+  /** Whether origin has the branch. */
+  published: z.boolean(),
+  ahead: z.number().int().min(0),
+  behind: z.number().int().min(0),
+  last: GitLandingOutcome.nullable(),
+});
+export type GitLanding = z.infer<typeof GitLanding>;
+
+/** The answer to everything that lands or moves a session: both views of it, fresh. */
+export const GitLandingResult = z.object({ landing: GitLanding, status: GitStatus });
+export type GitLandingResult = z.infer<typeof GitLandingResult>;
+
+export const GitLandBody = z.object({
+  /** Also bring the branch up to origin's when nothing is waiting: a pull. */
+  update: z.boolean().optional(),
+});
+export const GitLandingBranchBody = z.object({
+  /** A branch of the project, or the name of a new one. */
+  name: z.string().trim().min(1).max(255),
+  /** Make it, from the session's work as it is, instead of moving to one that exists. */
+  create: z.boolean().optional(),
+});
+export const GitLandingFixBody = z.object({
+  /** The session whose agent is asked, by hash: one that works in this folder. */
+  session: z.string().max(64).optional(),
+});
+
 /** What `pull` came back with: the tree may now hold conflicts to resolve. */
 export const GitSyncResult = z.object({
   conflicts: z.boolean(),

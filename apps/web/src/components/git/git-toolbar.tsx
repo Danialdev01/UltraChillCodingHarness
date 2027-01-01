@@ -1,20 +1,19 @@
 "use client"
 
 import * as React from "react"
-import { SESSION_BRANCH_PREFIX, isReservedBranchName, isSessionBranch } from "@ucch/protocol/plain"
-import type { GitBranchList, GitStatus } from "@ucch/protocol"
+import { isSessionBranch } from "@ucch/protocol/plain"
+import type { GitBranch, GitBranchList, GitStatus } from "@ucch/protocol"
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  CheckIcon,
   ChevronDownIcon,
   CloudUploadIcon,
-  FolderGit2Icon,
   GitBranchIcon,
   GitMergeIcon,
   HistoryIcon,
   Loader2Icon,
   MoreHorizontalIcon,
-  PlusIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
 } from "lucide-react"
@@ -34,7 +33,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -42,7 +40,7 @@ import { Switch } from "@/components/ui/switch"
 import { relativeTime } from "@/lib/stats-format"
 import { cn } from "@/lib/utils"
 
-import type { ProjectRepoBranch } from "./use-git-state"
+import { NewBranchForm } from "./new-branch-form"
 
 interface ReviewControls {
   running: boolean
@@ -55,7 +53,7 @@ interface ReviewControls {
  * the remote.
  *
  * The button reads like GitHub Desktop's: it says what pressing it would do
- * given where the branch stands -- add a remote when there is none, publish
+ * given where the branch stands -- add a remote when there is none, push
  * when it has no upstream, pull when behind, push when ahead, fetch
  * otherwise -- so there is never a question of which of three buttons is
  * the right one.
@@ -74,9 +72,7 @@ export function GitToolbar({
   onAddRemote,
   onMerge,
   review,
-  projectRepo,
-  inSession = false,
-  sessionBranch = null,
+  ownFolder = false,
   defaultBranch = null,
 }: {
   status: GitStatus
@@ -92,12 +88,8 @@ export function GitToolbar({
   onMerge?(branch: string, squash: boolean): void
   /** OMP's code review (OM7.8): of the working tree, or of the branch since `base`. */
   review?: ReviewControls
-  /** In a session: the branch the project's own repository is on. */
-  projectRepo?: ProjectRepoBranch | null
-  /** The view is of a session's worktree rather than the project's checkout. */
-  inSession?: boolean
-  /** In a session: its own branch, `ucch/{hash}`, offered apart from the project's. */
-  sessionBranch?: string | null
+  /** The view is of a session's own folder, so switching moves only that session. */
+  ownFolder?: boolean
   /** The project's default (production) branch, from its settings. */
   defaultBranch?: string | null
 }) {
@@ -108,18 +100,11 @@ export function GitToolbar({
         status={status}
         branches={branches}
         disabled={busy !== null}
-        inSession={inSession}
-        sessionBranch={sessionBranch}
+        ownFolder={ownFolder}
         defaultBranch={defaultBranch}
         onCheckout={onCheckout}
         onCreate={onCreateBranch}
       />
-      {projectRepo && (
-        <div className="contents max-md:hidden">
-          <div className="bg-border w-px" />
-          <ProjectRepoSegment repo={projectRepo} defaultBranch={defaultBranch} />
-        </div>
-      )}
       <div className="bg-border w-px" />
       <ToolbarButton
         icon={busy === sync.busyLabel ? <Loader2Icon className="animate-spin" /> : sync.icon}
@@ -127,7 +112,7 @@ export function GitToolbar({
         subtitle={sync.subtitle(status)}
         disabled={busy !== null || sync.disabled}
         onClick={() => {
-          if (sync.kind === "publish" || sync.kind === "push") onPush()
+          if (sync.kind === "push") onPush()
           else if (sync.kind === "pull") onPull()
           else if (sync.kind === "add-remote") onAddRemote()
           else onFetch()
@@ -170,43 +155,10 @@ export function GitToolbar({
         branches={branches}
         busy={busy}
         defaultBranch={defaultBranch}
-        projectRepo={projectRepo ?? null}
         review={review}
         onMerge={onMerge}
         onFetchAll={status.isShallow && status.hasRemote ? () => onFetch(true) : undefined}
       />
-    </div>
-  )
-}
-
-/**
- * The project repository's default branch (Project Settings), beside a
- * session's: where the session's work lands once it is settled. Falls back
- * to the branch the main checkout is on when no default is set. Read-only --
- * switching it from here would move it under every other session.
- */
-function ProjectRepoSegment({ repo, defaultBranch }: { repo: ProjectRepoBranch; defaultBranch: string | null }) {
-  const checkedOut = repo.detached ? "Detached HEAD" : (repo.branch ?? "No branch")
-  const label = projectRepoLabel(repo, defaultBranch)
-  const subtitle =
-    defaultBranch && repo.branch !== defaultBranch ? `Project repo · checkout on ${checkedOut}` : "Project repo"
-  return (
-    <div
-      data-testid="project-repo-branch"
-      title={
-        defaultBranch
-          ? `The project's default branch is ${defaultBranch}; its repository is on ${checkedOut}`
-          : `The project's repository is on ${checkedOut}`
-      }
-      className="flex h-12 min-w-0 flex-1 items-center gap-3 px-3 md:min-w-44 md:flex-initial"
-    >
-      <span className="text-muted-foreground [&_svg]:size-4">
-        <FolderGit2Icon />
-      </span>
-      <span className="grid min-w-0 flex-1 text-left leading-tight">
-        <span className="truncate text-sm font-medium">{label}</span>
-        <span className="text-muted-foreground truncate text-xs">{repo.unborn ? "Project repo · no commits yet" : subtitle}</span>
-      </span>
     </div>
   )
 }
@@ -261,8 +213,7 @@ function ReviewItems({ status, review }: { status: GitStatus; review: ReviewCont
 }
 
 /**
- * Merges a branch -- local, a remote one, or a session's -- into the one
- * checked out. A conflict lands in the Changes list with the resolver.
+ * Merges a branch, local or a remote one, into the one checked out. A conflict lands in the Changes list with the resolver.
  */
 function MergeMenu({
   status,
@@ -329,8 +280,8 @@ function MergePicker({
   onSquashChange(squash: boolean): void
   onPick(branch: string): void
 }) {
-  const local = (branches?.local ?? []).filter((b) => b.name !== current)
-  const remote = branches?.remote ?? []
+  const local = (branches?.local ?? []).filter((b) => b.name !== current && !isSessionBranch(b.name))
+  const remote = (branches?.remote ?? []).filter((b) => !isSessionBranch(b.name, true))
   return (
     <Command>
       <CommandInput placeholder={`Merge a branch into ${current ?? "this branch"}…`} />
@@ -349,7 +300,7 @@ function MergePicker({
               <CommandItem key={branch.name} value={branch.name} onSelect={() => onPick(branch.name)}>
                 <GitBranchIcon />
                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <span className="truncate">{isSessionBranch(branch.name) ? `${branch.name} (session)` : branch.name}</span>
+                  <span className="truncate">{branch.name}</span>
                   {branch.name === defaultBranch && <DefaultBadge />}
                 </span>
               </CommandItem>
@@ -376,15 +327,13 @@ function MergePicker({
 
 /**
  * On a phone, everything but the branch and the sync button: merging,
- * reviewing, the rest of a shallow history, and which branch the project's
- * own repository is on.
+ * reviewing, and the rest of a shallow history.
  */
 function MoreMenu({
   status,
   branches,
   busy,
   defaultBranch,
-  projectRepo,
   review,
   onMerge,
   onFetchAll,
@@ -393,7 +342,6 @@ function MoreMenu({
   branches: GitBranchList | null
   busy: string | null
   defaultBranch: string | null
-  projectRepo: ProjectRepoBranch | null
   review?: ReviewControls
   onMerge?(branch: string, squash: boolean): void
   /** Fetches the history a shallow clone left out; absent when there is none to fetch. */
@@ -403,7 +351,7 @@ function MoreMenu({
   const [squash, setSquash] = React.useState(false)
   const blocked = mergeBlocked(status)
   const working = review?.running || busy === "Merge" || busy === "Fetch full history"
-  if (!onMerge && !review && !onFetchAll && !projectRepo) return null
+  if (!onMerge && !review && !onFetchAll) return null
   return (
     <>
       <div className="bg-border w-px md:hidden" />
@@ -416,15 +364,6 @@ function MoreMenu({
           }
         />
         <DropdownMenuContent align="end" className="w-72">
-          {projectRepo && (
-            <>
-              <div className="text-muted-foreground flex min-w-0 items-center gap-2 px-2 py-1.5 text-xs">
-                <FolderGit2Icon className="size-4 shrink-0" />
-                <span className="truncate">Project repo on {projectRepoLabel(projectRepo, defaultBranch)}</span>
-              </div>
-              <DropdownMenuSeparator />
-            </>
-          )}
           {onMerge && (
             <DropdownMenuItem disabled={busy !== null || blocked !== null} onClick={() => setMerging(true)}>
               <div className="grid min-w-0 leading-tight">
@@ -469,12 +408,7 @@ function MoreMenu({
   )
 }
 
-/** The branch shown for the project's own repository: its default, else the one checked out. */
-function projectRepoLabel(repo: ProjectRepoBranch, defaultBranch: string | null): string {
-  return defaultBranch ?? (repo.detached ? "Detached HEAD" : (repo.branch ?? "No branch"))
-}
-
-type SyncKind = "fetch" | "pull" | "push" | "publish" | "add-remote" | "none"
+type SyncKind = "fetch" | "pull" | "push" | "add-remote" | "none"
 
 function syncAction(status: GitStatus): {
   kind: SyncKind
@@ -495,7 +429,7 @@ function syncAction(status: GitStatus): {
     return { kind: "fetch", title: "Fetch origin", busyLabel: "Fetch", icon: <RefreshCwIcon />, disabled: false, subtitle: fetched }
   }
   if (!status.upstream && !status.unborn) {
-    return { kind: "publish", title: "Publish branch", busyLabel: "Push", icon: <CloudUploadIcon />, disabled: false, subtitle: () => `Push ${status.branch ?? "this branch"} to origin` }
+    return { kind: "push", title: "Push origin", busyLabel: "Push", icon: <ArrowUpIcon />, disabled: false, subtitle: () => "Not on origin yet" }
   }
   if (status.behind > 0) {
     return { kind: "pull", title: "Pull origin", busyLabel: "Pull", icon: <ArrowDownIcon />, disabled: false, subtitle: fetched }
@@ -510,6 +444,7 @@ function ToolbarButton({
   icon,
   title,
   subtitle,
+  subtitleFirst = false,
   trailing,
   className,
   ...props
@@ -517,6 +452,8 @@ function ToolbarButton({
   icon: React.ReactNode
   title: string
   subtitle: string
+  /** The small line above the title, as GitHub Desktop names the current branch. */
+  subtitleFirst?: boolean
   trailing?: React.ReactNode
 } & Omit<React.ComponentProps<typeof Button>, "title" | "children">) {
   // The rest is spread so a `PopoverTrigger render={<ToolbarButton />}`
@@ -531,7 +468,7 @@ function ToolbarButton({
       <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>
       <span className="grid min-w-0 flex-1 text-left leading-tight">
         <span className="truncate text-sm font-medium">{title}</span>
-        <span className="text-muted-foreground truncate text-xs font-normal">{subtitle}</span>
+        <span className={cn("text-muted-foreground truncate text-xs font-normal", subtitleFirst && "order-first")}>{subtitle}</span>
       </span>
       {trailing}
     </Button>
@@ -547,16 +484,31 @@ function Count({ icon, n }: { icon: React.ReactNode; n: number }) {
   )
 }
 
+/** A branch as the menu lists it: once, whether it is here, on origin, or both. */
+interface BranchRow {
+  name: string
+  date: string
+  /** Only on origin: `origin/x`, which switching to makes a local `x` of. */
+  remote: string | null
+}
+
+function branchRows(branches: GitBranchList | null): BranchRow[] {
+  const row = (b: GitBranch, remote: boolean): BranchRow => ({ name: remote ? b.name.replace(/^[^/]+\//, "") : b.name, date: b.date, remote: remote ? b.name : null })
+  const local = (branches?.local ?? []).filter((b) => !isSessionBranch(b.name)).map((b) => row(b, false))
+  const here = new Set(local.map((b) => b.name))
+  const remote = (branches?.remote ?? []).filter((b) => !isSessionBranch(b.name, true)).map((b) => row(b, true))
+  return [...local, ...remote.filter((b) => !here.has(b.name))].sort((a, b) => b.date.localeCompare(a.date))
+}
+
 /**
- * The branch picker: a searchable list of local then remote branches, with
- * a way to start a new one from whatever was typed.
+ * The branch picker, as GitHub Desktop has it: a filter beside **New
+ * branch**, the default branch first, then the others, newest first.
  */
 function BranchMenu({
   status,
   branches,
   disabled,
-  inSession,
-  sessionBranch,
+  ownFolder,
   defaultBranch,
   onCheckout,
   onCreate,
@@ -564,164 +516,76 @@ function BranchMenu({
   status: GitStatus
   branches: GitBranchList | null
   disabled: boolean
-  inSession: boolean
-  sessionBranch: string | null
+  ownFolder: boolean
   defaultBranch: string | null
   onCheckout(branch: string, remote: boolean): void
   onCreate(name: string): void
 }) {
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
-  // The server leaves sessions' branches out; a list it answered before
-  // that still could hold them, so they are left out here as well.
-  const local = (branches?.local ?? []).filter((b) => !isSessionBranch(b.name))
-  const localNames = new Set(local.map((b) => b.name))
-  // A remote branch that already has a local one is reached through the local.
-  const remote = (branches?.remote ?? []).filter(
-    (b) => !isSessionBranch(b.name, true) && !localNames.has(b.name.replace(/^[^/]+\//, "")),
-  )
-  const trimmed = query.trim()
-  // `ucch/` is the harness's: a branch made by hand there would pass for a session's.
-  const reserved = isReservedBranchName(trimmed)
-  const canCreate =
-    trimmed.length > 0 && !reserved && !localNames.has(trimmed) && /^[^\s~^:?*[\\]+$/.test(trimmed) && !trimmed.startsWith("-")
-  const isDefault = (name: string, remote: boolean) =>
-    !!defaultBranch && (remote ? name.replace(/^[^/]+\//, "") : name) === defaultBranch
-  // The session's own branch, apart from the project's: shown, never listed
-  // among them, and picked only to come back to it from elsewhere.
-  const ownBranch = inSession ? (sessionBranch ?? (branches?.currentIsSession ? branches.current : null)) : null
-  const onOwnBranch = !!ownBranch && status.branch === ownBranch
-
+  const [naming, setNaming] = React.useState(false)
+  const rows = React.useMemo(() => branchRows(branches), [branches])
   const label = status.detached ? "Detached HEAD" : (status.branch ?? "No branch")
+  const close = () => {
+    setOpen(false)
+    setQuery("")
+    setNaming(false)
+  }
+  const pick = (row: BranchRow) => {
+    close()
+    if (row.name !== status.branch) onCheckout(row.remote ?? row.name, row.remote !== null)
+  }
+  const item = (row: BranchRow) => (
+    <CommandItem key={row.name} value={row.name} data-testid="branch-option" aria-current={row.name === status.branch || undefined} onSelect={() => pick(row)}>
+      {row.name === status.branch ? <CheckIcon /> : row.remote ? <CloudUploadIcon /> : <GitBranchIcon />}
+      <span className="min-w-0 flex-1 truncate" title={row.remote ? `${row.name}, on origin` : row.name}>{row.name}</span>
+      <span className="text-muted-foreground shrink-0 text-xs">{relativeTime(row.date)}</span>
+    </CommandItem>
+  )
+  const first = rows.filter((row) => row.name === defaultBranch)
+  const others = rows.filter((row) => row.name !== defaultBranch)
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) setQuery("")
-      }}
-    >
+    <Popover open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
       <PopoverTrigger
         render={
           <ToolbarButton
+            data-testid="branch-menu"
             icon={<GitBranchIcon />}
             title={label}
-            subtitle={status.unborn ? "No commits yet" : inSession ? "Session branch" : "Current branch"}
+            subtitle={status.unborn ? "No commits yet" : "Current branch"}
+            subtitleFirst
             disabled={disabled}
-            trailing={<ChevronDownIcon className="text-muted-foreground size-3.5" />}
+            trailing={<ChevronDownIcon className={cn("text-muted-foreground size-3.5", open && "rotate-180")} />}
           />
         }
       />
-      <PopoverContent side="bottom" align="start" sideOffset={4} className="w-80 p-0">
-        <Command>
-          <CommandInput placeholder="Filter or create a branch…" value={query} onValueChange={setQuery} />
-          <CommandList>
-            <CommandEmpty>{canCreate || reserved ? "" : "No branch matches that."}</CommandEmpty>
-            {reserved && (
-              <p data-testid="reserved-branch-prefix" role="alert" className="text-destructive px-3 py-2 text-sm">
-                “{SESSION_BRANCH_PREFIX.slice(0, -1)}” and names starting with “{SESSION_BRANCH_PREFIX}” are reserved for UCCH
-                session branches.
-              </p>
-            )}
-            {ownBranch && trimmed === "" && (
-              <>
-                <CommandGroup heading="Current session">
-                  <CommandItem
-                    value={`session ${ownBranch}`}
-                    forceMount
-                    disabled={onOwnBranch}
-                    data-testid="current-session-branch"
-                    onSelect={() => {
-                      setOpen(false)
-                      if (!onOwnBranch) onCheckout(ownBranch, false)
-                    }}
-                  >
-                    <GitBranchIcon className={cn(onOwnBranch && "text-ucch-active")} />
-                    <div className="grid min-w-0 flex-1 leading-tight">
-                      <span className="truncate font-mono text-xs">{ownBranch}</span>
-                      <span className="text-muted-foreground truncate text-xs">
-                        {onOwnBranch ? "This session's branch" : "This session's branch · switch back"}
-                      </span>
-                    </div>
-                  </CommandItem>
-                </CommandGroup>
-                <CommandSeparator />
-              </>
-            )}
-            {canCreate && (
-              <>
-                <CommandGroup>
-                  <CommandItem
-                    value={`create ${trimmed}`}
-                    forceMount
-                    onSelect={() => {
-                      setOpen(false)
-                      onCreate(trimmed)
-                    }}
-                  >
-                    <PlusIcon />
-                    <span className="truncate">
-                      Create branch <span className="font-medium">{trimmed}</span>
-                    </span>
-                  </CommandItem>
-                </CommandGroup>
-                <CommandSeparator />
-              </>
-            )}
-            {local.length > 0 && (
-              <CommandGroup heading="Branches">
-                {local.map((branch) => (
-                  <CommandItem
-                    key={branch.name}
-                    value={branch.name}
-                    data-checked={branch.current}
-                    onSelect={() => {
-                      setOpen(false)
-                      if (!branch.current) onCheckout(branch.name, false)
-                    }}
-                  >
-                    <GitBranchIcon className={cn(branch.current && "text-ucch-active")} />
-                    <div className="grid min-w-0 flex-1 leading-tight">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate">{branch.name}</span>
-                        {isDefault(branch.name, false) && <DefaultBadge />}
-                      </span>
-                      <span className="text-muted-foreground truncate text-xs">
-                        {branch.upstream ? `tracks ${branch.upstream}` : "local only"} · {relativeTime(branch.date)}
-                      </span>
-                    </div>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-            {remote.length > 0 && (
-              <>
-                <CommandSeparator />
-                <CommandGroup heading="Remote branches">
-                  {remote.map((branch) => (
-                    <CommandItem
-                      key={branch.name}
-                      value={branch.name}
-                      onSelect={() => {
-                        setOpen(false)
-                        onCheckout(branch.name, true)
-                      }}
-                    >
-                      <CloudUploadIcon />
-                      <div className="grid min-w-0 flex-1 leading-tight">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate">{branch.name}</span>
-                          {isDefault(branch.name, true) && <DefaultBadge />}
-                        </span>
-                        <span className="text-muted-foreground truncate text-xs">{relativeTime(branch.date)}</span>
-                      </div>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              </>
-            )}
-          </CommandList>
-        </Command>
+      <PopoverContent side="bottom" align="start" sideOffset={4} className="w-88 max-w-[calc(100vw-1rem)] p-0">
+        {naming ? (
+          <NewBranchForm
+            initial={query.trim()}
+            taken={rows.map((row) => row.name)}
+            hint={ownFolder ? "Starts from this session's work, which moves onto it." : `Starts from ${label}. Every session in the project's folder moves to it.`}
+            onCancel={() => setNaming(false)}
+            onCreate={(name) => {
+              close()
+              onCreate(name)
+            }}
+          />
+        ) : (
+          <Command>
+            <div className="flex items-center gap-2 border-b pr-2 [&>[data-slot=command-input-wrapper]]:flex-1 [&>[data-slot=command-input-wrapper]]:border-b-0">
+              <CommandInput placeholder="Filter" aria-label="Filter branches" value={query} onValueChange={setQuery} />
+              <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={() => setNaming(true)}>
+                New branch
+              </Button>
+            </div>
+            <CommandList>
+              <CommandEmpty>{branches === null ? "Reading the branches…" : "No branch matches that."}</CommandEmpty>
+              {first.length > 0 && <CommandGroup heading="Default branch">{first.map(item)}</CommandGroup>}
+              {others.length > 0 && <CommandGroup heading={first.length > 0 ? "Other branches" : "Branches"}>{others.map(item)}</CommandGroup>}
+            </CommandList>
+          </Command>
+        )}
       </PopoverContent>
     </Popover>
   )

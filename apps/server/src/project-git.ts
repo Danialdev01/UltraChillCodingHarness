@@ -1,43 +1,66 @@
-import { mkdir, rm, stat } from "@ucch/workspace-fs/fs";
+import { mkdir, readFile, rm, stat } from "@ucch/workspace-fs/fs";
 import { dirname, join } from "node:path";
 import { SHARED_AGENT_PATHS, WITHOUT_SHARED_AGENT_FILES, withSharedAgentFilesAside } from "./agent-shared-files.js";
 import type { GitAuth } from "./git-auth.js";
+import { isReservedBranchName, isSessionBranch } from "@ucch/protocol";
 import { GitError, runGit, type GitRunOptions } from "./git-exec.js";
-import type { GitAuthor } from "./git.js";
-import { bringBranch, createClone, ignoredNames, isClone, snapshotCommit } from "./nodes/repo-transfer.js";
+import { GitRefError, parseNameStatusZ, RESERVED_PREFIX, type GitAuthor, type GitChangedPath } from "./git.js";
+import { bringBranch, CLONE_BASE_REF, createClone, ignoredNames, isClone, sendCommit, snapshotCommit } from "./nodes/repo-transfer.js";
 import { projectRoot, sessionTree, sessionTreesOf } from "./trees.js";
 
 const TIMEOUT_MS = 60_000;
 
-/** How a settled session's branch is brought into the base branch. Only `no-ff` for now. */
-export type MergeStrategy = "no-ff";
-
 /** A settle that was refused before anything changed; the route answers 409. */
 export class SettleRefusedError extends Error {}
 
-export interface SettleInput {
+/** A session's work and the branch it belongs on. */
+export interface SessionWork {
   projectId: string;
   /** The session's hash: names its worktree folder and goes in the commit trailer. */
   hash: string;
   /** The session's worktree, or null for one that has none (nothing to merge). */
   tree: string | null;
-  /** `ucch/{hash}`. */
+  /** `ucch/{hash}`. UCCH's own: never pushed, never shown. */
   branch: string;
-  /** The project's base branch, as Project Settings has it now. */
+  /** The branch the work is for: the one picked when the session was made. */
   baseBranch: string;
   title: string;
   author: GitAuthor;
   /** For origin, when it applies. */
   auth: GitAuth | null;
+}
+
+export interface SettleInput extends SessionWork {
   deleteBranch: boolean;
   autoPush: boolean;
-  strategy?: MergeStrategy;
+}
+
+export interface LandInput extends SessionWork {
+  autoPush: boolean;
+  /** Also brings the base up to origin's when nothing of the session's is waiting. */
+  update?: boolean;
+  /** Files an agent was asked to resolve, and has finished with. */
+  resolved?: readonly string[];
+  /** Why the folder must be left alone, asked again once the lock is held; null when it is free. */
+  busy?(): Promise<string | null>;
+}
+
+/** Why work did not reach its base. Nothing was changed but the session's own branch. */
+export interface MergeFailure {
+  state: "failed";
+  /** `conflict`: both sides changed the same lines. `overlap`: the base's folder has uncommitted edits to the same files. */
+  reason: "conflict" | "overlap";
+  baseBranch: string;
+  /** The files concerned. */
+  conflicts: string[];
+  error: string;
 }
 
 export type SettleOutcome =
   | {
       state: "settled";
       baseBranch: string;
+      /** Where the base is now; the merge itself when there was one. */
       mergeCommitSha: string;
       /** Whether the base was pushed (auto-push on); `pushError` when that failed. */
       pushed: boolean;
@@ -45,7 +68,44 @@ export type SettleOutcome =
       /** Cleanup after the merge that went wrong; the merge itself stands. */
       cleanupError: string | null;
     }
-  | { state: "failed"; baseBranch: string; conflicts: string[]; error: string };
+  | MergeFailure;
+
+export interface Landed {
+  state: "landed";
+  baseBranch: string;
+  /** Whether anything of the session's was merged. */
+  merged: boolean;
+  commitSha: string;
+  /** How many files the merge changed. */
+  files: number;
+  /** What changed in the folder that has the base checked out, when that is the project's own. */
+  checkoutChanged: GitChangedPath[];
+  /** What changed in the session's folder. */
+  treeChanged: GitChangedPath[];
+  pushed: boolean;
+  pushError: string | null;
+  /** The session's folder could not be brought up to the base; the merge itself stands. */
+  treeError: string | null;
+}
+
+export type LandOutcome = Landed | MergeFailure;
+
+/** What a session has that its base does not, and how the base stands with origin. */
+export interface LandingState {
+  /** Uncommitted edits, or commits of its own. */
+  waiting: boolean;
+  /** The base has moved on from where the session's folder is. */
+  outdated: boolean;
+  /** A merge in the session's folder still has to be finished. */
+  merging: boolean;
+  hasRemote: boolean;
+  /** Whether origin has the base branch. */
+  published: boolean;
+  ahead: number;
+  behind: number;
+}
+
+type Merged = { state: "merged"; merged: boolean; before: string; sha: string; changed: GitChangedPath[]; checkout: string | null };
 
 /**
  * Every git operation that touches a project's *repository* -- its refs, its
@@ -222,7 +282,7 @@ export class ProjectGit {
   sealReceived(projectId: string, hash: string, branch: string, title: string): Promise<{ base: string; head: string; files: string[] }> {
     return this.withLock(projectId, async () => {
       const tree = sessionTree(this.workspaceRoot, projectId, hash);
-      await this.#commitLeftovers(tree, title, "Changes left uncommitted when the task finished", hash, ["-c", "user.name=UCCH", "-c", "user.email=ucch@localhost"]);
+      await this.#commitLeftovers(tree, title, "Changes left uncommitted when the task finished", ["-c", "user.name=UCCH", "-c", "user.email=ucch@localhost"]);
       const base = (await this.#run(tree, ["rev-parse", "refs/ucch/base"], { read: true })).trim();
       const head = (await this.#run(tree, ["rev-parse", "--verify", `refs/heads/${branch}`], { read: true })).trim();
       const files = (await this.#run(tree, ["diff", "--name-only", "-z", base, head], { read: true })).split("\0").filter(Boolean);
@@ -264,7 +324,7 @@ export class ProjectGit {
   importClone(projectId: string, hash: string, branch: string, parentTree: string, title: string): Promise<{ base: string; head: string; files: string[] }> {
     return this.withLock(projectId, async () => {
       const tree = sessionTree(this.workspaceRoot, projectId, hash);
-      await this.#commitLeftovers(tree, `Subagent: ${title}`, "Changes left uncommitted when the subagent finished", hash, [
+      await this.#commitLeftovers(tree, `Subagent: ${title}`, "Changes left uncommitted when the subagent finished", [
         "-c", "user.name=UCCH", "-c", "user.email=ucch@localhost",
       ]);
       const base = (await this.#run(tree, ["rev-parse", "refs/ucch/base"], { read: true })).trim();
@@ -275,14 +335,15 @@ export class ProjectGit {
   }
 
   /** Commits whatever a folder has uncommitted, its copies of the project's shared files aside. */
-  async #commitLeftovers(tree: string, subject: string, intro: string, hash: string, who: string[]): Promise<void> {
-    const dirty = (await this.#run(tree, ["status", "--porcelain", "--", ...WITHOUT_SHARED_AGENT_FILES], { read: true })).trim();
-    if (!dirty) return;
+  async #commitLeftovers(tree: string, subject: string, intro: string, who: string[]): Promise<void> {
+    const dirty = await this.#dirty(tree);
+    // A merge whose files all ended up as they were is still a merge to commit.
+    if (!dirty && !(await this.#refExists(tree, "MERGE_HEAD"))) return;
     const files = dirty
       .split("\n")
       .map((line) => line.slice(3))
       .slice(0, 50);
-    await this.#run(tree, ["add", "-A", "--", ...WITHOUT_SHARED_AGENT_FILES]);
+    await this.#staged(tree);
     await this.#run(tree, [
       ...who,
       "commit",
@@ -291,9 +352,20 @@ export class ProjectGit {
       subject,
       "-m",
       `${intro}:\n\n${files.map((f) => `- ${f}`).join("\n")}`,
-      "-m",
-      `UCCH-Session: ${hash}`,
     ]);
+  }
+
+  /** Stages everything, waiting out someone else staging in the same folder. */
+  async #staged(tree: string): Promise<void> {
+    for (let tries = 0; ; tries++) {
+      try {
+        await this.#run(tree, ["add", "-A", "--", ...WITHOUT_SHARED_AGENT_FILES]);
+        return;
+      } catch (error) {
+        if (tries >= 5 || !(error instanceof GitError) || !/index\.lock/.test(error.stderr)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    }
   }
 
   /**
@@ -361,218 +433,436 @@ export class ProjectGit {
     return null;
   }
 
-  // ---- settle -----------------------------------------------------------
+  // ---- a session's work and its base --------------------------------------
 
   /**
-   * Commits whatever the session left uncommitted, merges its branch into
-   * the base branch, and removes its worktree -- under the project's lock.
+   * Merges the session's work into its base branch and removes its worktree,
+   * under the project's lock.
    *
-   * The base is brought up to origin's first when it tracks one (a fast
-   * forward only; a base that has diverged from origin is refused). The
-   * merge happens in the checkout that has the base checked out, which must
-   * be clean, or in a temporary worktree of it when none has.
-   *
-   * A conflict aborts the merge and verifies the base is where it was: the
-   * base branch is never left mid-merge, and the session keeps its worktree
-   * and branch. Nothing here force-pushes or rewrites the base's history.
+   * With nothing to merge the base is not touched, whatever state its folder
+   * is in. Otherwise a failure leaves the base, its folder, and the session's
+   * worktree and branch as they were. Nothing here force-pushes or rewrites
+   * the base's history.
    */
   settle(input: SettleInput): Promise<SettleOutcome> {
-    return this.withLock(input.projectId, () => this.#settle(input));
+    return this.withLock(input.projectId, async () => {
+      const merged = await this.#merge(input, {});
+      if (merged.state === "failed") return merged;
+      const outcome: SettleOutcome = { state: "settled", baseBranch: input.baseBranch, mergeCommitSha: merged.sha, pushed: false, pushError: null, cleanupError: null };
+      // The merge stands whatever happens here.
+      try {
+        if (input.tree) {
+          await this.#removeWorktree(input.projectId, input.tree, input.deleteBranch ? input.branch : null);
+        } else if (input.deleteBranch) {
+          await this.git(input.projectId, ["branch", "-D", "--", input.branch], { okExitCodes: [0, 1] });
+        }
+      } catch (error) {
+        outcome.cleanupError = describe(error);
+      }
+      if (input.autoPush) Object.assign(outcome, await this.#autoPush(input, merged));
+      return outcome;
+    });
   }
 
-  async #settle(input: SettleInput): Promise<SettleOutcome> {
-    const { projectId, branch, baseBranch, author } = input;
-    const who = ["-c", `user.name=${author.name}`, "-c", `user.email=${author.email}`];
-    const repo = this.repo(projectId);
+  /**
+   * Merges the session's work into its base branch and lets the session go
+   * on from there: its folder is brought up to the base. Fails as `settle`
+   * does, changing nothing but the session's own branch.
+   */
+  land(input: LandInput): Promise<LandOutcome> {
+    return this.withLock(input.projectId, () => this.#land(input));
+  }
 
+  async #land(input: LandInput): Promise<LandOutcome> {
+    const { projectId, baseBranch } = input;
+    await this.#free(input);
+    const merged = await this.#merge(input, input);
+    if (merged.state === "failed") return merged;
+    const outcome: Landed = {
+      state: "landed",
+      baseBranch,
+      merged: merged.merged,
+      commitSha: merged.sha,
+      files: merged.merged ? merged.changed.length : 0,
+      checkoutChanged: merged.checkout === this.repo(projectId) ? merged.changed : [],
+      treeChanged: [],
+      pushed: false,
+      pushError: null,
+      treeError: null,
+    };
+    try {
+      outcome.treeChanged = await this.#moveTree(input, merged.sha, "forward");
+    } catch (error) {
+      outcome.treeError = describe(error);
+    }
+    if (input.autoPush) Object.assign(outcome, await this.#autoPush(input, merged));
+    return outcome;
+  }
+
+  /** Refuses while an agent works in the folder, or when it was switched to a branch by hand. */
+  async #free(input: LandInput): Promise<void> {
+    const busy = await input.busy?.();
+    if (busy) throw new SettleRefusedError(busy);
+    if (!input.tree || !(await exists(input.tree))) throw new SettleRefusedError("the session's folder is not there");
+    const on = (await this.#run(input.tree, ["branch", "--show-current"], { read: true })).trim();
+    if (on !== input.branch) throw new SettleRefusedError(`the session's folder is on ${on || "no branch"}, which was switched to by hand`);
+  }
+
+  /**
+   * The branch a session's work is for: its own choice, unless that is gone
+   * or is another session's, and then the project's base as set now.
+   */
+  async baseFor(projectId: string, own: string | null, project: string): Promise<string> {
+    return own && !isSessionBranch(own) && (await this.branchExists(projectId, own)) ? own : project;
+  }
+
+  /** What `land` would have to do. Reads only. */
+  async landing(work: Pick<SessionWork, "projectId" | "tree" | "baseBranch">): Promise<LandingState> {
+    const { projectId, tree, baseBranch } = work;
+    const repo = this.repo(projectId);
+    const remoteRef = `refs/remotes/origin/${baseBranch}`;
+    const [hasRemote, local, published] = await Promise.all([this.#hasOrigin(projectId), this.#refExists(repo, `refs/heads/${baseBranch}`), this.#refExists(repo, remoteRef)]);
+    let waiting = false;
+    let merging = false;
+    let outdated = false;
+    if (tree && (await exists(tree))) {
+      merging = await this.#refExists(tree, "MERGE_HEAD");
+      waiting = merging || (await this.#dirty(tree)) !== "";
+      if (!waiting) {
+        // A clone has its base beside it, moved along with every landing.
+        const base = (await this.#refExists(tree, `refs/heads/${baseBranch}`)) ? `refs/heads/${baseBranch}` : remoteRef;
+        waiting = (await this.#refExists(tree, base)) && Number(await this.#run(tree, ["rev-list", "--count", `${base}..HEAD`], { read: true })) > 0;
+        outdated = !waiting && local && (await this.#head(tree)) !== (await this.git(projectId, ["rev-parse", `refs/heads/${baseBranch}`], { read: true })).trim();
+      }
+    }
+    let [ahead, behind] = [0, 0];
+    if (local && published) {
+      const counts = await this.#run(repo, ["rev-list", "--left-right", "--count", `refs/heads/${baseBranch}...${remoteRef}`], { read: true });
+      [ahead, behind] = counts.trim().split(/\s+/).map(Number) as [number, number];
+    }
+    return { waiting, outdated, merging, hasRemote, published: published && hasRemote, ahead, behind };
+  }
+
+  /**
+   * Keeps the session's work on a branch of its own that the person named,
+   * and makes that the branch the session works for. The old base is not
+   * touched. An unfinished merge in the session's folder is given up.
+   */
+  saveAs(input: LandInput, name: string): Promise<{ changed: GitChangedPath[]; pushed: boolean; pushError: string | null }> {
+    return this.withLock(input.projectId, async () => {
+      await this.#free(input);
+      if (isReservedBranchName(name)) throw new GitRefError(RESERVED_PREFIX);
+      if (!(await this.#validBranchName(input.projectId, name))) throw new GitRefError(`"${name}" is not a valid branch name`);
+      if (await this.branchExists(input.projectId, name)) throw new GitRefError(`there is already a branch "${name}" -- pick another name`);
+      const tree = input.tree!;
+      const before = await this.#head(tree);
+      if ((await this.#unresolved(tree, input.resolved)).length > 0) await this.#run(tree, ["merge", "--abort"]);
+      const sha = await this.#collect(input);
+      await this.git(input.projectId, ["branch", "--no-track", "--", name, sha]);
+      if (await isClone(tree)) await this.#giveBase(input.projectId, tree, name, sha);
+      const changed = await this.#changedBetween(tree, before, await this.#head(tree));
+      return { changed, ...(input.autoPush ? await this.#push(input.projectId, name, input.auth) : { pushed: false, pushError: null }) };
+    });
+  }
+
+  /**
+   * Moves a session whose work has landed onto another branch: its folder
+   * holds that branch's files from then on. What is waiting is landed first;
+   * if that fails, the session stays where it is.
+   */
+  switchBase(input: LandInput, to: string): Promise<{ state: "switched"; landed: Landed; changed: GitChangedPath[] } | MergeFailure> {
+    return this.withLock(input.projectId, async () => {
+      if (isReservedBranchName(to)) throw new GitRefError(RESERVED_PREFIX);
+      const where = await this.branchExists(input.projectId, to);
+      if (!where) throw new GitRefError(`there is no branch "${to}" in this project, locally or on origin`);
+      const landed = await this.#land(input);
+      if (landed.state === "failed") return landed;
+      if (landed.treeError) throw new SettleRefusedError(landed.treeError);
+      if (where === "remote") await this.git(input.projectId, ["branch", "--", to, `origin/${to}`]);
+      const sha = (await this.git(input.projectId, ["rev-parse", `refs/heads/${to}`], { read: true })).trim();
+      return { state: "switched", landed, changed: await this.#moveTree({ ...input, baseBranch: to }, sha, "onto") };
+    });
+  }
+
+  /**
+   * Starts the merge that failed in the session's own folder, for its agent
+   * to finish: the base's changes come in, and the files both sides changed
+   * hold the conflict. Returns those files; none when it merged after all.
+   */
+  startResolving(input: LandInput): Promise<{ conflicts: string[]; changed: GitChangedPath[] }> {
+    return this.withLock(input.projectId, async () => {
+      await this.#free(input);
+      const { projectId, baseBranch } = input;
+      const tree = input.tree!;
+      const open = await this.#unresolved(tree);
+      if (open.length) return { conflicts: open, changed: [] };
+      const before = await this.#head(tree);
+      await this.#collect(input);
+      await this.#fetchBase(input);
+      const clone = await isClone(tree);
+      let conflicts: string[] = [];
+      for (const ref of [`refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`]) {
+        if (!(await this.#refExists(this.repo(projectId), ref))) continue;
+        const sha = (await this.git(projectId, ["rev-parse", ref], { read: true })).trim();
+        if (clone) await sendCommit({ from: this.repo(projectId), to: tree, sha, ref: "refs/ucch/incoming", known: [await this.#head(tree)] });
+        conflicts = await withSharedAgentFilesAside(tree, this.#runner(tree), () => this.#mergeInto(tree, input.author, sha, `Merge ${baseBranch}`, "theirs"));
+        if (conflicts.length) break;
+      }
+      const after = conflicts.length
+        ? changedPaths(await this.#run(tree, ["diff", "HEAD", "--name-status", "--no-renames", "-z", "--"], { read: true }))
+        : await this.#changedBetween(tree, before, await this.#head(tree));
+      return { conflicts, changed: after };
+    });
+  }
+
+  /** Pushes a branch the person knows. Never one of UCCH's own, and never forced. */
+  pushBase(projectId: string, baseBranch: string, auth: GitAuth | null): Promise<string> {
+    return this.withLock(projectId, async () => {
+      if (isSessionBranch(baseBranch)) throw new GitRefError(RESERVED_PREFIX);
+      await this.#pushRef(projectId, baseBranch, auth);
+      return (await this.git(projectId, ["rev-parse", `refs/heads/${baseBranch}`], { read: true })).trim();
+    });
+  }
+
+  async #pushRef(projectId: string, branch: string, auth: GitAuth | null): Promise<void> {
+    await this.git(projectId, ["push", "--quiet", "-u", "origin", `refs/heads/${branch}:refs/heads/${branch}`], { auth });
+  }
+
+  async #push(projectId: string, branch: string, auth: GitAuth | null): Promise<{ pushed: boolean; pushError: string | null }> {
+    if (!(await this.#hasOrigin(projectId))) return { pushed: false, pushError: null };
+    try {
+      await this.#pushRef(projectId, branch, auth);
+      return { pushed: true, pushError: null };
+    } catch (error) {
+      return { pushed: false, pushError: describe(error) };
+    }
+  }
+
+  async #autoPush(input: SessionWork, merged: Merged): Promise<{ pushed: boolean; pushError: string | null }> {
+    return merged.merged ? this.#push(input.projectId, input.baseBranch, input.auth) : { pushed: false, pushError: null };
+  }
+
+  /**
+   * The one merge behind settling and landing. In order: what the session
+   * left uncommitted becomes a commit; a session on another server sends its
+   * commits here; the result is worked out away from the base's folder; and
+   * only then does the base move, in one step, to a commit that contains
+   * where it was. Edits in the base's folder that the merge does not touch
+   * stay as they are, staged or not.
+   */
+  async #merge(input: SessionWork, options: { update?: boolean; resolved?: readonly string[] }): Promise<Merged | MergeFailure> {
+    const { projectId, baseBranch } = input;
+    const repo = this.repo(projectId);
     if (!(await this.#validBranchName(projectId, baseBranch))) {
       throw new SettleRefusedError(`"${baseBranch}" is not a valid base branch -- set one in Project Settings`);
     }
-
-    // 1. Commit what the session left uncommitted. Not its copies of the
-    // project's commands and variables: those are the project's, kept in
-    // step with its checkout (`agent-shared-files.ts`), not the session's work.
-    const clone = input.tree !== null && (await isClone(input.tree));
     if (input.tree && (await exists(input.tree))) {
-      await this.#commitLeftovers(input.tree, `Settle session: ${input.title}`, "Changes left uncommitted when the session was settled", input.hash, who);
+      const open = await this.#unresolved(input.tree, options.resolved);
+      if (open.length) return conflictIn(baseBranch, open);
     }
+    const tip = await this.#collect(input);
 
-    // On another server: its commits come here first, and from then on it is
-    // merged like any other. The clone stays until the merge has gone through.
-    if (clone) await bringBranch({ tree: input.tree!, to: repo, branch });
-
-    if (!(await this.#refExists(repo, `refs/heads/${branch}`))) {
-      throw new SettleRefusedError(`the session's branch ${branch} no longer exists in this project`);
-    }
-
-    // 2. A local base, up to date with origin's when it has one.
-    const hasOrigin = await this.#hasOrigin(projectId);
-    if (hasOrigin) {
-      try {
-        await this.git(projectId, [
-          "fetch",
-          "--quiet",
-          "origin",
-          // Explicit: a single-branch clone's refspec would not map another base.
-          `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`,
-        ], { auth: input.auth, okExitCodes: [0] });
-      } catch (error) {
-        // A base that origin does not have is a local-only branch; anything
-        // else (offline, auth) means we cannot know whether we are current.
-        if (!(error instanceof GitError && /couldn't find remote ref/i.test(error.stderr))) {
-          throw new SettleRefusedError(`could not update ${baseBranch} from origin: ${describe(error)}`);
-        }
-      }
-    }
+    const localRef = `refs/heads/${baseBranch}`;
     const remoteRef = `refs/remotes/origin/${baseBranch}`;
-    const hasRemoteBase = hasOrigin && (await this.#refExists(repo, remoteRef));
-    if (!(await this.#refExists(repo, `refs/heads/${baseBranch}`))) {
-      if (!hasRemoteBase) {
-        throw new SettleRefusedError(`the base branch ${baseBranch} does not exist -- pick another in Project Settings`);
+    if (!options.update) {
+      for (const ref of [localRef, remoteRef]) {
+        if (!(await this.#refExists(repo, ref)) || !(await this.#isAncestor(projectId, tip, ref))) continue;
+        const sha = (await this.git(projectId, ["rev-parse", ref], { read: true })).trim();
+        return { state: "merged", merged: false, before: sha, sha, changed: [], checkout: null };
       }
+    }
+
+    const hasOrigin = await this.#fetchBase(input);
+    const remote = hasOrigin && (await this.#refExists(repo, remoteRef)) ? (await this.git(projectId, ["rev-parse", remoteRef], { read: true })).trim() : null;
+    if (!(await this.#refExists(repo, localRef))) {
+      if (!remote) throw new SettleRefusedError(`the base branch ${baseBranch} does not exist -- pick another in Project Settings`);
       await this.git(projectId, ["branch", "--", baseBranch, `origin/${baseBranch}`]);
     }
+    const local = (await this.git(projectId, ["rev-parse", localRef], { read: true })).trim();
 
-    let mergeDir = await this.#checkedOutAt(projectId, baseBranch);
-    if (mergeDir) {
-      const changes = (
-        await this.#run(mergeDir, ["status", "--porcelain", "--untracked-files=no", "--", ...WITHOUT_SHARED_AGENT_FILES], {
-          read: true,
-        })
-      ).trim();
-      if (changes) {
-        throw new SettleRefusedError(
-          `the project checkout has uncommitted changes on ${baseBranch} -- commit or discard them, then settle`,
-        );
-      }
+    // What the base has to take in, each only if nothing else already has it.
+    const contains = (sha: string, other: string) => this.#isAncestor(projectId, other, sha);
+    let start = local;
+    const incoming: { sha: string; message: string; from: string }[] = [];
+    if (remote && !(await contains(local, remote))) {
+      if (await contains(remote, local)) start = remote;
+      else if (!(await contains(tip, remote))) incoming.push({ sha: remote, message: `Merge origin/${baseBranch}`, from: `origin/${baseBranch}` });
     }
+    const merged = !(await contains(start, tip)) && !(incoming[0] && (await contains(incoming[0].sha, tip)));
+    if (merged) incoming.push({ sha: tip, message: `Merge “${input.title}”`, from: "this session" });
 
-    if (hasRemoteBase) {
-      const local = (await this.git(projectId, ["rev-parse", `refs/heads/${baseBranch}`])).trim();
-      const remote = (await this.git(projectId, ["rev-parse", remoteRef])).trim();
-      if (local !== remote) {
-        if (await this.#isAncestor(projectId, local, remote)) {
-          // Behind origin: fast-forward, nothing else.
-          if (mergeDir) {
-            const dir = mergeDir;
-            await withSharedAgentFilesAside(dir, this.#runner(dir), () =>
-              this.#run(dir, ["merge", "--ff-only", "--quiet", remote]),
-            );
-          }
-          else await this.git(projectId, ["update-ref", `refs/heads/${baseBranch}`, remote, local]);
-        } else if (!(await this.#isAncestor(projectId, remote, local))) {
-          throw new SettleRefusedError(
-            `${baseBranch} has diverged from origin/${baseBranch} -- reconcile them (pull), then settle`,
-          );
-        }
-      }
+    let next = start;
+    if (incoming.length === 1 && (await contains(incoming[0]!.sha, start))) next = incoming[0]!.sha;
+    else if (incoming.length) {
+      const joined = await this.#join(input, start, incoming);
+      if (typeof joined !== "string") return joined;
+      next = joined;
     }
+    const moved = await this.#advance(projectId, baseBranch, local, next);
+    if (!Array.isArray(moved.changed)) return moved.changed;
+    return { state: "merged", merged, before: local, sha: next, changed: moved.changed, checkout: moved.checkout };
+  }
 
-    // 3. Merge, in the base's own checkout or a temporary one.
-    let temporary: string | null = null;
-    if (!mergeDir) {
-      temporary = join(sessionTreesOf(this.workspaceRoot, projectId), `.settle-${input.hash}`);
-      await rm(temporary, { recursive: true, force: true });
-      await this.git(projectId, ["worktree", "prune"]);
-      await mkdir(dirname(temporary), { recursive: true });
-      await this.git(projectId, ["worktree", "add", "--quiet", "--", temporary, baseBranch]);
-      mergeDir = temporary;
+  /** The session's work as one commit in the project's repository: leftovers committed, and sent here from another server. */
+  async #collect(input: SessionWork): Promise<string> {
+    const { projectId, tree, branch } = input;
+    const repo = this.repo(projectId);
+    if (tree && (await exists(tree))) {
+      if (await this.#refExists(tree, "REBASE_HEAD")) throw new SettleRefusedError("a rebase is in progress in the session's folder -- finish or abort it first");
+      // Not its copies of the project's commands and variables: those are the
+      // project's, kept in step with its checkout (`agent-shared-files.ts`).
+      await this.#commitLeftovers(tree, input.title === "Untitled" ? "Session changes" : input.title, "Changed", identity(input.author));
+      // The clone stays until its work has gone through.
+      if (await isClone(tree)) await bringBranch({ tree, to: repo, branch });
     }
+    if (!(await this.#refExists(repo, `refs/heads/${branch}`))) {
+      throw new SettleRefusedError("the session's work could not be found in this project");
+    }
+    return (await this.git(projectId, ["rev-parse", `refs/heads/${branch}`], { read: true })).trim();
+  }
 
-    let outcome: SettleOutcome;
+  /** Reads the base from origin. Whether there is an origin. */
+  async #fetchBase({ projectId, baseBranch, auth }: SessionWork): Promise<boolean> {
+    if (!(await this.#hasOrigin(projectId))) return false;
     try {
-      const before = (await this.#run(mergeDir, ["rev-parse", "HEAD"])).trim();
-      let mergeError: unknown = null;
-      let conflicts: string[] = [];
-      const dir = mergeDir;
-      // The abort happens inside, before the project's copies of the shared
-      // files are put back: `merge --abort` would otherwise reset them.
-      await withSharedAgentFilesAside(dir, this.#runner(dir), async () => {
-        try {
-          await this.#run(dir, [
-            ...who,
-            "merge",
-            "--no-ff",
-            "--no-verify",
-            "--no-edit",
-            "-m",
-            `Merge session “${input.title}” (${branch}) into ${baseBranch}`,
-            "--",
-            branch,
-          ]);
-        } catch (error) {
-          conflicts = (await this.#run(dir, ["diff", "--name-only", "--diff-filter=U"], { read: true }))
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean);
-          if (conflicts.length && conflicts.every((path) => SHARED_AGENT_PATHS.includes(path))) {
-            // Only the project's own commands and variables differ, and the
-            // checkout's live copies replace whatever is merged anyway: the
-            // base's version settles it, and the merge goes through.
-            await this.#run(dir, ["checkout", "--ours", "--", ...conflicts]);
-            await this.#run(dir, ["add", "--", ...conflicts]);
-            await this.#run(dir, [...who, "commit", "--no-verify", "--no-edit"]);
-            conflicts = [];
-            return;
-          }
-          mergeError = error;
-          await this.#run(dir, ["merge", "--abort"], { okExitCodes: [0, 128] });
-        }
-      });
-
-      if (mergeError) {
-        const after = (await this.#run(mergeDir, ["rev-parse", "HEAD"])).trim();
-        if (after !== before || (await this.#refExists(mergeDir, "MERGE_HEAD"))) {
-          throw new Error(`the merge into ${baseBranch} could not be aborted cleanly -- check the project checkout`);
-        }
-        outcome = {
-          state: "failed",
-          baseBranch,
-          conflicts,
-          error: conflicts.length
-            ? `merging into ${baseBranch} conflicts in ${conflicts.length} file${conflicts.length === 1 ? "" : "s"}`
-            : `could not merge into ${baseBranch}: ${describe(mergeError)}`,
-        };
-      } else {
-        const mergeCommitSha = (await this.#run(mergeDir, ["rev-parse", "HEAD"])).trim();
-        outcome = { state: "settled", baseBranch, mergeCommitSha, pushed: false, pushError: null, cleanupError: null };
-      }
-    } finally {
-      if (temporary) {
-        await this.git(projectId, ["worktree", "remove", "--force", "--", temporary], { okExitCodes: [0, 128] }).catch(
-          () => {},
-        );
-        await rm(temporary, { recursive: true, force: true }).catch(() => {});
-        await this.git(projectId, ["worktree", "prune"]).catch(() => {});
-      }
-    }
-
-    if (outcome.state === "failed") return outcome;
-
-    // 4. Cleanup: the merge stands whatever happens here.
-    try {
-      const merged = await this.#isAncestor(projectId, `refs/heads/${branch}`, `refs/heads/${baseBranch}`);
-      if (input.tree) {
-        await this.#removeWorktree(projectId, input.tree, input.deleteBranch && merged ? branch : null);
-      } else if (input.deleteBranch && merged) {
-        await this.git(projectId, ["branch", "-D", "--", branch], { okExitCodes: [0, 1] });
-      }
+      // Explicit: a single-branch clone's refspec would not map another base.
+      await this.git(projectId, ["fetch", "--quiet", "origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`], { auth, okExitCodes: [0] });
     } catch (error) {
-      outcome.cleanupError = describe(error);
-    }
-
-    if (input.autoPush && hasOrigin) {
-      try {
-        // A plain push of the one branch: never forced.
-        await this.git(projectId, ["push", "--quiet", "origin", `refs/heads/${baseBranch}:refs/heads/${baseBranch}`], {
-          auth: input.auth,
-        });
-        outcome.pushed = true;
-      } catch (error) {
-        outcome.pushError = describe(error);
+      // A base that origin does not have is a local-only branch; anything
+      // else (offline, auth) means we cannot know whether we are current.
+      if (!(error instanceof GitError && /couldn't find remote ref/i.test(error.stderr))) {
+        throw new SettleRefusedError(`could not update ${baseBranch} from origin: ${describe(error)}`);
       }
     }
-    return outcome;
+    return true;
+  }
+
+  /** `start` with each of `incoming` merged in, worked out in a folder of its own. */
+  async #join(input: SessionWork, start: string, incoming: readonly { sha: string; message: string; from: string }[]): Promise<string | MergeFailure> {
+    const { projectId, baseBranch } = input;
+    const dir = join(sessionTreesOf(this.workspaceRoot, projectId), `.settle-${input.hash}`);
+    // Left behind by a server that stopped half-way.
+    await rm(dir, { recursive: true, force: true });
+    await this.git(projectId, ["worktree", "prune"]);
+    await mkdir(dirname(dir), { recursive: true });
+    try {
+      await this.git(projectId, ["worktree", "add", "--quiet", "--detach", "--", dir, start]);
+      for (const { sha, message, from } of incoming) {
+        // The project's own commands and variables: the base's version stands.
+        const conflicts = await this.#mergeInto(dir, input.author, sha, message, "ours");
+        if (conflicts.length) return conflictIn(baseBranch, conflicts, from);
+      }
+      return await this.#head(dir);
+    } finally {
+      await this.git(projectId, ["worktree", "remove", "--force", "--", dir], { okExitCodes: [0, 128] }).catch(() => {});
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      await this.git(projectId, ["worktree", "prune"]).catch(() => {});
+    }
+  }
+
+  /**
+   * Merges a commit into what a folder has checked out. A conflict is left
+   * in the folder, and its files returned. One in nothing but the project's
+   * commands and variables is settled by `shared`: no branch owns those.
+   */
+  async #mergeInto(dir: string, author: GitAuthor, sha: string, message: string, shared: "ours" | "theirs"): Promise<string[]> {
+    const who = identity(author);
+    try {
+      await this.#run(dir, [...who, "merge", "--no-verify", "--no-edit", "-m", message, "--", sha]);
+      return [];
+    } catch (error) {
+      const conflicts = await this.#unmerged(dir);
+      if (!conflicts.length) throw new SettleRefusedError(describe(error));
+      const ours = conflicts.filter((path) => SHARED_AGENT_PATHS.includes(path));
+      for (const path of ours) {
+        // One side may have deleted it, and then there is no version to take.
+        await this.#run(dir, ["checkout", `--${shared}`, "--", path]).catch(() => {});
+        await this.#run(dir, ["add", "-A", "--", path]);
+      }
+      if (ours.length < conflicts.length) return conflicts.filter((path) => !ours.includes(path));
+      await this.#run(dir, [...who, "commit", "--no-verify", "--no-edit"]);
+      return [];
+    }
+  }
+
+  /**
+   * Moves a branch to a commit that contains it, along with the folder that
+   * has it checked out. Git refuses the whole step when that folder has
+   * uncommitted or ignored files in the way, and then nothing has moved.
+   */
+  async #advance(projectId: string, baseBranch: string, from: string, to: string): Promise<{ changed: GitChangedPath[] | MergeFailure; checkout: string | null }> {
+    const dir = await this.#checkedOutAt(projectId, baseBranch);
+    if (from === to) return { changed: [], checkout: dir };
+    if (!dir) {
+      await this.git(projectId, ["update-ref", `refs/heads/${baseBranch}`, to, from]);
+      return { changed: await this.#changedBetween(this.repo(projectId), from, to), checkout: null };
+    }
+    if (await this.#refExists(dir, "MERGE_HEAD")) {
+      throw new SettleRefusedError(`the project's own folder is in the middle of a merge on ${baseBranch} -- finish or abort it first`);
+    }
+    try {
+      await withSharedAgentFilesAside(dir, this.#runner(dir), () => this.#run(dir, ["merge", "--ff-only", "--quiet", "--no-overwrite-ignore", to]));
+    } catch (error) {
+      const files = inTheWay(error);
+      if (!files.length) throw new SettleRefusedError(`could not update ${baseBranch}: ${describe(error)}`);
+      const named = files.length === 1 ? files[0]! : `${files.length} files`;
+      return {
+        changed: { state: "failed", reason: "overlap", baseBranch, conflicts: files, error: `the project's own folder has uncommitted edits to ${named} that this work changes too` },
+        checkout: dir,
+      };
+    }
+    return { changed: await this.#changedBetween(dir, from, to), checkout: dir };
+  }
+
+  /**
+   * Brings a session's folder to a commit of its base. `forward` only ever
+   * adds to what it has; `onto` leaves for another branch, once its own work
+   * has landed.
+   */
+  async #moveTree(input: SessionWork, sha: string, how: "forward" | "onto"): Promise<GitChangedPath[]> {
+    const { tree, projectId, branch } = input;
+    if (!tree || !(await exists(tree))) return [];
+    if (await isClone(tree)) await this.#giveBase(projectId, tree, input.baseBranch, sha);
+    const before = await this.#head(tree);
+    if (before === sha) return [];
+    const argv = how === "forward" ? ["merge", "--ff-only", "--quiet", "--no-overwrite-ignore", sha] : ["checkout", "--quiet", "--no-overwrite-ignore", "-B", branch, sha];
+    await withSharedAgentFilesAside(tree, this.#runner(tree), () => this.#run(tree, argv));
+    return this.#changedBetween(tree, before, sha);
+  }
+
+  /** Tells a clone where its base is now, commits and all. */
+  async #giveBase(projectId: string, tree: string, baseBranch: string, sha: string): Promise<void> {
+    await sendCommit({ from: this.repo(projectId), to: tree, sha, ref: `refs/heads/${baseBranch}`, known: [await this.#head(tree)] });
+    await this.#run(tree, ["update-ref", CLONE_BASE_REF, sha]);
+  }
+
+  /** Files of an unfinished merge that still have to be resolved. `resolved`: those an agent says it has done. */
+  async #unresolved(tree: string, resolved?: readonly string[]): Promise<string[]> {
+    const unmerged = await this.#unmerged(tree);
+    if (!resolved) return unmerged;
+    const open: string[] = [];
+    for (const path of new Set([...unmerged, ...resolved])) {
+      // Gone is an answer too; a binary file has no markers and is taken as it is.
+      const text = await readFile(join(tree, path), "utf8").catch(() => "");
+      if (/^(<{7} |>{7} )/m.test(text)) open.push(path);
+    }
+    return open;
+  }
+
+  async #unmerged(dir: string): Promise<string[]> {
+    return (await this.#run(dir, ["diff", "--name-only", "--diff-filter=U", "-z"], { read: true })).split("\0").filter(Boolean);
+  }
+
+  async #head(dir: string): Promise<string> {
+    return (await this.#run(dir, ["rev-parse", "HEAD"], { read: true })).trim();
+  }
+
+  async #changedBetween(dir: string, from: string, to: string): Promise<GitChangedPath[]> {
+    return from === to ? [] : changedPaths(await this.#run(dir, ["diff", "--name-status", "--no-renames", "-z", from, to, "--"], { read: true }));
+  }
+
+  #dirty(tree: string): Promise<string> {
+    return this.#run(tree, ["status", "--porcelain", "--", ...WITHOUT_SHARED_AGENT_FILES], { read: true }).then((out) => out.trim());
   }
 
   async #isAncestor(projectId: string, ancestor: string, of: string): Promise<boolean> {
@@ -584,6 +874,30 @@ export class ProjectGit {
       throw error;
     }
   }
+}
+
+const identity = (author: GitAuthor) => ["-c", `user.name=${author.name}`, "-c", `user.email=${author.email}`];
+
+function conflictIn(baseBranch: string, conflicts: string[], from = "this session"): MergeFailure {
+  const files = conflicts.length === 1 ? conflicts[0]! : `${conflicts.length} files`;
+  return { state: "failed", reason: "conflict", baseBranch, conflicts, error: `${baseBranch} and ${from} both changed the same lines in ${files}` };
+}
+
+/** The most changed files announced one by one, as for any other git action. */
+const MAX_CHANGED = 2_000;
+
+const changedPaths = (out: string): GitChangedPath[] =>
+  parseNameStatusZ(out)
+    .slice(0, MAX_CHANGED)
+    .map((f) => ({ path: f.path, change: f.status === "D" ? "deleted" : f.status === "A" ? "added" : "modified" }));
+
+/** The files git names when it will not write over them. */
+function inTheWay(error: unknown): string[] {
+  if (!(error instanceof GitError) || !/would be (overwritten|lost|removed)/i.test(error.stderr)) return [];
+  return error.stderr
+    .split("\n")
+    .filter((line) => /^(\t| {2})\S/.test(line))
+    .map((line) => line.trim());
 }
 
 function describe(error: unknown): string {

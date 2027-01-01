@@ -102,7 +102,7 @@ The stack is re-checked every 5 turns. A project whose stack matches a framework
 
 A **session** is a conversation (a `thread`) with an agent, at `/{ws}/p/{project}/{sessionHash}`. Several can run at once.
 
-**Starting.** A project's first session works in the project's own checkout. "New session" (the + on the project's sidebar row) picks a **base branch**. The session then gets its own git worktree on branch `ucch/{hash}` under `WORKSPACE_ROOT/.worktrees/{projectId}/{hash}` (`thread.worktree_ready`, or `thread.worktree_failed`), so sessions never touch each other's files.
+**Starting.** A project's first session works in the project's own checkout. "New session" (the + on the project's sidebar row) picks a **branch** beside the project, and **Where** it runs: one of the person's devices, or a server. The branch is the one its work goes into. The session shares the project's folder when that is on the picked branch and the person has "New branch for every session" off. Otherwise (`ownFolder`, that setting on, or another server) it gets its own git worktree on the hidden branch `ucch/{hash}` under `WORKSPACE_ROOT/.worktrees/{projectId}/{hash}` (`thread.worktree_ready`, or `thread.worktree_failed`), so those sessions never touch each other's files. `ucch/…` names are never shown in the app and never pushed.
 
 **Projects on a computer.** In the desktop app, "New project" offers a location: Cloud (selected) or This device. A project on a device (`projects.location = 'native'`, `home_node_id`) has its entry and chats here and its files there. Its sessions are delegations of kind `place`: they work in the folder itself, take text prompts from any browser, and queue them while the computer is offline. Files and changes are read from the computer, read-only. Each sidebar item has a dot for whether its machine is online. See [UCCH Native](native.md#projects-on-this-computer).
 
@@ -332,7 +332,9 @@ All of these need `OMP_ENABLED`, the pinned `omp` binary (in the image) and an O
 ## 12. Git and GitHub
 
 **UI.** The Git view (laid out like GitHub Desktop):
-- **Toolbar**: the branch picker (switch or create) and one remote button whose label says what it would do: add remote, publish, pull, push, or fetch.
+- **Toolbar**: "Current branch", a menu with a filter, **New branch** and the default branch first, and one remote button whose label says what it would do: add remote, pull, push, or fetch. In a session with a folder of its own it speaks of the branch the work is for.
+- **Merging by itself** (`session-landing.ts`): opening the changes of a session with a folder of its own commits what is left under the session's title and merges it into its branch, once per visit. While its agent works, that waits for the turn to end. Uncommitted edits in the project's folder stay as they are; only an edit to the same file stops the merge. The session goes on from the merged commit. The branch is pushed only when the project pushes by itself. People who may only read see what is waiting and merge nothing.
+- **When it will not merge**, nothing changes, and a banner has two ways on. **Fix with AI** puts the conflict in the session's folder and asks its agent; the work merges when that turn ends with no conflict left. **Save as a new branch** keeps the work on a branch with a name and leaves the other alone. The Settle window offers the same two.
 - **Changes**: every changed file with a checkbox that is its staged state. Commit with a summary, a description and a button naming the target branch (⌘/Ctrl+Enter). Discard asks first.
 - **History**: commits on the branch with their diffs. A shallow clone offers the rest of the history.
 - **Diffs**: unified, with two line-number gutters, highlighted by the editor's grammar.
@@ -342,7 +344,7 @@ All of these need `OMP_ENABLED`, the pinned `omp` binary (in the image) and an O
 
 **Flow.** REST routes under `/api/projects/:hash/git/*`:
 - reads: `status`, `diff`, `log`, `branches`, `commits/:sha`, `commits/:sha/diff`, `remote`;
-- writes: `stage`, `unstage`, `discard`, `commit`, `checkout`, `branches`, `fetch`, `pull`, `push`, `remote` (POST/PUT/DELETE), `resolve`, `merge/abort`.
+- writes: `stage`, `unstage`, `discard`, `commit`, `checkout`, `branches`, `fetch`, `pull`, `push`, `remote` (POST/PUT/DELETE), `resolve`, `merge/abort`, `landing` (POST, with `/branch`, `/fix` and `/push`; GET says what is waiting).
 
 The server caches reads per working tree (`git-cache.ts`) and invalidates them on `file.changed` and git actions. Every git write is announced so all tabs refresh, and is written to the activity log. Pushing and pulling authenticate with the project owner's git account for that server (the project's own one first, else the oldest that matches, else the GitHub sign-in) through a credential helper scoped to that origin, and the token never goes on a command line. Commits use the account's name and email.
 

@@ -298,6 +298,16 @@ export interface ProviderRateLimits {
   limited: boolean | null;
 }
 
+/** A CLI started ahead of its prompt (`AgentProvider.warm`). */
+export interface WarmRun {
+  /** Settles when it can no longer be used: it exited, or began to work unasked (`active`). */
+  readonly lost: Promise<"exited" | "active" | "disposed">;
+  /** Hands it the turn's prompt. Once; null when it was lost first. */
+  start(input: ProviderRunInput): AgentRun | null;
+  /** Ends one that was never started; resolves when its process is gone. */
+  dispose(): Promise<void>;
+}
+
 export interface AgentProvider {
   capturesOutput?(ctx: RunContext): Promise<boolean>;
   readonly id: CliProviderId;
@@ -319,6 +329,18 @@ export interface AgentProvider {
   prepare?(ctx: RunContext): Promise<void>;
   /** Start or resume a turn. */
   run(input: ProviderRunInput): AgentRun;
+  /**
+   * Starts the CLI for a turn whose prompt is still being written, so its
+   * start-up is over when the prompt comes. Everything but the prompt and its
+   * pictures is fixed here. Absent: starting early saves this CLI nothing
+   * worth a process.
+   */
+  warm?(input: ProviderRunInput): WarmRun;
+  /**
+   * What a run is launched with, the prompt aside and its own turn id left
+   * out: a warm run stands in for a turn only when the two are the same text.
+   */
+  launchKey?(input: ProviderRunInput): string;
   /**
    * Compacts an existing session in place, between turns (plan2 §3.2), when
    * the CLI cannot be asked to by a turn's message: Codex, through its app

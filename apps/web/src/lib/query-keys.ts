@@ -108,6 +108,8 @@ export const qk = {
     /** One tree's status, branches or first page of history: a project's checkout, or a session's worktree. */
     read: (read: "status" | "branches" | "log", projectHash: string, session?: string | null) =>
       ["git", read, projectHash, session ?? null] as const,
+    /** What a session's folder still has to merge, and into which branch. Under `all`. */
+    landing: (projectHash: string, session: string | null) => ["git", "landing", projectHash, session] as const,
     /** A file as HEAD has it, for the editor's change gutter. Under `all`, so a commit refreshes it. */
     headContent: (projectHash: string, session: string | null | undefined, path: string) =>
       ["git", "head-content", projectHash, session ?? null, path] as const,

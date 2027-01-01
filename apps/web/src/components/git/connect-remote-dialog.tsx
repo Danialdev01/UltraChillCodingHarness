@@ -41,7 +41,7 @@ export function ConnectRemoteDialog({
   error: string | null
   onOpenChange(open: boolean): void
   onConnect(url: string): Promise<GitConnectResult | null>
-  onPush(): Promise<GitStatus | null>
+  onPush(): Promise<unknown>
 }) {
   const [url, setUrl] = React.useState("")
   const [connected, setConnected] = React.useState<GitConnectResult | null>(null)

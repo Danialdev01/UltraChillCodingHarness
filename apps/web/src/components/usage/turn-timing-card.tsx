@@ -23,6 +23,8 @@ interface Spread {
 
 interface TurnsDigest {
   time: Record<"model" | "tools" | "gate", Spread>
+  firstOutput: Record<"thinking" | "text", Record<"warm" | "cold", Spread>>
+  warmRuns: Record<string, number>
   gateChecks: (Spread & { run: string; scope: string })[]
   gateQueue: Spread
   cpuLoad: Record<"admit" | "gate_check", { samples: number; p50: number | null; p90: number | null }>
@@ -57,6 +59,13 @@ const PARTS = [
   ["gate", "Done gate"],
 ] as const
 
+const FIRSTS = [
+  ["thinking", "warm", "First thinking, agent ready"],
+  ["thinking", "cold", "First thinking, agent started on send"],
+  ["text", "warm", "First word, agent ready"],
+  ["text", "cold", "First word, agent started on send"],
+] as const
+
 const RUNS: Record<string, string> = {
   now: "Check",
   every_package: "Check, every package",
@@ -74,7 +83,7 @@ export function TurnTimingCard() {
   return (
     <UsageCard
       title="Agent turn time"
-      description="Where agent turns spend their time, per turn: waiting on the model, running tools, and in the done gate's checks. CPU load is the 1-minute load average per core (1 is every core busy) when a turn starts and when a check starts."
+      description="Where agent turns spend their time, per turn: waiting on the model, running tools, and in the done gate's checks; and how long a reply takes to begin. CPU load is the 1-minute load average per core (1 is every core busy) when a turn starts and when a check starts."
     >
       {query.isPending ? (
         <p className="text-muted-foreground flex items-center gap-2 text-sm">
@@ -108,6 +117,23 @@ export function TurnTimingCard() {
               {windows.map(({ name, digest }) => (
                 <Cells key={name} a={String(digest.time.model.count)} b="" />
               ))}
+            </tr>
+            {FIRSTS.map(([first, start, label]) => (
+              <tr key={label}>
+                <td className={TD}>{label}</td>
+                {windows.map(({ name, digest }) => {
+                  const spread = digest.firstOutput[first][start]
+                  return <Cells key={name} a={seconds(spread.p50Seconds)} b={seconds(spread.p90Seconds)} />
+                })}
+              </tr>
+            ))}
+            <tr>
+              <td className={TD}>Agents readied while typing</td>
+              {windows.map(({ name, digest }) => {
+                const readied = Object.values(digest.warmRuns).reduce((n, count) => n + count, 0)
+                const used = digest.warmRuns.used ?? 0
+                return <Cells key={name} a={readied ? `${used} of ${readied} used` : "—"} b={readied ? `${Math.round((used / readied) * 100)}%` : ""} />
+              })}
             </tr>
             {Object.entries(RUNS).map(([run, label]) => (
               <tr key={run}>

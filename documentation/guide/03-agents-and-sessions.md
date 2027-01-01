@@ -98,7 +98,9 @@ flowchart LR
   merged --> main
 ```
 
-Settling commits whatever is left, merges the branch and removes the worktree. The conversation is kept.
+Opening a session's **Changes** merges its work too, and the session carries on from there. Settling commits whatever is left, merges it and removes the worktree. The conversation is kept.
+
+When both sides changed the same lines, nothing is merged. Pick **Fix with AI** to have the session's agent resolve it, or **Save as a new branch** to keep the work under a name of its own. The `ucch/…` names are not shown in the app and are never pushed.
 
 ### Projects on a computer
 

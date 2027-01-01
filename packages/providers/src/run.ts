@@ -71,6 +71,8 @@ export function runCli(input: {
   ctx: RunContext;
   spec: Omit<SpawnSpec, "cwd" | "env">;
   normaliser: Normaliser;
+  /** The process, when it was started ahead of its prompt (`holdChild`): only `spec.stdin` is written to it. */
+  child?: ChildHandle;
 }): AgentRun {
   const forbidden = forbiddenEnvFor(input.provider, input.ctx.env);
   if (forbidden) {
@@ -79,11 +81,14 @@ export function runCli(input: {
     );
   }
 
-  const child: ChildHandle = input.ctx.host.spawn({
-    ...input.spec,
-    cwd: input.ctx.cwd,
-    env: input.ctx.env,
-  });
+  const child: ChildHandle =
+    input.child ??
+    input.ctx.host.spawn({
+      ...input.spec,
+      cwd: input.ctx.cwd,
+      env: input.ctx.env,
+    });
+  if (input.child && input.spec.stdin !== undefined) child.write(input.spec.stdin);
 
   let interrupted = false;
   let interruptTimer: NodeJS.Timeout | undefined;

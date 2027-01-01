@@ -50,6 +50,7 @@ import {
 import { targetOf } from "@/lib/project-target"
 import type { Project, ProjectSession } from "@/lib/session"
 import { useSessionActivity } from "@/lib/session-activity"
+import { shownBranch } from "@/lib/session-branch"
 import { cn } from "@/lib/utils"
 import { TransitionLink, useTransitionRouter } from "@/lib/view-transitions"
 import { useProjectEvents, useRealtime } from "@/lib/realtime"
@@ -160,7 +161,8 @@ function CardBody({
   const openThread = useProjectThread(project.id)
   const threadId = session?.id ?? openThread
   const context = useContextReading(threadId)
-  const branch = status?.branch ?? session?.branch ?? project.defaultBranch ?? null
+  const base = session?.baseBranch ?? project.defaultBranch ?? null
+  const branch = shownBranch(status?.branch ?? session?.branch, base) ?? base
   const skillsProject = useIsSkillsWorkspace(project.workspaceId)
   const manageable = project.workspaceKind !== "session" && !skillsProject
   const running = lineage.filter((entry) => entry.run.status === "running").length
@@ -745,7 +747,7 @@ function BranchRow({
   onOpen: () => void
 }) {
   const changes = useGitChanges(project)
-  const base = session?.settleBaseBranch ?? project.defaultBranch ?? session?.baseBranch ?? "the base branch"
+  const base = session?.settleBaseBranch ?? session?.baseBranch ?? project.defaultBranch ?? "the base branch"
   const title = [
     branch,
     changes && `${changes.files} ${changes.files === 1 ? "file" : "files"} changed since ${changes.base}`,
@@ -753,7 +755,7 @@ function BranchRow({
     status && status.behind > 0 && `${status.behind} to pull`,
     session?.settleState === "settled"
       ? `merged into ${base}${session.mergeCommitSha ? ` @ ${session.mergeCommitSha.slice(0, 7)}` : ""}`
-      : session?.branch && `settles into ${base}`,
+      : session?.branch && `merges into ${base}`,
   ]
     .filter(Boolean)
     .join(" · ")

@@ -412,13 +412,14 @@ export function PopoverSelect<T extends string>({
   /**
    * `mark`: a dot or an icon before the label, here and in the field once chosen.
    * `note`: a line under the label, in the list only.
+   * `group`: the heading it is listed under, in place of `heading`; those of one group follow each other.
    */
-  options: readonly { value: T; label: string; hint?: string; mark?: React.ReactNode; note?: string; disabled?: boolean }[];
+  options: readonly { value: T; label: string; hint?: string; mark?: React.ReactNode; note?: string; group?: string; disabled?: boolean }[];
   onChange: (value: T) => void;
   heading?: string;
   icon?: React.ComponentType<{ className?: string }>;
   /** Shown while nothing is chosen. */
-  placeholder?: string;
+  placeholder?: React.ReactNode;
   disabled?: boolean;
   labelledBy: string;
   searchable?: boolean;
@@ -430,6 +431,7 @@ export function PopoverSelect<T extends string>({
 }) {
   const [open, setOpen] = React.useState(false);
   const selected = options.find((option) => option.value === value);
+  const groups = [...new Set(options.map((option) => option.group))];
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -456,33 +458,35 @@ export function PopoverSelect<T extends string>({
       <PopoverContent className={cn("w-(--anchor-width) min-w-56 p-0", popoverClassName)}>
         <Command>
           {searchable && <CommandInput placeholder={searchPlaceholder} />}
-          <CommandList className="max-h-64">
+          <CommandList className={groups.length > 1 ? "max-h-[min(24rem,calc(var(--available-height)-1rem))]" : "max-h-64"}>
             {searchable && <CommandEmpty>{emptyText}</CommandEmpty>}
-            <CommandGroup heading={heading}>
-              {options.map((option) => (
-                <CommandItem
-                  key={option.value || "none"}
-                  // cmdk matches on this when searching, so it is the label
-                  // and the id together.
-                  value={`${option.label} ${option.value}`}
-                  data-checked={option.value === value}
-                  disabled={option.disabled}
-                  onSelect={() => {
-                    onChange(option.value);
-                    setOpen(false);
-                  }}
-                >
-                  {option.mark}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{option.label}</span>
-                    {option.note && <span className="text-muted-foreground block text-[11px]">{option.note}</span>}
-                  </span>
-                  {option.hint && (
-                    <span className="text-muted-foreground shrink-0 text-[10px]">{option.hint}</span>
-                  )}
-                </CommandItem>
-              ))}
-            </CommandGroup>
+            {groups.map((group) => (
+              <CommandGroup key={group ?? ""} heading={group ?? heading}>
+                {options.filter((option) => option.group === group).map((option) => (
+                  <CommandItem
+                    key={option.value || "none"}
+                    // cmdk matches on this when searching, so it is the label
+                    // and the id together.
+                    value={`${option.label} ${option.value}`}
+                    data-checked={option.value === value}
+                    disabled={option.disabled}
+                    onSelect={() => {
+                      onChange(option.value);
+                      setOpen(false);
+                    }}
+                  >
+                    {option.mark}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{option.label}</span>
+                      {option.note && <span className="text-muted-foreground block text-[11px]">{option.note}</span>}
+                    </span>
+                    {option.hint && (
+                      <span className="text-muted-foreground shrink-0 text-[10px]">{option.hint}</span>
+                    )}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ))}
           </CommandList>
         </Command>
       </PopoverContent>

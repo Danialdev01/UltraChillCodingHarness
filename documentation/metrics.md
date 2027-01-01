@@ -135,6 +135,12 @@ Percentiles are estimated from histogram buckets, as Prometheus's
   the model, running tools and the done gate (`turn_time_seconds{provider,part}`).
   A moment when the gate and a tool both run counts as gate time. A moment when
   several tools run counts once.
+- `firstOutput`: time from a message to the first thinking and the first word of its reply
+  (`turn_first_output_seconds{provider,start,first}`). `warm` means Claude Code was started
+  while the message was typed, `cold` means it was started on send.
+- `warmRuns`: agents started while typing, by outcome (`warm_runs_total{outcome}`): `used`,
+  `mismatch` (the message asked for something else), `active` (it began to work by itself),
+  `exited`, `expired`, `evicted` or `dropped`.
 - `gateChecks`: each done-gate check run (`done_gate_check_seconds{scope,run}`). `now` is
   the tree as the turn left it, `every_package` is the rerun without pnpm's bail,
   `setup` lays out the turn's starting tree, and `baseline` is the check run in that tree.

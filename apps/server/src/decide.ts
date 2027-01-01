@@ -446,7 +446,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           // On another server it always has a branch: the clone is its own.
           // So has another machine's work, wherever it runs.
           ...(command.delegationId ? { delegationId: command.delegationId, ...(command.readOnly ? { readOnly: true as const } : {}), ...(command.arriving ? { arriving: true as const } : {}), ...(command.place ? { place: true as const } : {}) } : {}),
-          ...(baseBranch && (project.value.sessionBranches !== false || ctx.serverNodeId || command.delegationId)
+          ...(baseBranch && (project.value.sessionBranches !== false || (command.ownFolder && !state.workspace?.skills) || ctx.serverNodeId || command.delegationId)
             ? { baseBranch, branch: sessionBranch(hash) }
             : {}),
           ...(ctx.serverNodeId ? { nodeId: ctx.serverNodeId } : {}),

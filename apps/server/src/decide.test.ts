@@ -1391,4 +1391,11 @@ describe("on another server", () => {
     expect(created(run(state, { type: "thread.create", projectId: PROJECT } as Command, { serverNodeId: NODE }))).toMatchObject({ nodeId: NODE, baseBranch: "main", branch: "ucch/abcdef123456" });
     expect(created(run(state, { type: "thread.create", projectId: PROJECT, baseBranch: "main" } as Command))).not.toHaveProperty("branch");
   });
+
+  it("gives a session a folder of its own when its branch is not the one the project's folder is on, but never in a skills workspace", () => {
+    const command = { type: "thread.create", projectId: PROJECT, baseBranch: "dev", ownFolder: true } as Command;
+    const state = { project: project({ sessionBranches: false }) };
+    expect(created(run(state, command))).toMatchObject({ baseBranch: "dev", branch: "ucch/abcdef123456" });
+    expect(created(run({ ...state, workspace: { ...workspace(), skills: true } }, command))).not.toHaveProperty("branch");
+  });
 });

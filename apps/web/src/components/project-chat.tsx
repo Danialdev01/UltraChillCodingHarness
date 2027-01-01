@@ -1086,7 +1086,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         failure = row.event.error;
       }
     }
-    return { branch: session.branch, state, failure };
+    return { state, failure };
   }, [session, durableEvents]);
   const worktreeBlocked = worktree !== null && worktree.state !== "ready";
 
@@ -2364,14 +2364,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
       await settleProjectSession(project.hash, session!.hash);
       remember(project.id);
       const created = await startProjectSession(client, project, {
-        baseBranch: project.defaultBranch ?? session?.baseBranch ?? null,
+        baseBranch: session?.baseBranch ?? project.defaultBranch ?? null,
       });
       invalidate(qk.sessions.all, qk.git.all);
       if (project.workspaceHash) transitionRouter.push(projectHref(project.workspaceHash, "project", project.hash, created.hash));
     } catch (e) {
       setError(
         e instanceof SettleConflictError
-          ? `Not settled: merging into ${e.baseBranch ?? "the base branch"} conflicts in ${e.conflicts.join(", ")}. Resolve it, then settle again.`
+          ? e.reason === "overlap"
+            ? `Not settled: ${e.message}`
+            : `Not settled: merging into ${e.baseBranch ?? "the base branch"} conflicts in ${e.conflicts.join(", ")}. Open Changes to fix it, then settle again.`
           : e instanceof Error
             ? e.message
             : String(e),
@@ -2921,7 +2923,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                       detail:
                         project.workspaceKind !== "session" && !session?.branch
                           ? `Removes this session (no branch to merge) · next on ${providerLabel(provider)}`
-                          : `Merges into ${project.defaultBranch ?? "the base branch"} · next on ${providerLabel(provider)}`,
+                          : `Merges into ${session?.baseBranch ?? project.defaultBranch ?? "the base branch"} · next on ${providerLabel(provider)}`,
                     },
                     pick: () => (done(), void settleAndContinue()),
                   };
@@ -4059,8 +4061,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               )}
             >
               {worktree.state === "error"
-                ? `The worktree for ${worktree.branch} could not be made: ${worktree.failure ?? "unknown error"}. Start a new session to try again.`
-                : `Preparing a worktree on ${worktree.branch}…`}
+                ? `This session's own copy of the files could not be made: ${worktree.failure ?? "unknown error"}. Start a new session to try again.`
+                : "Preparing this session's files…"}
             </span>
           )}
           {error && <span className="text-destructive truncate px-1.5 text-xs">{error}</span>}

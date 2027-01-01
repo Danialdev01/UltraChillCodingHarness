@@ -3,6 +3,7 @@ import { appendFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { SESSION_BRANCH_PREFIX } from "@ucch/protocol";
 import type { Principal } from "./auth.js";
 import { accountCovers, gitAuthFor, type GitAuthSource } from "./git-auth.js";
 import { runGit, safeRepoUrl } from "./git-exec.js";
@@ -18,6 +19,8 @@ import { redactToken } from "./github.js";
  * uploads again. The files are temporary and always removed.
  */
 
+/** Every branch and tag but the ones UCCH keeps sessions on, which are never pushed. */
+export const IMPORTED_REFS = ["refs/heads/*:refs/heads/*", `^refs/heads/${SESSION_BRANCH_PREFIX}*`, "refs/tags/*:refs/tags/*"];
 export const IMPORT_CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_PER_USER = 3;
 const IDLE_MS = 60 * 60_000;
@@ -192,11 +195,11 @@ export async function registerProjectImports(app: FastifyInstance, deps: Project
       // Bare: nothing of the project is checked out or run here.
       await rm(repo, { recursive: true, force: true });
       await runGit(["init", "--quiet", "--bare", repo], item.dir, GIT_MS);
-      await runGit(["fetch", "--quiet", "--no-auto-gc", join(item.dir, "history.bundle"), "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"], repo, GIT_MS);
+      await runGit(["fetch", "--quiet", "--no-auto-gc", join(item.dir, "history.bundle"), ...IMPORTED_REFS], repo, GIT_MS);
       await runGit(["rev-parse", "--verify", "--quiet", `refs/heads/${item.branch}`], repo, GIT_MS);
       // The project's branch first and alone: a host makes the first one it is given the default.
       await runGit(["push", item.url, `refs/heads/${item.branch}:refs/heads/${item.branch}`], repo, GIT_MS, { auth });
-      await runGit(["push", item.url, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"], repo, GIT_MS, { auth });
+      await runGit(["push", item.url, ...IMPORTED_REFS], repo, GIT_MS, { auth });
       item.stage = "pushed";
       await rm(item.dir, { recursive: true, force: true });
     } catch (error) {

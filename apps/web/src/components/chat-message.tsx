@@ -72,6 +72,7 @@ import {
 } from "@/lib/chat-messages";
 import type { ChatViewMode } from "@/lib/chat-view-mode";
 import { copyText } from "@/lib/clipboard";
+import { thoughtTail } from "@/lib/turn-status";
 import { generationKind } from "@/lib/generation";
 import { bareModelId } from "@/lib/model-keys";
 import { sessionModelLabel } from "@/lib/harnesses";
@@ -383,7 +384,9 @@ export const Message = memo(function Message({
           }
         />
       )}
-      {!transcript && work.length > 0 && <WorkDropdown items={work} working={working} message={message} />}
+      {!transcript && work.length > 0 && (
+        <WorkDropdown items={work} working={working} message={message} live={message.streaming && flow.length === 0} />
+      )}
       {!transcript && delegated.length > 0 && <SubagentGroup calls={delegated} harness={message.provider} />}
 
       {!transcript && flow.map((item) => {
@@ -690,16 +693,23 @@ type WorkItem =
  * new ones appending underneath do not reset it. The line itself says what
  * is inside -- how many thoughts, how many calls -- and, while the turn is
  * still working, that it is.
+ *
+ * Until the reply's first word (`live`) the end of the newest thought shows
+ * under that line as it is thought, so the wait has something to read.
  */
 function WorkDropdown({
   items,
   working,
   message,
+  live,
 }: {
   items: WorkItem[];
   working: boolean;
   message: ChatMessage;
+  live: boolean;
 }) {
+  const newest = items.at(-1);
+  const thought = live && newest?.kind === "think" ? thoughtTail(newest.text) : "";
   const thoughts = items.filter((i) => i.kind === "think").length;
   const calls = items.filter((i) => i.kind === "tool").length;
   const failed = items.some((i) => i.kind === "tool" && i.call.isError);
@@ -719,7 +729,7 @@ function WorkDropdown({
     // <details>, and an unnamed `group-open` on the rows would turn every
     // row's chevron the moment this one opened.
     <details className="group/work text-muted-foreground bg-card/40 rounded-lg border text-xs">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 select-none [&::-webkit-details-marker]:hidden">
+      <summary className="flex flex-wrap cursor-pointer list-none items-center gap-2 px-3 py-2 select-none [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open/work:rotate-90" />
         {working ? (
           <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
@@ -727,11 +737,22 @@ function WorkDropdown({
           <BrainIcon className="size-3.5 shrink-0" />
         )}
         <span className="text-foreground font-medium">{working ? "Working" : "Thought"}</span>
-        <span className="truncate">{what}</span>
+        <span className="min-w-0 flex-1 truncate">{what}</span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {failed && <span className="text-destructive">a call failed</span>}
           {elapsed && <span className="tabular-nums">{elapsed}</span>}
         </span>
+        {thought && (
+          // Anchored to its end, so new words push the old ones up and out.
+          // Hidden from screen readers, which the line above already tells.
+          <span
+            className="flex max-h-12 basis-full flex-col justify-end overflow-hidden pl-5.5 leading-4 whitespace-pre-wrap italic group-open/work:hidden"
+            data-testid="live-thought"
+            aria-hidden
+          >
+            <span className="wrap-anywhere">{thought}</span>
+          </span>
+        )}
       </summary>
 
       <div className="flex flex-col gap-2 border-t px-3 py-2">

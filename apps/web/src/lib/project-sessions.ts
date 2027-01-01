@@ -13,22 +13,23 @@ export type { ProjectSession }
 /**
  * Starts a session in a project and answers with its address.
  *
- * With `baseBranch` it is a parallel session: the server forks a branch of
- * its own, `ucch/{hash}`, from `baseBranch` and checks it out in a worktree
- * of its own, so any number of sessions -- on the same base or different
- * ones -- run side by side without sharing a checkout. Without one it works
- * in the project's main checkout, as the first session of a project does.
+ * With `baseBranch` and the person's own branches on, the server forks a
+ * branch only it uses, `ucch/{hash}`, and checks it out in a worktree, so
+ * sessions run side by side without sharing a checkout; its work goes back
+ * to `baseBranch`. With them off it works in the project's main checkout,
+ * unless `ownFolder` asks for one: that checkout is on another branch.
  */
 export async function startProjectSession(
   client: UcchClient,
   project: { id: string; workspaceId?: string },
-  options: { baseBranch?: string | null; title?: string; serverNodeId?: string | null } = {},
+  options: { baseBranch?: string | null; ownFolder?: boolean; title?: string; serverNodeId?: string | null } = {},
 ): Promise<{ threadId: string; hash: string }> {
   const created = await client.dispatch({
     type: "thread.create",
     projectId: project.id,
     ...(options.title ? { title: options.title } : {}),
     ...(options.baseBranch ? { baseBranch: options.baseBranch } : {}),
+    ...(options.ownFolder ? { ownFolder: true } : {}),
     ...(options.serverNodeId ? { serverNodeId: options.serverNodeId } : {}),
   })
   const event = created[0]?.event
@@ -61,10 +62,11 @@ export async function settleProjectSession(
   const body = (await response.json().catch(() => ({}))) as Partial<SettleResult> & {
     error?: string
     conflicts?: string[]
+    reason?: "conflict" | "overlap"
   }
   if (!response.ok) {
     if (Array.isArray(body.conflicts)) {
-      throw new SettleConflictError(body.error ?? "The merge conflicts.", body.baseBranch ?? null, body.conflicts)
+      throw new SettleConflictError(body.error ?? "The merge conflicts.", body.baseBranch ?? null, body.conflicts, body.reason ?? "conflict")
     }
     throw new Error(body.error ?? "Could not settle the session.")
   }
@@ -89,12 +91,14 @@ export interface SettleResult {
   mergeCommitSha: string | null
 }
 
-/** Settling stopped on a conflict: the merge was aborted and the session left as it was. */
+/** Settling could not merge: nothing was, and the session is left as it was. */
 export class SettleConflictError extends Error {
   constructor(
     message: string,
     readonly baseBranch: string | null,
     readonly conflicts: string[],
+    /** `overlap`: uncommitted edits in the project's folder are in the same files. */
+    readonly reason: "conflict" | "overlap" = "conflict",
   ) {
     super(message)
     this.name = "SettleConflictError"
@@ -108,7 +112,9 @@ export interface SettleCheck {
   running: boolean
   /** The session's own branch, `ucch/{hash}`; null for one with no worktree. */
   branch: string | null
-  /** The project's base branch, which settling merges into. */
+  /** Its folder, as the files and git routes name it; null for one with none. */
+  treeHash: string | null
+  /** The branch its work is for, which settling merges into. */
   baseBranch: string | null
 }
 
@@ -121,6 +127,7 @@ export async function fetchSettleCheck(projectHash: string, sessionHash: string)
     hasRemote: body.hasRemote === true,
     running: body.running === true,
     branch: body.branch ?? null,
+    treeHash: body.treeHash ?? null,
     baseBranch: body.baseBranch ?? null,
   }
 }

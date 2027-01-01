@@ -1,97 +1,138 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-import { API, COOKIE, api, newThread } from "./omp-thread";
+import { API, COOKIE, api } from "./omp-thread";
+import { scratchProject, type ScratchProject } from "./scratch-project";
 
 /**
- * A session's Git view names both branches: the session's own (its
- * worktree's `ucch/…`) and the one the project's repository is on, which
- * is where the session's work is merged.
+ * Branches nobody has to think about: a session's hidden branch is never
+ * named, opening its changes merges them, and what will not merge has two
+ * ways on. In a project made for it and removed after; no agent turn runs.
  *
- *   pnpm --filter @ucch/web e2e git-branch
- *
- * It opens a new project session in the first project it can see and sends
- * nothing, so no agent turn runs; the empty session is removed after.
+ *   E2E_WORKSPACES=<the server's WORKSPACE_ROOT> pnpm --filter @ucch/web e2e git-branch
  */
-test("a session's Git view shows the project repo's branch beside its own", async ({ page, context, baseURL }) => {
-  const origin = new URL(baseURL!).origin;
-  const { threadId, href, projectHash } = await newThread(origin, "git branch spec", { session: true });
-  await expect
-    .poll(async () => (await api(`/api/projects/${projectHash}/threads`)).threads.find((t: { id: string }) => t.id === threadId)?.worktreeState, {
-      timeout: 60_000,
-    })
-    .toBe("ready");
-  const sessionHash = href.split("/").at(-1)!;
-  test.info().attach("session", { body: sessionHash });
-  try {
-    await check(projectHash, href, page, context, baseURL!);
-  } finally {
-    await fetch(`${API}/api/projects/${projectHash}/sessions/${sessionHash}?ifEmpty=1`, {
-      method: "DELETE",
-      headers: { cookie: `ucch_session=${COOKIE}` },
-    });
-  }
+let project: ScratchProject;
+test.beforeEach(async ({ baseURL, context }) => {
+  const url = new URL(baseURL!);
+  await context.addCookies([{ name: "ucch_session", value: COOKIE, domain: url.hostname, path: "/" }]);
+  project = await scratchProject(url.origin);
 });
+test.afterEach(() => project?.remove());
 
-async function check(
-  projectHash: string,
-  href: string,
-  page: import("@playwright/test").Page,
-  context: import("@playwright/test").BrowserContext,
-  baseURL: string,
-) {
-  const main = await api(`/api/projects/${projectHash}/git/status`);
-
-  await context.addCookies([{ name: "ucch_session", value: COOKIE, domain: new URL(baseURL).hostname, path: "/" }]);
+async function openGit(page: Page, href: string) {
   await page.goto(href);
-  await page.getByRole("tab", { name: "Git" }).click();
-  await expect(page.locator("[data-slot=git-view]")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("tab", { name: /^Changes/ }).click();
+  await expect(page.locator("[data-slot=git-view]")).toBeVisible({ timeout: 60_000 });
+}
 
-  await expect(page.getByText("Session branch")).toBeVisible();
-  const repo = page.getByTestId("project-repo-branch");
-  await expect(repo).toBeVisible();
-  await expect(repo).toContainText("Project repo");
-  const project = await projectOf(projectHash);
-  const expected = project?.defaultBranch ?? main.branch;
-  if (expected) await expect(repo).toContainText(expected);
+test("opening a session's changes merges them into its branch", async ({ page }) => {
+  const session = await project.session("Add a page");
+  await project.file(session.hash, "page.md", "new\n");
+  // Someone's unfinished edit in the project's own folder stays just that.
+  await project.file(null, "notes.txt", "draft\n");
 
-  // The picker: the project's branches only, the session's own branch apart.
-  const sessionHash = href.split("/").at(-1);
-  const { threads } = await api(`/api/projects/${projectHash}/threads`);
-  const sessionBranch: string = threads.find((t: { hash: string }) => t.hash === sessionHash).branch;
-  expect(sessionBranch).toMatch(/^ucch\//);
-  await page.getByText("Session branch").click();
-  const list = page.locator("[cmdk-list]");
-  await expect(page.getByTestId("current-session-branch")).toContainText(sessionBranch);
-  const listed = await list.locator("[cmdk-group]").filter({ hasNot: page.getByTestId("current-session-branch") }).locator("[cmdk-item]").allTextContents();
-  expect(listed.length).toBeGreaterThan(0);
-  expect(listed.filter((text) => /ucch\//.test(text))).toEqual([]);
-  if (project?.defaultBranch) await expect(page.getByTestId("default-branch-badge").first()).toBeVisible();
+  await openGit(page, session.href);
+  await expect(page.getByText("Merged into main · 1 file")).toBeVisible({ timeout: 30_000 });
+  expect(project.git("show", "main:page.md")).toBe("new");
+  expect(project.git("log", "-1", "--format=%s", "main")).toBe("Add a page");
+  expect(project.git("status", "--porcelain")).toBe("?? notes.txt");
 
-  // Filtering for ucch finds nothing.
-  const filter = page.getByPlaceholder("Filter or create a branch…");
-  await filter.fill("ucch");
-  await expect(list.locator("[cmdk-item]")).toHaveCount(0);
-  await expect(page.getByTestId("reserved-branch-prefix")).toBeVisible();
+  const menu = page.getByTestId("branch-menu");
+  await expect(menu).toContainText("Current branch");
+  await expect(menu).toContainText("main");
+  await expect(page.getByText("Project repo")).toHaveCount(0);
+  await expect(page.getByText("Publish branch")).toHaveCount(0);
+  await menu.click();
+  await expect(page.getByText("Default branch")).toBeVisible();
+  await expect(page.getByTestId("branch-option")).toHaveCount(2);
+  expect(await page.locator("body").innerText()).not.toMatch(/ucch\//);
+  await page.screenshot({ path: test.info().outputPath("branch-menu.png") });
 
-  // And ucch/ cannot be made by hand.
-  await filter.fill("ucch/test");
-  await expect(page.getByTestId("reserved-branch-prefix")).toContainText("reserved for UCCH session branches");
-  await expect(page.getByText("Create branch")).toHaveCount(0);
-  const refused = await fetch(`${API}/api/projects/${projectHash}/git/branches?session=${sessionHash}`, {
+  // And a name of that kind cannot be made by hand.
+  await page.getByRole("button", { name: "New branch" }).click();
+  await page.getByLabel("New branch name").fill("ucch/test");
+  await expect(page.getByText("UCCH keeps names like that for itself.")).toBeVisible();
+  const refused = await fetch(`${API}/api/projects/${project.hash}/git/branches`, {
     method: "POST",
-    headers: { cookie: `ucch_session=${COOKIE}`, "content-type": "application/json" },
+    headers: { cookie: `ucch_session=${COOKIE}`, origin: new URL(page.url()).origin, "content-type": "application/json" },
     body: JSON.stringify({ name: "ucch/test" }),
   });
   expect(refused.status).toBe(400);
-  expect((await refused.json()).error).toMatch(/reserved for UCCH session branches/);
-}
+});
 
-async function projectOf(hash: string): Promise<{ defaultBranch?: string } | undefined> {
-  const { workspaces } = await api("/api/workspaces");
-  for (const ws of workspaces) {
-    const { projects } = await api(`/api/workspaces/${ws.id}/projects`).catch(() => ({ projects: [] }));
-    const found = projects.find((p: { hash: string }) => p.hash === hash);
-    if (found) return found;
-  }
-  return undefined;
-}
+test("work that will not merge is kept on a new branch", async ({ page }) => {
+  const session = await project.session("Change the readme");
+  await project.file(session.hash, "readme.md", "one\nSESSION\nthree\n");
+  await project.file(null, "readme.md", "one\nMAIN\nthree\n");
+  project.git("commit", "-qam", "Meanwhile");
+
+  await openGit(page, session.href);
+  await expect(page.getByText("This work and main changed the same lines")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Fix with AI" })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("conflict.png") });
+  await page.getByRole("button", { name: "Save as a new branch" }).click();
+  await expect(page.getByLabel("New branch name")).toHaveValue("change-the-readme");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByTestId("branch-menu")).toContainText("change-the-readme", { timeout: 30_000 });
+  expect(project.git("show", "change-the-readme:readme.md")).toBe("one\nSESSION\nthree");
+  expect(project.git("show", "main:readme.md")).toBe("one\nMAIN\nthree");
+});
+
+test("settling offers the same two ways on, and nothing to merge settles at once", async ({ page, baseURL }) => {
+  const clash = await project.session("Clash");
+  await project.file(clash.hash, "readme.md", "one\nSESSION\nthree\n");
+  const idle = await project.session("Nothing here");
+  await project.file(null, "readme.md", "one\nMAIN\nthree\n");
+
+  // The project's folder has uncommitted edits, which used to refuse this one.
+  const response = await fetch(`${API}/api/projects/${project.hash}/sessions/${idle.hash}`, { method: "DELETE", headers: { cookie: `ucch_session=${COOKIE}`, origin: new URL(baseURL!).origin } });
+  expect(response.status, await response.text()).toBe(200);
+
+  await page.goto(clash.href);
+  const card = page.getByRole("link", { name: /Clash/ }).first();
+  await card.hover();
+  await card.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Settle/ }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Merge into main" }).click();
+  await expect(dialog.getByText("readme.md").first()).toBeVisible({ timeout: 30_000 });
+  await expect(dialog.getByRole("button", { name: "Fix with AI" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Try again" })).toBeVisible();
+  project.git("commit", "-qam", "Meanwhile");
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await expect(dialog.getByRole("button", { name: "Fix with AI" })).toBeVisible({ timeout: 30_000 });
+  expect(await dialog.innerText()).not.toMatch(/ucch\//);
+  await page.screenshot({ path: test.info().outputPath("settle.png") });
+  await dialog.getByRole("button", { name: "Save as a new branch" }).click();
+  await dialog.getByRole("button", { name: "Save and settle" }).click();
+  await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+  expect(project.git("show", "clash:readme.md")).toBe("one\nSESSION\nthree");
+  expect(project.git("status", "--porcelain")).toBe("");
+});
+
+test("a new session picks its branch beside the project, and where it runs in one list", async ({ page }) => {
+  await page.goto(`/${project.workspaceHash}/p/${project.hash}`);
+  await page.getByRole("button", { name: `New session in ${project.name}` }).first().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("combobox", { name: "Project" })).toContainText(project.name);
+  const branch = dialog.getByRole("combobox", { name: "Branch" });
+  await expect(branch).toContainText("main");
+  await expect(dialog.getByText("Run on")).toHaveCount(0);
+
+  await dialog.getByRole("combobox", { name: "Where" }).click();
+  await expect(page.getByText("Your devices")).toBeVisible();
+  await expect(page.getByText("Servers", { exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: /This device/ })).toHaveAttribute("aria-disabled", "true");
+  await page.screenshot({ path: test.info().outputPath("new-session.png") });
+  await page.keyboard.press("Escape");
+
+  await branch.click();
+  await page.getByRole("option", { name: "dev" }).or(page.getByText("dev", { exact: true })).first().click();
+  await expect(branch).toContainText("dev");
+  await dialog.getByRole("button", { name: "Start session" }).click();
+  await expect(page).toHaveURL(new RegExp(`/p/${project.hash}/[a-z0-9]+$`), { timeout: 30_000 });
+  const hash = page.url().split("/").at(-1);
+  const { threads } = await api(`/api/projects/${project.hash}/threads`);
+  // Not the branch the project's folder is on, so it has a folder of its own.
+  expect(threads.find((t: { hash: string }) => t.hash === hash)).toMatchObject({ baseBranch: "dev", branch: expect.stringMatching(/^ucch\//) });
+  expect(project.git("branch", "--show-current")).toBe("main");
+});

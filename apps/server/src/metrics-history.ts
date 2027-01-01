@@ -242,6 +242,10 @@ interface Spread {
 
 export interface TurnsDigest {
   time: Record<"model" | "tools" | "gate", Spread>;
+  /** From a message to the first thinking and first word of its reply, by whether the agent was waiting for it. */
+  firstOutput: Record<"thinking" | "text", Record<"warm" | "cold", Spread>>;
+  /** Agents started while a message was typed, by outcome: `used`, `mismatch`, `expired`… */
+  warmRuns: Record<string, number>;
   gateChecks: (Spread & { run: string; scope: string })[];
   gateQueue: Spread;
   /** 1-minute load average per core: 1 is every core busy. */
@@ -281,12 +285,18 @@ export function turnsDigest(data: SnapshotData): TurnsDigest {
     };
   };
   const baselines = data.counters.done_gate_baselines_total;
+  const first = (what: "thinking" | "text") => {
+    const at = (start: "warm" | "cold") => part(data.histograms.turn_first_output_seconds, (l) => `${l.first}/${l.start}`, `${what}/${start}`);
+    return { warm: at("warm"), cold: at("cold") };
+  };
   return {
     time: {
       model: part(time, (l) => l.part ?? "", "model"),
       tools: part(time, (l) => l.part ?? "", "tools"),
       gate: part(time, (l) => l.part ?? "", "gate"),
     },
+    firstOutput: { thinking: first("thinking"), text: first("text") },
+    warmRuns: { ...data.counters.warm_runs_total?.values },
     gateChecks: [...groupBy(checks, (l) => `${l.run}\u0001${l.scope}`)]
       .map(([, group]) => ({ run: group.labels.run ?? "", scope: group.labels.scope ?? "", ...spread(checks!.buckets, sumSeries(group.series, checks!.buckets.length)) }))
       .sort((a, b) => b.totalSeconds - a.totalSeconds),

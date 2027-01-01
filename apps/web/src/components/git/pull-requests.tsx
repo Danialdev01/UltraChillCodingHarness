@@ -693,7 +693,7 @@ export function CreatePullDialog({
               </NativeSelect>
             </label>
           </div>
-          {unpushed && <p className="text-warning text-xs">{head} is not on the remote yet. Publish it first.</p>}
+          {unpushed && <p className="text-warning text-xs">{head} is not on origin yet. Push it first.</p>}
           <label className="grid gap-1.5 text-sm font-medium">
             Title
             <Input value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={256} disabled={busy} />

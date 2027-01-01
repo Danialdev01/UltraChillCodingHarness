@@ -8,19 +8,9 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (1)
+## Planned (0)
 
-### Device name
-
-<!-- task:18533a40-5ad7-40d5-8c4c-2d8d10fe38ab -->
-- stage: planned · status: idle · updated: 2026-12-31T04:56:34.291Z
-
-Make sure the session item replace "Cloud" with the real server name that the session is running on.
-
-References:
-
-- ![ArcoLinux_2026-12-31_12-14-47.png](references/todo/18533a40-5ad7-40d5-8c4c-2d8d10fe38ab/ArcoLinux_2026-12-31_12-14-47.png)
-- ![ArcoLinux_2026-12-31_12-14-26.png](references/todo/18533a40-5ad7-40d5-8c4c-2d8d10fe38ab/ArcoLinux_2026-12-31_12-14-26.png)
+_Nothing here._
 
 ## In progress (0)
 
@@ -30,7 +20,7 @@ _Nothing here._
 
 _Nothing here._
 
-## Done (12)
+## Done (13)
 
 ### Performance increase
 
@@ -252,6 +242,18 @@ I want to create a docmentation/plan/[plan17.md](http://plan17.md) to improve th
 References:
 
 - ![ArcoLinux_2026-12-28_15-33-27.png](references/todo/c9495e8c-58a1-4a0f-9583-24b527ecc79a/ArcoLinux_2026-12-28_15-33-27.png)
+
+### Device name
+
+<!-- task:18533a40-5ad7-40d5-8c4c-2d8d10fe38ab -->
+- stage: done · status: idle · updated: 2027-01-01T10:31:32.052Z
+
+Make sure the session item replace "Cloud" with the real server name that the session is running on.
+
+References:
+
+- ![ArcoLinux_2026-12-31_12-14-47.png](references/todo/18533a40-5ad7-40d5-8c4c-2d8d10fe38ab/ArcoLinux_2026-12-31_12-14-47.png)
+- ![ArcoLinux_2026-12-31_12-14-26.png](references/todo/18533a40-5ad7-40d5-8c4c-2d8d10fe38ab/ArcoLinux_2026-12-31_12-14-26.png)
 
 ### Improve chat output.
 

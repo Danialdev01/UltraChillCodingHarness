@@ -14,7 +14,7 @@ import {
 } from "@ucch/protocol";
 import { isDevServerCommand } from "./dev-server.js";
 import { claudeFileDiff, fileDiffEvent } from "./file-diff.js";
-import type { ExitStatus } from "./process.js";
+import type { ChildHandle, ExitStatus } from "./process.js";
 import { exitedBySignal, runCli, type CliIo, type Normaliser } from "./run.js";
 import type {
   AgentProvider,
@@ -27,7 +27,9 @@ import type {
   ProviderRateLimits,
   ProviderRunInput,
   RunContext,
+  WarmRun,
 } from "./types.js";
+import { holdChild } from "./warm-run.js";
 import { forbiddenEnvPresent, RateLimitsAuthError } from "./types.js";
 
 /**
@@ -1793,9 +1795,70 @@ export class ClaudeProvider implements AgentProvider {
   }
 
   run(input: ProviderRunInput): AgentRun {
+    return this.#start(input);
+  }
+
+  /**
+   * The CLI is spawned with no line on stdin: it loads the session and
+   * connects its MCP servers, then waits. Measured on 2.1.358, that is all
+   * but 0.1 s of its start, and it asks the model nothing.
+   */
+  warm(input: ProviderRunInput): WarmRun {
+    const { ctx, argv } = this.#launch(input);
+    const forbidden = forbiddenEnvPresent(ctx.env);
+    if (forbidden) throw new Error(`${forbidden} is set in the provider environment; refusing to run on API billing`);
+    const held = holdChild(ctx.host.spawn({ argv, cwd: ctx.cwd, env: ctx.env, holdStdin: true }), claudeIsWorking);
+    return {
+      lost: held.lost,
+      dispose: () => held.dispose(),
+      start: (turn) => {
+        const child = held.take();
+        return child && this.#start(turn, child);
+      },
+    };
+  }
+
+  launchKey(input: ProviderRunInput): string {
+    const { ctx, argv } = this.#launch(input);
+    const env = Object.entries(ctx.env).sort(([a], [b]) => (a < b ? -1 : 1));
+    // The files written for a run are named by its turn.
+    return JSON.stringify([argv, ctx.cwd, env]).replaceAll(input.turnId, "<turn>");
+  }
+
+  #launch(input: ProviderRunInput): { ctx: RunContext; argv: string[] } {
     // Assume the modern flags when nothing has probed yet: they exist on the
     // pinned version, and the settings page probes long before a turn runs.
     const caps = this.#caps ?? { permissionPrompts: true, settingSources: true, mcpConfig: true };
+    return {
+      ctx: {
+        ...input.ctx,
+        env: {
+          ...input.ctx.env,
+          ...claudeContextEnv(),
+          ...(input.mcpConfigPath ? { MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) } : {}),
+        },
+      },
+      argv: claudeArgv({
+        ...(input.doneHook ? { doneHook: input.doneHook } : {}),
+        ...(input.captureHook ? { captureHook: input.captureHook } : {}),
+        bin: this.bin,
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.effort ? { effort: input.effort } : {}),
+        ...(input.resumeToken ? { resumeToken: input.resumeToken } : {}),
+        ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+        ...(input.instructions ? { appendSystemPrompt: input.instructions } : {}),
+        ...(input.mcpConfigPath ? { mcpConfigPath: input.mcpConfigPath } : {}),
+        ...(input.readOnly ? { readOnly: true } : {}),
+        ...(input.noWeb ? { noWeb: true } : {}),
+        ...(input.readDirs?.length ? { readDirs: input.readDirs } : {}),
+        ...(input.noBuiltinTools ? { noBuiltinTools: true } : {}),
+        ...(input.allowedTools?.length ? { allowedTools: input.allowedTools } : {}),
+        caps,
+      }),
+    };
+  }
+
+  #start(input: ProviderRunInput, child?: ChildHandle): AgentRun {
     // A follow-up to one of its own subagents reaches it through the
     // resumed parent session; there is no other way to it.
     if (input.subagentId && (!input.subagentHandle || !input.resumeToken)) {
@@ -1814,39 +1877,29 @@ export class ClaudeProvider implements AgentProvider {
       // `claudeArgv` always passes `--replay-user-messages`.
       awaitPrompt: true,
     });
+    const { ctx, argv } = this.#launch(input);
     return runCli({
       provider: "claude",
-      ctx: {
-        ...input.ctx,
-        env: {
-          ...input.ctx.env,
-          ...claudeContextEnv(),
-          ...(input.mcpConfigPath ? { MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) } : {}),
-        },
-      },
-      spec: {
-        argv: claudeArgv({
-          ...(input.doneHook ? { doneHook: input.doneHook } : {}),
-          ...(input.captureHook ? { captureHook: input.captureHook } : {}),
-          bin: this.bin,
-          ...(input.model ? { model: input.model } : {}),
-          ...(input.effort ? { effort: input.effort } : {}),
-          ...(input.resumeToken ? { resumeToken: input.resumeToken } : {}),
-          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
-          ...(input.instructions ? { appendSystemPrompt: input.instructions } : {}),
-          ...(input.mcpConfigPath ? { mcpConfigPath: input.mcpConfigPath } : {}),
-          ...(input.readOnly ? { readOnly: true } : {}),
-          ...(input.noWeb ? { noWeb: true } : {}),
-          ...(input.readDirs?.length ? { readDirs: input.readDirs } : {}),
-          ...(input.noBuiltinTools ? { noBuiltinTools: true } : {}),
-          ...(input.allowedTools?.length ? { allowedTools: input.allowedTools } : {}),
-          caps,
-        }),
-        stdin: `${JSON.stringify(userLine(prompt, input.images))}\n`,
-        holdStdin: true,
-      },
+      ctx,
+      spec: { argv, stdin: `${JSON.stringify(userLine(prompt, input.images))}\n`, holdStdin: true },
       normaliser,
+      ...(child ? { child } : {}),
     });
+  }
+}
+
+/**
+ * Whether the CLI has begun a turn of its own, before any prompt: a resumed
+ * session answers the notice that a background task of its last process was
+ * stopped. `init` opens every turn, about a second before the model's first
+ * output, so it is the line to act on.
+ */
+function claudeIsWorking(line: string): boolean {
+  try {
+    const { type, subtype } = JSON.parse(line) as { type?: unknown; subtype?: unknown };
+    return type === "stream_event" || type === "assistant" || type === "result" || (type === "system" && subtype === "init");
+  } catch {
+    return false;
   }
 }
 

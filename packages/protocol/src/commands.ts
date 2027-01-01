@@ -92,6 +92,11 @@ const ThreadCreate = z.object({
    */
   baseBranch: BranchName.optional(),
   /**
+   * Gives it that folder of its own even where sessions share the project's:
+   * the branch picked is not the one the project's folder is on.
+   */
+  ownFolder: z.boolean().optional(),
+  /**
    * Works in this thread's folder instead of one of its own: its worktree
    * and branch when it has them, the project's checkout when it does not.
    * What a handoff's new thread is made with (solution §5.4), so the work

@@ -3,6 +3,7 @@ import {
   formatElapsed,
   formatTokens,
   openingWord,
+  thoughtTail,
   WORKING_WORDS,
   workingWord,
 } from "./turn-status.js";
@@ -155,5 +156,16 @@ describe("the opening word", () => {
     expect(openingWord({ chars: 0, connected: true }, false)).toBe("Thinking");
     expect(openingWord({ chars: 4, connected: true }, false)).toBeNull();
     expect(openingWord({ chars: 0, connected: true }, true)).toBeNull();
+  });
+});
+
+describe("the end of a live thought", () => {
+  it("is the whole of a short one", () => {
+    expect(thoughtTail("  Looking at the router.\n")).toBe("Looking at the router.");
+  });
+
+  it("starts a long one at a word", () => {
+    const tail = thoughtTail("alpha beta gamma delta", 12);
+    expect(tail).toBe("gamma delta");
   });
 });

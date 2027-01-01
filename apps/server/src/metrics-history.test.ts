@@ -104,6 +104,10 @@ describe("digestWindow", () => {
     registry.histogram("done_gate_queue_seconds", "Queue", buckets).observe(undefined, 2);
     registry.histogram("cpu_load_per_core", "Load", [0.5, 1, 2], ["moment"]).observe({ moment: "admit" }, 0.8);
     registry.counter("done_gate_baselines_total", "Baselines", ["source"]).inc({ source: "disk" }, 3);
+    const first = registry.histogram("turn_first_output_seconds", "First", buckets, ["provider", "start", "first"]);
+    first.observe({ provider: "claude", start: "warm", first: "text" }, 5);
+    first.observe({ provider: "claude", start: "cold", first: "text" }, 8);
+    registry.counter("warm_runs_total", "Warm", ["outcome"]).inc({ outcome: "used" }, 2);
     const digest = digestWindow(diffSnapshots(null, await registry.snapshot()), { name: "boot", since: null, until: new Date(0), periods: 0 });
     expect(digest.turns.time.model).toMatchObject({ count: 2, totalSeconds: 120, meanSeconds: 60 });
     expect(digest.turns.time.gate).toMatchObject({ count: 1, totalSeconds: 5 });
@@ -113,6 +117,10 @@ describe("digestWindow", () => {
     expect(digest.turns.cpuLoad.admit.samples).toBe(1);
     expect(digest.turns.cpuLoad.gate_check).toEqual({ samples: 0, p50: null, p90: null });
     expect(digest.turns.baselines).toEqual({ disk: 3 });
+    expect(digest.turns.firstOutput.text.warm).toMatchObject({ count: 1, meanSeconds: 5 });
+    expect(digest.turns.firstOutput.text.cold).toMatchObject({ count: 1, meanSeconds: 8 });
+    expect(digest.turns.firstOutput.thinking.warm.count).toBe(0);
+    expect(digest.turns.warmRuns).toEqual({ used: 2 });
   });
 
   it("names gauge series by their labels", async () => {

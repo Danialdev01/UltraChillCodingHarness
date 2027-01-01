@@ -176,6 +176,25 @@ export class BridgeLeases {
     return { token, revoke: () => void this.#tokens.delete(token) };
   }
 
+  /**
+   * A token for a CLI started ahead of its turn (`warm-runs.ts`): refused
+   * like any unknown one until `activate` names the turn it is for.
+   */
+  reserve(holder: Omit<Holder, "turnId">): { token: string; activate(turnId: string): void; revoke(): void } {
+    const token = randomBytes(24).toString("base64url");
+    let revoked = false;
+    return {
+      token,
+      activate: (turnId) => {
+        if (!revoked) this.#tokens.set(token, { ...holder, turnId });
+      },
+      revoke: () => {
+        revoked = true;
+        this.#tokens.delete(token);
+      },
+    };
+  }
+
   /** Where spawn frames go: bound late, as the subagent service is built after the leases. */
   setSpawner(spawner: Spawner): void {
     this.#spawner = spawner;

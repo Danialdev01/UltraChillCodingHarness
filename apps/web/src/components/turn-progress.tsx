@@ -177,11 +177,21 @@ export function StartingProgress({ since }: { since: number | null }) {
     const timer = setTimeout(() => setLate(true), Math.max(0, since + STARTING_MAX_MS - Date.now()))
     return () => clearTimeout(timer)
   }, [since])
+  // Counted from here until the message has a time of its own.
+  const [shownAt] = React.useState(() => Date.now())
+  const [now, setNow] = React.useState(shownAt)
+  React.useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
   if (late) return null
   return (
     <div className={STRIP} role="status" data-testid="turn-starting">
       <Loader2Icon className="size-3 shrink-0 animate-spin" aria-hidden />
       <span className="ucch-working-text shrink-0 font-medium">Starting…</span>
+      <span className="shrink-0 tabular-nums" aria-hidden>
+        ({formatElapsed(now - (since ?? shownAt))})
+      </span>
     </div>
   )
 }

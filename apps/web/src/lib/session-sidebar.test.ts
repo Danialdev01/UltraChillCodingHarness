@@ -240,15 +240,15 @@ describe("relativeTime", () => {
 describe("branchLine", () => {
   const prod = { ...BAKERY, baseBranch: "production" }
 
-  it("shows the session's branch and where settling takes it", () => {
+  it("shows the branch a session's work is for, never the one UCCH keeps it on", () => {
     expect(branchLine(session({ branch: "ucch/abc", baseBranch: "main", project: prod }))).toEqual({
-      text: "ucch/abc → production",
+      text: "main",
       tone: "normal",
     })
   })
 
-  it("falls back to the base it was created from, and drops the arrow when there is no other branch", () => {
-    expect(branchLine(session({ branch: "ucch/abc", baseBranch: "develop" })).text).toBe("ucch/abc → develop")
+  it("shows its own branch when it has one, and the project's when it has none", () => {
+    expect(branchLine(session({ branch: "ucch/abc", baseBranch: "develop" })).text).toBe("develop")
     expect(branchLine(session({ branch: "main", baseBranch: null })).text).toBe("main")
     expect(branchLine(session({ branch: null, baseBranch: null, project: prod })).text).toBe("production")
   })
@@ -260,7 +260,7 @@ describe("branchLine", () => {
       ),
     ).toEqual({ text: "merged into production @ abcdef1", tone: "merged" })
     expect(branchLine(session({ branch: "ucch/abc", settleState: "failed", project: prod }))).toEqual({
-      text: "ucch/abc → production · settle failed",
+      text: "production · settle failed",
       tone: "failed",
     })
   })

@@ -5,6 +5,8 @@ import type {
   GitConnectResult,
   GitDiff,
   GitDiffScope,
+  GitLanding,
+  GitLandingResult,
   GitLogPage,
   GitRemoteInfo,
   GitResolveStrategy,
@@ -81,6 +83,22 @@ export const fetchGitStatus = (hash: ProjectTarget) => get<GitStatus>(hash, "sta
 
 /** Lines added and removed since the branch left its base: the session card's branch row. */
 export const fetchGitChanges = (hash: ProjectTarget) => get<GitChanges>(hash, "changes", "Could not count the changes.")
+
+/** Where a session's work goes, and what is still waiting. Only for a session with a folder of its own. */
+export const fetchGitLanding = (hash: ProjectTarget) => get<GitLanding>(hash, "landing", "Could not read what is waiting to be merged.")
+
+/** Merges a session's work into its branch, or has it merged when its agent finishes. `update`: also take in origin's. */
+export const gitLand = (hash: ProjectTarget, update = false) => post<GitLandingResult>(hash, "landing", { update }, "Could not merge the session's work.")
+
+/** Moves a session to another branch; `create` keeps its work on a new one instead. */
+export const gitLandingBranch = (hash: ProjectTarget, name: string, create = false) =>
+  post<GitLandingResult>(hash, "landing/branch", { name, create }, create ? "Could not create the branch." : "Could not switch branches.")
+
+/** Has the session's agent resolve what would not merge. */
+export const gitLandingFix = (hash: ProjectTarget, session?: string) => post<GitLandingResult>(hash, "landing/fix", { session }, "Could not ask the agent.")
+
+/** Pushes the branch a session works for. */
+export const gitLandingPush = (hash: ProjectTarget) => post<GitLandingResult>(hash, "landing/push", {}, "Could not push to origin.")
 
 export const fetchGitDiff = (hash: ProjectTarget, path: string, scope: GitDiffScope) =>
   get<GitDiff>(hash, `diff?path=${encodeURIComponent(path)}&scope=${scope}`, "Could not read the diff.")

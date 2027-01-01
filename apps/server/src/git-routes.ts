@@ -9,6 +9,7 @@ import {
   GitPathsBody,
   GitRemoteBody,
   GitResolveBody,
+  isSessionBranch,
   type DomainEvent,
   type GitRemoteInfo,
   type GitStatus,
@@ -17,7 +18,7 @@ import type { GitAuth, GitAuthFor } from "./git-auth.js";
 import { PathError } from "./files.js";
 import type { GitCache, GitRead } from "./git-cache.js";
 import { GitError, RepoUrlError } from "./git-exec.js";
-import { GitRefError, type GitAuthor, type GitChangedPath, type GitService, type GitTarget } from "./git.js";
+import { GitRefError, RESERVED_PREFIX, type GitAuthor, type GitChangedPath, type GitService, type GitTarget } from "./git.js";
 import type { ProjectSummary } from "./workspaces.js";
 import { GitHostError } from "./git-hosts/types.js";
 import { pullHost, type PullContext } from "./git-hosts/pulls.js";
@@ -662,6 +663,7 @@ export function registerGitRoutes(app: FastifyInstance, deps: GitRouteDeps): voi
   app.post<{ Params: Hash; Body: unknown }>("/api/projects/:hash/git/pulls", async (request, reply) => {
     const body = PullCreateBody.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "head, base and title are required" });
+    if (isSessionBranch(body.data.head) || isSessionBranch(body.data.base)) return reply.code(400).send({ error: RESERVED_PREFIX });
     const target = await pullTarget(request, reply);
     if (!target) return reply;
     return hosted(reply, async () => reply.code(201).send({ pull: await pullHost(target.ctx.provider).create(target.ctx, body.data) }));

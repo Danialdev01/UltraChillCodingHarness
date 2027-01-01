@@ -17,8 +17,10 @@ import {
   ompBridgeGuide,
   OmpProvider,
   type AgentProvider,
+  type AgentRun,
   type OmpAskInput,
   type ProviderRunInput,
+  type WarmRun,
 } from "@ucch/providers";
 import {
   AgentTurnReactor,
@@ -250,7 +252,7 @@ function reactorWith(extra: Partial<AgentOptions>, ...rows: unknown[][]) {
   } as unknown as EventStore;
   const options = { workspaceRoot: "/nonexistent-ucch-test-root", ...extra } as unknown as AgentOptions;
   const errors: unknown[] = [];
-  return { agent: new AgentTurnReactor(db, store, options, (error) => errors.push(error)), appended, errors, history };
+  return { rows, agent: new AgentTurnReactor(db, store, options, (error) => errors.push(error)), appended, errors, history };
 }
 
 const send: Command = { type: "thread.send", threadId: THREAD, text: "hi" };
@@ -2344,6 +2346,8 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
       verification?: AgentOptions["verification"];
       duringTurn?: (input: ProviderRunInput) => Promise<void>;
       bridgeBin?: string; outputs?: unknown; capturesOutput?: boolean;
+      /** The CLI started ahead of its message; `run` is the turn on it. */
+      warm?: (input: ProviderRunInput, run: (input: ProviderRunInput) => AgentRun) => WarmRun;
       /** Answers to the selects after the person's, in order. */
       rows?: unknown[][];
       /** Codex's between-turns compaction (`thread/compact/start`). */
@@ -2354,6 +2358,12 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     const claude: AgentProvider & { compact?: (input: { threadId: string; resumeToken: string }) => Promise<DomainEvent[]> } = {
       ...(extra.compact ? { compact: extra.compact } : {}),
       capturesOutput: async () => extra.capturesOutput ?? false,
+      ...(extra.warm
+        ? {
+            launchKey: (input: ProviderRunInput) => JSON.stringify([input.model, input.effort, input.resumeToken, input.permissionMode, input.instructions, input.mcpConfigPath, input.captureHook, input.doneHook]).replaceAll(input.turnId, "<turn>"),
+            warm: (input: ProviderRunInput) => extra.warm!(input, (turnInput) => claude.run(turnInput)),
+          }
+        : {}),
       id,
       label: id,
       models: [],
@@ -2400,6 +2410,10 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
       ...(extra.omp ? { omp: extra.omp } : {}),
       [id]: claude,
     });
+    if (extra.warm) {
+      const card = (installed: boolean) => ({ enabled: installed, installed, authenticated: installed, authMode: installed ? "subscription" : "none" });
+      vi.spyOn(providers, "cards").mockResolvedValue({ claude: card(true), codex: card(false), omp: card(false), antigravity: card(false), native: card(false) } as never);
+    }
     const tokens = new Map<string, { ownerId: string; threadId: string }>();
     const registered: string[] = [];
     const leases = {
@@ -2408,6 +2422,11 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
         registered.push(token);
         tokens.set(token, holder);
         return { token, revoke: () => void tokens.delete(token) };
+      },
+      reserve(holder: { ownerId: string; threadId: string }) {
+        const token = `tok-${registered.length}`;
+        registered.push(token);
+        return { token, activate: (turnId: string) => void tokens.set(token, { ...holder, turnId } as typeof holder), revoke: () => void tokens.delete(token) };
       },
     };
     const built = reactorWith(
@@ -2420,6 +2439,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
         ...(withBridge ? { ompBridge: { bin: extra.bridgeBin ?? join(root, "uninstalled", "omp-bridge.mjs"), ompBin: "/usr/bin/omp", socket: "/c/omp-scheduler.sock", maxSeconds: 240, leases } } : {}),
         ...(extra.verification ? { verification: extra.verification } : {}),
         ...(extra.outputs ? { outputs: extra.outputs as never } : {}),
+        ...(extra.warm ? { warm: { max: 3, idleMs: 60_000 } } : {}),
         // `ucch_agent` is offered only with a bus to follow its sessions on.
         ...(extra.subagents ? { bus: { subscribe: () => () => {} }, dispatch: async () => ({ ok: true, events: [] }) } : {}),
       },
@@ -2441,6 +2461,66 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     expect(run.appended.flat().find(done)?.type).toBe("agent.turn_completed");
     expect(run.errors).toEqual([]);
   }
+
+  describe("started while the message is typed", () => {
+    const idle = { ...thread, status: "idle" };
+    /** The turn's own lookups, after the preparation's. */
+    const again = [[idle], [{ stack: null, agent: {} }], [owner], [keyed]];
+
+    async function typed(draft: { model?: string }, sent: Command, maySend = true) {
+      const bridgeBin = join(root, "omp-bridge.mjs");
+      await writeFile(bridgeBin, "");
+      const warmed: ProviderRunInput[] = [];
+      const started: ProviderRunInput[] = [];
+      let disposed = 0;
+      let liveWhileWaiting: unknown[] = [];
+      const run = bridgeReactor(keyed, {}, true, "claude", idle, {
+        bridgeBin,
+        warm: (input, go) => {
+          warmed.push(input);
+          liveWhileWaiting = [...run.tokens.values()];
+          return { lost: new Promise(() => {}), start: (turnInput) => (started.push(turnInput), go(turnInput)), dispose: async () => void disposed++ };
+        },
+      });
+      run.agent.composing(THREAD, { provider: "claude", ...draft }, USER, async () => maySend);
+      if (maySend) await vi.waitFor(() => expect([warmed.length, ...run.errors]).toEqual([1]));
+      else await settle();
+      // The preparation's lookups are over: the turn makes its own.
+      await settle();
+      if (maySend) run.rows.splice(0, run.rows.length, ...again);
+      await turn(run, sent);
+      await vi.waitFor(() => expect(run.tokens.size).toBe(0));
+      return { run, warmed, started, disposed: () => disposed, liveWhileWaiting };
+    }
+
+    it("is the one that answers, with the message, and its tools are live only then", async () => {
+      const { run, warmed, started, disposed, liveWhileWaiting } = await typed({}, ask);
+      expect(warmed[0]!.prompt).not.toContain("hi");
+      expect(liveWhileWaiting).toEqual([]);
+      expect(started).toHaveLength(1);
+      expect(started[0]!.prompt).toContain("hi");
+      expect(started[0]!.turnId).not.toBe(warmed[0]!.turnId);
+      expect(run.seen).toHaveLength(1);
+      expect(disposed()).toBe(0);
+      // The files of both are gone with the turn.
+      await vi.waitFor(() => expect([warmed[0]!.mcpConfigPath!, started[0]!.mcpConfigPath!].map((path) => existsSync(path))).toEqual([false, false]));
+    });
+
+    it("is ended, and the turn starts its own, when the message asks for another model", async () => {
+      const { run, warmed, started, disposed } = await typed({ model: "claude-haiku-5-5" }, { ...ask, model: "claude-opus-5-6" } as Command);
+      expect(started).toEqual([]);
+      expect(disposed()).toBe(1);
+      expect(run.seen).toHaveLength(1);
+      expect(run.seen[0]!.input.model).toBe("claude-opus-5-6");
+      await vi.waitFor(() => expect(existsSync(warmed[0]!.mcpConfigPath!)).toBe(false));
+    });
+
+    it("is not started for someone who may not send", async () => {
+      const { run, warmed } = await typed({}, ask, false);
+      expect(warmed).toEqual([]);
+      expect(run.seen).toHaveLength(1);
+    });
+  });
 
   it.each([
     ["starts from a recap when its transcript stayed behind", false, false],

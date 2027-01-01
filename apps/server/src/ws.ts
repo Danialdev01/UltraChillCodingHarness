@@ -16,6 +16,7 @@ import {
   type QueueReason,
   type ServerFrame,
   type StoredEvent,
+  type ComposerDraft,
 } from "@ucch/protocol";
 import type { ProjectAccess } from "./access.js";
 import type { AuthService, Principal } from "./auth.js";
@@ -154,6 +155,8 @@ export interface GatewayOptions {
   /** After a person's command was handled, for the activity log. */
   onDispatched?: (principal: Principal, clientId: string, command: Command, result: EngineResult) => void | Promise<void>;
   onComposerActivity?: (threadId: string) => Promise<void>;
+  /** Someone changed a prompt box they may open (an empty `draft` included). Not waited for. */
+  onDraft?: (principal: Principal, threadId: string, draft: ComposerDraft) => void;
   /** A socket was accepted: work the person's first send would otherwise wait on can start now. */
   onConnected?: (principal: Principal) => void;
 }
@@ -580,6 +583,7 @@ export class WebSocketGateway {
           await this.options.onComposerActivity?.(frame.threadId);
         }
         this.#composerChanged(frame.threadId, result.state, projectId);
+        this.options.onDraft?.(conn.principal, frame.threadId, frame.draft);
         send(conn.socket, { kind: "ack", id: frame.id, events: [] });
         return;
       }

@@ -69,6 +69,15 @@ export function openingWord(active: { chars: number; connected?: true; reportedT
   return active.connected ? "Thinking" : "Starting";
 }
 
+/** The end of a thought still being thought: its last few lines' worth, from a word's start. */
+export function thoughtTail(text: string, max = 400): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= max) return trimmed;
+  const tail = trimmed.slice(-max);
+  const word = tail.search(/\s/);
+  return tail.slice(word + 1).trimStart();
+}
+
 /** How long a word stays before the next one. */
 export const WORD_INTERVAL_MS = 8_000;
 

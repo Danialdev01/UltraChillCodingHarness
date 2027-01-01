@@ -97,6 +97,16 @@ describe("git reads through the shared cache", () => {
   });
 });
 
+describe("sessions' own branches", () => {
+  it("never become, or receive, a pull request", async () => {
+    for (const [head, base] of [["ucch/abcdef123456", "main"], ["feature", "ucch/abcdef123456"]]) {
+      const response = await app.inject({ method: "POST", url: "/api/projects/h/git/pulls", payload: { title: "x", body: "", head, base } });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error).toMatch(/reserved/);
+    }
+  });
+});
+
 describe("the commit message route", () => {
   const ask = () => app.inject({ method: "POST", url: "/api/projects/h/git/commit-message", payload: {} });
 

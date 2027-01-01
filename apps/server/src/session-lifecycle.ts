@@ -17,6 +17,10 @@ export interface SessionRecord {
   worktreeState: string | null;
   /** Set when it works in another session's worktree: that one's hash. */
   treeHash?: string | null;
+  /** Set on a subagent's session: the one that asked for it. */
+  parentThreadId?: string | null;
+  /** Work done here for another machine, which gets it back. */
+  hosted?: boolean;
 }
 
 /** The other sessions working in one session's folder: a handoff's two ends. */
@@ -165,8 +169,8 @@ export class SessionLifecycle {
 
   /**
    * Settles a session: whatever it left uncommitted is committed, its
-   * branch is merged into the project's base branch (Project Settings'
-   * choice now, not the one it was created from), and its worktree removed
+   * branch is merged into the branch it was made for (the project's base
+   * branch when that one is gone), and its worktree removed
    * -- all under the project's lock (`ProjectGit.settle`). The thread stays,
    * marked settled with the merge commit, or failed with the conflicting
    * files, in which case its worktree and branch are left as they were.
@@ -219,11 +223,7 @@ export class SessionLifecycle {
     }
 
     const settings = await this.deps.projectSettings(session.projectId);
-    // The base as set now; the one it was created from only when that is gone.
-    let baseBranch = settings.baseBranch;
-    if (!(await this.#projectGit.branchExists(session.projectId, baseBranch)) && session.baseBranch) {
-      baseBranch = session.baseBranch;
-    }
+    const baseBranch = await this.#projectGit.baseFor(session.projectId, session.baseBranch, settings.baseBranch);
     const { auth, author } = await this.deps.credentials(session.projectId);
     const outcome = await this.#projectGit.settle({
       projectId: session.projectId,

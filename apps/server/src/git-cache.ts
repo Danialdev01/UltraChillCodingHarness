@@ -31,12 +31,12 @@ import { randomBytes } from "node:crypto";
  * send as its `ETag`: a viewer that already has the current one is
  * answered 304 without git being run at all.
  */
-export type GitRead = "isRepo" | "status" | "branches" | "log" | "changes";
+export type GitRead = "isRepo" | "status" | "branches" | "log" | "changes" | "landing";
 
-const ALL: readonly GitRead[] = ["isRepo", "status", "branches", "log", "changes"];
+const ALL: readonly GitRead[] = ["isRepo", "status", "branches", "log", "changes", "landing"];
 
-/** What a change to files invalidates: the status and the line counts, and nothing a commit would. */
-export const FILE_READS: readonly GitRead[] = ["status", "changes"];
+/** What a change to files invalidates: the status, the line counts and what waits to be merged, and nothing a commit would. */
+export const FILE_READS: readonly GitRead[] = ["status", "changes", "landing"];
 
 /** The most working trees kept; the least recently read goes first. */
 const MAX_TREES = 500;

@@ -77,7 +77,7 @@ import { ProjectGit, SettleRefusedError } from "./project-git.js";
 import { emptyTrash, removeProjectFolders, stopProjectProcesses } from "./project-files.js";
 import { projectDeletionCheck } from "./project-deletion.js";
 import { sessionFilesBeyondAgent, sessionProjectHasWork } from "./session-settle.js";
-import { projectIdOfPath, projectOf, projectRoot, sessionTree, treeFor, worktreeIdOf, type TreeTarget } from "./trees.js";
+import { projectIdOfPath, projectOf, projectRoot, sessionTree, treeFor, treeHashOf, worktreeIdOf, type TreeTarget } from "./trees.js";
 import { removeSessionArtifacts, sessionArtifactPaths } from "./session-artifacts.js";
 import {
   ConflictError,
@@ -293,8 +293,11 @@ import { adapterFor } from "./db-manager/index.js";
 import { DatabaseConnectionService } from "./database-connections.js";
 import { devServersFromConfig, writeDatabaseUrl, ensureProjectInfo, refreshIndexFiles, renderDefaultInfo } from "./dev-database.js";
 import { probe } from "./database-probe.js";
-import { GitService } from "./git.js";
+import type { GitAuth } from "./git-auth.js";
+import { GitService, type GitAuthor } from "./git.js";
 import { registerGitRoutes } from "./git-routes.js";
+import { SessionLanding } from "./session-landing.js";
+import { registerSessionLandingRoutes } from "./session-landing-routes.js";
 import { pullContextOf } from "./git-hosts/pull-context.js";
 import { pullHost } from "./git-hosts/pulls.js";
 import { describePull, pullRequestsBlock } from "./pull-mentions.js";
@@ -308,7 +311,9 @@ import {
   SessionBusyError,
   SessionLifecycle,
   SessionUnsavedError,
+  type ProjectSettleSettings,
   type SessionRecord,
+  type TreeSharers,
 } from "./session-lifecycle.js";
 import { cachedCatalogue, catalogue, keyQuota, setOpenRouterBase, streamCompletion, type KeyQuota } from "./openrouter.js";
 import { isLoopback, LATENCY_BUCKETS, metricsAccess, recordVitals, registry, startRuntimeMetrics, StatementLabels } from "./metrics.js";
@@ -691,7 +696,8 @@ const governor = new ResourceGovernor({
   settings: () => serverSettings.resources,
   // Idle browser sessions go first when memory is at its limit. `browser` is
   // declared further down; the governor only ticks once the sampler runs.
-  reclaim: () => browser?.reclaim() ?? Promise.resolve(0),
+  // So do agents waiting for a message still being typed.
+  reclaim: async () => (await agentTurns.reclaimWarm()) + ((await browser?.reclaim()) ?? 0),
   log: (message, details) => console.warn(JSON.stringify({ msg: message, ...details })),
 });
 
@@ -1311,6 +1317,7 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
       return knowledgeCatalog;
     },
     effortByIntent: config.EFFORT_BY_INTENT,
+    ...(config.AGENT_WARM_START ? { warm: { max: config.AGENT_WARM_MAX, idleMs: config.AGENT_WARM_IDLE_MS, room: () => !governor.holding } } : {}),
     runs: runDriver,
     verification: {
       // One queue for every turn's checks on this server (plan15 Phase 1).
@@ -2046,6 +2053,14 @@ const gateway = new WebSocketGateway(auth, engine, store, bus, {
       await db.update(projects).set({ sessionUsedAt: new Date() })
         .where(and(eq(projects.id, thread.projectId), isNull(projects.sessionUsedAt)));
     }
+  },
+  onDraft: (principal, threadId, draft) => {
+    if (principal.internal) return;
+    if (!draft.text.trim()) return agentTurns.composed(threadId);
+    agentTurns.composing(threadId, draft, principal.userId, async () => {
+      const projectId = await access.projectOfThread(threadId);
+      return projectId !== null && (await canRunTasks(principal.userId, projectId));
+    });
   },
   // The provider probe a send checks, run before the first one rather than on it.
   onConnected: (principal) => {
@@ -4466,6 +4481,14 @@ async function announceFileChange(
     .catch((error) => app.log.error({ err: error }, "could not record a file change"));
 }
 
+// An agent waiting for a session's next message, once that session is not the same.
+providerService.onInvalidated = (userId) => agentTurns.dropWarmOf(userId);
+bus.tap(({ event }) => {
+  if (event.type === "thread.context_cleared" || event.type === "thread.moved" || event.type === "thread.harness_switched" || (event.type === "thread.updated" && event.archived)) {
+    agentTurns.dropWarm(event.threadId);
+  }
+});
+
 const gitService = new GitService(config.WORKSPACE_ROOT);
 
 /**
@@ -4495,6 +4518,56 @@ bus.tap(({ projectId, event }) => {
   }
 });
 
+/** Where a project's sessions land, as stored now. */
+async function settleSettingsOf(projectId: string): Promise<ProjectSettleSettings> {
+  const [row] = await db
+    .select({
+      baseBranch: projects.defaultBranch,
+      autoPushBase: projects.autoPushBase,
+      deleteBranchOnSettle: projects.deleteBranchOnSettle,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  if (!row) throw new Error("project not found");
+  return row;
+}
+
+/** Why a session must be left alone: it is being moved, or its work went elsewhere. */
+async function sessionHeld(session: { id: string }, then: "settle" | "discard" | "merge"): Promise<string | null> {
+  if (sessionMover.moving(session.id)) return "This session is being moved. Wait for it, or stop the move.";
+  const held = await delegation.client.holds(session.id);
+  if (held) return held;
+  const [row] = await db.select({ sealedBy: threads.sealedBy }).from(threads).where(eq(threads.id, session.id)).limit(1);
+  if (!row?.sealedBy) return null;
+  // The old copy of one that left may be deleted. Its work is merged where it is now, and one that is still arriving is no copy yet.
+  return then === "discard" && (await delegation.records.origin.get(row.sealedBy)) ? null : "This session is moving to another computer, or has moved there.";
+}
+
+/** The other sessions in a session's folder. */
+async function sharersOf(session: SessionRecord): Promise<TreeSharers> {
+  const [row] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      running: sql<boolean>`coalesce(bool_or(${threads.status} in ('queued', 'running', 'cancelling')), false)`,
+    })
+    .from(threads)
+    .where(
+      and(
+        eq(threads.projectId, session.projectId),
+        ne(threads.id, session.id),
+        inTree(session.treeHash ?? session.hash),
+      ),
+    );
+  return { count: row?.count ?? 0, running: row?.running ?? false };
+}
+
+/** What origin is reached with, and whose name commits carry. */
+async function originCredentials(projectId: string): Promise<{ auth: GitAuth | null; author: GitAuthor }> {
+  const [credentials, url] = await Promise.all([ownerCredentials(projectId), gitService.remoteUrl(projectId)]);
+  return { auth: url ? credentials.authFor(url) : null, author: credentials.author };
+}
+
 /**
  * Settling project sessions (their work merged into the base branch), or
  * sweeping them away for having nothing in them. See `session-lifecycle.ts`.
@@ -4503,19 +4576,7 @@ const sessionLifecycle = new SessionLifecycle({
   git: gitService,
   projectGit,
   workspaceRoot: config.WORKSPACE_ROOT,
-  projectSettings: async (projectId) => {
-    const [row] = await db
-      .select({
-        baseBranch: projects.defaultBranch,
-        autoPushBase: projects.autoPushBase,
-        deleteBranchOnSettle: projects.deleteBranchOnSettle,
-      })
-      .from(projects)
-      .where(eq(projects.id, projectId))
-      .limit(1);
-    if (!row) throw new Error("project not found");
-    return row;
-  },
+  projectSettings: settleSettingsOf,
   // The row stays: settled with its merge commit (its worktree is gone, so
   // nothing more runs in it), or failed with the files that conflicted.
   markSettled: async (session, outcome) => {
@@ -4561,15 +4622,7 @@ const sessionLifecycle = new SessionLifecycle({
       }
     }
   },
-  held: async (session, then) => {
-    if (sessionMover.moving(session.id)) return "This session is being moved. Wait for it, or stop the move.";
-    const held = await delegation.client.holds(session.id);
-    if (held) return held;
-    const [row] = await db.select({ sealedBy: threads.sealedBy }).from(threads).where(eq(threads.id, session.id)).limit(1);
-    if (!row?.sealedBy) return null;
-    // The old copy of one that left may be deleted. Its work is merged where it is now, and one that is still arriving is no copy yet.
-    return then === "discard" && (await delegation.records.origin.get(row.sealedBy)) ? null : "This session is moving to another computer, or has moved there.";
-  },
+  held: sessionHeld,
   hasActivity: async (session) => {
     const [row] = await db.select({ usedAt: threads.usedAt, status: threads.status }).from(threads).where(eq(threads.id, session.id)).limit(1);
     const draft = composer.get(session.id).draft;
@@ -4584,22 +4637,7 @@ const sessionLifecycle = new SessionLifecycle({
       .where(eq(turns.threadId, threadId));
     return row?.count ?? 0;
   },
-  sharers: async (session) => {
-    const [row] = await db
-      .select({
-        count: sql<number>`count(*)::int`,
-        running: sql<boolean>`coalesce(bool_or(${threads.status} in ('queued', 'running', 'cancelling')), false)`,
-      })
-      .from(threads)
-      .where(
-        and(
-          eq(threads.projectId, session.projectId),
-          ne(threads.id, session.id),
-          inTree(session.treeHash ?? session.hash),
-        ),
-      );
-    return { count: row?.count ?? 0, running: row?.running ?? false };
-  },
+  sharers: sharersOf,
   // The thread's turns go with it, and so does their spend: its project's
   // totals are summed again in the same transaction. So do its subagent
   // sessions, and every file any of them left on disk.
@@ -4610,10 +4648,7 @@ const sessionLifecycle = new SessionLifecycle({
   },
   // The same token the push route uses: the owner's, and only for a host it
   // belongs to.
-  credentials: async (projectId) => {
-    const [credentials, url] = await Promise.all([ownerCredentials(projectId), gitService.remoteUrl(projectId)]);
-    return { auth: url ? credentials.authFor(url) : null, author: credentials.author };
-  },
+  credentials: originCredentials,
   announce: async (projectId, event) => {
     await store
       .append({ projectId, threadId: null }, [event])
@@ -4713,6 +4748,7 @@ async function deleteThreadsCompletely(threadId: string, onlyIfEmpty?: boolean):
   // What it remembered goes with it: no later run recalls it.
   for (const id of gone.ids) {
     composer.forget(id);
+    agentTurns.dropWarm(id);
     await sessionMemory
       .forget({ projectId: gone.projectId, threadId: id })
       .catch((error) => app.log.error({ err: error, threadId: id }, "could not delete a session's memory"));
@@ -4744,6 +4780,8 @@ const SESSION_COLUMNS = {
   baseBranch: threads.baseBranch,
   worktreeState: threads.worktreeState,
   treeHash: threads.treeHash,
+  parentThreadId: threads.parentThreadId,
+  hosted: sql<boolean>`exists (select 1 from ${delegations} where ${delegations.threadId} = ${threads.id} and ${delegations.role} = 'host' and ${delegations.kind} <> 'move')`,
 };
 
 /**
@@ -7295,6 +7333,64 @@ registerGitRoutes(app, {
   },
 });
 
+const sessionLanding = new SessionLanding({
+  projectGit,
+  workspaceRoot: config.WORKSPACE_ROOT,
+  projectSettings: settleSettingsOf,
+  credentials: originCredentials,
+  session: async (threadId) => (await db.select(SESSION_COLUMNS).from(threads).where(eq(threads.id, threadId)).limit(1))[0] ?? null,
+  busy: async (session) => {
+    const [[row], sharers, held] = await Promise.all([
+      db.select({ status: threads.status }).from(threads).where(eq(threads.id, session.id)).limit(1),
+      sharersOf(session),
+      sessionHeld(session, "merge"),
+    ]);
+    if (held) return held;
+    const working = row && (row.status === "queued" || row.status === "running" || row.status === "paused" || row.status === "cancelling");
+    return working || sharers.running ? "the agent is still working in this session" : null;
+  },
+  cached: async (session, read) => (await gitCache.read(session.projectId, sessionTree(config.WORKSPACE_ROOT, session.projectId, treeHashOf(session)), "landing", read)).value,
+  setBase: async (session, baseBranch) => {
+    // A failed settle was about the branch it worked for before.
+    await db
+      .update(threads)
+      .set({ baseBranch, settleState: null, settleError: null, settleConflicts: null })
+      .where(and(eq(threads.projectId, session.projectId), inTree(treeHashOf(session))));
+    bus.publish({ seq: null, projectId: session.projectId, threadId: null, event: { type: "resource.changed", projectId: session.projectId, resource: "sessions" } });
+  },
+  ask: (session, userId, text) => sendWhenFree(session.id, userId, text),
+  announce: async (projectId, events) => {
+    await store.append({ projectId, threadId: null }, events).catch((error) => app.log.error({ err: error }, "could not announce a merged session"));
+    if (events.some((event) => event.type === "git.committed")) void codeIndex.settled(projectId).catch((error: unknown) => app.log.warn({ err: error }, "code index HEAD check failed"));
+  },
+  changed: (projectId) => gitCache.invalidate(projectId),
+  onError: (err, threadId) => app.log.error({ err, threadId }, "could not merge a session's work"),
+});
+bus.tap(({ projectId, event }) => {
+  if (projectId) sessionLanding.heard(projectId, event);
+});
+registerSessionLandingRoutes(app, {
+  landing: sessionLanding,
+  projectFor,
+  canWrite: (project) => can(project.membership, "project.write"),
+  sessionFor: async (projectId, tree, hash) => {
+    if (!ThreadHash.safeParse(tree).success) return null;
+    const rows = await db.select(SESSION_COLUMNS).from(threads).where(and(inTree(tree), eq(threads.projectId, projectId)));
+    return (hash ? rows.find((row) => row.hash === hash) : undefined) ?? rows.find((row) => row.hash === tree) ?? rows[0] ?? null;
+  },
+  userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null,
+  fresh: async (session) => {
+    gitCache.invalidate(session.projectId);
+    const tree = { projectId: session.projectId, tree: sessionTree(config.WORKSPACE_ROOT, session.projectId, treeHashOf(session)) };
+    return (await gitCache.read(session.projectId, gitService.dir(tree), "status", () => gitService.status(tree))).value;
+  },
+  push: async (project, branch) => {
+    const { auth: origin } = await originCredentials(project.id);
+    const remoteSha = await projectGit.pushBase(project.id, branch, origin);
+    await store.append({ projectId: project.id, threadId: null }, [{ type: "git.pushed", projectId: project.id, branch, remoteSha }]);
+  },
+});
+
 registerReviewRoutes(app, {
   db,
   projectFor,
@@ -9027,17 +9123,19 @@ app.get<{ Params: { hash: string; sessionHash: string } }>(
     if (!session) return reply.code(404).send({ error: "session not found" });
 
     const inspection = await sessionLifecycle.inspect(session);
-    const [settings] = await db
-      .select({ baseBranch: projects.defaultBranch })
-      .from(projects)
-      .where(eq(projects.id, project.id))
-      .limit(1);
+    const settings = await settleSettingsOf(project.id);
+    const baseBranch = await projectGit.baseFor(project.id, session.baseBranch, settings.baseBranch);
+    // What its branch does not have yet; what already landed is nothing to merge.
+    const waiting = SessionLanding.applies(session)
+      ? (await projectGit.landing({ projectId: project.id, tree: sessionTree(config.WORKSPACE_ROOT, project.id, treeHashOf(session)), baseBranch })).waiting
+      : inspection.dirty || inspection.unpushed > 0;
     return {
-      changes: inspection.dirty || inspection.unpushed > 0,
+      changes: waiting,
       hasRemote: inspection.hasRemote,
       running: inspection.running || inspection.sharers.running,
       branch: session.branch,
-      baseBranch: settings?.baseBranch ?? session.baseBranch,
+      treeHash: session.branch ? treeHashOf(session) : null,
+      baseBranch,
     };
   },
 );
@@ -9109,6 +9207,7 @@ app.delete<{ Params: { hash: string; sessionHash: string }; Querystring: { ifEmp
           settled: false,
           baseBranch: result.baseBranch,
           conflicts: result.conflicts,
+          reason: result.reason,
         });
       }
       // A session in the project's own checkout had nothing to merge.

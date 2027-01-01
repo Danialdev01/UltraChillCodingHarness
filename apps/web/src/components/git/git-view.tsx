@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import type { GitCommitFile, ReviewFinding, ReviewRecord } from "@ucch/protocol"
+import type { GitCommitFile, GitLandingResult, GitStatus, ReviewFinding, ReviewRecord } from "@ucch/protocol"
 import { GitBranchIcon, Loader2Icon, ShieldCheckIcon, XIcon } from "lucide-react"
 
 import { useFilesPanel } from "@/components/files-panel"
@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog"
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs"
 import {
+  fetchGitStatus,
   gitAbortMerge,
   gitCheckout,
   gitCommit,
@@ -27,6 +28,9 @@ import {
   gitCreateBranch,
   gitDiscard,
   gitFetch,
+  gitLandingBranch,
+  gitLandingFix,
+  gitLandingPush,
   gitMerge,
   gitPull,
   gitPush,
@@ -50,6 +54,7 @@ import { ConnectRemoteDialog } from "./connect-remote-dialog"
 import { DiffView, EmptyPane } from "./diff-view"
 import { GitToolbar } from "./git-toolbar"
 import { HistoryList } from "./history-list"
+import { LandingBanner } from "./landing-banner"
 import { CreatePullDialog, PullList, PullPane } from "./pull-requests"
 import { ReviewBanner } from "./review-banner"
 import { scopeFor, useGitState } from "./use-git-state"
@@ -74,7 +79,7 @@ export function GitView({
   onFixWithAI,
 }: {
   project: Project
-  session?: { id: string; baseBranch: string | null; branch?: string | null } | null
+  session?: { id: string; hash?: string; title?: string; baseBranch: string | null; branch?: string | null } | null
   onFixWithAI?(prompt: string): void
 }) {
   usePresenceLocation(project.id, "git")
@@ -98,9 +103,11 @@ export function GitView({
   const files = git.status?.files
   const busy = git.busy !== null
   const mutate = git.mutate
+  // In a session's own folder everything is merged, so nothing is picked for it while that goes on.
+  const merges = git.settling || git.landing?.busy === true || git.landing?.merging === true
   const checkout = `${project.hash}:${project.sessionHash ?? ""}`
   React.useEffect(() => {
-    if (!files || busy || readOnly) return
+    if (!files || busy || readOnly || merges) return
     const key = `ucch:git-seen:${checkout}`
     let current = seen.current
     if (current?.checkout !== checkout) {
@@ -118,7 +125,7 @@ export function GitView({
     if (fresh.length > 0) void mutate("Stage", () => gitStage(hash, fresh))
     // `hash` follows `checkout`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [files, busy, checkout, mutate, readOnly])
+  }, [files, busy, checkout, mutate, readOnly, merges])
 
   const open = (path: string) => {
     openFile(path)
@@ -150,8 +157,9 @@ export function GitView({
   const { status } = git
   const unresolved = status.files.filter((f) => f.conflicted).length
   const merging = status.mergeInProgress || status.rebaseInProgress
-  // What settling merges into: the project's base as set now.
-  const base = project.defaultBranch ?? session?.baseBranch ?? null
+  // What this work is for, and a review of the branch compares with.
+  const landing = git.landing
+  const base = landing?.branch ?? project.defaultBranch ?? session?.baseBranch ?? null
   // On a phone the list and what is picked in it take turns on the screen.
   const detail = tab === "pulls" ? pull !== null : selection !== null
   const commitFiles = selection?.kind === "commit" && selection.path === null && (git.commit?.files.length ?? 0) > 0
@@ -167,11 +175,20 @@ export function GitView({
       {!readOnly && <GitToolbar
         status={status}
         branches={git.branches}
-        busy={git.busy}
-        onCheckout={(branch, remote) => void git.mutate("Switch branch", () => gitCheckout(hash, branch, remote))}
-        onCreateBranch={(name) => void git.mutate("Create branch", () => gitCreateBranch(hash, name))}
-        onFetch={(unshallow) => void git.mutate(unshallow ? "Fetch full history" : "Fetch", () => gitFetch(hash, unshallow))}
+        busy={git.busy ?? (git.settling ? "Merge" : null)}
+        onCheckout={(branch, remote) =>
+          void git.mutate("Switch branch", async () => (landing ? gitLandingBranch(hash, remote ? branch.replace(/^[^/]+\//, "") : branch) : gitCheckout(hash, branch, remote)))
+        }
+        onCreateBranch={(name) => void git.mutate("Create branch", async () => (landing ? gitLandingBranch(hash, name, true) : gitCreateBranch(hash, name)))}
+        onFetch={(unshallow) =>
+          void git.mutate(unshallow ? "Fetch full history" : "Fetch", async () => {
+            // A session's branch is the project's: that is where origin is read.
+            const fetched = await gitFetch(landing ? project.hash : hash, unshallow)
+            return landing ? fetchGitStatus(hash) : fetched
+          })
+        }
         onPull={async () => {
+          if (landing) return git.land(true)
           const result = await git.mutate("Pull", () => gitPull(hash))
           if (result?.conflicts) {
             setTab("changes")
@@ -179,7 +196,7 @@ export function GitView({
             if (file) git.select({ kind: "change", path: file.path, scope: scopeFor(file) })
           }
         }}
-        onPush={() => void git.mutate("Push", () => gitPush(hash))}
+        onPush={() => void git.mutate("Push", async () => (landing ? gitLandingPush(hash) : gitPush(hash)))}
         onAddRemote={() => {
           git.clearError()
           setConnecting(true)
@@ -190,11 +207,9 @@ export function GitView({
             setTab("changes")
             const file = result.status.files.find((file) => file.conflicted)
             if (file) git.select({ kind: "change", path: file.path, scope: scopeFor(file) })
-          }
+          } else if (result && landing) await git.land()
         }}
-        projectRepo={git.projectRepo}
-        inSession={!!project.sessionHash}
-        sessionBranch={project.sessionHash ? (session?.branch ?? null) : null}
+        ownFolder={landing !== null}
         defaultBranch={project.defaultBranch ?? null}
         review={{
           running: reviews.running,
@@ -202,7 +217,22 @@ export function GitView({
           onReview: (scope) => void reviews.run(scope),
         }}
       />}
-      {merging && !readOnly && (
+      {landing && !readOnly && (
+        <LandingBanner
+          landing={landing}
+          unresolved={unresolved}
+          title={session?.title ?? null}
+          busy={git.busy}
+          onFix={() => void git.mutate("Fix", () => gitLandingFix(hash, session?.hash))}
+          onSaveAs={(name) => void git.mutate("Create branch", () => gitLandingBranch(hash, name, true))}
+          onRetry={() => void git.land()}
+          onShow={(sha) => {
+            setTab("history")
+            git.select({ kind: "commit", sha, path: null })
+          }}
+        />
+      )}
+      {merging && !readOnly && !landing && (
         <ConflictBanner
           unresolved={unresolved}
           rebase={status.rebaseInProgress}
@@ -218,7 +248,7 @@ export function GitView({
           </button>
         </div>
       )}
-      {onFixWithAI && !readOnly && (git.error || unresolved > 0 || merging) && !connecting && (
+      {onFixWithAI && !readOnly && (git.error || (!landing && (unresolved > 0 || merging))) && !connecting && (
         <div className="flex items-center gap-3 border-b px-3 py-2 text-xs">
           <p className="text-muted-foreground min-w-0 flex-1">Open this session's chat to choose an AI harness and model, then send the Git issue for repair.</p>
           <Button variant="outline" size="sm" disabled={git.busy !== null} onClick={() => onFixWithAI(gitRepairPrompt(status, git.error))}>
@@ -291,6 +321,7 @@ export function GitView({
               busy={git.busy === "Commit"}
               onCommit={async (summary, description) => {
                 const result = await git.mutate("Commit", () => gitCommit(hash, summary, description || undefined))
+                if (result && landing) await git.land()
                 return result !== null
               }}
               onGenerate={() => gitCommitMessage(hash)}
@@ -333,7 +364,7 @@ export function GitView({
                 projectHash={project.hash}
                 number={pull}
                 busy={git.busy !== null}
-                onCheckout={(branch) => void git.mutate("Switch branch", () => gitCheckout(hash, `origin/${branch}`, true))}
+                onCheckout={(branch) => void git.mutate("Switch branch", async () => (landing ? gitLandingBranch(hash, branch) : gitCheckout(hash, `origin/${branch}`, true)))}
                 {...(onFixWithAI ? { onAskAgent: onFixWithAI } : {})}
               />
               </PullRefsProvider>
@@ -392,7 +423,7 @@ export function GitView({
         error={connecting ? git.error : null}
         onOpenChange={setConnecting}
         onConnect={(url) => git.mutate("Connect remote", () => gitConnectRemote(hash, url))}
-        onPush={() => git.mutate("Push", () => gitPush(hash))}
+        onPush={() => git.mutate("Push", async (): Promise<GitStatus | GitLandingResult> => (landing ? gitLandingPush(hash) : gitPush(hash)))}
       />
 
       <Dialog open={discarding !== null} onOpenChange={(next) => !next && setDiscarding(null)}>

@@ -429,6 +429,19 @@ const Env = z.object({
     .transform((v) => !(v === "false" || v === "0")),
 
   /**
+   * Starts Claude Code while a message to it is being typed, so the reply
+   * does not wait for it to load (warm-runs.ts). `false` turns it off; then
+   * how many may wait at once on this server, and for how long after the
+   * last keystroke. Each is a process of some 150-400 MB.
+   */
+  AGENT_WARM_START: z
+    .string()
+    .optional()
+    .transform((v) => v !== "false" && v !== "0"),
+  AGENT_WARM_MAX: z.coerce.number().int().min(0).max(50).default(3),
+  AGENT_WARM_IDLE_MS: z.coerce.number().int().positive().default(5 * 60_000),
+
+  /**
    * Lowers the effort of a turn nobody picked one for, by what it asks
    * (plan12 Phase 4.8): medium for a plan or research, low for a one-line
    * edit. Off until the replay set shows it costs no quality.
