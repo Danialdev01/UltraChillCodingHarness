@@ -417,13 +417,13 @@ The dialog shows "Listening" / "Nothing on port" live.
 
 ## 16. Diagrams
 
-**UI.** Documentation → Diagrams: one tab per kind: Database, Architecture, System Flow and User Flow (`?diagram=`), with Mermaid source in a code editor and a live preview. "Generate" asks an agent to draw the diagram from the codebase.
+**UI.** Documentation → Diagrams: one tab per kind: Database, Architecture, System Flow and User Flow (`?diagram=`), edited in an embedded draw.io (the admin's server, or the public one). "Update with AI" asks an agent to draw the diagram from the codebase, as Mermaid, which draw.io turns into shapes; "Import Mermaid" does that with the file as it is. In a session the diagrams are rows of the documentation sidebar.
 
 **Flow.**
-- Diagrams are files at `.agent/diagrams/*.mmd` in the project, versioned with the code and read by every agent as project knowledge.
+- Diagrams are files at `.agent/diagrams/` in the project: `<kind>.drawio` (the drawing people edit) and `<kind>.mmd` (the Mermaid agents write), versioned with the code and read by every agent as project knowledge.
 - `POST /api/projects/:hash/diagrams/:kind/generate` runs a native-loop job (counted against `AGENT_MAX_NATIVE_TOTAL`), and `GET` reports its state.
 - The output goes through `mermaid-repair.ts`, so model-written labels parse.
-- The preview renders Mermaid in `strict` security mode and keeps the last good drawing while the source is invalid.
+- With a `.mmd` and no `.drawio`, opening the diagram shows the Mermaid imported and writes nothing until it is edited. A save over someone else's is refused and reverted to theirs.
 
 ---
 

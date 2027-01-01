@@ -223,15 +223,18 @@ export function ConversationSkeleton() {
  * Notes: the documentation's view tabs, the notes' own top bar, an empty
  * page, and the tree column at the right. The bars and the column are drawn
  * at their real sizes -- 2.75rem, 2.5rem and 15rem -- so the live ones take
- * their place without the page shifting.
+ * their place without the page shifting. In a session (`embedded`) the tabs
+ * and the tree are in the session's own sidebar, so only the page is drawn.
  */
-export function NotesSkeleton() {
+export function NotesSkeleton({ embedded = false }: { embedded?: boolean }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-2 md:px-4">
-        <Skeleton className="h-8 w-72 rounded-lg" />
-        <Skeleton className="size-7 rounded-md" />
-      </div>
+      {!embedded && (
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-2 md:px-4">
+          <Skeleton className="h-8 w-72 rounded-lg" />
+          <Skeleton className="size-7 rounded-md" />
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex h-10 items-center gap-2 border-b pr-2 pl-4">
@@ -252,15 +255,29 @@ export function NotesSkeleton() {
             </div>
           </div>
         </div>
-        <aside className="bg-sidebar/40 hidden w-60 shrink-0 flex-col border-l md:flex">
-          <div className="flex h-10 items-center justify-between border-b px-3">
-            <Skeleton className="h-3 w-12" />
-            <Skeleton className="size-6 rounded-md" />
-          </div>
-          <TreeRowsSkeleton />
-        </aside>
+        {!embedded && (
+          <aside className="bg-sidebar/40 hidden w-60 shrink-0 flex-col border-l md:flex">
+            <div className="flex h-10 items-center justify-between border-b px-3">
+              <Skeleton className="h-3 w-12" />
+              <Skeleton className="size-6 rounded-md" />
+            </div>
+            <TreeRowsSkeleton />
+          </aside>
+        )}
       </div>
     </div>
+  )
+}
+
+/** A session's documentation sidebar: the search field, two rows, then the page rows. */
+export function DocsSidebarSkeleton() {
+  return (
+    <aside className="bg-background flex w-64 shrink-0 flex-col gap-2 border-l p-2 max-md:absolute max-md:inset-0 max-md:z-20 max-md:w-full">
+      <Skeleton className="h-9 w-full rounded-lg" />
+      <Skeleton className="h-8 w-24 rounded-md" />
+      <Skeleton className="h-8 w-32 rounded-md" />
+      <TreeRowsSkeleton rows={6} />
+    </aside>
   )
 }
 

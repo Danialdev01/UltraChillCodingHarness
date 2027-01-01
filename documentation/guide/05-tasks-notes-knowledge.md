@@ -93,11 +93,13 @@ Notes are also Markdown files in the project's `.agent/notes` folder, so agents 
 
 ## Diagrams
 
-**Documentation → Diagrams** has one Mermaid diagram of each kind: database, architecture, system flow and user flow. You can edit the source or ask an agent to update it.
+**Documentation → Diagrams** has one draw.io diagram of each kind: database, architecture, system flow and user flow. You edit it in draw.io, and it is saved a moment after you stop.
 
-![An entity diagram of the demo shop, beside its Mermaid source](../images/diagram.png)
+Agents write Mermaid, and draw.io turns that into shapes. **Update with AI** has an agent redraw the diagram from the code. **Import Mermaid** replaces the drawing with the Mermaid file, for example after an agent in the chat changed it. **Undo import** brings the old drawing back.
 
-The files are in `.agent/diagrams`. `mermaid-repair.ts` fixes common mistakes in labels that a model wrote.
+The editor runs on the draw.io server set in **Settings → Admin → Integrations**, or on the public `embed.diagrams.net` when none is set.
+
+The files are in `.agent/diagrams`: `.drawio` for the drawing and `.mmd` for the Mermaid source. `mermaid-repair.ts` fixes common mistakes in labels that a model wrote.
 
 ## Workspace knowledge
 
@@ -115,7 +117,7 @@ UCCH keeps a project's information for agents in its repository:
 |---|---|---|
 | `.agent/index.md` | what the project is and how to work on it | yes |
 | `.agent/notes/` | project notes | yes, keeping the `ucch` parts |
-| `.agent/diagrams/` | Mermaid diagrams | yes |
+| `.agent/diagrams/` | Diagrams: `.drawio` drawings and `.mmd` Mermaid sources | yes |
 | `.agent/commands.json` | the buttons in the header | yes |
 | `.agent/todo.md` | a copy of the project's tasks | no, it is generated |
 | `.agent/env.val` | encrypted environment variables; refer to one as `@{ENV-NAME}` | no, use the app |
