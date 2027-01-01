@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils"
 import { BOARD_STAGES } from "@ucch/protocol/plain"
 
 import { Skeleton } from "@/components/ui/skeleton"
@@ -85,9 +86,9 @@ export function StatCardSkeleton() {
 }
 
 /** The dashboard's row of four stat cards, as `DashboardStats` lays them out. */
-export function DashboardStatsSkeleton() {
+export function DashboardStatsSkeleton({ className }: { className?: string }) {
   return (
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <div className={cn("grid gap-4 sm:grid-cols-2 xl:grid-cols-4", className)}>
       {Array.from({ length: 4 }, (_, i) => (
         <StatCardSkeleton key={i} />
       ))}
@@ -381,6 +382,45 @@ export function DatabaseSkeleton() {
           ))}
         </div>
       </aside>
+    </div>
+  )
+}
+
+/** The Database section's front page: its cards, its toolbar, and a server's databases. */
+export function ConnectionOverviewSkeleton() {
+  return (
+    <div className="flex flex-col gap-6 p-4 sm:p-6">
+      <DashboardStatsSkeleton className="grid-cols-2 gap-2 sm:gap-4" />
+      <div className="flex items-center gap-2">
+        <Skeleton className="h-7 w-52" />
+        <Skeleton className="ml-auto h-7 w-32" />
+      </div>
+      <div className="rounded-lg border">
+        <div className="flex items-center gap-3 border-b p-4">
+          <Skeleton className="size-5 rounded-md" />
+          <Skeleton className="h-3 w-40" />
+        </div>
+        <TableRowsSkeleton rows={5} />
+      </div>
+    </div>
+  )
+}
+
+/** A connection's page: the tab strip, what the server is, and its databases. */
+export function ConnectionSkeleton() {
+  return (
+    <div className="flex flex-1 flex-col">
+      <div className="flex h-10 items-center gap-5 border-b px-4">
+        {[18, 8, 12, 24, 12, 12, 14].map((w, i) => (
+          <Skeleton key={i} className="h-3 shrink-0" style={{ width: `${w * 4}px` }} />
+        ))}
+      </div>
+      <div className="flex flex-col gap-4 p-4">
+        <Skeleton className="h-28 rounded-lg" />
+        <div className="rounded-lg border">
+          <TableRowsSkeleton />
+        </div>
+      </div>
     </div>
   )
 }

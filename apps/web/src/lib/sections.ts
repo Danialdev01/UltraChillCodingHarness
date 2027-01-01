@@ -559,7 +559,7 @@ export function docViewFromParam(value: string | null): DocView {
   return DOC_VIEWS.find((v) => v.id === value)?.id ?? "notes";
 }
 
-/** The tabs of the documentation's Diagrams view. */
+/** The diagrams of the documentation, as its Diagrams view and a session's sidebar list them. */
 export const DIAGRAM_KINDS = [
   { id: "database", label: "Database" },
   { id: "architecture", label: "Architecture" },

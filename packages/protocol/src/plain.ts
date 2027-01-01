@@ -130,7 +130,31 @@ export function suggestDevDatabaseName(projectName: string): string {
   return cleaned;
 }
 
-export const ROW_PAGE_SIZES = [25, 100, 500] as const;
+export const ROW_PAGE_SIZES = [25, 50, 100, 250, 500] as const;
+
+// The data grid and the database tools; `database-tools.ts` says what each is for.
+export const FILTER_OPS = [
+  "contains", "not_contains", "is", "is_not", "any_of", "starts_with", "ends_with",
+  "gt", "lt", "gte", "lte", "between", "empty", "not_empty", "is_null", "not_null",
+] as const;
+/** The longest `query` parameter a grid sends; a URL longer than this is cut by proxies. */
+export const GRID_QUERY_MAX = 6000;
+export const TOTAL_FNS = ["count", "distinct", "sum", "avg", "min", "max"] as const;
+export const BATCH_ROWS_MAX = 1000;
+/** Functions an insert may wrap a value in; each engine knows some of them. */
+export const INSERT_FUNCTIONS = {
+  mysql: ["NOW", "CURDATE", "CURTIME", "UTC_TIMESTAMP", "UNIX_TIMESTAMP", "UUID", "MD5", "SHA1", "SHA2", "UPPER", "LOWER", "TRIM", "HEX", "UNHEX", "TO_BASE64", "FROM_BASE64", "INET_ATON", "INET_NTOA"],
+  postgresql: ["NOW", "CURRENT_DATE", "CURRENT_TIME", "GEN_RANDOM_UUID", "MD5", "UPPER", "LOWER", "TRIM"],
+} as const;
+/** Those that take no argument. */
+export const NULLARY_FUNCTIONS: readonly string[] = ["NOW", "CURDATE", "CURTIME", "UTC_TIMESTAMP", "UNIX_TIMESTAMP", "UUID", "CURRENT_DATE", "CURRENT_TIME", "GEN_RANDOM_UUID"];
+export const SEARCH_MODES = ["phrase", "any", "all", "exact"] as const;
+export const DB_OBJECTS = ["trigger", "procedure", "function", "event"] as const;
+export const MAINTENANCE = {
+  mysql: ["analyze", "check", "optimize", "repair"],
+  postgresql: ["analyze", "vacuum", "vacuum_full", "reindex"],
+} as const;
+export const FK_RULES = ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"] as const;
 
 export const MYSQL_PRIVILEGES = [
   "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "INDEX", "REFERENCES",
@@ -138,6 +162,12 @@ export const MYSQL_PRIVILEGES = [
   "LOCK TABLES", "CREATE TEMPORARY TABLES", "ALL",
 ] as const;
 export const PG_PRIVILEGES = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "ALL"] as const;
+
+/** What an account may be given over the whole server: privileges on MySQL, role attributes on PostgreSQL. */
+export const SERVER_PRIVILEGES = {
+  mysql: [...MYSQL_PRIVILEGES, "CREATE USER", "PROCESS", "RELOAD", "FILE", "SHUTDOWN", "SUPER", "SHOW DATABASES", "REPLICATION CLIENT", "REPLICATION SLAVE"],
+  postgresql: ["SUPERUSER", "CREATEDB", "CREATEROLE", "REPLICATION"],
+} as const;
 
 export function privilegesFor(engine: DatabaseEngine): readonly string[] {
   return engine === "mysql" ? MYSQL_PRIVILEGES : PG_PRIVILEGES;

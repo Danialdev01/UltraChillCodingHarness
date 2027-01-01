@@ -1,3 +1,4 @@
+import type { DbSession } from "./session.js";
 import type {
   AddColumnBody,
   Cell,
@@ -8,8 +9,6 @@ import type {
   DatabaseSummary,
   DbUser,
   IndexSpec,
-  RowPage,
-  RowsQuery,
   StatementResult,
   TableDetail,
   TableSummary,
@@ -146,6 +145,8 @@ export interface GrantSpec {
 
 export interface DbAdapter {
   readonly engine: DatabaseEngine;
+  /** One connection for several statements: what everything beside this interface is written on. */
+  session<T>(fn: (session: DbSession) => Promise<T>, opts?: ConnOpts): Promise<T>;
   ping(): Promise<void>;
   listDatabases(): Promise<string[]>;
   /** The same list with what the engine knows about each one's size. */
@@ -155,8 +156,6 @@ export interface DbAdapter {
 
   listTables(): Promise<TableSummary[]>;
   describeTable(table: string): Promise<TableDetail>;
-  browse(table: string, query: RowsQuery): Promise<RowPage>;
-
   insertRow(table: string, values: Record<string, Cell>): Promise<{ row?: Cell[]; insertId?: string }>;
   /**
    * Writes `values` to the row `key` names. With `original` -- what the
@@ -184,8 +183,8 @@ export interface DbAdapter {
   dropIndex(table: string, index: string): Promise<void>;
 
   createTableSql(table: string): Promise<string>;
-  /** Every row of a table, in batches, on a connection of its own. */
-  streamRows(table: string, columns: string[]): AsyncIterable<unknown[][]>;
+  /** Every row of a table, in batches, on a connection of its own. `tail` is SQL after the table's name. */
+  streamRows(table: string, columns: string[], tail?: string): AsyncIterable<unknown[][]>;
   /** A driver value as a SQL literal for a dump. */
   literal(value: unknown, column: ColumnInfo): string;
   importCsv(table: string, header: string[], rows: string[][], opts: CsvImportOpts): Promise<{ inserted: number }>;

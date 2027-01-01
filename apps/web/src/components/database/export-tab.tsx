@@ -2,9 +2,9 @@
 
 import * as React from "react"
 import { DownloadIcon } from "lucide-react"
-import type { ExportFormat } from "@ucch/protocol"
+import type { ExportFormat, TableDetail } from "@ucch/protocol"
 
-import { Flag } from "@/components/database/column-form"
+import { Flag } from "@/components/database/fields"
 import { useDb } from "@/components/database/db-context"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
@@ -13,39 +13,52 @@ import { cn } from "@/lib/utils"
 
 /**
  * A dump to download: the whole database or the tables ticked, as SQL, or
- * one table as CSV. The download is a plain link to the export route, so
+ * one table as CSV or JSON. On a table's own page its columns can be picked. The download is a plain link to the export route, so
  * the browser streams it straight to a file rather than through memory.
  */
-export function ExportTab({ table }: { table?: string }) {
+const FORMATS = [
+  ["sql", "SQL", "structure and rows"],
+  ["csv", "CSV", "one table's rows"],
+  ["json", "JSON", "one table's rows"],
+] as const
+
+export function ExportTab({ detail, initial }: { detail?: TableDetail; initial?: readonly string[] }) {
+  const table = detail?.name
   const { ref, db, tables } = useDb()
   const [format, setFormat] = React.useState<ExportFormat>("sql")
-  const [chosen, setChosen] = React.useState<Set<string> | null>(table ? new Set([table]) : null)
+  const [chosen, setChosen] = React.useState<Set<string> | null>(table ? new Set([table]) : initial ? new Set(initial) : null)
   const [create, setCreate] = React.useState(true)
   const [data, setData] = React.useState(true)
   const [drop, setDrop] = React.useState(false)
+  const [gzip, setGzip] = React.useState(false)
+  const names = detail?.columns.map((c) => c.name) ?? []
+  const [left, setLeft] = React.useState<ReadonlySet<string>>(new Set())
+  const columns = names.filter((n) => !left.has(n))
 
   const all = tables.state === "loaded" ? tables.data.map((t) => t.name) : []
   const selected = chosen === null ? all : all.filter((name) => chosen.has(name))
   const everything = chosen === null || (all.length > 0 && selected.length === all.length)
-  const csvNeedsOne = format === "csv" && selected.length !== 1
-  const ready = selected.length > 0 && !csvNeedsOne && (format === "csv" || create || data)
+  const needsOne = format !== "sql" && selected.length !== 1
+  const ready = selected.length > 0 && !needsOne && (format !== "sql" || create || data) && (!detail || columns.length > 0)
 
   const href = ready
     ? exportUrl(ref, {
         format,
         tables: everything && format === "sql" ? undefined : selected,
+        gzip,
         ...(format === "sql" ? { create, data, drop: create && drop } : {}),
+        ...(detail && left.size > 0 ? { columns } : {}),
       })
     : undefined
 
   /**
-   * CSV is one table, so switching to it drops a wider selection rather than
+   * CSV and JSON are one table, so switching to one drops a wider selection rather than
    * drawing four radios all "checked" -- which React would then track as
    * already chosen, and a click on one would change nothing.
    */
   function chooseFormat(next: ExportFormat) {
     setFormat(next)
-    if (next === "csv" && selected.length !== 1) setChosen(new Set())
+    if (next !== "sql" && selected.length !== 1) setChosen(new Set())
   }
 
   function toggle(name: string, on: boolean) {
@@ -66,11 +79,11 @@ export function ExportTab({ table }: { table?: string }) {
         <div className="flex flex-col gap-4">
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-1 text-sm font-medium">Format</legend>
-            {(["sql", "csv"] as const).map((option) => (
+            {FORMATS.map(([option, label, holds]) => (
               <label key={option} className="flex items-center gap-2 text-sm">
                 <input type="radio" name="format" value={option} checked={format === option} onChange={() => chooseFormat(option)} className="accent-ucch-active" />
-                {option === "sql" ? "SQL" : "CSV"}
-                <span className="text-muted-foreground text-xs">{option === "sql" ? "structure and rows" : "one table's rows"}</span>
+                {label}
+                <span className="text-muted-foreground text-xs">{holds}</span>
               </label>
             ))}
           </fieldset>
@@ -83,8 +96,31 @@ export function ExportTab({ table }: { table?: string }) {
               <Flag id="export-data" label="INSERT statements for every row" checked={data} onChange={setData} className="text-sm" />
             </fieldset>
           )}
+          <Flag id="export-gzip" label="Compress with gzip" checked={gzip} onChange={setGzip} className="text-sm" />
         </div>
 
+        {detail ? (
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium">Columns</legend>
+            <div className="grid max-h-80 gap-1.5 overflow-y-auto rounded-lg border p-3 sm:grid-cols-2">
+              {names.map((name, i) => (
+                <Flag
+                  key={name}
+                  id={`export-column-${i}`}
+                  label={<span className="truncate font-mono text-xs">{name}</span>}
+                  checked={!left.has(name)}
+                  onChange={(on) => {
+                    const next = new Set(left)
+                    if (on) next.delete(name)
+                    else next.add(name)
+                    setLeft(next)
+                  }}
+                />
+              ))}
+            </div>
+            <p className="text-muted-foreground text-xs">To export only the rows a filter leaves, use the options menu on Browse.</p>
+          </fieldset>
+        ) : (
         <fieldset className="flex min-w-0 flex-col gap-2">
           <legend className="mb-1 flex w-full items-center gap-2 text-sm font-medium">
             Tables
@@ -113,12 +149,12 @@ export function ExportTab({ table }: { table?: string }) {
               <ul className="grid gap-1 sm:grid-cols-2">
                 {tables.data.map((t) => (
                   <li key={t.name}>
-                    <label className={cn("flex items-center gap-2 rounded px-1.5 py-1 text-sm", format === "csv" && "cursor-pointer")}>
+                    <label className={cn("flex items-center gap-2 rounded px-1.5 py-1 text-sm", format !== "sql" && "cursor-pointer")}>
                       <input
-                        type={format === "csv" ? "radio" : "checkbox"}
+                        type={format !== "sql" ? "radio" : "checkbox"}
                         name="tables"
                         checked={selected.includes(t.name)}
-                        onChange={(e) => (format === "csv" ? setChosen(new Set([t.name])) : toggle(t.name, e.target.checked))}
+                        onChange={(e) => (format !== "sql" ? setChosen(new Set([t.name])) : toggle(t.name, e.target.checked))}
                         className="accent-ucch-active size-3.5"
                       />
                       <span className="truncate font-mono text-xs">{t.name}</span>
@@ -129,8 +165,9 @@ export function ExportTab({ table }: { table?: string }) {
               </ul>
             )}
           </div>
-          {csvNeedsOne && <p className="text-muted-foreground text-xs">A CSV export is one table at a time.</p>}
+          {needsOne && <p className="text-muted-foreground text-xs">{format.toUpperCase()} holds one table at a time.</p>}
         </fieldset>
+        )}
       </div>
 
       {/* A link once there is something to download, so the browser streams

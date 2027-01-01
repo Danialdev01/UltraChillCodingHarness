@@ -30,7 +30,8 @@ export type Mode = { id: ViewMode; label: string; icon: typeof MessageSquareIcon
 
 const CHAT: Mode = { id: "chat", label: "Chat", icon: MessageSquareIcon }
 const FILES: Mode = { id: "file", label: "Files", icon: FolderTreeIcon }
-const DOCS: Mode = { id: "docs", label: "Docs", icon: BookOpenIcon }
+/** Not a tab: the session details card opens its sidebar, and a page picked there shows it. */
+const DOCS: Mode = { id: "docs", label: "Documentation", icon: BookOpenIcon }
 const TERMINAL: Mode = { id: "terminal", label: "Terminal", icon: SquareTerminalIcon }
 const GIT: Mode = { id: "git", label: "Changes", icon: GitBranchIcon }
 /**
@@ -48,10 +49,9 @@ export const BROWSER: Mode = { id: "browser", label: "Browser", icon: GlobeIcon 
 /**
  * A project's tabs. No Files tab: the Files button at the right of the bar
  * opens the tree, and opening a file shows the editor -- the tab only
- * repeated that. Its place goes to the project's documentation, read
- * without leaving the session.
+ * repeated that. Nor one for the documentation: see `DOCS`.
  */
-const MODES = [CHAT, DOCS, TERMINAL, GIT]
+const MODES = [CHAT, TERMINAL, GIT]
 
 /**
  * A session is a chat with a working directory: no Git tab, and no project
@@ -60,7 +60,7 @@ const MODES = [CHAT, DOCS, TERMINAL, GIT]
 const SESSION_MODES = [CHAT, FILES, TERMINAL]
 
 /** A project whose folder is on a person's computer. */
-const COMPUTER_MODES = [CHAT, FILES, DOCS, GIT]
+const COMPUTER_MODES = [CHAT, FILES, GIT]
 
 /** Every view, for naming the one on screen when it has no tab of its own. */
 const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, DESIGN, BROWSER]
@@ -69,7 +69,7 @@ const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, DESIGN, BROWSER]
  * Which of the project's views is on screen: a segmented control in the
  * middle of the top bar, with a pill that slides to the lit tab.
  *
- * ⌘1-⌘4 (Ctrl elsewhere) pick a tab from anywhere, and the arrow keys move
+ * ⌘1-⌘3 (Ctrl elsewhere) pick a tab from anywhere, and the arrow keys move
  * between them once one has focus. Labels fold away when the bar is narrow,
  * leaving the icons, and narrower still the row becomes one picker, which
  * then holds the project's commands too. Measured on the bar
@@ -92,7 +92,7 @@ export function ViewModeToggle({
   const mac = useIsMac()
 
   // The view is remembered across projects, so arriving in a session from a
-  // project's Changes or Docs view would otherwise show a tab that is
+  // project's Changes or Documentation view would otherwise show a tab that is
   // not offered here.
   React.useEffect(() => {
     if (session && (mode === "git" || mode === "docs")) setMode("chat")

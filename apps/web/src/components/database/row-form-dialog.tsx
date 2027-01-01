@@ -4,7 +4,7 @@ import * as React from "react";
 import { Loader2Icon } from "lucide-react";
 import type { Cell, ColumnInfo, TableDetail } from "@ucch/protocol";
 
-import { Flag } from "@/components/database/column-form";
+import { Flag } from "@/components/database/fields";
 import { errorText } from "@/components/database/db-context";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,8 +29,17 @@ interface FieldState {
   text: string;
 }
 
-function initialField(column: ColumnInfo, cell: Cell | undefined): FieldState {
-  if (cell === undefined) {
+function initialField(
+  column: ColumnInfo,
+  cell: Cell | undefined,
+  copied = false,
+): FieldState {
+  // A copy takes a new number of its own, and leaves out bytes it has only part of.
+  const own =
+    column.autoincrement ||
+    column.generated ||
+    (cell !== undefined && !isEditable(cell));
+  if (cell === undefined || (copied && own)) {
     // Inserting: anything the engine can fill in is left to it.
     if (column.autoincrement || column.generated || column.default !== null)
       return { mode: "default", text: "" };
@@ -50,6 +59,7 @@ function initialField(column: ColumnInfo, cell: Cell | undefined): FieldState {
 export function RowForm({
   detail,
   row,
+  template,
   onSubmit,
   onDone,
   submitLabel,
@@ -59,6 +69,8 @@ export function RowForm({
   detail: TableDetail;
   /** The row being edited, by column order; absent when inserting. */
   row?: Cell[];
+  /** A row whose values an insert starts from. */
+  template?: Cell[];
   onSubmit: (values: Record<string, Cell>) => Promise<void>;
   onDone: () => void;
   submitLabel: string;
@@ -72,11 +84,13 @@ export function RowForm({
 
   React.useEffect(() => {
     setFields(
-      detail.columns.map((column, i) => initialField(column, row?.[i])),
+      detail.columns.map((column, i) =>
+        initialField(column, (row ?? template)?.[i], row === undefined),
+      ),
     );
     setPending(false);
     setError(null);
-  }, [detail, row, resetKey]);
+  }, [detail, row, template, resetKey]);
 
   function update(index: number, next: Partial<FieldState>) {
     setFields((all) =>
@@ -237,6 +251,7 @@ export function RowFormDialog({
   onOpenChange,
   detail,
   row,
+  template,
   onSubmit,
   title,
   submitLabel,
@@ -245,6 +260,7 @@ export function RowFormDialog({
   onOpenChange: (open: boolean) => void;
   detail: TableDetail;
   row?: Cell[];
+  template?: Cell[];
   onSubmit: (values: Record<string, Cell>) => Promise<void>;
   title: string;
   submitLabel: string;
@@ -263,6 +279,7 @@ export function RowFormDialog({
         <RowForm
           detail={detail}
           row={row}
+          template={template}
           onSubmit={onSubmit}
           onDone={() => onOpenChange(false)}
           submitLabel={submitLabel}

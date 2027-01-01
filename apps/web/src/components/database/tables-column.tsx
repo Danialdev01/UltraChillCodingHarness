@@ -222,7 +222,7 @@ function TableRow({
           <span className="sr-only">More for {table.name}</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent className="w-44" side="left" align="start">
-          <DropdownMenuItem render={<TransitionLink href={`${href}?tab=data`} />}>
+          <DropdownMenuItem render={<TransitionLink href={`${href}?tab=browse`} />}>
             <TableIcon className="text-muted-foreground" />
             Browse
           </DropdownMenuItem>

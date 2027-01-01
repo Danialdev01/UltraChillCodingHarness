@@ -6,7 +6,6 @@ import {
   CalendarIcon,
   ChevronRightIcon,
   LayersIcon,
-  LinkIcon,
   Loader2Icon,
   Maximize2Icon,
   Minimize2Icon,
@@ -29,7 +28,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { qk } from "@/lib/query-keys"
-import { cleanTitle, parseReferenceUrl } from "@/lib/task-edit"
+import { cleanTitle } from "@/lib/task-edit"
 import { createTask, fetchWorkspaceProjects, moveTask } from "@/lib/tasks-api"
 import { useIsMac } from "@/lib/use-is-mac"
 import { cn } from "@/lib/utils"
@@ -49,6 +48,7 @@ import {
 } from "./properties"
 import { ReferenceCards, ReferencesEditor, uploadReferences, withReferences } from "./task-references"
 import { TaskPlanEditor, type TaskPlanEditorHandle } from "./task-plan-editor"
+import { TitleTextarea } from "./title-textarea"
 
 /** What New task holds before it is created: kept in the tab's session so a close is not a loss. */
 export interface TaskDraft {
@@ -56,8 +56,8 @@ export interface TaskDraft {
   plan: string
   values: TaskFieldValues
   references: TaskReference[]
-  /** Due date and link chips the person asked for from the ⋯ menu. */
-  extras: { dueDate: boolean; link: boolean }
+  /** The due date chip, when the person asked for it from the ⋯ menu. */
+  extras: { dueDate: boolean }
 }
 
 const DRAFT_KEY = "ucch:new-task-draft"
@@ -164,7 +164,6 @@ function NewTaskBody({
   const titleRef = React.useRef<HTMLTextAreaElement>(null)
   const planRef = React.useRef<TaskPlanEditorHandle>(null)
   const fileInput = React.useRef<HTMLInputElement>(null)
-  const linkRef = React.useRef<HTMLInputElement>(null)
 
   const [draft, setDraft] = React.useState<TaskDraft>(() => startDraft(preset, current, workspaces))
   const [expanded, setExpanded] = React.useState(false)
@@ -173,7 +172,6 @@ function NewTaskBody({
   const [busy, setBusy] = React.useState(false)
   const [uploading, setUploading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [link, setLink] = React.useState("")
   const [createMore, setCreateMore] = React.useState(() => {
     try {
       return window.localStorage.getItem(CREATE_MORE_KEY) === "1"
@@ -260,8 +258,7 @@ function NewTaskBody({
       onCreated(task)
       if (createMore) {
         // Same place, people and labels; new words.
-        setDraft((d) => ({ ...d, title: "", plan: "", references: [], extras: { ...d.extras, link: false } }))
-        setLink("")
+        setDraft((d) => ({ ...d, title: "", plan: "", references: [] }))
         titleRef.current?.focus()
       } else {
         writeDraft(null)
@@ -292,15 +289,6 @@ function NewTaskBody({
       setUploading(false)
       if (fileInput.current) fileInput.current.value = ""
     }
-  }
-
-  function addLink() {
-    if (full) return setError(fullReason)
-    const url = parseReferenceUrl(link)
-    if (!url) return setError("That does not look like a web address.")
-    setDraft((d) => ({ ...d, references: withReferences(d.references, [{ kind: "url", url }]) }))
-    setLink("")
-    setError(null)
   }
 
   const pickerOpen = openKey !== null || confirmDiscard
@@ -349,12 +337,10 @@ function NewTaskBody({
   )
 
   const titleField = (
-    <textarea
+    <TitleTextarea
       ref={titleRef}
       autoFocus
-      rows={1}
       aria-label="Task title"
-      data-own-text-size
       aria-required
       value={draft.title}
       maxLength={TASK_TITLE_MAX}
@@ -367,7 +353,8 @@ function NewTaskBody({
         }
       }}
       placeholder="Task title"
-      className="placeholder:text-text-subtle field-sizing-content w-full resize-none bg-transparent text-2xl leading-tight font-semibold outline-none"
+      className="text-2xl leading-tight font-semibold"
+      inputClassName="outline-none"
     />
   )
 
@@ -513,42 +500,11 @@ function NewTaskBody({
                   >
                     <CalendarIcon /> Due date
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={full}
-                    onClick={() => {
-                      setDraft((d) => ({ ...d, extras: { ...d.extras, link: true } }))
-                      window.setTimeout(() => linkRef.current?.focus(), 0)
-                    }}
-                  >
-                    <LinkIcon /> Add reference link
-                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
-            {(draft.extras.link || draft.references.length > 0 || error) && (
+            {(draft.references.length > 0 || error) && (
               <div className="grid gap-2 px-5 pb-3">
-                {draft.extras.link && (
-                  <form
-                    className="flex items-center gap-2"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      addLink()
-                    }}
-                  >
-                    <LinkIcon className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
-                    <input
-                      ref={linkRef}
-                      value={link}
-                      onChange={(e) => setLink(e.target.value)}
-                      aria-label="Reference link"
-                      placeholder="Paste a link to a doc, PR, issue…"
-                      className="bg-muted/40 placeholder:text-text-subtle focus-visible:ring-ring h-8 min-w-0 flex-1 rounded-lg border px-2.5 text-xs outline-none focus-visible:ring-2"
-                    />
-                    <Button type="submit" size="sm" variant="outline" disabled={!link.trim() || full}>
-                      Add
-                    </Button>
-                  </form>
-                )}
                 <ReferenceCards
                   projectHash={draft.values.project?.hash ?? null}
                   references={draft.references}
@@ -622,7 +578,7 @@ function startDraft(
     title: preset?.title ?? "",
     plan: "",
     references: [],
-    extras: { dueDate: false, link: false },
+    extras: { dueDate: false },
     values: { ...EMPTY_VALUES, workspace: ws ? { id: ws.id, hash: ws.hash, name: ws.name } : null },
   }
 }

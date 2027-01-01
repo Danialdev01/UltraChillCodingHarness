@@ -8,7 +8,6 @@ import {
   formatDueDate,
   isTypingTarget,
   normaliseLabels,
-  parseReferenceUrl,
   patchTaskIn,
   plainLetter,
   replaceTaskIn,
@@ -143,14 +142,5 @@ describe("labels", () => {
   it("toggle on and off regardless of case", () => {
     expect(toggleLabel(["Bug"], "bug")).toEqual([])
     expect(toggleLabel(["Bug"], "UI")).toEqual(["Bug", "UI"])
-  })
-})
-
-describe("reference links", () => {
-  it("accepts a bare domain and refuses what is not a web address", () => {
-    expect(parseReferenceUrl("example.com/x")).toBe("https://example.com/x")
-    expect(parseReferenceUrl("https://github.com/a/b/pull/1")).toBe("https://github.com/a/b/pull/1")
-    expect(parseReferenceUrl("not a url")).toBeNull()
-    expect(parseReferenceUrl("javascript:alert(1)")).toBeNull()
   })
 })

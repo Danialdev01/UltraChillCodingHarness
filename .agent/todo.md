@@ -8,13 +8,27 @@ Every task of this project, by stage. Attachments are in `.agent/references/todo
 
 _Nothing here._
 
-## Planned (0)
+## Planned (1)
 
-_Nothing here._
+### Make sure the application is ready for people to selfthost
 
-## In progress (0)
+<!-- task:170bdbbe-d078-4b2e-8e03-be01afef37a0 -->
+- stage: planned · status: idle · updated: 2027-01-01T15:00:47.520Z
 
-_Nothing here._
+Make sure all of the section and documentation has no predefinded personal information. Make sure the application is ready for other people to use. Make sure the user can setup their own integrations.
+
+## In progress (1)
+
+### Polish the plan section
+
+<!-- task:35112808-02b3-426d-bc77-d465ef1907e5 -->
+- stage: in_progress · status: idle · updated: 2027-01-01T15:01:35.344Z
+
+I want it so that if the topic is multiline, the top line is still visible. Remove the "Draft plan from the AI" section. Swap places for the "Attach file" with the "Project file". remove the link section inside the reference section, the user will just paste the link inside the text section.
+
+References:
+
+- ![ArcoLinux_2027-01-01_18-33-57.png](references/todo/35112808-02b3-426d-bc77-d465ef1907e5/ArcoLinux_2027-01-01_18-33-57.png)
 
 ## In review (0)
 

@@ -5,7 +5,7 @@ import { mergeAttributes, Node, type JSONContent } from "@tiptap/core"
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react"
 import { GitBranchIcon } from "lucide-react"
 
-import { useMermaidSvg } from "@/components/diagrams/mermaid-preview"
+import { useMermaidSvg } from "@/lib/use-mermaid-svg"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 

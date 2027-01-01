@@ -4,7 +4,7 @@ import * as React from "react"
 import { FileIcon, Loader2Icon, UploadIcon } from "lucide-react"
 import type { ExportFormat, ImportResult } from "@ucch/protocol"
 
-import { Flag, selectClass } from "@/components/database/column-form"
+import { Flag, selectClass } from "@/components/database/fields"
 import { errorText, useDb } from "@/components/database/db-context"
 import { Button } from "@/components/ui/button"
 import { importFile } from "@/lib/database-api"
@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils"
 
 /**
  * A file into the database: a SQL script run statement by statement, or a
- * CSV with a header row inserted into one table. The format follows the
+ * CSV with a header row, or a JSON list, inserted into one table. The format follows the
  * file's extension unless changed, and the result says exactly how far it
  * got -- for a script that stopped, which statement and why.
  */
@@ -34,8 +34,8 @@ export function ImportTab({ table }: { table?: string }) {
     setFile(next)
     setResult(null)
     setError(null)
-    if (next && /\.csv$/i.test(next.name)) setFormat("csv")
-    else if (next && /\.sql$/i.test(next.name)) setFormat("sql")
+    const kind = /\.(sql|csv|json)(?:\.gz)?$/i.exec(next?.name ?? "")?.[1]
+    if (kind) setFormat(kind.toLowerCase() as ExportFormat)
   }
 
   const ready = file !== null && (format === "sql" || target !== "")
@@ -49,7 +49,7 @@ export function ImportTab({ table }: { table?: string }) {
     try {
       const outcome = await importFile(ref, file, {
         format,
-        ...(format === "csv" ? { table: target, emptyAsNull } : { continueOnError }),
+        ...(format === "sql" ? { continueOnError } : { table: target, emptyAsNull }),
       })
       setResult(outcome)
       void reloadTables()
@@ -64,7 +64,7 @@ export function ImportTab({ table }: { table?: string }) {
     <form onSubmit={submit} className="flex flex-col gap-4 p-4">
       <div>
         <h2 className="text-sm font-medium">Import into {table ?? db}</h2>
-        <p className="text-muted-foreground text-xs">A .sql script, or a .csv whose first row names the columns.</p>
+        <p className="text-muted-foreground text-xs">A .sql script, a .csv whose first row names the columns, or a .json list of objects. Any of them may be gzipped.</p>
       </div>
 
       <div
@@ -83,7 +83,7 @@ export function ImportTab({ table }: { table?: string }) {
           dragging && "border-ucch-active bg-ucch-active-bg",
         )}
       >
-        <input ref={input} type="file" accept=".sql,.csv,text/csv,application/sql,text/plain" className="sr-only" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
+        <input ref={input} type="file" accept=".sql,.csv,.json,.gz,text/csv,application/json,application/sql,application/gzip,text/plain" className="sr-only" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
         {file ? (
           <>
             <FileIcon className="text-muted-foreground size-5" />
@@ -107,9 +107,10 @@ export function ImportTab({ table }: { table?: string }) {
           <select value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)} disabled={pending} className={selectClass}>
             <option value="sql">SQL script</option>
             <option value="csv">CSV</option>
+            <option value="json">JSON</option>
           </select>
         </label>
-        {format === "csv" ? (
+        {format !== "sql" ? (
           <>
             <label className="flex flex-col gap-1">
               <span className="font-medium">Into table</span>
@@ -125,7 +126,7 @@ export function ImportTab({ table }: { table?: string }) {
                     ))}
               </select>
             </label>
-            <Flag id="import-empty-null" label="Empty cells become NULL" checked={emptyAsNull} disabled={pending} onChange={setEmptyAsNull} className="pb-2" />
+            {format === "csv" && <Flag id="import-empty-null" label="Empty cells become NULL" checked={emptyAsNull} disabled={pending} onChange={setEmptyAsNull} className="pb-2" />}
           </>
         ) : (
           <Flag id="import-continue" label="Keep going after an error" checked={continueOnError} disabled={pending} onChange={setContinueOnError} className="pb-2" />
@@ -142,13 +143,13 @@ export function ImportTab({ table }: { table?: string }) {
           {error}
         </p>
       )}
-      {result && <Outcome result={result} />}
+      {result && <ImportOutcome result={result} />}
     </form>
   )
 }
 
-function Outcome({ result }: { result: ImportResult }) {
-  if (result.format === "csv") {
+export function ImportOutcome({ result }: { result: ImportResult }) {
+  if (result.format !== "sql") {
     return (
       <p role="status" className="max-w-2xl rounded-lg border p-3 text-sm">
         Inserted {result.inserted.toLocaleString()} rows in {result.durationMs} ms.

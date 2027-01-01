@@ -295,6 +295,9 @@ importers:
       '@tanstack/react-query-persist-client':
         specifier: 5.104.1
         version: 5.104.1(@tanstack/react-query@5.104.1(react@19.3.1))(react@19.3.1)
+      '@tanstack/react-virtual':
+        specifier: ^3.15.7
+        version: 3.15.7(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tiptap/core':
         specifier: 3.31.3
         version: 3.31.3(@tiptap/pm@3.31.3)
@@ -3716,6 +3719,15 @@ packages:
     resolution: {integrity: sha512-Zz70EgjahNI7aCz8BZxM3vUGU44ycxEAzMuCUjLeA7SVhhOkg3ZgPjPJPvHjs6Rmky/dtmnu1WzjGHNHmhCoZQ==}
     peerDependencies:
       react: ^18 || ^19
+
+  '@tanstack/react-virtual@3.15.7':
+    resolution: {integrity: sha512-d3+QdklZVIhdq4jWveW15ggk9BcV0KMH5zgUuMT2grOf8UuZv0Mt+F5jIISPCIQZGE6xHY7dTCOOo7DERiNZEA==}
+    peerDependencies:
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+      react-dom: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+
+  '@tanstack/virtual-core@3.22.5':
+    resolution: {integrity: sha512-S29PH98XNywoUuA0nTIu17KFoxWEfz6LqerMTIoSW8UPzWlgZcIixgUd1EgaOpVXOrL3epcOSX75TplSlMal+w==}
 
   '@tiptap/core@3.31.3':
     resolution: {integrity: sha512-Cz50pvciQrxdSxgTkHOVz0uD0Yl/8Xt0QatGD6ILm47jW8EzyHR9RkUGs/D5IqzXKuVPntfw1ttaT926vXfiRg==}
@@ -11810,6 +11822,14 @@ snapshots:
     dependencies:
       '@tanstack/query-core': 5.104.1
       react: 19.3.1
+
+  '@tanstack/react-virtual@3.15.7(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@tanstack/virtual-core': 3.22.5
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+
+  '@tanstack/virtual-core@3.22.5': {}
 
   '@tiptap/core@3.31.3(@tiptap/pm@3.31.3)':
     dependencies:

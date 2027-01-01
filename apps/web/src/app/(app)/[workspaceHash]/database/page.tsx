@@ -1,10 +1,6 @@
-import { DatabaseLanding } from "@/components/database/database-landing";
+import { ConnectionOverview } from "@/components/database/connection-overview";
 
-/**
- * The Database section's front door: nothing is open yet, so it points at
- * the Connections column, where every saved server unfolds into the
- * databases you can open.
- */
+/** The Database section's front door: every saved server and every database on it. */
 export default function DatabasePage() {
-  return <DatabaseLanding />;
+  return <ConnectionOverview />;
 }

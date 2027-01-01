@@ -1,14 +1,15 @@
 /**
  * The documentation page's diagrams, over the API.
  *
- * A diagram is a Mermaid file in the project's repository, so reading and
- * saving one are the ordinary file calls; only generating one is its own
- * route, since it runs the agent over the codebase.
+ * A diagram is two files in the project's repository: the draw.io drawing
+ * people edit, and the Mermaid source agents write, which the drawing is made
+ * from. Reading and saving them are the ordinary file calls; only generating
+ * one is its own route, since it runs the agent over the codebase.
  */
 
 import { saveFile } from "./files-api";
 
-/** Where each diagram lives in the project's checkout. Mirrors the server's `DIAGRAM_FILES`. */
+/** Where each diagram's Mermaid source lives in the project's checkout. Mirrors the server's `DIAGRAM_FILES`. */
 export const DIAGRAM_FILES = {
   database: ".agent/diagrams/database.mmd",
   architecture: ".agent/diagrams/architecture.mmd",
@@ -18,40 +19,42 @@ export const DIAGRAM_FILES = {
 
 export type BuiltDiagramKind = keyof typeof DIAGRAM_FILES;
 
+/** The drawing beside a diagram's Mermaid source. */
+export function drawingFile(kind: BuiltDiagramKind): string {
+  return DIAGRAM_FILES[kind].replace(/\.mmd$/, ".drawio");
+}
+
 async function fail(response: Response, fallback: string): Promise<never> {
   const body = (await response.json().catch(() => ({}))) as { error?: string };
   throw new Error(body.error ?? fallback);
 }
 
-/**
- * The diagram's source and the version naming it, or null when the file has
- * not been written yet.
- */
-export async function fetchDiagram(
+/** One of a diagram's files and the version naming it, or null when it has not been written yet. */
+export async function fetchDiagramFile(
   hash: string,
-  kind: BuiltDiagramKind,
-): Promise<{ source: string; version: string | null } | null> {
+  path: string,
+): Promise<{ text: string; version: string | null } | null> {
   const response = await fetch(
-    `/api/projects/${hash}/file?path=${encodeURIComponent(DIAGRAM_FILES[kind])}`,
+    `/api/projects/${hash}/file?path=${encodeURIComponent(path)}`,
     { credentials: "include" },
   );
   if (response.status === 404) return null;
   if (!response.ok) await fail(response, "Could not open the diagram.");
   const body = (await response.json()) as { content: string; version?: string };
-  return { source: body.content, version: body.version ?? null };
+  return { text: body.content, version: body.version ?? null };
 }
 
 /**
  * Saves over `ifVersion` only: throws `FileConflictError` when another tab,
  * the agent or a pull wrote it since. Resolves with the new version.
  */
-export async function saveDiagram(
+export async function saveDrawing(
   hash: string,
   kind: BuiltDiagramKind,
-  source: string,
+  xml: string,
   ifVersion: string | null,
 ): Promise<string | null> {
-  return saveFile(hash, DIAGRAM_FILES[kind], source, ifVersion);
+  return saveFile(hash, drawingFile(kind), xml, ifVersion);
 }
 
 export type DiagramJob =

@@ -6,6 +6,7 @@ import { ColumnSpec } from "@ucch/protocol/database"
 import type { ColumnInfo, DatabaseEngine } from "@ucch/protocol"
 
 import { errorText } from "@/components/database/db-context"
+import { Flag, selectClass } from "@/components/database/fields"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -18,7 +19,6 @@ import {
 } from "@/components/ui/dialog"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { cn } from "@/lib/utils"
 
 /**
  * A column as the form holds it: every field is text or a flag, and the
@@ -57,7 +57,7 @@ export function emptyColumn(): ColumnDraft {
  * text is a literal, anything else -- `CURRENT_TIMESTAMP`, `nextval(...)`,
  * a bare number -- is left as an expression, which round-trips either way.
  */
-export function draftFromInfo(info: ColumnInfo): ColumnDraft {
+function draftFromInfo(info: ColumnInfo): ColumnDraft {
   let defaultMode: ColumnDraft["defaultMode"] = "none"
   let defaultValue = ""
   if (info.default !== null && !info.autoincrement) {
@@ -220,70 +220,27 @@ export function ColumnFields({
   )
 }
 
-export const selectClass =
-  "border-input bg-background focus-visible:border-ring focus-visible:ring-ring h-8 rounded-lg border px-2 text-sm outline-none focus-visible:ring-3 disabled:opacity-50 dark:bg-input/30"
-
-export function Flag({
-  id,
-  label,
-  checked,
-  disabled,
-  onChange,
-  className,
-}: {
-  id: string
-  label: React.ReactNode
-  checked: boolean
-  disabled?: boolean
-  onChange: (checked: boolean) => void
-  className?: string
-}) {
-  return (
-    <label htmlFor={id} className={cn("flex items-center gap-1.5", disabled && "opacity-60", className)}>
-      <input
-        id={id}
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="accent-ucch-active size-3.5"
-      />
-      {label}
-    </label>
-  )
-}
-
-/**
- * Add a column, or change one. The same dialog both ways: `existing` is
- * what the column is now and what the title says, and `after` is offered
- * only when adding, since a changed column stays where it was.
- */
+/** Change a column: `existing` is what it is now. New ones come from `AddColumnsDialog`. */
 export function ColumnFormDialog({
   open,
   onOpenChange,
   engine,
   existing,
-  columns,
   onSubmit,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   engine: DatabaseEngine
-  /** The column being changed; absent when adding. */
-  existing?: ColumnInfo
-  /** The table's columns, for "place after". */
-  columns: ColumnInfo[]
-  onSubmit: (spec: ColumnSpec, after: string | undefined) => Promise<void>
+  existing: ColumnInfo
+  onSubmit: (spec: ColumnSpec) => Promise<void>
 }) {
-  const [draft, setDraft] = React.useState<ColumnDraft>(emptyColumn)
-  const [after, setAfter] = React.useState<string>("")
+  const [draft, setDraft] = React.useState<ColumnDraft>(() => draftFromInfo(existing))
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     if (!open) return
-    setDraft(existing ? draftFromInfo(existing) : emptyColumn())
-    setAfter("")
+    setDraft(draftFromInfo(existing))
     setPending(false)
     setError(null)
   }, [open, existing])
@@ -295,7 +252,7 @@ export function ColumnFormDialog({
     setPending(true)
     setError(null)
     try {
-      await onSubmit(result.spec, after || undefined)
+      await onSubmit(result.spec)
       onOpenChange(false)
     } catch (caught) {
       setError(errorText(caught))
@@ -308,30 +265,13 @@ export function ColumnFormDialog({
       <DialogContent className="sm:max-w-lg">
         <form onSubmit={submit}>
           <DialogHeader>
-            <DialogTitle>{existing ? `Change ${existing.name}` : "Add column"}</DialogTitle>
+            <DialogTitle>Change {existing.name}</DialogTitle>
             <DialogDescription>
-              {existing
-                ? "The column is rewritten with these settings; data is kept where the engine can convert it."
-                : "A new column, empty or at its default in every existing row."}
+              The column is rewritten with these settings; data is kept where the engine can convert it.
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3 py-4">
             <ColumnFields draft={draft} onChange={setDraft} engine={engine} disabled={pending} idPrefix="col" />
-            {!existing && engine === "mysql" && columns.length > 0 && (
-              <div className="flex flex-col gap-1">
-                <label htmlFor="col-after" className="text-sm font-medium">
-                  Place after
-                </label>
-                <select id="col-after" value={after} onChange={(e) => setAfter(e.target.value)} disabled={pending} className={selectClass}>
-                  <option value="">At the end</option>
-                  {columns.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
             {error && (
               <p role="alert" className="text-destructive text-sm">
                 {error}
@@ -344,7 +284,7 @@ export function ColumnFormDialog({
             </DialogClose>
             <Button type="submit" disabled={pending}>
               {pending && <Loader2Icon className="animate-spin" />}
-              {existing ? "Save" : "Add column"}
+              Save
             </Button>
           </DialogFooter>
         </form>

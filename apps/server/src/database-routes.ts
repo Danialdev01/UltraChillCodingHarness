@@ -1,5 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { ZodError } from "zod";
+import type { FastifyInstance } from "fastify";
 import {
   CreateDatabaseBody,
   DatabaseConnectionCreate,
@@ -8,23 +7,14 @@ import {
   type WorkspacePermission,
 } from "@ucch/protocol";
 import { decryptSecret } from "./crypto.js";
-import type { DatabaseConnectionService } from "./database-connections.js";
 import type { ProbeTarget } from "./database-probe.js";
-import { DbConnectError, DbQueryError, DbRefusal, type DbAdapter, type DbTarget } from "./db-manager/index.js";
+import { databaseAccess, type DbAccessDeps } from "./db-access.js";
+import { DbConnectError, DbQueryError } from "./db-manager/index.js";
 
-type Principal = { userId: string };
-
-export interface DatabaseRouteDeps {
-  /** Who is asking, from the request's cookies, or null. */
-  principalFor(cookies: Record<string, string | undefined>): Promise<Principal | null>;
+export interface DatabaseRouteDeps extends DbAccessDeps {
   /** Whether the workspace exists and this user's role in it allows `permission` -- one predicate, on purpose. */
   workspaceAllows(workspaceId: string, userId: string, permission: WorkspacePermission): Promise<boolean>;
-  connections: DatabaseConnectionService;
-  /** `SECRET_KEY`; without it no password can be stored, so no connection can be. */
-  secretKey: string | undefined;
   probe(target: ProbeTarget): Promise<void>;
-  /** The server itself, with no database chosen: for listing, making and dropping them. */
-  adapterFor(target: DbTarget, db: null): DbAdapter;
 }
 
 const NO_SECRET_KEY = "SECRET_KEY is not configured, so a database password cannot be stored safely";
@@ -143,68 +133,26 @@ export function registerDatabaseRoutes(app: FastifyInstance, deps: DatabaseRoute
     return { connection };
   });
 
-  /**
-   * Auth, ownership, decryption and error mapping for anything asked of the
-   * server as a whole, the way the manager routes do it for one database.
-   */
-  async function withServer(
-    request: FastifyRequest<{ Params: { id: string } }>,
-    reply: FastifyReply,
-    fn: (adapter: DbAdapter) => Promise<unknown>,
-  ): Promise<unknown> {
-    const principal = await deps.principalFor(request.cookies);
-    if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    const row = await deps.connections.findForUser(request.params.id, principal.userId);
-    if (!row) return reply.code(404).send({ error: "connection not found" });
-    if (!deps.secretKey) return reply.code(409).send({ error: NO_SECRET_KEY });
-
-    let password: string;
-    try {
-      password = decryptSecret(row.passwordEncrypted, deps.secretKey);
-    } catch {
-      // Encrypted under a SECRET_KEY that has since changed.
-      return reply.code(409).send({ error: "the stored password cannot be read; remove and add the connection again" });
-    }
-    const adapter = deps.adapterFor(
-      { engine: row.engine as ProbeTarget["engine"], host: row.host, port: row.port, username: row.username, password, database: row.database },
-      null,
-    );
-
-    try {
-      return await fn(adapter);
-    } catch (error) {
-      if (error instanceof ZodError) {
-        const issue = error.issues[0];
-        return reply.code(400).send({ error: issue ? `${issue.path.join(".") || "body"}: ${issue.message}` : "invalid request" });
-      }
-      if (error instanceof DbRefusal) return reply.code(422).send({ error: error.message });
-      if (error instanceof DbQueryError) return reply.code(400).send({ error: error.message, code: error.code });
-      if (error instanceof DbConnectError) {
-        request.log.info({ engine: row.engine, host: row.host, port: row.port, reason: error.message }, "database request failed");
-        return reply.code(502).send({ error: `Could not connect: ${error.message}` });
-      }
-      throw error;
-    }
-  }
+  const withServer = databaseAccess(deps);
 
   // The sidebar wants names; the connection page wants sizes too. One
   // round trip serves both.
   app.get<{ Params: { id: string } }>("/api/database-connections/:id/databases", (request, reply) =>
-    withServer(request, reply, async (adapter) => {
+    withServer(request, reply, async ({ adapter }) => {
       const details = await adapter.describeDatabases();
       return { databases: details.map((d) => d.name), details };
     }),
   );
 
   app.post<{ Params: { id: string } }>("/api/database-connections/:id/databases", (request, reply) =>
-    withServer(request, reply, async (adapter) => {
+    withServer(request, reply, async ({ adapter }) => {
       await adapter.createDatabase(CreateDatabaseBody.parse(request.body).name);
       return reply.code(201).send({ ok: true });
     }),
   );
 
   app.delete<{ Params: { id: string; db: string } }>("/api/database-connections/:id/databases/:db", (request, reply) =>
-    withServer(request, reply, async (adapter) => {
+    withServer(request, reply, async ({ adapter }) => {
       await adapter.dropDatabase(DbName.parse(request.params.db));
       return reply.code(204).send();
     }),

@@ -148,11 +148,6 @@ export async function startTask(id: string, threadId: string): Promise<Task> {
   return (await send<{ task: Task }>(`/api/tasks/${id}/start`, "POST", { threadId }, "Could not start the task.")).task
 }
 
-/** Asks the AI for a draft plan; it arrives on the task as `research`. */
-export async function draftTaskPlan(id: string): Promise<Task> {
-  return (await send<{ task: Task }>(`/api/tasks/${id}/draft-plan`, "POST", {}, "Could not ask for a draft plan.")).task
-}
-
 export async function answerTask(id: string, answer: string): Promise<Task> {
   return (await send<{ task: Task }>(`/api/tasks/${id}/feedback`, "POST", { answer }, "Could not send the answer.")).task
 }

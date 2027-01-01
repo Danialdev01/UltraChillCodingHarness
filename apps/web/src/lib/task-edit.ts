@@ -130,17 +130,3 @@ export function toggleLabel(labels: readonly string[], label: string): string[] 
     ? labels.filter((l) => l.toLowerCase() !== lower)
     : normaliseLabels([...labels, label])
 }
-
-/** A web address as typed, made whole (`example.com` → `https://example.com/`), or null. */
-export function parseReferenceUrl(text: string): string | null {
-  const value = text.trim()
-  if (!value) return null
-  try {
-    const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`)
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
-    if (!parsed.hostname.includes(".") && parsed.hostname !== "localhost") return null
-    return parsed.toString()
-  } catch {
-    return null
-  }
-}

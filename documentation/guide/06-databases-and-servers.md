@@ -11,16 +11,17 @@ Previous: [Tasks, notes and knowledge](05-tasks-notes-knowledge.md) · [Guide co
 
 ### What it does
 
-Save a connection to a PostgreSQL, MySQL or MariaDB server. You can then browse and edit rows, change tables, run SQL, and import or export data.
+Save a connection to a PostgreSQL, MySQL or MariaDB server. The front page checks every connection and lists its databases. Each server, database and table then has its own row of tabs, much like phpMyAdmin.
 
-![The orders table in the database manager, with the list of tables on the right](../images/database-table.png)
+![The orders table in the database manager, with its tabs, the grid and the list of tables on the right](../images/database-table.png)
 
 ### How it works
 
 - Connections belong to the workspace. The password is encrypted and never sent back to the browser.
 - Each request opens its own database connection and closes it afterwards.
-- `db-manager/` has one adapter for PostgreSQL and one for MySQL behind a shared interface. Table and column names are quoted, and values are sent separately from the SQL.
-- An edit is refused if the row changed since you loaded it.
+- `db-manager/` has one adapter for PostgreSQL and one for MySQL behind a shared interface. What needs no adapter of its own (filters, batches, server pages, objects, operations) is in the files beside them, on one small session type. Table and column names are quoted. Values are bound or written as escaped literals; `filter-sql.ts` is the one place a filter becomes SQL.
+- An edit is refused if the row changed since you loaded it. A paste or fill waits for **Save** and is written in one transaction.
+- The grid in `components/data-grid` knows nothing about databases: it draws columns and rows and reports edits. `browse-tab.tsx` loads and saves. Query results use the same grid, read-only.
 - Agents can use a saved connection. They may read freely, but SQL that may change data [asks a person first](03-agents-and-sessions.md#permission-requests).
 
 This is not UCCH's own database. That one is described in [How it fits together](02-how-it-fits-together.md#the-main-tables).
@@ -77,7 +78,7 @@ When you write code that touches project files, go through `@ucch/workspace-fs` 
 
 | Area | Server | Web |
 |---|---|---|
-| Database manager | [`db-manager`](../../apps/server/src/db-manager), [`database-routes.ts`](../../apps/server/src/database-routes.ts) | [`components/database`](../../apps/web/src/components/database) |
+| Database manager | [`db-manager`](../../apps/server/src/db-manager), [`database-routes.ts`](../../apps/server/src/database-routes.ts) | [`components/database`](../../apps/web/src/components/database), [`components/data-grid`](../../apps/web/src/components/data-grid) |
 | Agent database tools | [`agent-database.ts`](../../apps/server/src/agent-database.ts) | |
 | SSH | [`ssh-hosts.ts`](../../apps/server/src/ssh-hosts.ts), [`ssh-routes.ts`](../../apps/server/src/ssh-routes.ts), [`remote-chat.ts`](../../apps/server/src/remote-chat.ts) | [`components/terminal`](../../apps/web/src/components/terminal) |
 | Worker servers, main's side | [`nodes`](../../apps/server/src/nodes) | [`admin-servers-settings.tsx`](../../apps/web/src/components/admin-servers-settings.tsx) |
@@ -87,6 +88,9 @@ When you write code that touches project files, go through `@ucch/workspace-fs` 
 
 ```bash
 pnpm exec vitest run apps/server/src/db-manager apps/server/src/agent-database.test.ts
+# Both engines for real, each on a throwaway server; without the URLs these are skipped
+TEST_MYSQL_URL=mysql://user:pw@127.0.0.1:3307 TEST_PG_URL=postgresql://user:pw@127.0.0.1:5433 \
+  pnpm exec vitest run apps/server/src/db-manager/engines.pg.test.ts
 pnpm exec vitest run apps/server/src/ssh-routes.test.ts apps/server/src/nodes apps/headless packages/node-link
 ```
 

@@ -19,7 +19,7 @@ While writing a task's plan, in **New task** or in the task's panel:
 - Type `/` to pick one of your skills. The plan keeps it as `/skill-name`, and the agent gets that skill's instructions when the task runs. Naming it counts as permission to use it.
 - Type `@` to tag a file or folder of the task's project. Choose the project first.
 
-A task's **References** are cards: links, files of the project and files you attach. A picture shows itself, and an attached PDF or Word file shows its first page. Click a file to see it in a sidebar. A YouTube, TikTok, Instagram or Facebook video plays in the sidebar too; any other link opens in a new tab. Short share links (`vm.tiktok.com`, `fb.watch`) open on their own site.
+A task's **References** are cards: files you attach and files of the project. Put links in the plan's text; links added as references earlier still show as cards. A picture shows itself, and an attached PDF or Word file shows its first page. Click a file to see it in a sidebar. A YouTube, TikTok, Instagram or Facebook video plays in the sidebar too; any other link opens in a new tab. Short share links (`vm.tiktok.com`, `fb.watch`) open on their own site.
 
 To set several tasks going at once, tick their checkboxes in the Planned column (Shift for a range, or the column's own checkbox for all). Then:
 

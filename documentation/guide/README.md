@@ -80,7 +80,7 @@ The images are in [`documentation/images`](../images). They show invented data a
 | `changes`, `editor`, `terminal` | the same page, in the Changes, Files and Terminal views |
 | `live-preview`, `preview-page` | the Preview settings dialog, and the previewed app |
 | `tasks-board` | `/task/planned` |
-| `note`, `diagram` | `/{workspace}/p/{project}/documentation` |
+| `note` | `/{workspace}/p/{project}/documentation` |
 | `knowledge` | `/{workspace}/knowledge` |
 | `database-table` | `/{workspace}/database/{connection}/{database}/{table}` |
 | `ssh-hosts` | `/{workspace}/terminal` |

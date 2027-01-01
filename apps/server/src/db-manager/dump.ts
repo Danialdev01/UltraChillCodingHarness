@@ -8,6 +8,8 @@ export interface DumpOptions {
   create: boolean;
   data: boolean;
   drop: boolean;
+  /** SQL after the table's name that picks the rows, for a dump of one table. */
+  tail?: string;
 }
 
 const INSERT_BATCH = 500;
@@ -34,7 +36,7 @@ export async function* sqlDump(adapter: DbAdapter, db: string, tables: TableDeta
       const columns = table.columns.filter((col) => !col.generated);
       const names = columns.map((col) => quoteIdent(adapter.engine, col.name)).join(", ");
       let count = 0;
-      for await (const batch of adapter.streamRows(table.name, columns.map((col) => col.name))) {
+      for await (const batch of adapter.streamRows(table.name, columns.map((col) => col.name), opts.tail)) {
         for (let i = 0; i < batch.length; i += INSERT_BATCH) {
           const slice = batch.slice(i, i + INSERT_BATCH);
           const values = slice.map((row) => `(${row.map((value, j) => adapter.literal(value, columns[j]!)).join(", ")})`);
@@ -65,12 +67,27 @@ export async function* sqlDump(adapter: DbAdapter, db: string, tables: TableDeta
   if (mysql) yield "SET FOREIGN_KEY_CHECKS = 1;\n";
 }
 
-export async function* csvDump(adapter: DbAdapter, table: TableDetail): AsyncGenerator<string> {
+export async function* csvDump(adapter: DbAdapter, table: TableDetail, tail = ""): AsyncGenerator<string> {
   const columns = table.columns;
   yield csvRow(columns.map((col) => col.name));
-  for await (const batch of adapter.streamRows(table.name, columns.map((col) => col.name))) {
+  for await (const batch of adapter.streamRows(table.name, columns.map((col) => col.name), tail)) {
     yield batch.map((row) => csvRow(row.map(csvCell))).join("");
   }
+}
+
+/** One object per row, written as the rows arrive. */
+export async function* jsonDump(adapter: DbAdapter, table: TableDetail, tail = ""): AsyncGenerator<string> {
+  const names = table.columns.map((col) => col.name);
+  let first = true;
+  yield "[";
+  for await (const batch of adapter.streamRows(table.name, names, tail)) {
+    for (const row of batch) {
+      const object = Object.fromEntries(row.map((value, i) => [names[i]!, typeof value === "bigint" ? String(value) : Buffer.isBuffer(value) ? value.toString("base64") : value]));
+      yield `${first ? "" : ","}\n${JSON.stringify(object)}`;
+      first = false;
+    }
+  }
+  yield "\n]\n";
 }
 
 function csvCell(value: unknown): string | null {

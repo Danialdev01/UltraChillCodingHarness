@@ -45,7 +45,6 @@ import {
   answerTask,
   createTask,
   deleteTask,
-  draftTaskPlan,
   fetchTask,
   moveTask,
   retryTask,
@@ -72,7 +71,8 @@ import {
 import { StageIcon, TaskStatusLine } from "./task-meta"
 import { ReferencesEditor } from "./task-references"
 import { TaskPlanEditor, type TaskPlanEditorHandle } from "./task-plan-editor"
-import { AgentSettings, DraftPlan, Verification } from "./task-work"
+import { TitleTextarea } from "./title-textarea"
+import { AgentSettings, Verification } from "./task-work"
 
 type SaveState = "idle" | "saving" | "saved" | "error"
 
@@ -574,12 +574,6 @@ function TaskPanelBody({
             />
           </div>
 
-          <DraftPlan
-            task={task}
-            pending={pending}
-            onDraft={() => run(() => draftTaskPlan(task.id))}
-            onUse={(text) => void save({ description: text, research: null }, { description: text, research: null })}
-          />
           <Verification task={task} pending={pending} onAnswer={(answer) => run(() => answerTask(task.id, answer))} />
           {task.status === "failed" && task.lastError && (
             <p className="border-danger bg-danger-soft text-danger rounded-md border p-3 text-sm">{task.lastError}</p>
@@ -707,11 +701,9 @@ const TitleField = React.forwardRef<
 
     return (
       <div className="grid gap-1">
-        <textarea
+        <TitleTextarea
           ref={ref}
           aria-label="Title"
-          data-own-text-size
-          rows={1}
           value={value}
           maxLength={TASK_TITLE_MAX}
           onFocus={() => {
@@ -737,7 +729,8 @@ const TitleField = React.forwardRef<
             }
           }}
           placeholder="Untitled"
-          className="placeholder:text-text-subtle field-sizing-content w-full resize-none rounded-sm bg-transparent text-3xl leading-tight font-semibold outline-none focus-visible:shadow-[inset_0_-2px_0_var(--focus-ring)]"
+          className="text-3xl leading-tight font-semibold"
+          inputClassName="rounded-sm outline-none focus-visible:shadow-[inset_0_-2px_0_var(--focus-ring)]"
         />
         {hint && (
           <p role="status" className="text-warning text-xs">

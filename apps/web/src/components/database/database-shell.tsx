@@ -4,6 +4,7 @@ import type { DatabaseConnectionSummary } from "@ucch/protocol"
 
 import { DbProvider } from "@/components/database/db-context"
 import { TablesColumn } from "@/components/database/tables-column"
+import { useTablesColumn } from "@/lib/tables-column-state"
 
 /**
  * The frame every database view sits in: the view on the left, the tables
@@ -12,7 +13,8 @@ import { TablesColumn } from "@/components/database/tables-column"
  *
  * The column is a flex sibling of the view rather than an overlay, so a
  * wide grid narrows beside it instead of running underneath. Both scroll
- * on their own; `min-h-0` on this row is what lets them.
+ * on their own; `min-h-0` on this row is what lets them. The button at the
+ * end of the tab strip closes it, on every database page at once.
  */
 export function DatabaseShell({
   connection,
@@ -23,12 +25,13 @@ export function DatabaseShell({
   db: string
   children: React.ReactNode
 }) {
+  const [open] = useTablesColumn()
   return (
     <DbProvider connection={connection} db={db}>
       <div className="flex min-h-0 flex-1">
         {/* A div, not <main>: this sits inside the app shell's <main> already. */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">{children}</div>
-        <TablesColumn />
+        {open && <TablesColumn />}
       </div>
     </DbProvider>
   )

@@ -32,6 +32,11 @@ interface TreeActions {
   onMove(id: string, to: { parentId: string; position: number }): Promise<void>
 }
 
+/** `roomy` rows are taller and rounded, and start folded: the session's documentation sidebar. */
+interface RowLook {
+  roomy?: boolean
+}
+
 const DRAG_TYPE = "application/x-ucch-note"
 
 /**
@@ -66,12 +71,6 @@ export function NoteTreeSidebar({
 }: TreeActions & { projectName: string; error: string | null }) {
   const { notes, rootId } = useNotes()
   const tree = React.useMemo(() => buildNoteTree(notes), [notes])
-  const [over, setOver] = React.useState<DragState["over"]>(null)
-  const [draggingId, setDraggingId] = React.useState<string | null>(null)
-  const drag = React.useMemo(
-    () => ({ over, setOver, draggingId, setDraggingId }),
-    [over, draggingId],
-  )
 
   return (
     <aside className="bg-sidebar/40 flex w-full shrink-0 flex-col md:w-60 md:border-l">
@@ -81,25 +80,49 @@ export function NoteTreeSidebar({
         </span>
         {rootId && <NewPageButton parentId={rootId} {...actions} />}
       </div>
-      <div
-        className="min-h-0 flex-1 overflow-y-auto py-1"
-        onDragEnd={() => {
-          setOver(null)
-          setDraggingId(null)
-        }}
-      >
+      <DragScope className="min-h-0 flex-1 overflow-y-auto py-1">
         {error ? (
           <p className="text-muted-foreground px-3 py-2 text-xs">{error}</p>
         ) : tree ? (
-          <DragContext.Provider value={drag}>
-            <TreeRow node={{ ...tree, title: tree.title || projectName }} depth={0} {...actions} />
-          </DragContext.Provider>
+          <TreeRow node={{ ...tree, title: tree.title || projectName }} depth={0} {...actions} />
         ) : (
           <TreeRowsSkeleton />
         )}
-      </div>
+      </DragScope>
     </aside>
   )
+}
+
+/** The pages under the root, without the root itself: a sidebar that names it elsewhere. */
+export function NotePageRows({ tree, ...actions }: TreeActions & { tree: NoteTree }) {
+  return (
+    <DragScope>
+      {tree.children.map((node) => (
+        <TreeRow key={node.id} node={node} depth={0} roomy {...actions} />
+      ))}
+    </DragScope>
+  )
+}
+
+function DragScope({ className, children }: { className?: string; children: React.ReactNode }) {
+  const [over, setOver] = React.useState<DragState["over"]>(null)
+  const [draggingId, setDraggingId] = React.useState<string | null>(null)
+  const drag = React.useMemo(() => ({ over, setOver, draggingId, setDraggingId }), [over, draggingId])
+  return (
+    <div
+      className={className}
+      onDragEnd={() => {
+        setOver(null)
+        setDraggingId(null)
+      }}
+    >
+      <DragContext.Provider value={drag}>{children}</DragContext.Provider>
+    </div>
+  )
+}
+
+function holds(node: NoteTree, id: string | null): boolean {
+  return node.children.some((child) => child.id === id || holds(child, id))
 }
 
 function NewPageButton({ parentId, onCreate }: { parentId: string } & Pick<TreeActions, "onCreate">) {
@@ -127,10 +150,15 @@ function NewPageButton({ parentId, onCreate }: { parentId: string } & Pick<TreeA
   )
 }
 
-function TreeRow({ node, depth, ...actions }: TreeActions & { node: NoteTree; depth: number }) {
+function TreeRow({ node, depth, roomy, ...actions }: TreeActions & RowLook & { node: NoteTree; depth: number }) {
   const { activeId, open, notes, rootId } = useNotes()
   const { over, setOver, draggingId, setDraggingId } = React.useContext(DragContext)
-  const [collapsed, setCollapsed] = React.useState(false)
+  const [collapsed, setCollapsed] = React.useState(roomy ?? false)
+  // The open page is never hidden in a folded row it was not folded into by hand.
+  const holdsActive = roomy ? holds(node, activeId) : false
+  React.useEffect(() => {
+    if (holdsActive) setCollapsed(false)
+  }, [holdsActive])
   const expandTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const active = node.id === activeId
   const isRoot = node.parentId === null
@@ -151,7 +179,8 @@ function TreeRow({ node, depth, ...actions }: TreeActions & { node: NoteTree; de
         draggable={!isRoot}
         onClick={() => open(node.id)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") open(node.id)
+          // Not for Enter on the row's own buttons.
+          if (event.key === "Enter" && event.target === event.currentTarget) open(node.id)
         }}
         onDragStart={(event) => {
           event.dataTransfer.setData(DRAG_TYPE, node.id)
@@ -196,7 +225,8 @@ function TreeRow({ node, depth, ...actions }: TreeActions & { node: NoteTree; de
         }}
         data-drop={zone ?? undefined}
         className={cn(
-          "group/row ucch-tree-row relative flex h-7 max-md:h-10 cursor-pointer items-center gap-1 pr-1 text-sm",
+          "group/row ucch-tree-row relative flex max-md:h-10 cursor-pointer items-center gap-1 pr-1 text-sm",
+          roomy ? "focus-visible:ring-ring h-8 rounded-md outline-none focus-visible:ring-2" : "h-7",
           active
             ? "bg-ucch-active-bg text-ucch-active"
             : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -285,7 +315,7 @@ function TreeRow({ node, depth, ...actions }: TreeActions & { node: NoteTree; de
       </div>
       {!collapsed &&
         node.children.map((child) => (
-          <TreeRow key={child.id} node={child} depth={depth + 1} {...actions} />
+          <TreeRow key={child.id} node={child} depth={depth + 1} roomy={roomy} {...actions} />
         ))}
     </div>
   )

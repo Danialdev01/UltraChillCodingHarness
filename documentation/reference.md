@@ -91,8 +91,8 @@ Another application's way in: [`api.md`](./api.md). `/api/v1/<path>` is `/api/<p
 | POST | `/api/workspaces` | list / create workspaces | `index.ts:1249` |
 | PATCH | `/api/workspaces/:id` | rename, archive, restore / delete (when empty) | `index.ts:1296` |
 | DELETE | `/api/workspaces/:id` | rename, archive, restore / delete (when empty) | `index.ts:1325` |
-| GET | `/api/workspaces/:id/database-connections` | list / add connections (tested on save) | `database-routes.ts:41` |
-| POST | `/api/workspaces/:id/database-connections` | list / add connections (tested on save) | `database-routes.ts:53` |
+| GET | `/api/workspaces/:id/database-connections` | list / add connections (tested on save) | `database-routes.ts:31` |
+| POST | `/api/workspaces/:id/database-connections` | list / add connections (tested on save) | `database-routes.ts:43` |
 | GET | `/api/workspaces/:id/invites` | list / create invite links | `workspace-members-routes.ts:129` |
 | POST | `/api/workspaces/:id/invites` | list / create invite links | `workspace-members-routes.ts:138` |
 | DELETE | `/api/workspaces/:id/invites/:inviteId` | revoke an invite | `workspace-members-routes.ts:149` |
@@ -201,36 +201,76 @@ Another application's way in: [`api.md`](./api.md). `/api/v1/<path>` is `/api/<p
 
 | Method | Path | Purpose | Source |
 |---|---|---|---|
-| PATCH | `/api/database-connections/:id` | a saved connection (read, change, remove) | `database-routes.ts:103` |
-| DELETE | `/api/database-connections/:id` | a saved connection (read, change, remove) | `database-routes.ts:213` |
-| GET | `/api/database-connections/:id` | a saved connection (read, change, remove) | `database-routes.ts:89` |
-| GET | `/api/database-connections/:id/databases` | list / create databases on the server | `database-routes.ts:192` |
-| POST | `/api/database-connections/:id/databases` | list / create databases on the server | `database-routes.ts:199` |
-| DELETE | `/api/database-connections/:id/databases/:db` | drop a database | `database-routes.ts:206` |
-| GET | `/api/database-connections/:id/db/:db/export` | stream a SQL or CSV dump | `db-manager-routes.ts:245` |
-| POST | `/api/database-connections/:id/db/:db/import` | run a SQL script or import CSV | `db-manager-routes.ts:269` |
-| POST | `/api/database-connections/:id/db/:db/sql` | run SQL, a result per statement | `db-manager-routes.ts:236` |
-| GET | `/api/database-connections/:id/db/:db/tables` | list / create tables | `db-manager-routes.ts:125` |
-| POST | `/api/database-connections/:id/db/:db/tables` | list / create tables | `db-manager-routes.ts:137` |
-| GET | `/api/database-connections/:id/db/:db/tables/:table` | describe / alter / drop a table | `db-manager-routes.ts:129` |
-| PATCH | `/api/database-connections/:id/db/:db/tables/:table` | describe / alter / drop a table | `db-manager-routes.ts:144` |
-| DELETE | `/api/database-connections/:id/db/:db/tables/:table` | describe / alter / drop a table | `db-manager-routes.ts:151` |
-| POST | `/api/database-connections/:id/db/:db/tables/:table/columns` | add a column | `db-manager-routes.ts:165` |
-| PATCH | `/api/database-connections/:id/db/:db/tables/:table/columns/:column` | change / drop a column | `db-manager-routes.ts:172` |
-| DELETE | `/api/database-connections/:id/db/:db/tables/:table/columns/:column` | change / drop a column | `db-manager-routes.ts:183` |
-| GET | `/api/database-connections/:id/db/:db/tables/:table/create-sql` | the CREATE statement | `db-manager-routes.ts:133` |
-| POST | `/api/database-connections/:id/db/:db/tables/:table/indexes` | add an index | `db-manager-routes.ts:190` |
-| DELETE | `/api/database-connections/:id/db/:db/tables/:table/indexes/:index` | drop an index | `db-manager-routes.ts:197` |
-| GET | `/api/database-connections/:id/db/:db/tables/:table/rows` | browse / insert / update / delete rows (conflict-checked) | `db-manager-routes.ts:206` |
-| POST | `/api/database-connections/:id/db/:db/tables/:table/rows` | browse / insert / update / delete rows (conflict-checked) | `db-manager-routes.ts:210` |
-| PATCH | `/api/database-connections/:id/db/:db/tables/:table/rows` | browse / insert / update / delete rows (conflict-checked) | `db-manager-routes.ts:217` |
-| DELETE | `/api/database-connections/:id/db/:db/tables/:table/rows` | browse / insert / update / delete rows (conflict-checked) | `db-manager-routes.ts:230` |
-| POST | `/api/database-connections/:id/db/:db/tables/:table/truncate` | empty a table | `db-manager-routes.ts:158` |
-| GET | `/api/database-connections/:id/db/:db/users` | list / create users or roles | `db-manager-routes.ts:302` |
-| POST | `/api/database-connections/:id/db/:db/users` | list / create users or roles | `db-manager-routes.ts:306` |
-| DELETE | `/api/database-connections/:id/db/:db/users/:name` | drop a user | `db-manager-routes.ts:314` |
-| POST | `/api/database-connections/:id/db/:db/users/:name/grant` | grant privileges | `db-manager-routes.ts:323` |
-| POST | `/api/database-connections/:id/db/:db/users/:name/revoke` | revoke privileges | `db-manager-routes.ts:323` |
+| PATCH | `/api/database-connections/:id` | a saved connection (read, change, remove) | `database-routes.ts:93` |
+| DELETE | `/api/database-connections/:id` | a saved connection (read, change, remove) | `database-routes.ts:161` |
+| GET | `/api/database-connections/:id` | a saved connection (read, change, remove) | `database-routes.ts:79` |
+| GET | `/api/database-connections/:id/databases` | list / create databases on the server | `database-routes.ts:140` |
+| POST | `/api/database-connections/:id/databases` | list / create databases on the server | `database-routes.ts:147` |
+| DELETE | `/api/database-connections/:id/databases/:db` | drop a database | `database-routes.ts:154` |
+| GET | `/api/database-connections/:id/db/:db/export` | stream a SQL or CSV dump | `db-manager-routes.ts:264` |
+| POST | `/api/database-connections/:id/db/:db/import` | run a SQL script or import CSV | `db-manager-routes.ts:291` |
+| POST | `/api/database-connections/:id/db/:db/sql` | run SQL, a result per statement | `db-manager-routes.ts:255` |
+| GET | `/api/database-connections/:id/db/:db/tables` | list / create tables | `db-manager-routes.ts:148` |
+| POST | `/api/database-connections/:id/db/:db/tables` | list / create tables | `db-manager-routes.ts:160` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table` | describe / alter / drop a table | `db-manager-routes.ts:152` |
+| PATCH | `/api/database-connections/:id/db/:db/tables/:table` | describe / alter / drop a table | `db-manager-routes.ts:167` |
+| DELETE | `/api/database-connections/:id/db/:db/tables/:table` | describe / alter / drop a table | `db-manager-routes.ts:174` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/columns` | add a column | `db-manager-routes.ts:188` |
+| PATCH | `/api/database-connections/:id/db/:db/tables/:table/columns/:column` | change / drop a column | `db-manager-routes.ts:195` |
+| DELETE | `/api/database-connections/:id/db/:db/tables/:table/columns/:column` | change / drop a column | `db-manager-routes.ts:206` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/create-sql` | the CREATE statement | `db-manager-routes.ts:156` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/indexes` | add an index | `db-manager-routes.ts:213` |
+| DELETE | `/api/database-connections/:id/db/:db/tables/:table/indexes/:index` | drop an index | `db-manager-routes.ts:220` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/rows` | browse / insert / update / delete rows (conflict-checked) | `db-row-routes.ts:59` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/rows` | browse / insert / update / delete rows (conflict-checked) | `db-manager-routes.ts:229` |
+| PATCH | `/api/database-connections/:id/db/:db/tables/:table/rows` | browse / insert / update / delete rows (conflict-checked) | `db-manager-routes.ts:236` |
+| DELETE | `/api/database-connections/:id/db/:db/tables/:table/rows` | browse / insert / update / delete rows (conflict-checked) | `db-manager-routes.ts:249` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/truncate` | empty a table | `db-manager-routes.ts:181` |
+| GET | `/api/database-connections/:id/db/:db/users` | list / create users or roles | `db-manager-routes.ts:317` |
+| POST | `/api/database-connections/:id/db/:db/users` | list / create users or roles | `db-manager-routes.ts:321` |
+| DELETE | `/api/database-connections/:id/db/:db/users/:name` | drop a user | `db-manager-routes.ts:329` |
+| POST | `/api/database-connections/:id/db/:db/users/:name/grant` | grant privileges | `db-manager-routes.ts:338` |
+| POST | `/api/database-connections/:id/db/:db/users/:name/revoke` | revoke privileges | `db-manager-routes.ts:338` |
+| GET | `/api/database-connections/:id/db/:db/objects` | list / save routines, events and triggers | `db-object-routes.ts:55` |
+| POST | `/api/database-connections/:id/db/:db/objects` | list / save routines, events and triggers | `db-object-routes.ts:66` |
+| GET | `/api/database-connections/:id/db/:db/objects/definition` | an object's definition | `db-object-routes.ts:59` |
+| POST | `/api/database-connections/:id/db/:db/objects/drop` | drop an object | `db-object-routes.ts:74` |
+| PATCH | `/api/database-connections/:id/db/:db/objects/events/:name` | turn an event on or off | `db-object-routes.ts:89` |
+| POST | `/api/database-connections/:id/db/:db/objects/run` | run a routine | `db-object-routes.ts:82` |
+| GET | `/api/database-connections/:id/db/:db/relations` | every foreign key, for the designer | `db-object-routes.ts:98` |
+| GET | `/api/database-connections/:id/db/:db/search` | search every table for words | `db-row-routes.ts:132` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/advice` | distinct and missing values per column, with a suggested type | `db-row-routes.ts:126` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/columns/:column/move` | move a column (MySQL) | `db-object-routes.ts:145` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/copy` | copy a table | `db-object-routes.ts:137` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/foreign-keys` | add a foreign key | `db-object-routes.ts:102` |
+| DELETE | `/api/database-connections/:id/db/:db/tables/:table/foreign-keys/:key` | drop a foreign key | `db-object-routes.ts:110` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/maintenance` | check, analyze, optimize or repair a table | `db-object-routes.ts:130` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/options` | read / change a table's engine, collation, comment and counter | `db-object-routes.ts:118` |
+| PATCH | `/api/database-connections/:id/db/:db/tables/:table/options` | read / change a table's engine, collation, comment and counter | `db-object-routes.ts:122` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/privileges` | who may do what on a table; grant or revoke | `db-object-routes.ts:154` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/privileges` | who may do what on a table; grant or revoke | `db-object-routes.ts:158` |
+| PATCH | `/api/database-connections/:id/db/:db/tables/:table/rows/batch` | save many rows, or insert many, all or nothing | `db-row-routes.ts:96` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/rows/batch` | save many rows, or insert many, all or nothing | `db-row-routes.ts:105` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/rows/count` | how many rows match | `db-row-routes.ts:66` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/rows/groups` | distinct values of a column with their counts | `db-row-routes.ts:73` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/rows/lookup` | rows of a linked table, to pick a key from | `db-row-routes.ts:89` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/rows/replace` | preview / run find and replace in a column | `db-row-routes.ts:112` |
+| POST | `/api/database-connections/:id/db/:db/tables/:table/rows/replace` | preview / run find and replace in a column | `db-row-routes.ts:119` |
+| GET | `/api/database-connections/:id/db/:db/tables/:table/rows/totals` | column totals over the matching rows | `db-row-routes.ts:81` |
+| POST | `/api/database-connections/:id/server/databases/:name/operate` | rename, copy or change the collation of a database | `db-server-routes.ts:133` |
+| GET | `/api/database-connections/:id/server/export` | stream a dump of several databases | `db-server-routes.ts:145` |
+| POST | `/api/database-connections/:id/server/import` | run a SQL script on the server | `db-server-routes.ts:155` |
+| GET | `/api/database-connections/:id/server/lists/:list` | charsets, engines, plugins or replication | `db-server-routes.ts:79` |
+| GET | `/api/database-connections/:id/server/overview` | version, address, uptime and databases with sizes | `db-server-routes.ts:48` |
+| DELETE | `/api/database-connections/:id/server/processes/:pid` | stop a process | `db-server-routes.ts:59` |
+| POST | `/api/database-connections/:id/server/sql` | run SQL with no database chosen | `db-server-routes.ts:87` |
+| GET | `/api/database-connections/:id/server/status` | counters and running processes | `db-server-routes.ts:55` |
+| GET | `/api/database-connections/:id/server/users` | list / create accounts | `db-server-routes.ts:96` |
+| POST | `/api/database-connections/:id/server/users` | list / create accounts | `db-server-routes.ts:100` |
+| PATCH | `/api/database-connections/:id/server/users/:name` | change / drop an account | `db-server-routes.ts:108` |
+| DELETE | `/api/database-connections/:id/server/users/:name` | change / drop an account | `db-server-routes.ts:121` |
+| GET | `/api/database-connections/:id/server/variables` | server variables | `db-server-routes.ts:66` |
+| PUT | `/api/database-connections/:id/server/variables/:name` | change a server variable | `db-server-routes.ts:70` |
 
 ### Public sites
 
@@ -456,7 +496,7 @@ Defined in `packages/protocol/src/rpc.ts`, served by `apps/server/src/ws.ts`. Ge
 | `public-routes.ts` | `registerPublicRoutes`, `publicUrl`, `rewriteUploadUrls` | public sites |
 | `database-connections.ts`, `database-routes.ts`, `database-probe.ts` | **`DatabaseConnectionService`**, `registerDatabaseRoutes`, `probe` | saved servers |
 | `db-manager/*` | `adapterFor`, **`MysqlAdapter`**, **`PostgresAdapter`**, `withMysql`, `withPostgres`, `splitStatements`, `quoteIdent`, `quoteLiteral`, `columnDdl`, `parseCsv`, `serializeCell`, errors (`DbConnectError`, `DbQueryError`, `RowConflictError`, `DbRefusal`) | database manager |
-| `db-manager-routes.ts` | `registerDbManagerRoutes` | manager routes |
+| `db-manager-routes.ts`, `db-row-routes.ts`, `db-object-routes.ts`, `db-server-routes.ts`, `db-access.ts` | `registerDbManagerRoutes` and one register function per file | manager routes: tables, rows, objects, the server; the access check they share |
 | `dev-database.ts` | `ensureDevDatabase`, `databaseUrl`, `writeDatabaseUrl`, `ensureProjectInfo`, `readProjectKnowledge`, `renderContext` | dev DBs, `.ucch` knowledge |
 | `storage.ts` | **`StorageService`**, `directoryBytes` | disk usage |
 | `project-stats.ts` | `recomputeProjectStats`, `turnFailed` | stats projection |

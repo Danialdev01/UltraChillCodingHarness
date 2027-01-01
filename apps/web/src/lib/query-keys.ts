@@ -38,7 +38,7 @@ export const qk = {
   },
   database: {
     all: ["database"] as const,
-    databases: (connectionId: string) => ["database", "databases", connectionId] as const,
+    overview: (connectionId: string) => ["database", "overview", connectionId] as const,
     tables: (connectionId: string, db: string) => ["database", "tables", connectionId, db] as const,
   },
   sessions: {

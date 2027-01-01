@@ -107,6 +107,11 @@ export interface TableSummary {
   rowEstimate: number | null;
   sizeBytes: number | null;
   comment: string | null;
+  /** Storage engine (MySQL); null where there is no such thing. */
+  engine: string | null;
+  collation: string | null;
+  /** Allocated but unused space, which optimising gives back. */
+  overheadBytes: number | null;
 }
 
 export interface ColumnInfo {
@@ -149,6 +154,8 @@ export interface TableDetail {
   primaryKey: string[];
   indexes: IndexInfo[];
   foreignKeys: ForeignKeyInfo[];
+  /** False for the MySQL engines that cannot undo a half-done batch (MyISAM and friends). */
+  transactional: boolean;
 }
 
 export const RowsQuery = z.object({
@@ -160,6 +167,8 @@ export const RowsQuery = z.object({
   q: z.string().max(200).optional(),
   /** A raw WHERE fragment, run as-is under the user's own credentials. */
   where: z.string().max(2000).optional(),
+  /** A `GridQuery` as JSON, in place of everything above: stacked sorts and typed filters. */
+  query: z.string().max(6000).optional(),
 });
 export type RowsQuery = z.infer<typeof RowsQuery>;
 
@@ -174,6 +183,9 @@ export interface RowPage {
   exact: boolean;
   page: number;
   pageSize: number;
+  /** The SELECT that was run, with its values written in, and how long it took. */
+  sql: string;
+  durationMs: number;
 }
 
 const CellRecord = z.record(z.string().max(64), CellSchema);
@@ -271,6 +283,8 @@ export const IndexSpec = z.object({
   name: Identifier,
   columns: z.array(ExistingName).min(1).max(16),
   unique: z.boolean().default(false),
+  /** `primary` and `fulltext` are kinds of their own; otherwise `unique` decides. */
+  kind: z.enum(["index", "primary", "fulltext"]).default("index"),
 });
 export type IndexSpec = z.infer<typeof IndexSpec>;
 
@@ -281,16 +295,20 @@ const QueryBool = z.union([
   z.enum(["0", "1", "true", "false"]).transform((v) => v === "1" || v === "true"),
 ]);
 
-export const ExportFormat = z.enum(["sql", "csv"]);
+export const ExportFormat = z.enum(["sql", "csv", "json"]);
 export type ExportFormat = z.infer<typeof ExportFormat>;
 
 export const ExportQuery = z.object({
   format: ExportFormat,
-  /** Comma-separated table names; all tables when absent. CSV needs exactly one. */
+  /** Comma-separated table names; all tables when absent. CSV and JSON need exactly one. */
   tables: z.string().max(4096).optional(),
   create: QueryBool.default(true),
   data: QueryBool.default(true),
   drop: QueryBool.default(false),
+  gzip: QueryBool.default(false),
+  /** A grid's `RowScope` as JSON, and the columns to keep: one table only. */
+  scope: z.string().max(6000).optional(),
+  columns: z.string().max(4096).optional(),
 });
 export type ExportQuery = z.infer<typeof ExportQuery>;
 
@@ -304,7 +322,7 @@ export type ImportQuery = z.infer<typeof ImportQuery>;
 
 export type ImportResult =
   | { format: "sql"; statements: number; executed: number; durationMs: number; failed?: { index: number; statement: string; error: string } }
-  | { format: "csv"; inserted: number; durationMs: number };
+  | { format: "csv" | "json"; inserted: number; durationMs: number };
 
 // --- Permissions -------------------------------------------------------------
 

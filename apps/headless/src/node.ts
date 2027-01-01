@@ -47,8 +47,15 @@ export interface HeadlessNodeOptions {
   maxDelayMs?: number;
 }
 
-/** Only a personal computer takes and gives work (plan17 D4): main drives a server itself. */
-const capabilitiesOf = (kind: NodeConfig["kind"]) => (kind === "personal" ? CAPABILITIES : CAPABILITIES.filter((name) => name !== NODE_FEATURES.delegate && name !== NODE_FEATURES.delegatePlace));
+/**
+ * Only a personal computer takes and gives work (plan17 D4): main drives a
+ * server itself. Only a server keeps main's processes: a personal computer
+ * refuses `proc.*` (`PERSONAL_SERVES`), so it must not announce `proc-attach`.
+ */
+export const capabilitiesOf = (kind: NodeConfig["kind"]) => {
+  const not: readonly string[] = kind === "personal" ? [NODE_FEATURES.procAttach] : [NODE_FEATURES.delegate, NODE_FEATURES.delegatePlace];
+  return CAPABILITIES.filter((name) => !not.includes(name));
+};
 
 export const CAPABILITIES = ["fs", "git", "proc", "pty", "bridge", "metrics", "creds", "backup", "console", "journal", "project-placement", "tcp", "devdb", ...Object.values(NODE_FEATURES)];
 

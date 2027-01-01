@@ -7,7 +7,7 @@ import type { DatabaseEngine, DatabaseConnectionSummary, DatabaseConnectionUpdat
 
 import { errorText } from "@/components/database/db-context"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { PasswordInput } from "@/components/ui/password-input"
@@ -22,14 +22,17 @@ import { useInvalidate } from "@/lib/use-invalidate"
  * it starts empty and empty means "keep the one you have". Only what
  * changed is sent, and the server tests the result before keeping it.
  */
-export function ConnectionSettingsDialog({
+export function ConnectionSettingsForm({
   connection,
-  open,
-  onOpenChange,
+  onSaved,
+  onPending,
+  cancel,
 }: {
   connection: DatabaseConnectionSummary
-  open: boolean
-  onOpenChange: (open: boolean) => void
+  onSaved: () => void
+  onPending?: (pending: boolean) => void
+  /** Beside the submit button, in a dialog. */
+  cancel?: (pending: boolean) => React.ReactNode
 }) {
   const invalidate = useInvalidate()
   const [name, setName] = React.useState(connection.name)
@@ -39,22 +42,12 @@ export function ConnectionSettingsDialog({
   const [username, setUsername] = React.useState(connection.username)
   const [password, setPassword] = React.useState("")
   const [database, setDatabase] = React.useState(connection.database ?? "")
-  const [pending, setPending] = React.useState(false)
+  const [pending, setPendingState] = React.useState(false)
+  const setPending = (next: boolean) => {
+    setPendingState(next)
+    onPending?.(next)
+  }
   const [error, setError] = React.useState<string | null>(null)
-
-  // The stored values every time it opens, whatever was typed last time.
-  React.useEffect(() => {
-    if (!open) return
-    setName(connection.name)
-    setEngineState(connection.engine)
-    setHost(connection.host)
-    setPort(String(connection.port))
-    setUsername(connection.username)
-    setPassword("")
-    setDatabase(connection.database ?? "")
-    setPending(false)
-    setError(null)
-  }, [open, connection])
 
   // Switching engine moves the port along only while it is still a default.
   function setEngine(next: DatabaseEngine) {
@@ -81,12 +74,14 @@ export function ConnectionSettingsDialog({
     event.preventDefault()
     if (!valid) return
     const patch = changes()
-    if (Object.keys(patch).length === 0) return onOpenChange(false)
+    if (Object.keys(patch).length === 0) return onSaved()
     setPending(true)
     setError(null)
     try {
       await updateConnection(connection.id, patch)
-      onOpenChange(false)
+      setPending(false)
+      setPassword("")
+      onSaved()
       // The sidebar and the header name the connection from the shell's
       // lists; a fresh bootstrap re-reads them.
       invalidate(qk.bootstrap(), qk.connections.all)
@@ -97,16 +92,7 @@ export function ConnectionSettingsDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-lg">
         <form onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>Connection settings</DialogTitle>
-            <DialogDescription>
-              How {connection.name} is reached. Changes are tested against the server before they are kept.
-            </DialogDescription>
-          </DialogHeader>
-
           <div className="flex flex-col gap-4 py-4">
             <Field>
               <FieldLabel htmlFor="conn-name">Name</FieldLabel>
@@ -193,16 +179,43 @@ export function ConnectionSettingsDialog({
             )}
           </div>
 
-          <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" disabled={pending} />}>
-              Cancel
-            </DialogClose>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            {cancel?.(pending)}
             <Button type="submit" disabled={!valid || pending}>
               {pending && <Loader2Icon className="animate-spin" />}
               {pending ? "Testing…" : "Test and save"}
             </Button>
-          </DialogFooter>
+          </div>
         </form>
+  )
+}
+
+export function ConnectionSettingsDialog({
+  connection,
+  open,
+  onOpenChange,
+}: {
+  connection: DatabaseConnectionSummary
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const [pending, setPending] = React.useState(false)
+  return (
+    <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Connection settings</DialogTitle>
+          <DialogDescription>
+            How {connection.name} is reached. Changes are tested against the server before they are kept.
+          </DialogDescription>
+        </DialogHeader>
+        {/* The content unmounts on close, so each opening starts from what is stored. */}
+        <ConnectionSettingsForm
+          connection={connection}
+          onPending={setPending}
+          onSaved={() => onOpenChange(false)}
+          cancel={(busy) => <DialogClose render={<Button type="button" variant="outline" disabled={busy} />}>Cancel</DialogClose>}
+        />
       </DialogContent>
     </Dialog>
   )

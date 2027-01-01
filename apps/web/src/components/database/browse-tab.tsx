@@ -1,129 +1,117 @@
 "use client"
 
 import * as React from "react"
-import {
-  ArrowDownIcon,
-  ArrowUpIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  FilterIcon,
-  PencilIcon,
-  PlusIcon,
-  RefreshCwIcon,
-  SearchIcon,
-  Trash2Icon,
-  XIcon,
-} from "lucide-react"
-import { ROW_PAGE_SIZES } from "@ucch/protocol/plain"
-import type { Cell, RowPage, TableDetail } from "@ucch/protocol"
+import { useSearchParams } from "next/navigation"
+import { ROW_PAGE_SIZES, SEARCH_MODES } from "@ucch/protocol/plain"
+import type { Cell, TableDetail } from "@ucch/protocol"
 
-import { CellValue } from "@/components/database/cell-value"
-import { selectClass } from "@/components/database/column-form"
 import { ConfirmDialog } from "@/components/confirm-dialog"
-import { errorText, useDb, type Listing } from "@/components/database/db-context"
+import { BrowseFooter } from "@/components/database/browse-footer"
+import { BrowseMenu } from "@/components/database/browse-menu"
+import { BrowseToolbar } from "@/components/database/browse-toolbar"
+import { errorText, useDb } from "@/components/database/db-context"
+import { usePending } from "@/components/database/pending-store"
+import { RowDetail } from "@/components/database/row-detail"
 import { RowFormDialog } from "@/components/database/row-form-dialog"
+import { SelectionToolbar } from "@/components/database/selection-toolbar"
+import { SqlBar } from "@/components/database/sql-bar"
+import { useTableRows } from "@/components/database/use-table-rows"
+import { DataGrid } from "@/components/data-grid/data-grid"
+import { defaultLayout, readStored, reconcile, writeStored, type GridLayout } from "@/components/data-grid/layout"
+import { applyEdits, countPending, forgetPending, record, type Pending } from "@/components/data-grid/pending"
+import { clearedAsk, type FilterPanel } from "@/components/data-grid/panels"
+import { EVERYTHING, isFiltered, keepKnown, readViews, scopeOf, toggleSort, type GridAsk, type SavedView } from "@/components/data-grid/query"
+import type { CellEdit, GridRow } from "@/components/data-grid/types"
 import { TableRowsSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { RowConflict, deleteRows, fetchRows, insertRow, updateRow } from "@/lib/database-api"
-import { editText, isEditable, keyOf, parseCellInput, rowId } from "@/lib/db-cells"
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { deleteRows, insertRow, RowConflict, updateRow } from "@/lib/database-api"
+import { BatchConflictError, fetchTotals, lookupRows, saveRows } from "@/lib/database-tools-api"
 import { cn } from "@/lib/utils"
 
-interface Query {
-  page: number
-  pageSize: number
-  sort?: string
-  dir: "asc" | "desc"
-  q: string
-  where: string
+/** The server takes this many edits in one transaction, and this many keys in one delete. */
+const SAVE_MAX = 1000
+const DELETE_MAX = 500
+const PINNED_MAX = 20
+
+/** An edit somebody else got in ahead of: what was meant, and the row as it is now (null when it is gone). */
+interface Clash {
+  rowId: string
+  columns: string[]
+  row: Cell[] | null
+}
+
+const keyFrom = (rowId: string) => JSON.parse(rowId) as Record<string, Cell>
+
+/** Filters a link asked for: a search hit, or a record another row points to. */
+function askFromUrl(params: URLSearchParams, detail: TableDetail, sorts: unknown): GridAsk {
+  let filters: unknown = []
+  try {
+    filters = JSON.parse(params.get("filter") ?? "[]")
+  } catch {
+    /* a mangled link opens the table unfiltered */
+  }
+  const ask = { ...EVERYTHING, filters: Array.isArray(filters) ? filters : [], sorts: Array.isArray(sorts) ? sorts : [] } as GridAsk
+  const q = params.get("q")
+  const qMode = SEARCH_MODES.find((m) => m === params.get("match") && m !== "phrase")
+  return keepKnown(q ? { ...ask, q, ...(qMode ? { qMode } : {}) } : ask, detail.columns)
 }
 
 /**
- * An edit refused because somebody else changed the cell first: what this
- * tab meant to write, and the row as they left it.
- */
-interface Conflict {
-  key: Record<string, Cell>
-  column: string
-  index: number
-  mine: Cell
-  theirs: Cell[]
-}
-
-/** A cell being typed into: which row, which column, and the text so far. */
-interface Editing {
-  id: string
-  column: number
-  text: string
-}
-
-/**
- * The rows of a table, the way phpMyAdmin's Browse tab shows them: a page
- * at a time, sorted by whichever header was clicked, filtered by a quick
- * search or a WHERE clause of your own.
+ * The rows of a table: the data grid, and everything around it that a
+ * table's rows need -- filters, views, edits, conflicts, totals.
  *
- * Editing is in place: double-click a cell, type, Enter. The update names
- * the row by its primary key, which is why a table without one -- or a
- * view -- is read-only here; the note above the grid says so. After a
- * write the page is fetched again rather than patched, so what is shown
- * is what the engine kept, defaults and triggers included.
+ * One cell typed into is saved at once; anything that writes many is held,
+ * marked, until Save, and then goes as one transaction. A row is named by
+ * its primary key, so a table without one, or a view, is read-only here.
  */
-export function BrowseTab({ table, detail }: { table: string; detail: TableDetail }) {
-  const { ref, change } = useDb()
-  const [query, setQuery] = React.useState<Query>({ page: 1, pageSize: 100, dir: "asc", q: "", where: "" })
-  const [qDraft, setQDraft] = React.useState("")
-  const [whereDraft, setWhereDraft] = React.useState("")
-  const [showWhere, setShowWhere] = React.useState(false)
-  const [data, setData] = React.useState<Listing<RowPage>>({ state: "loading" })
+export function BrowseTab({ table, detail, onOpenSql }: { table: string; detail: TableDetail; onOpenSql: (sql: string) => void }) {
+  const { ref, db, change } = useDb()
+  const params = useSearchParams()
+  const scope = `${ref.connectionId}/${db}/${table}`
+  const columns = detail.columns
+  const stored = React.useMemo(() => (readStored(scope) ?? {}) as { layout?: unknown; sorts?: unknown; views?: unknown; pageSize?: unknown }, [scope])
+
+  const [layoutState, setLayout] = React.useState<GridLayout>(() => reconcile(stored.layout, columns))
+  const layout = React.useMemo(() => reconcile(layoutState, columns), [layoutState, columns])
+  const [ask, setAsk] = React.useState<GridAsk>(() => askFromUrl(params, detail, stored.sorts))
+  const [views, setViews] = React.useState<SavedView[]>(() => readViews(stored.views))
+  const [view, setView] = React.useState<string | null>(null)
+  const [page, setPage] = React.useState(1)
+  const [pageSize, setPageSize] = React.useState<number>(() => ROW_PAGE_SIZES.find((n) => n === stored.pageSize) ?? 100)
   const [version, setVersion] = React.useState(0)
+  const reload = React.useCallback(() => setVersion((v) => v + 1), [])
+  React.useEffect(() => writeStored(scope, { layout, sorts: ask.sorts, views, pageSize }), [scope, layout, ask.sorts, views, pageSize])
+
+  const data = useTableRows({ ref, table, detail, ask, mode: layout.mode, groupBy: layout.groupBy, page, pageSize, version })
+  const readOnly = detail.tableType === "view" || detail.primaryKey.length === 0
+  const rows = React.useMemo(() => data.items.flatMap((i) => (i.kind === "row" ? [i.row] : [])), [data.items])
+
+  const [{ pending, history }, setDraft] = usePending(scope)
   const [selected, setSelected] = React.useState<Set<string>>(new Set())
-  const [editing, setEditing] = React.useState<Editing | null>(null)
+  const [expanded, setExpanded] = React.useState<Set<string>>(new Set())
+  const [pinned, setPinned] = React.useState<GridRow[]>([])
+  const [clashes, setClashes] = React.useState<Clash[]>([])
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [conflict, setConflict] = React.useState<Conflict | null>(null)
-  const [inserting, setInserting] = React.useState(false)
-  const [editingRow, setEditingRow] = React.useState<Cell[] | null>(null)
-  const [deleting, setDeleting] = React.useState<Record<string, Cell>[] | null>(null)
+  const [inserting, setInserting] = React.useState<{ template?: Cell[] } | null>(null)
+  const [editing, setEditing] = React.useState<GridRow | null>(null)
+  const [deleting, setDeleting] = React.useState<string[] | null>(null)
+  const [opened, setOpened] = React.useState<GridRow | null>(null)
+  const [filterFor, setFilterFor] = React.useState<React.ComponentProps<typeof FilterPanel>["start"] | null>(null)
+  const [full, setFull] = React.useState(false)
+  const [notice, setNotice] = React.useState("")
 
-  // A new table, or a new query, starts from a clean grid.
-  React.useEffect(() => {
-    setQuery({ page: 1, pageSize: 100, dir: "asc", q: "", where: "" })
-    setQDraft("")
-    setWhereDraft("")
+  /** A new question starts at its first page, with nothing ticked from the last one. */
+  const askFor = React.useCallback((next: GridAsk | ((ask: GridAsk) => GridAsk)) => {
+    setAsk(next)
+    setPage(1)
     setSelected(new Set())
-    setEditing(null)
-    setError(null)
-    setConflict(null)
-  }, [table])
+  }, [])
 
-  React.useEffect(() => {
-    let cancelled = false
-    setData((prev) => (prev.state === "loaded" ? prev : { state: "loading" }))
-    fetchRows(ref, table, {
-      page: query.page,
-      pageSize: query.pageSize,
-      sort: query.sort,
-      dir: query.dir,
-      q: query.q || undefined,
-      where: query.where || undefined,
-    })
-      .then((page) => {
-        if (cancelled) return
-        setData({ state: "loaded", data: page })
-        setSelected(new Set())
-      })
-      .catch((caught) => !cancelled && setData({ state: "failed", error: errorText(caught, "Could not read the rows.") }))
-    return () => {
-      cancelled = true
-    }
-  }, [ref, table, query, version])
-
-  const reload = () => setVersion((v) => v + 1)
-
-  // Rows changed in another tab. Held while something here is mid-edit or
-  // selected -- a refetch would drop it -- and taken as soon as it is not.
-  const busyHere =
-    editing !== null || editingRow !== null || deleting !== null || conflict !== null || selected.size > 0
+  // Rows changed in another tab. Held while something here is unfinished --
+  // a refetch would pull the row out from under it -- and taken afterwards.
+  const busyHere = editing !== null || deleting !== null || inserting !== null || clashes.length > 0 || selected.size > 0 || pending.size > 0
   const [behind, setBehind] = React.useState(false)
   React.useEffect(() => {
     if (change && (change.table === table || change.table === "")) setBehind(true)
@@ -131,382 +119,390 @@ export function BrowseTab({ table, detail }: { table: string; detail: TableDetai
   React.useEffect(() => {
     if (!behind || busyHere) return
     setBehind(false)
-    setVersion((v) => v + 1)
-  }, [behind, busyHere])
+    reload()
+  }, [behind, busyHere, reload])
 
-  const page = data.state === "loaded" ? data.data : null
-  const columns = page?.columns ?? detail.columns
-  const primaryKey = page?.primaryKey ?? detail.primaryKey
-  const readOnly = page ? page.readOnly : detail.tableType === "view" || detail.primaryKey.length === 0
+  // Pinned rows are read by key: they may not be on the page shown.
+  const pinnedIds = pinned.map((r) => r.id).join("\n")
+  React.useEffect(() => {
+    if (!pinnedIds || version === 0) return
+    let cancelled = false
+    const ids = pinnedIds.split("\n")
+    lookupRows(ref, table, ids.map(keyFrom))
+      .then((found) => !cancelled && setPinned(ids.flatMap((id, i) => (found[i] ? [{ id, cells: found[i] }] : []))))
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [ref, table, version, pinnedIds])
 
-  function sortBy(column: string) {
-    setQuery((q) => ({
-      ...q,
-      page: 1,
-      sort: column,
-      dir: q.sort === column && q.dir === "asc" ? "desc" : "asc",
-    }))
+  // --- totals ----------------------------------------------------------------------
+
+  const wanted = Object.entries(layout.totals)
+  const totalsKey = JSON.stringify([wanted, scopeOf(ask)])
+  const [totals, setTotals] = React.useState<{ key: string; values: Map<string, Cell | undefined> } | null>(null)
+  React.useEffect(() => {
+    const [list, where] = JSON.parse(totalsKey) as [typeof wanted, ReturnType<typeof scopeOf>]
+    if (list.length === 0) return setTotals(null)
+    const controller = new AbortController()
+    setTotals({ key: totalsKey, values: new Map(list.map(([name]) => [name, undefined])) })
+    fetchTotals(ref, table, list.map(([column, fn]) => ({ column, fn })), where, controller.signal)
+      .then((values) => setTotals({ key: totalsKey, values: new Map(list.map(([name], i) => [name, values[i] ?? null])) }))
+      .catch((caught) => {
+        if (!controller.signal.aborted) setError(errorText(caught, "Could not add up the columns."))
+      })
+    return () => controller.abort()
+  }, [ref, table, totalsKey, version])
+
+  // --- edits -------------------------------------------------------------------------
+
+  const cellOf = React.useCallback(
+    (rowId: string, column: string): Cell | undefined => {
+      const row = rows.find((r) => r.id === rowId)
+      const index = columns.findIndex((c) => c.name === column)
+      return row && index !== -1 ? (row.cells[index] ?? null) : undefined
+    },
+    [rows, columns],
+  )
+  const setPending = (next: Pending) => setDraft((d) => ({ pending: next, history: record(d.history, { kind: "pending", before: d.pending, after: next }) }))
+
+  function editRange(edits: CellEdit[], what: string) {
+    if (readOnly) return
+    const next = applyEdits(pending, edits, cellOf)
+    setPending(next)
+    setNotice(`${what} ${edits.length} cell${edits.length === 1 ? "" : "s"}. Save to write them to the database.`)
   }
 
-  function applyFilters(event?: React.FormEvent) {
-    event?.preventDefault()
-    setQuery((q) => ({ ...q, page: 1, q: qDraft.trim(), where: whereDraft.trim() }))
-  }
-
-  async function commitEdit() {
-    if (!editing || !page || saving) return
-    const rowIndex = page.rows.findIndex((row, i) => rowId(row, columns, primaryKey, i) === editing.id)
-    const row = page.rows[rowIndex]
-    const column = columns[editing.column]
-    if (!row || !column) return setEditing(null)
-    const next = parseCellInput(editing.text, column)
-    const before = row[editing.column] ?? null
-    if (before === next || (before !== null && next !== null && String(before) === String(next))) return setEditing(null)
-    setSaving(true)
+  async function editCell(edit: CellEdit): Promise<boolean> {
+    // A cell already waiting stays with the others: saving it alone would split the batch.
+    if (pending.get(edit.rowId)?.has(edit.column)) {
+      setPending(applyEdits(pending, [edit], cellOf))
+      return true
+    }
+    const before = cellOf(edit.rowId, edit.column)
+    if (before === undefined) return true
+    const key = keyFrom(edit.rowId)
     setError(null)
-    const key = keyOf(row, columns, primaryKey)
     try {
-      // With what the cell showed: if somebody changed it since, the
-      // engine matches no row and this is a conflict, not an overwrite.
-      await updateRow(ref, table, key, { [column.name]: next }, { [column.name]: before })
-      setEditing(null)
+      // With what the cell showed: if somebody changed it since, this is a conflict, not an overwrite.
+      await updateRow(ref, table, key, { [edit.column]: edit.value }, { [edit.column]: before })
+      setDraft((d) => ({ ...d, history: record(d.history, { kind: "saved", rowId: edit.rowId, key, column: edit.column, before, after: edit.value }) }))
       reload()
+      return true
     } catch (caught) {
       if (caught instanceof RowConflict) {
-        setEditing(null)
-        setConflict({ key, column: column.name, index: editing.column, mine: next, theirs: caught.row })
+        setPending(applyEdits(pending, [edit], cellOf))
+        setClashes([{ rowId: edit.rowId, columns: [edit.column], row: caught.row }])
+        return true
+      }
+      setError(errorText(caught))
+      return false
+    }
+  }
+
+  async function travel(back: boolean) {
+    const from = back ? history.done : history.undone
+    const last = from.at(-1)
+    if (!last || saving) return
+    const moved = back
+      ? { done: history.done.slice(0, -1), undone: [...history.undone, last] }
+      : { done: [...history.done, last], undone: history.undone.slice(0, -1) }
+    if (last.kind === "pending") {
+      setDraft(() => ({ pending: back ? last.before : last.after, history: moved }))
+      return
+    }
+    const [now, then] = back ? [last.after, last.before] : [last.before, last.after]
+    setSaving(true)
+    setError(null)
+    try {
+      // Changing a key column renamed the row, so it is found by what the key is now.
+      const key = last.column in last.key ? { ...last.key, [last.column]: now } : last.key
+      await updateRow(ref, table, key, { [last.column]: then }, { [last.column]: now })
+      setDraft((d) => ({ ...d, history: moved }))
+      reload()
+    } catch (caught) {
+      setError(caught instanceof RowConflict ? `Cannot ${back ? "undo" : "redo"}: ${last.column} has been changed since.` : errorText(caught))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function save() {
+    setSaving(true)
+    setError(null)
+    setClashes([])
+    const entries = [...pending].slice(0, SAVE_MAX)
+    try {
+      await saveRows(
+        ref,
+        table,
+        entries.map(([rowId, cells]) => ({
+          key: keyFrom(rowId),
+          values: Object.fromEntries([...cells].map(([name, c]) => [name, c.value])),
+          original: Object.fromEntries([...cells].map(([name, c]) => [name, c.original])),
+        })),
+      )
+      const saved = new Set(entries.map(([id]) => id))
+      setDraft((d) => ({ pending: new Map([...d.pending].filter(([id]) => !saved.has(id))), history: forgetPending(d.history) }))
+      setNotice(`Saved ${entries.length} row${entries.length === 1 ? "" : "s"}.`)
+      reload()
+    } catch (caught) {
+      if (caught instanceof BatchConflictError) {
+        setClashes(caught.conflicts.map((c) => ({ rowId: entries[c.index]![0], columns: [...entries[c.index]![1].keys()], row: c.row })))
       } else setError(errorText(caught))
     } finally {
       setSaving(false)
     }
   }
 
-  /** Keep the other person's value: their row goes on screen, this edit is dropped. */
-  function useTheirs() {
-    if (!conflict) return
-    setData((current) =>
-      current.state !== "loaded"
-        ? current
-        : {
-            state: "loaded",
-            data: {
-              ...current.data,
-              rows: current.data.rows.map((row) =>
-                JSON.stringify(keyOf(row, columns, primaryKey)) === JSON.stringify(conflict.key) ? conflict.theirs : row,
-              ),
-            },
-          },
-    )
-    setConflict(null)
-  }
-
-  /** Write this tab's value over theirs, knowingly. */
-  async function overwrite() {
-    if (!conflict) return
-    setSaving(true)
-    try {
-      await updateRow(ref, table, conflict.key, { [conflict.column]: conflict.mine })
-      setConflict(null)
-      reload()
-    } catch (caught) {
-      setConflict(null)
-      setError(errorText(caught))
-    } finally {
-      setSaving(false)
+  /** Settles every conflict one way: their values stay, or mine are checked against theirs and kept waiting. */
+  function settle(mine: boolean) {
+    const next = new Map(pending)
+    for (const clash of clashes) {
+      const cells = new Map(next.get(clash.rowId) ?? [])
+      for (const name of clash.columns) {
+        const cell = cells.get(name)
+        const theirs = clash.row?.[columns.findIndex((c) => c.name === name)] ?? null
+        if (mine && cell && clash.row) cells.set(name, { value: cell.value, original: theirs })
+        else cells.delete(name)
+      }
+      if (cells.size > 0) next.set(clash.rowId, cells)
+      else next.delete(clash.rowId)
+      if (clash.row) data.replaceRow(clash.rowId, clash.row)
     }
+    setDraft((d) => ({ pending: next, history: forgetPending(d.history) }))
+    setClashes([])
   }
 
-  function toggleAll(on: boolean) {
-    if (!page) return
-    setSelected(on ? new Set(page.rows.map((row, i) => rowId(row, columns, primaryKey, i))) : new Set())
+  function togglePin(row: GridRow) {
+    if (pinned.some((r) => r.id === row.id)) setPinned(pinned.filter((r) => r.id !== row.id))
+    else if (pinned.length >= PINNED_MAX) setError(`Up to ${PINNED_MAX} rows can be pinned.`)
+    else setPinned([...pinned, row])
   }
+  const toggleExpanded = React.useCallback(
+    (row: GridRow) =>
+      setExpanded((all) => {
+        const next = new Set(all)
+        if (!next.delete(row.id)) next.add(row.id)
+        return next
+      }),
+    [],
+  )
+  const unpin = React.useCallback((row: GridRow) => setPinned((all) => all.filter((r) => r.id !== row.id)), [])
+  const actions = React.useMemo(
+    () =>
+      readOnly
+        ? undefined
+        : { onEdit: setEditing, onDuplicate: (row: GridRow) => setInserting({ template: row.cells }), onDelete: (row: GridRow) => setDeleting([row.id]) },
+    [readOnly],
+  )
 
-  function keysOfSelected(): Record<string, Cell>[] {
-    if (!page) return []
-    return page.rows.filter((row, i) => selected.has(rowId(row, columns, primaryKey, i))).map((row) => keyOf(row, columns, primaryKey))
-  }
-
-  const total = page?.total ?? 0
-  const first = page ? (page.page - 1) * page.pageSize + 1 : 0
-  const last = page ? Math.min(page.page * page.pageSize, total) : 0
-  const lastPage = page ? Math.max(1, Math.ceil(total / page.pageSize)) : 1
+  const items = React.useMemo(() => data.items.flatMap((item) => (item.kind === "row" && expanded.has(item.row.id) ? [item, { kind: "detail" as const, row: item.row }] : [item])), [data.items, expanded])
+  const waiting = countPending(pending)
+  const total = data.page?.total ?? 0
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <form onSubmit={applyFilters} className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
-        <label className="bg-background text-muted-foreground border-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring flex h-8 w-56 items-center gap-1.5 rounded-lg border px-2 text-sm">
-          <SearchIcon className="size-3.5 shrink-0" />
-          <input
-            value={qDraft}
-            onChange={(e) => setQDraft(e.target.value)}
-            placeholder="Search text columns"
-            className="text-foreground min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-            spellCheck={false}
-          />
-          {qDraft && (
-            <button
-              type="button"
-              onClick={() => {
-                setQDraft("")
-                setQuery((q) => ({ ...q, page: 1, q: "" }))
-              }}
-              className="hover:text-foreground"
-            >
-              <XIcon className="size-3.5" />
-              <span className="sr-only">Clear search</span>
-            </button>
-          )}
-        </label>
-        <Button type="button" variant={showWhere || query.where ? "secondary" : "outline"} size="sm" onClick={() => setShowWhere((s) => !s)}>
-          <FilterIcon />
-          WHERE
-        </Button>
-        {showWhere && (
-          <Input
-            value={whereDraft}
-            onChange={(e) => setWhereDraft(e.target.value)}
-            placeholder="status = 'open' AND total > 100"
-            className="h-8 min-w-64 flex-1 font-mono text-xs"
-            spellCheck={false}
-            autoFocus
-          />
-        )}
-        <Button type="submit" variant="outline" size="sm">
-          Apply
-        </Button>
-        <div className="ml-auto flex items-center gap-1">
-          {selected.size > 0 && !readOnly && (
-            <Button type="button" variant="destructive" size="sm" onClick={() => setDeleting(keysOfSelected())}>
-              <Trash2Icon />
-              Delete {selected.size}
-            </Button>
-          )}
-          <Button type="button" variant="ghost" size="icon-sm" onClick={reload} title="Refresh">
-            <RefreshCwIcon className={cn(data.state === "loading" && "animate-spin")} />
-            <span className="sr-only">Refresh</span>
-          </Button>
-          {detail.tableType === "table" && (
-            <Button type="button" size="sm" onClick={() => setInserting(true)}>
-              <PlusIcon />
-              Insert
-            </Button>
-          )}
-        </div>
-      </form>
+    <div className={cn("bg-background flex min-h-0 flex-1 flex-col", full && "fixed inset-0 z-40")}>
+      <BrowseToolbar
+        table={table}
+        detail={detail}
+        ask={ask}
+        onAsk={askFor}
+        layout={layout}
+        onLayout={setLayout}
+        views={views}
+        onViews={setViews}
+        view={view}
+        onView={setView}
+        total={data.page && !data.loading ? { total, exact: data.page.exact } : null}
+        version={version}
+        rows={rows}
+        filterFor={filterFor}
+        onFilterFor={setFilterFor}
+        full={full}
+        onFull={setFull}
+        loading={data.loading}
+        onRefresh={reload}
+        onReset={() => {
+          setLayout(defaultLayout(columns))
+          setView(null)
+          askFor(EVERYTHING)
+        }}
+        onInsert={detail.tableType === "table" ? () => setInserting({}) : undefined}
+      />
 
-      {conflict && (
+      {layout.showSql && data.page && <SqlBar page={data.page} onEdit={onOpenSql} />}
+
+      {clashes.length > 0 && (
         <div role="alert" className="bg-warning/10 flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
           <p className="min-w-0 flex-1">
-            Someone else changed <span className="font-medium">{conflict.column}</span> in this row to{" "}
-            <CellValue cell={conflict.theirs[conflict.index] ?? null} className="font-mono" />{" "}
-            while you were editing it.
+            Someone else changed{" "}
+            {clashes.length === 1 ? (
+              <>
+                <span className="font-medium">{clashes[0]!.columns.join(", ")}</span> in a row you edited{clashes[0]!.row ? "" : ", or deleted the row"}
+              </>
+            ) : (
+              `${clashes.length} of the rows you edited`
+            )}
+            . Nothing was saved.
           </p>
-          <Button variant="outline" size="sm" className="h-6 text-xs" onClick={useTheirs} disabled={saving}>
+          <Button variant="outline" size="xs" onClick={() => settle(false)}>
             Use theirs
           </Button>
-          <Button variant="outline" size="sm" className="h-6 text-xs" onClick={() => void overwrite()} disabled={saving}>
-            Overwrite
+          <Button variant="outline" size="xs" onClick={() => settle(true)}>
+            Keep mine
           </Button>
         </div>
       )}
-
-      {(error || readOnly) && (
-        <div className="shrink-0 border-b px-3 py-1.5 text-xs">
-          {error ? (
-            <p role="alert" className="text-destructive">
-              {error}
-            </p>
+      {(error ?? data.error ?? (readOnly || null)) !== null && (
+        <div className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs">
+          {error || data.error ? (
+            <>
+              <p role="alert" className="text-destructive min-w-0 flex-1">
+                {error ?? data.error}
+              </p>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setError(null)
+                  if (data.error) reload()
+                }}
+              >
+                {data.error ? "Retry" : "Dismiss"}
+              </Button>
+            </>
           ) : (
-            <p className="text-muted-foreground">
-              {detail.tableType === "view" ? "A view: rows can be read but not edited." : "No primary key, so rows cannot be edited or deleted in place."}
-            </p>
+            <p className="text-muted-foreground">{detail.tableType === "view" ? "A view: rows can be read but not edited." : "No primary key, so rows cannot be edited or deleted in place."}</p>
           )}
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto">
-        {data.state === "failed" ? (
-          <div className="p-4">
-            <p role="alert" className="text-destructive text-sm">
-              {data.error}
-            </p>
-            <Button variant="outline" size="sm" className="mt-2" onClick={reload}>
-              Retry
-            </Button>
-          </div>
-        ) : data.state === "loading" && !page ? (
-          <TableRowsSkeleton />
-        ) : page && page.rows.length === 0 ? (
-          <p className="text-muted-foreground p-4 text-sm">{query.q || query.where ? "No rows match." : "This table is empty."}</p>
-        ) : page ? (
-          <table className="w-max min-w-full border-separate border-spacing-0 text-xs">
-            <thead className="bg-background sticky top-0 z-10">
-              <tr>
-                {!readOnly && (
-                  <th className="border-b px-2 py-1.5">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all rows on this page"
-                      className="accent-ucch-active size-3.5 align-middle"
-                      checked={selected.size > 0 && selected.size === page.rows.length}
-                      onChange={(e) => toggleAll(e.target.checked)}
-                    />
-                  </th>
-                )}
-                {columns.map((column) => (
-                  <th key={column.name} className="border-b px-0 text-left font-medium">
-                    <button
-                      type="button"
-                      onClick={() => sortBy(column.name)}
-                      className="hover:bg-muted/60 flex h-8 w-full items-center gap-1 px-2 text-left whitespace-nowrap"
-                      title={column.type}
-                    >
-                      <span className={cn(column.primary && "underline decoration-warning decoration-2 underline-offset-2")}>
-                        {column.name}
-                        {column.primary && <span className="sr-only"> (primary key)</span>}
-                      </span>
-                      {query.sort === column.name &&
-                        (query.dir === "asc" ? <ArrowUpIcon className="size-3 shrink-0" /> : <ArrowDownIcon className="size-3 shrink-0" />)}
-                    </button>
-                  </th>
-                ))}
-                {!readOnly && <th className="border-b" />}
-              </tr>
-            </thead>
-            <tbody className={cn(data.state === "loading" && "opacity-60")}>
-              {page.rows.map((row, index) => {
-                const id = rowId(row, columns, primaryKey, index)
-                const isSelected = selected.has(id)
-                return (
-                  <tr key={id} className={cn("group/row", isSelected ? "bg-ucch-active-bg" : "hover:bg-muted/40")}>
-                    {!readOnly && (
-                      <td className="border-b px-2 py-1 align-top">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select row ${index + 1}`}
-                          className="accent-ucch-active size-3.5 align-middle"
-                          checked={isSelected}
-                          onChange={(e) => {
-                            const next = new Set(selected)
-                            if (e.target.checked) next.add(id)
-                            else next.delete(id)
-                            setSelected(next)
-                          }}
-                        />
-                      </td>
-                    )}
-                    {columns.map((column, c) => {
-                      const cell = row[c] ?? null
-                      const isEditing = editing?.id === id && editing.column === c
-                      return (
-                        <td
-                          key={column.name}
-                          className={cn("max-w-md border-b px-2 py-1 align-top whitespace-nowrap", isEditing && "p-0")}
-                          onDoubleClick={() => {
-                            if (readOnly || column.generated || !isEditable(cell)) return
-                            setEditing({ id, column: c, text: editText(cell) })
-                          }}
-                        >
-                          {isEditing ? (
-                            <input
-                              autoFocus
-                              value={editing.text}
-                              disabled={saving}
-                              onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-                              onBlur={() => void commitEdit()}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault()
-                                  void commitEdit()
-                                } else if (e.key === "Escape") {
-                                  e.preventDefault()
-                                  setEditing(null)
-                                }
-                              }}
-                              className="bg-background ring-ucch-active h-full min-w-32 px-2 py-1 font-mono text-xs ring-2 outline-none ring-inset"
-                            />
-                          ) : (
-                            <CellValue cell={cell} />
-                          )}
-                        </td>
-                      )
-                    })}
-                    {!readOnly && (
-                      <td className="border-b px-1 py-0.5 align-top">
-                        <span className="flex opacity-0 group-hover/row:opacity-100 focus-within:opacity-100">
-                          <Button variant="ghost" size="icon-xs" title="Edit row" onClick={() => setEditingRow(row)}>
-                            <PencilIcon />
-                            <span className="sr-only">Edit row {index + 1}</span>
-                          </Button>
-                          <Button variant="ghost" size="icon-xs" title="Delete row" onClick={() => setDeleting([keyOf(row, columns, primaryKey)])}>
-                            <Trash2Icon />
-                            <span className="sr-only">Delete row {index + 1}</span>
-                          </Button>
-                        </span>
-                      </td>
-                    )}
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        ) : null}
-      </div>
-
-      <div className="text-muted-foreground flex h-10 shrink-0 items-center gap-3 border-t px-3 text-xs">
-        {page && (
-          <span className="tabular-nums">
-            {page.rows.length === 0 ? "0 rows" : `${first.toLocaleString()}–${last.toLocaleString()} of ${page.exact ? "" : "~"}${total.toLocaleString()}`}
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-1">
-          <select
-            aria-label="Rows per page"
-            value={query.pageSize}
-            onChange={(e) => setQuery((q) => ({ ...q, page: 1, pageSize: Number(e.target.value) }))}
-            className={cn(selectClass, "h-7 text-xs")}
-          >
-            {ROW_PAGE_SIZES.map((n) => (
-              <option key={n} value={n}>
-                {n} / page
-              </option>
-            ))}
-          </select>
-          <Button variant="ghost" size="icon-sm" disabled={query.page <= 1} onClick={() => setQuery((q) => ({ ...q, page: q.page - 1 }))}>
-            <ChevronLeftIcon />
-            <span className="sr-only">Previous page</span>
-          </Button>
-          <span className="tabular-nums">
-            {query.page} / {lastPage}
-          </span>
-          <Button variant="ghost" size="icon-sm" disabled={query.page >= lastPage} onClick={() => setQuery((q) => ({ ...q, page: q.page + 1 }))}>
-            <ChevronRightIcon />
-            <span className="sr-only">Next page</span>
-          </Button>
+      {data.page === null && !data.error ? (
+        <TableRowsSkeleton rows={12} />
+      ) : (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <DataGrid
+            key={`${layout.mode}/${layout.groupBy ?? ""}`}
+            label={table}
+            columns={columns}
+            items={items}
+            layout={layout}
+            onLayout={setLayout}
+            sorts={ask.sorts}
+            onSort={(column, add) => askFor((a) => ({ ...a, sorts: toggleSort(a.sorts, column, add) }))}
+            onSortTo={(column, dir) => askFor((a) => ({ ...a, sorts: [{ column, dir }] }))}
+            onFilterColumn={setFilterFor}
+            canAggregate
+            onEditCell={readOnly ? undefined : editCell}
+            onEditRange={readOnly ? undefined : editRange}
+            onUndo={() => void travel(true)}
+            onRedo={() => void travel(false)}
+            pending={pending}
+            selected={selected}
+            onSelected={setSelected}
+            pinnedRows={pinned}
+            onUnpin={unpin}
+            expanded={expanded}
+            onExpand={toggleExpanded}
+            renderDetail={(row) => <RowDetail detail={detail} cells={row.cells} />}
+            actions={actions}
+            onOpenRow={setOpened}
+            onGroup={data.toggleGroup}
+            onMore={(id) => data.readGroup(Number(id))}
+            onEnd={data.canScroll ? data.loadMore : undefined}
+            totals={totals?.values}
+            dim={data.loading}
+            menu={(target) => (
+              <BrowseMenu
+                target={target}
+                readOnly={readOnly}
+                pinned={pinned.some((r) => r.id === target.row.id)}
+                onFilter={(filter) => askFor((a) => ({ ...a, filters: [...a.filters, filter].slice(-10) }))}
+                onSetNull={() => editRange(target.cells.filter((c) => columns.find((x) => x.name === c.column)?.nullable).map((c) => ({ ...c, value: null })), "Cleared")}
+                onEdit={() => setEditing(target.row)}
+                onDuplicate={() => setInserting({ template: target.row.cells })}
+                onPin={() => togglePin(target.row)}
+                onExpand={() => toggleExpanded(target.row)}
+                onDelete={() => setDeleting([target.row.id])}
+              />
+            )}
+          />
+          {items.length === 0 && !data.loading && !data.error && (
+            <div className="pointer-events-none absolute inset-x-0 top-20 flex flex-col items-center gap-2 text-sm">
+              <p className="text-muted-foreground">{isFiltered(ask) ? "No rows match." : "This table is empty."}</p>
+              {isFiltered(ask) && (
+                <Button variant="outline" size="sm" className="pointer-events-auto" onClick={() => askFor(clearedAsk)}>
+                  Clear filters
+                </Button>
+              )}
+            </div>
+          )}
+          {waiting === 0 && selected.size > 0 && (
+            <SelectionToolbar
+              table={table}
+              detail={detail}
+              rows={rows.filter((r) => selected.has(r.id))}
+              readOnly={readOnly}
+              onSet={(column, value) => editRange([...selected].map((rowId) => ({ rowId, column, value })), "Changed")}
+              onDelete={() => setDeleting([...selected])}
+              onClear={() => setSelected(new Set())}
+            />
+          )}
+          {waiting > 0 && (
+            <div role="status" className="bg-popover animate-in fade-in-0 slide-in-from-bottom-2 absolute bottom-4 left-1/2 z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-2 rounded-lg p-1.5 pl-3 text-xs shadow-lg ring-1 ring-foreground/10 motion-reduce:animate-none">
+              <span className="min-w-0">
+                <span className="font-medium tabular-nums">{waiting}</span> unsaved cell{waiting === 1 ? "" : "s"} in {pending.size} row{pending.size === 1 ? "" : "s"}
+                {!detail.transactional && <span className="text-warning block">This table’s engine cannot undo a batch that fails partway.</span>}
+                {pending.size > SAVE_MAX && <span className="text-muted-foreground block">Saved {SAVE_MAX.toLocaleString()} rows at a time.</span>}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={saving}
+                onClick={() => {
+                  setPending(new Map())
+                  setClashes([])
+                }}
+              >
+                Discard
+              </Button>
+              <Button size="sm" disabled={saving || clashes.length > 0} onClick={() => void save()}>
+                {saving ? "Saving…" : "Save"}
+              </Button>
+            </div>
+          )}
         </div>
-      </div>
+      )}
+      <span role="status" className="sr-only">
+        {notice}
+      </span>
+
+      <BrowseFooter data={data} layout={layout} onLayout={setLayout} page={page} onPage={setPage} pageSize={pageSize} onPageSize={(n) => (setPageSize(n), setPage(1))} shown={rows.length} />
 
       <RowFormDialog
-        open={inserting}
-        onOpenChange={setInserting}
+        open={inserting !== null}
+        onOpenChange={(open) => !open && setInserting(null)}
         detail={detail}
-        title={`Insert into ${table}`}
+        template={inserting?.template}
+        title={inserting?.template ? `Copy a row in ${table}` : `Insert into ${table}`}
         submitLabel="Insert"
         onSubmit={async (values) => {
           await insertRow(ref, table, values)
           reload()
         }}
       />
-      {editingRow && (
+      {editing && (
         <RowFormDialog
           open
-          onOpenChange={(open) => !open && setEditingRow(null)}
+          onOpenChange={(open) => !open && setEditing(null)}
           detail={detail}
-          row={editingRow}
+          row={editing.cells}
           title="Edit row"
           submitLabel="Save"
           onSubmit={async (values) => {
-            await updateRow(ref, table, keyOf(editingRow, columns, primaryKey), values)
+            const original = Object.fromEntries(Object.keys(values).map((name) => [name, editing.cells[columns.findIndex((c) => c.name === name)] ?? null]))
+            await updateRow(ref, table, keyFrom(editing.id), values, original)
             reload()
           }}
         />
@@ -514,15 +510,44 @@ export function BrowseTab({ table, detail }: { table: string; detail: TableDetai
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title={deleting && deleting.length > 1 ? `Delete ${deleting.length} rows?` : "Delete this row?"}
+        title={deleting && deleting.length > 1 ? `Delete ${deleting.length.toLocaleString()} rows?` : "Delete this row?"}
         description="Deleted rows cannot be brought back."
         confirmLabel="Delete"
         onConfirm={async () => {
-          if (!deleting) return
-          await deleteRows(ref, table, deleting)
+          const ids = deleting ?? []
+          for (let i = 0; i < ids.length; i += DELETE_MAX) await deleteRows(ref, table, ids.slice(i, i + DELETE_MAX).map(keyFrom))
+          const gone = new Set(ids)
+          setSelected((all) => new Set([...all].filter((id) => !gone.has(id))))
+          setPinned((all) => all.filter((r) => !gone.has(r.id)))
+          setDraft((d) => ({ pending: new Map([...d.pending].filter(([id]) => !gone.has(id))), history: forgetPending(d.history) }))
           reload()
         }}
       />
+      <Sheet open={opened !== null} onOpenChange={(open) => !open && setOpened(null)}>
+        <SheetContent side="bottom" className="max-h-[85svh] overflow-y-auto">
+          <SheetHeader>
+            <SheetTitle>Row</SheetTitle>
+          </SheetHeader>
+          {opened && (
+            <div className="flex flex-col gap-4 px-4 pb-6">
+              <RowDetail detail={detail} cells={opened.cells} single />
+              {!readOnly && (
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={() => (setEditing(opened), setOpened(null))}>
+                    Edit
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => (setInserting({ template: opened.cells }), setOpened(null))}>
+                    Copy
+                  </Button>
+                  <Button size="sm" variant="destructive" className="ml-auto" onClick={() => (setDeleting([opened.id]), setOpened(null))}>
+                    Delete
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </SheetContent>
+      </Sheet>
     </div>
   )
 }

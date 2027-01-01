@@ -75,3 +75,16 @@ export function ancestorsOf<T extends NoteNode>(notes: readonly T[], id: string)
 export function titleOrUntitled(title: string): string {
   return title.trim() || "Untitled";
 }
+
+/** Whether `id` is `ancestorId` or somewhere below it. */
+export function isUnder(notes: readonly Pick<NoteNode, "id" | "parentId">[], id: string, ancestorId: string): boolean {
+  const parentOf = new Map(notes.map((n) => [n.id, n.parentId]));
+  const seen = new Set<string>();
+  let current: string | null | undefined = id;
+  while (current && !seen.has(current)) {
+    if (current === ancestorId) return true;
+    seen.add(current);
+    current = parentOf.get(current);
+  }
+  return false;
+}

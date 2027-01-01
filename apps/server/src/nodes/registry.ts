@@ -221,7 +221,8 @@ export class NodeRegistry {
             if ((frame.kind ?? "server") !== node.kind) return refuse(NODE_CLOSE_AUTH, `this node is registered as ${node.kind}`);
             nodeId = frame.nodeId;
             version = frame.version;
-            features = frame.capabilities;
+            // A desktop never runs main's processes and refuses `proc.*`, yet older apps announce `proc-attach`.
+            features = node.kind === "personal" ? frame.capabilities.filter((name) => name !== NODE_FEATURES.procAttach) : frame.capabilities;
             answers = frame.capabilities.includes(NODE_FEATURES.ack);
             boxKey = frame.boxKey && frame.boxSig && verifyBoxKey(node.publicKey, frame.nodeId, frame.boxKey, frame.boxSig) ? frame.boxKey : null;
             nonce = randomBytes(32).toString("base64url");

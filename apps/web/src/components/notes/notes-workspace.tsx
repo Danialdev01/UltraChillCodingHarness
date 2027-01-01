@@ -3,7 +3,7 @@
 import * as React from "react"
 import dynamic from "next/dynamic"
 import { usePathname, useSearchParams } from "next/navigation"
-import { LibraryBigIcon } from "lucide-react"
+import { LibraryBigIcon, PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react"
 
 import { DocViewTabs } from "@/components/notes/doc-view-toggle"
 import { NoteEditor } from "@/components/notes/note-editor"
@@ -14,15 +14,10 @@ import { NoteBreadcrumb } from "@/components/notes/note-breadcrumb"
 import { NoteSearchDialog } from "@/components/notes/note-search-dialog"
 import { PresenceBadge } from "@/components/presence-badge"
 import { Skeleton } from "@/components/ui/skeleton"
-import {
-  NoteMoveConflictError,
-  createNote,
-  deleteNote,
-  fetchNote,
-  moveNote,
-  type Note,
-  type NoteSummary,
-} from "@/lib/notes-api"
+import { useNoteTree } from "@/components/notes/use-note-tree"
+import { Button } from "@/components/ui/button"
+import { isUnder } from "@/lib/note-tree"
+import { fetchNote, type Note, type NoteSummary } from "@/lib/notes-api"
 import {
   isOwnChange,
   othersAt,
@@ -32,15 +27,14 @@ import {
   useToast,
 } from "@/lib/realtime"
 import { DEFAULT_DOC_WIDTH, docMaxWidth, readDocWidth, watchDocWidth } from "@/lib/doc-width"
-import { docViewFromParam, noteHref, noteIdFromPath, type DocView } from "@/lib/sections"
-import { useCachedState } from "@/lib/queries/cached-state"
+import { DIAGRAM_KINDS, docViewFromParam, noteHref, noteIdFromPath, type DiagramKindId, type DocView } from "@/lib/sections"
 import { useProject } from "@/lib/queries/project"
-import { projectQueries } from "@/lib/queries/project-data"
 import { useWorkspaceHash } from "@/lib/workspace-context"
 import type { Project } from "@/lib/session"
 import { useTransitionRouter } from "@/lib/view-transitions"
 
-// The diagram editor (collab, yjs) and the environment variables table load only when their view is opened.
+// The diagram editor and the environment variables table load only when their view is opened.
+const DiagramEditor = dynamic(() => import("@/components/diagrams/diagram-editor").then((m) => m.DiagramEditor))
 const DiagramsView = dynamic(() => import("@/components/diagrams/diagrams-view").then((m) => m.DiagramsView))
 const EnvWorkspace = dynamic(() => import("@/components/env/env-workspace").then((m) => m.EnvWorkspace))
 
@@ -48,6 +42,8 @@ const EnvWorkspace = dynamic(() => import("@/components/env/env-workspace").then
 export interface DocLocation {
   noteId: string | null
   view: DocView
+  /** The open diagram, in the Diagrams view. */
+  diagram?: DiagramKindId
 }
 
 /**
@@ -59,8 +55,10 @@ export interface DocLocation {
  * navigations, so the tree survives a click on a row and only the editor
  * changes. In a project session it is one of the session's views instead,
  * on the session's own URL, so `location` is passed in and every move is
- * handed back through `onLocationChange` rather than navigated to. This component owns the tree
- * and the open page's record. The editor is keyed by page id, so moving
+ * handed back through `onLocationChange` rather than navigated to. There the
+ * tree and the views are in the session's own sidebar (`docs-sidebar.tsx`),
+ * which `sidebar` shows and hides, so only the open page is drawn here. This
+ * component owns the open page's record. The editor is keyed by page id, so moving
  * between pages remounts it with the new document rather than swapping
  * content under a live cursor -- and its autosave flushes on the way out.
  */
@@ -68,10 +66,12 @@ export function NotesWorkspace({
   project: seed,
   location,
   onLocationChange,
+  sidebar,
 }: {
   project: Project
   location?: DocLocation
   onLocationChange?(next: DocLocation): void
+  sidebar?: { open: boolean; toggle(): void }
 }) {
   const project = useProject(seed.hash) ?? seed
   const router = useTransitionRouter()
@@ -80,22 +80,7 @@ export function NotesWorkspace({
   const paramView = docViewFromParam(useSearchParams().get("view"))
   const noteId = location ? location.noteId : pathNoteId
   const view = location ? location.view : paramView
-  // The page tree, cached: coming back to the documentation shows it at once.
-  const treeQuery = projectQueries.notesTree(project.hash)
-  const [tree, setTree, reloadTree, treeState] = useCachedState(treeQuery.queryKey, treeQuery.queryFn, {
-    persist: treeQuery.persist,
-  })
-  const notes = React.useMemo(() => tree?.notes ?? [], [tree])
-  const rootId = tree?.rootId || null
-  const setNotes = React.useCallback(
-    (update: NoteSummary[] | ((current: NoteSummary[]) => NoteSummary[])) =>
-      setTree((current) => ({
-        rootId: current?.rootId ?? "",
-        notes: typeof update === "function" ? update(current?.notes ?? []) : update,
-      })),
-    [setTree],
-  )
-  const treeError = treeState.error ? treeState.error.message || "Could not load the notes." : null
+  const { notes, rootId, error: treeError, setNotes, refresh: refreshTree, createPage, movePage, deletePage } = useNoteTree(project.hash)
   const [note, setNote] = React.useState<Note | null>(null)
   const [noteError, setNoteError] = React.useState<string | null>(null)
   const [searchOpen, setSearchOpen] = React.useState(false)
@@ -125,7 +110,7 @@ export function NotesWorkspace({
   const go = React.useCallback(
     (next: { noteId: string | null } | { view: DocView }) => {
       if (location && onLocationChange) {
-        onLocationChange("view" in next ? { ...location, view: next.view } : { noteId: next.noteId, view: "notes" })
+        onLocationChange("view" in next ? { ...location, view: next.view } : { ...location, noteId: next.noteId, view: "notes" })
         return
       }
       if ("view" in next && next.view !== "notes") {
@@ -137,8 +122,6 @@ export function NotesWorkspace({
     },
     [location, onLocationChange, router, ws, project.hash, noteId, rootId],
   )
-
-  const refreshTree = reloadTree
 
   // The open page, fetched whenever the URL (or the root, once known) changes.
   React.useEffect(() => {
@@ -219,61 +202,12 @@ export function NotesWorkspace({
     [location, ws, project.hash, rootId],
   )
 
-  const createPage = React.useCallback(
-    async (parentId: string, title?: string) => {
-      const created = await createNote(project.hash, { parentId, title })
-      const { content: _content, createdAt: _createdAt, ...summary } = created
-      setNotes((current) => [...current, summary])
-      return summary
-    },
-    [project.hash],
-  )
-
   const removePage = React.useCallback(
     async (id: string) => {
-      await deleteNote(project.hash, id)
-      // Everything under it went with it on the server; drop the same here
-      // rather than wait for a refetch, then confirm with one.
-      setNotes((current) => {
-        const gone = new Set<string>([id])
-        let grew = true
-        while (grew) {
-          grew = false
-          for (const n of current) {
-            if (n.parentId && gone.has(n.parentId) && !gone.has(n.id)) {
-              gone.add(n.id)
-              grew = true
-            }
-          }
-        }
-        return current.filter((n) => !gone.has(n.id))
-      })
-      if (activeId === id || (note && isUnder(notes, note.id, id))) {
-        go({ noteId: null })
-      }
-      void refreshTree()
+      await deletePage(id)
+      if (activeId && isUnder(notesRef.current, activeId, id)) go({ noteId: null })
     },
-    [project.hash, activeId, note, notes, go, refreshTree],
-  )
-
-  const movePage = React.useCallback(
-    async (id: string, to: { parentId: string; position: number }) => {
-      // Moved from where this tab last saw it; if another window has moved it
-      // since, the server refuses and the tree snaps to where it really is.
-      const from = notesRef.current.find((n) => n.id === id)?.parentId ?? undefined
-      try {
-        setNotes(await moveNote(project.hash, id, { ...to, ...(from ? { ifParentId: from } : {}) }))
-      } catch (error) {
-        if (!(error instanceof NoteMoveConflictError)) throw error
-        setNotes(error.notes)
-        toast({
-          tone: "error",
-          title: "That page was moved in another window",
-          description: "Your move was reverted; the tree shows where it is now.",
-        })
-      }
-    },
-    [project.hash, toast],
+    [deletePage, activeId, go],
   )
 
   /** The editor's own writes, mirrored into the tree so the row keeps up. */
@@ -298,8 +232,8 @@ export function NotesWorkspace({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <NoteBreadcrumb
             noteId={activeId}
-            treeOpen={treePanel.open}
-            onToggleTree={treePanel.toggle}
+            treeOpen={sidebar ? sidebar.open : treePanel.open}
+            onToggleTree={sidebar ? sidebar.toggle : treePanel.toggle}
             onSearch={() => setSearchOpen(true)}
           />
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -322,18 +256,38 @@ export function NotesWorkspace({
         {/* Kept mounted and slid shut, the way the app's own sidebar folds:
             the width animates, and what is inside keeps its scroll and state.
             On a phone it covers the page instead. */}
-        <NoteTreePanel panel={treePanel}>
-          <NoteTreeSidebar
-            projectName={project.name}
-            onCreate={createPage}
-            onDelete={removePage}
-            onMove={movePage}
-            error={treeError}
-          />
-        </NoteTreePanel>
+        {!sidebar && (
+          <NoteTreePanel panel={treePanel}>
+            <NoteTreeSidebar
+              projectName={project.name}
+              onCreate={createPage}
+              onDelete={removePage}
+              onMove={movePage}
+              error={treeError}
+            />
+          </NoteTreePanel>
+        )}
       </div>
     </NotesProvider>
   )
+
+  if (sidebar) {
+    if (view === "notes" || view === "references") return notesView
+    const diagram = location?.diagram ?? "database"
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <SidebarBar
+          title={view === "env" ? "Environment variables" : `${DIAGRAM_KINDS.find((k) => k.id === diagram)!.label} diagram`}
+          {...sidebar}
+        />
+        {view === "env" ? (
+          <EnvWorkspace project={project} />
+        ) : (
+          <DiagramEditor key={`${project.hash}:${diagram}`} project={project} kind={diagram} />
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -366,17 +320,17 @@ function useDocWidth() {
   return width
 }
 
-/** Whether `id` is `ancestorId` or somewhere below it. */
-function isUnder(notes: readonly NoteSummary[], id: string, ancestorId: string): boolean {
-  const parentOf = new Map(notes.map((n) => [n.id, n.parentId]))
-  let current: string | null | undefined = id
-  const seen = new Set<string>()
-  while (current && !seen.has(current)) {
-    if (current === ancestorId) return true
-    seen.add(current)
-    current = parentOf.get(current)
-  }
-  return false
+/** The bar over a view that is not a page: its name, and the sidebar's button where a page's bar has it. */
+function SidebarBar({ title, open, toggle }: { title: string; open: boolean; toggle(): void }) {
+  const label = open ? "Hide documentation sidebar" : "Show documentation sidebar"
+  return (
+    <div className="flex h-10 shrink-0 items-center gap-2 border-b pr-2 pl-4">
+      <h2 className="min-w-0 flex-1 truncate text-xs font-medium">{title}</h2>
+      <Button variant="ghost" size="icon-xs" className="max-md:size-8" title={label} aria-label={label} aria-pressed={open} onClick={toggle}>
+        {open ? <PanelRightCloseIcon /> : <PanelRightOpenIcon />}
+      </Button>
+    </div>
+  )
 }
 
 /** References: a real view from the switcher, not built yet. */

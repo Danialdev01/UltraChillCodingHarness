@@ -119,10 +119,10 @@ describe("text keeps the contrast the engine gave it", () => {
         /(?<![:\w-])opacity-(10|20|25|30|40|50|60|70|75)\b/,
         [
           // Loading: the rows or the diagram are about to be replaced.
-          ["browse-tab.tsx", 'data.state === "loading" && "opacity-60"'],
+          ["data-grid.tsx", 'props.dim && "opacity-60"'],
           ["diagram-editor.tsx", 'generating ? "opacity-50"'],
           // Disabled states, exempt from contrast (§6) and marked as such.
-          ["column-form.tsx", 'disabled && "opacity-60"'],
+          ["fields.tsx", 'disabled && "opacity-60"'],
           ["quick-actions.tsx", '"cursor-not-allowed opacity-40"'],
           // The dialog's submit button while it cannot be pressed (`disabled`).
           ["action-dialog.tsx", '!live && "cursor-not-allowed opacity-40"'],
@@ -166,7 +166,7 @@ describe("focus stays visible", () => {
         if (path === "composer/composer-shell.tsx" && line.includes("resize-none border-0 bg-transparent")) return
         // New task's title reads as a page heading, like the plan editor under
         // it: no box, the caret is where the focus is (asked for, 2026-12-05).
-        if (path === "tasks/new-task-dialog.tsx" && line.includes("resize-none bg-transparent text-2xl")) return
+        if (path === "tasks/new-task-dialog.tsx" && line.includes('inputClassName="outline-none"')) return
         out.push(`${path}:${i + 1}  ${line.trim().slice(0, 120)}`)
       })
     }

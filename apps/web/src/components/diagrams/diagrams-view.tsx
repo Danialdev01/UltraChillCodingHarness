@@ -1,20 +1,13 @@
 "use client"
 
 import { usePathname, useSearchParams } from "next/navigation"
-import { DatabaseIcon, GitForkIcon, NetworkIcon, RouteIcon, type LucideIcon } from "lucide-react"
 
 import { DiagramEditor } from "@/components/diagrams/diagram-editor"
+import { DIAGRAM_ICONS } from "@/components/diagrams/diagram-icons"
 import { DIAGRAM_KINDS, diagramKindFromParam, type DiagramKindId } from "@/lib/sections"
 import type { Project } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { useTransitionRouter } from "@/lib/view-transitions"
-
-const ICONS: Record<DiagramKindId, LucideIcon> = {
-  database: DatabaseIcon,
-  architecture: NetworkIcon,
-  "system-flow": GitForkIcon,
-  "user-flow": RouteIcon,
-}
 
 /**
  * The documentation's Diagrams view: a tab per kind of diagram, the open
@@ -42,7 +35,7 @@ export function DiagramsView({ project }: { project: Project }) {
           className="bg-muted/40 no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-lg border p-0.5"
         >
           {DIAGRAM_KINDS.map(({ id, label }) => {
-            const Icon = ICONS[id]
+            const Icon = DIAGRAM_ICONS[id]
             return (
               <button
                 key={id}

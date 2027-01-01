@@ -11,8 +11,6 @@ import type {
   ForeignKeyInfo,
   IndexInfo,
   IndexSpec,
-  RowPage,
-  RowsQuery,
   StatementResult,
   TableDetail,
   TableSummary,
@@ -37,14 +35,14 @@ import {
 } from "./adapter.js";
 import { columnDdl } from "./ddl.js";
 import { bindValue, cellKindFor, serializeCell } from "./serialize.js";
-import { escapeLike, mysqlAccount, qualified, quoteIdent, quoteLiteral } from "./sql-ident.js";
+import { mysqlAccount, qualified, quoteIdent, quoteLiteral } from "./sql-ident.js";
+import type { DbSession } from "./session.js";
 import { splitStatements } from "./sql-split.js";
 
 const CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_STATEMENT_MS = 60_000;
 const DEADLINE_MS = 90_000;
 const MAX_DATABASES = 500;
-const COUNT_LIMIT = 500_000;
 const BATCH = 500;
 
 type Row = Record<string, unknown>;
@@ -115,6 +113,33 @@ export class MysqlAdapter implements DbAdapter {
     return qualified("mysql", this.#db(), table);
   }
 
+  session<T>(fn: (session: DbSession) => Promise<T>, opts: ConnOpts = {}): Promise<T> {
+    return this.#run(
+      (c) =>
+        fn({
+          engine: "mysql",
+          db: this.db,
+          rows: async (sql) => (await c.query(sql))[0] as Row[],
+          values: async (sql) => (await c.query({ sql, rowsAsArray: true }))[0] as unknown[][],
+          run: async (sql) => ((await c.query(sql))[0] as ResultSetHeader).affectedRows ?? 0,
+          describe: (table) => this.#describe(c, table),
+          transaction: async (work) => {
+            await c.query("START TRANSACTION");
+            try {
+              const result = await work();
+              await c.query("COMMIT");
+              return result;
+            } catch (error) {
+              await c.query("ROLLBACK").catch(() => {});
+              throw error;
+            }
+          },
+        }),
+      opts,
+      opts.timeoutMs === 0 ? 0 : DEADLINE_MS,
+    );
+  }
+
   async ping(): Promise<void> {
     await this.#run((c) => c.query("SELECT 1"), {}, 10_000);
   }
@@ -164,7 +189,8 @@ export class MysqlAdapter implements DbAdapter {
         (
           await c.query(
             `SELECT TABLE_NAME AS name, TABLE_TYPE AS tableType, TABLE_ROWS AS rowEstimate,
-                    IFNULL(DATA_LENGTH, 0) + IFNULL(INDEX_LENGTH, 0) AS sizeBytes, TABLE_COMMENT AS comment
+                    IFNULL(DATA_LENGTH, 0) + IFNULL(INDEX_LENGTH, 0) AS sizeBytes, TABLE_COMMENT AS comment,
+                    ENGINE AS engine, TABLE_COLLATION AS collation, DATA_FREE AS overhead
              FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME`,
             [this.#db()],
           )
@@ -177,7 +203,10 @@ export class MysqlAdapter implements DbAdapter {
         tableType: view ? "view" : "table",
         rowEstimate: view || row.rowEstimate === null ? null : Number(row.rowEstimate),
         sizeBytes: view ? null : Number(row.sizeBytes),
-        comment: row.comment ? String(row.comment) : null,
+        comment: row.comment && !view ? String(row.comment) : null,
+        engine: row.engine ? String(row.engine) : null,
+        collation: row.collation ? String(row.collation) : null,
+        overheadBytes: view || row.overhead === null ? null : Number(row.overhead),
       };
     });
   }
@@ -189,7 +218,7 @@ export class MysqlAdapter implements DbAdapter {
   async #describe(c: Connection, table: string): Promise<TableDetail> {
     const db = this.#db();
     const [[kindRows], [columnRows], [indexRows], [fkRows]] = await Promise.all([
-      c.query("SELECT TABLE_TYPE AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", [db, table]),
+      c.query("SELECT TABLE_TYPE AS t, ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", [db, table]),
       c.query(
         `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, DATA_TYPE AS dataType, IS_NULLABLE = 'YES' AS nullable,
                 COLUMN_DEFAULT AS defaultValue, COLUMN_KEY AS columnKey, EXTRA AS extra, COLUMN_COMMENT AS comment
@@ -267,69 +296,11 @@ export class MysqlAdapter implements DbAdapter {
       primaryKey: indexes.get("PRIMARY")?.columns ?? [],
       indexes: [...indexes.values()],
       foreignKeys: [...foreignKeys.values()],
+      transactional: !/^(MyISAM|Aria|MEMORY|CSV|ARCHIVE|MRG_MyISAM)$/i.test(String(kind.engine ?? "")),
     };
   }
 
-  async browse(table: string, query: RowsQuery): Promise<RowPage> {
-    return this.#run(async (c) => {
-      const detail = await this.#describe(c, table);
-      if (query.sort) requireColumns(detail, [query.sort], "sort");
-
-      const clauses: string[] = [];
-      const params: unknown[] = [];
-      if (query.where?.trim()) clauses.push(`(${query.where})`);
-      if (query.q?.trim()) {
-        const searchable = detail.columns.filter((col) => col.kind === "text" || col.kind === "enum" || col.kind === "json");
-        if (searchable.length > 0) {
-          clauses.push(`(${searchable.map((col) => `${quoteIdent("mysql", col.name)} LIKE ?`).join(" OR ")})`);
-          const like = `%${escapeLike(query.q.trim())}%`;
-          for (let i = 0; i < searchable.length; i += 1) params.push(like);
-        } else {
-          clauses.push("(0)");
-        }
-      }
-      const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
-      const order = query.sort ? ` ORDER BY ${quoteIdent("mysql", query.sort)} ${query.dir === "desc" ? "DESC" : "ASC"}` : "";
-      const offset = (query.page - 1) * query.pageSize;
-
-      const [rows] = await c.query({
-        sql: `SELECT * FROM ${this.#q(table)}${where}${order} LIMIT ? OFFSET ?`,
-        values: [...params, query.pageSize, offset],
-        rowsAsArray: true,
-      });
-
-      let total: number;
-      let exact = true;
-      const estimate = clauses.length === 0 ? await this.#estimate(c, table) : null;
-      if (estimate !== null && estimate > COUNT_LIMIT) {
-        total = estimate;
-        exact = false;
-      } else {
-        const [[count]] = (await c.query(`SELECT COUNT(*) AS n FROM ${this.#q(table)}${where}`, params)) as [Row[], unknown];
-        total = Number(count?.n ?? 0);
-      }
-
-      return {
-        columns: detail.columns,
-        primaryKey: detail.primaryKey,
-        readOnly: detail.tableType === "view" || detail.primaryKey.length === 0,
-        rows: (rows as unknown[][]).map((row) => row.map(serializeCell)),
-        total,
-        exact,
-        page: query.page,
-        pageSize: query.pageSize,
-      };
-    });
-  }
-
-  async #estimate(c: Connection, table: string): Promise<number | null> {
-    const [rows] = (await c.query(
-      "SELECT TABLE_ROWS AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-      [this.#db(), table],
-    )) as [Row[], unknown];
-    const n = rows[0]?.n;
-    return n === null || n === undefined ? null : Number(n);
-  }
+  // --- rows ------------------------------------------------------------------
 
   async insertRow(table: string, values: Record<string, Cell>): Promise<{ row?: Cell[]; insertId?: string }> {
     return this.#run(async (c) => {
@@ -477,7 +448,11 @@ export class MysqlAdapter implements DbAdapter {
 
   async addIndex(table: string, spec: IndexSpec): Promise<void> {
     const cols = spec.columns.map((n) => quoteIdent("mysql", n)).join(", ");
-    await this.#run((c) => c.query(`CREATE ${spec.unique ? "UNIQUE " : ""}INDEX ${quoteIdent("mysql", spec.name)} ON ${this.#q(table)} (${cols})`));
+    if (spec.kind === "primary") {
+      await this.#run((c) => c.query(`ALTER TABLE ${this.#q(table)} ADD PRIMARY KEY (${cols})`));
+      return;
+    }
+    await this.#run((c) => c.query(`CREATE ${spec.kind === "fulltext" ? "FULLTEXT " : spec.unique ? "UNIQUE " : ""}INDEX ${quoteIdent("mysql", spec.name)} ON ${this.#q(table)} (${cols})`));
   }
 
   async dropIndex(table: string, index: string): Promise<void> {
@@ -496,7 +471,7 @@ export class MysqlAdapter implements DbAdapter {
     });
   }
 
-  async *streamRows(table: string, columns: string[]): AsyncIterable<unknown[][]> {
+  async *streamRows(table: string, columns: string[], tail = ""): AsyncIterable<unknown[][]> {
     let c: Connection | undefined;
     try {
       c = await createConnection({
@@ -519,7 +494,7 @@ export class MysqlAdapter implements DbAdapter {
       // The promise wrapper keeps the callback connection underneath; only
       // that one can stream rows instead of collecting them.
       const raw = (c as unknown as { connection: CallbackConnection }).connection;
-      const stream = raw.query({ sql: `SELECT ${cols} FROM ${this.#q(table)}`, rowsAsArray: true }).stream();
+      const stream = raw.query({ sql: `SELECT ${cols} FROM ${this.#q(table)}${tail}`, rowsAsArray: true }).stream();
       let batch: unknown[][] = [];
       for await (const row of stream as AsyncIterable<unknown[]>) {
         batch.push(row);
@@ -581,9 +556,15 @@ export class MysqlAdapter implements DbAdapter {
 
   async listUsers(): Promise<DbUser[]> {
     return this.#run(async (c) => {
-      const db = this.#db();
+      const db = this.db ?? "";
       const [[accounts], [schema], [global]] = await Promise.all([
-        c.query("SELECT User AS name, Host AS host, account_locked = 'Y' AS locked FROM mysql.user ORDER BY User, Host"),
+        // MariaDB keeps the lock in a JSON column of another table; its `mysql.user` is a view without it.
+        c
+          .query("SELECT User AS name, Host AS host, account_locked = 'Y' AS locked FROM mysql.user ORDER BY User, Host")
+          .catch((error: { code?: string }) => {
+            if (error.code !== "ER_BAD_FIELD_ERROR") throw error;
+            return c.query("SELECT User AS name, Host AS host, JSON_VALUE(Priv, '$.account_locked') = 1 AS locked FROM mysql.global_priv ORDER BY User, Host");
+          }),
         c.query("SELECT GRANTEE AS grantee, PRIVILEGE_TYPE AS privilege FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = ?", [db]),
         c.query("SELECT GRANTEE AS grantee, PRIVILEGE_TYPE AS privilege FROM information_schema.USER_PRIVILEGES"),
       ]);

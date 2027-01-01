@@ -10,8 +10,6 @@ import type {
   ForeignKeyInfo,
   IndexInfo,
   IndexSpec,
-  RowPage,
-  RowsQuery,
   StatementResult,
   TableDetail,
   TableSummary,
@@ -37,18 +35,26 @@ import {
 import { columnDdl, defaultSql } from "./ddl.js";
 import { csvValue } from "./mysql.js";
 import { bindValue, cellKindFor, serializeCell } from "./serialize.js";
-import { escapeLike, qualified, quoteIdent, quoteLiteral } from "./sql-ident.js";
+import { qualified, quoteIdent, quoteLiteral } from "./sql-ident.js";
+import type { DbSession } from "./session.js";
 import { splitStatements } from "./sql-split.js";
 
 const CONNECT_TIMEOUT_S = 5;
 const DEFAULT_STATEMENT_MS = 60_000;
 const DEADLINE_MS = 90_000;
 const MAX_DATABASES = 500;
-const COUNT_LIMIT = 500_000;
 const BATCH = 500;
 /** PostgreSQL binds at most 65535 parameters per statement. */
 const MAX_PARAMS = 30_000;
 const SCHEMA = "public";
+
+/**
+ * The protocol that takes one statement only. Without it, text with no
+ * parameters is sent the way `psql` would, and a raw WHERE could carry a
+ * second statement after a semicolon.
+ */
+// The driver reads `simple`, though its types leave it out.
+const ONE = { simple: false } as { prepare?: boolean };
 
 type Row = Record<string, unknown>;
 type Db = Sql | TransactionSql;
@@ -121,6 +127,35 @@ export class PostgresAdapter implements DbAdapter {
     return qualified("postgresql", this.#db(), table);
   }
 
+  session<T>(fn: (session: DbSession) => Promise<T>, opts: ConnOpts = {}): Promise<T> {
+    return this.#run(
+      (sql) => {
+        // `run` and the reads follow into the transaction while one is open.
+        let db: Db = sql;
+        return fn({
+          engine: "postgresql",
+          db: this.db,
+          rows: async (text) => [...(await db.unsafe(text, [], ONE))] as Row[],
+          values: async (text) => [...(await db.unsafe(text, [], ONE).values())] as unknown[][],
+          run: async (text) => (await db.unsafe(text, [], ONE)).count ?? 0,
+          describe: (table) => this.#describe(db, table),
+          transaction: async (work) => {
+            try {
+              return (await sql.begin(async (tx) => {
+                db = tx;
+                return work();
+              })) as Awaited<ReturnType<typeof work>>;
+            } finally {
+              db = sql;
+            }
+          },
+        });
+      },
+      opts,
+      opts.timeoutMs === 0 ? 0 : DEADLINE_MS,
+    );
+  }
+
   async ping(): Promise<void> {
     await this.#run(async () => undefined, {}, 10_000);
   }
@@ -180,6 +215,9 @@ export class PostgresAdapter implements DbAdapter {
         rowEstimate: view ? null : Number(row.rowEstimate),
         sizeBytes: view ? null : Number(row.sizeBytes),
         comment: row.comment ? String(row.comment) : null,
+        engine: null,
+        collation: null,
+        overheadBytes: null,
       };
     });
   }
@@ -275,66 +313,10 @@ export class PostgresAdapter implements DbAdapter {
       type: row.type ? String(row.type) : null,
     }));
 
-    return { name: table, tableType: view ? "view" : "table", columns, primaryKey, indexes, foreignKeys };
+    return { name: table, tableType: view ? "view" : "table", columns, primaryKey, indexes, foreignKeys, transactional: true };
   }
 
-  async browse(table: string, query: RowsQuery): Promise<RowPage> {
-    return this.#run(async (sql) => {
-      const detail = await this.#describe(sql, table);
-      if (query.sort) requireColumns(detail, [query.sort], "sort");
-
-      const clauses: string[] = [];
-      const params: unknown[] = [];
-      if (query.where?.trim()) clauses.push(`(${query.where})`);
-      if (query.q?.trim()) {
-        const searchable = detail.columns.filter((col) => col.kind !== "bytes");
-        params.push(`%${escapeLike(query.q.trim())}%`);
-        clauses.push(`(${searchable.map((col) => `${quoteIdent("postgresql", col.name)}::text ilike $${params.length}`).join(" OR ")})`);
-      }
-      const where = clauses.length > 0 ? ` where ${clauses.join(" and ")}` : "";
-      const order = query.sort ? ` order by ${quoteIdent("postgresql", query.sort)} ${query.dir === "desc" ? "desc" : "asc"}` : "";
-      const offset = (query.page - 1) * query.pageSize;
-
-      const rows = await sql
-        .unsafe(`select * from ${this.#q(table)}${where}${order} limit $${params.length + 1} offset $${params.length + 2}`, [
-          ...params,
-          query.pageSize,
-          offset,
-        ] as never[])
-        .values();
-
-      let total: number;
-      let exact = true;
-      const estimate = clauses.length === 0 ? await this.#estimate(sql, table) : null;
-      if (estimate !== null && estimate > COUNT_LIMIT) {
-        total = estimate;
-        exact = false;
-      } else {
-        const count = await sql.unsafe(`select count(*)::int as n from ${this.#q(table)}${where}`, params as never[]);
-        total = Number(count[0]?.n ?? 0);
-      }
-
-      return {
-        columns: detail.columns,
-        primaryKey: detail.primaryKey,
-        readOnly: detail.tableType === "view" || detail.primaryKey.length === 0,
-        rows: (rows as unknown[][]).map((row) => row.map(serializeCell)),
-        total,
-        exact,
-        page: query.page,
-        pageSize: query.pageSize,
-      };
-    });
-  }
-
-  async #estimate(sql: Db, table: string): Promise<number | null> {
-    const rows = await sql.unsafe(
-      `select greatest(c.reltuples, 0)::bigint as n from pg_class c join pg_namespace n on n.oid = c.relnamespace
-       where n.nspname = $1 and c.relname = $2`,
-      [SCHEMA, table],
-    );
-    return rows[0] ? Number(rows[0].n) : null;
-  }
+  // --- rows ------------------------------------------------------------------
 
   async insertRow(table: string, values: Record<string, Cell>): Promise<{ row?: Cell[]; insertId?: string }> {
     return this.#run(async (sql) => {
@@ -511,11 +493,28 @@ export class PostgresAdapter implements DbAdapter {
 
   async addIndex(table: string, spec: IndexSpec): Promise<void> {
     const cols = spec.columns.map((n) => quoteIdent("postgresql", n)).join(", ");
+    if (spec.kind === "primary") {
+      await this.#run((sql) => sql.unsafe(`alter table ${this.#q(table)} add constraint ${quoteIdent("postgresql", spec.name)} primary key (${cols})`));
+      return;
+    }
+    if (spec.kind === "fulltext") {
+      const text = spec.columns.map((n) => `coalesce(${quoteIdent("postgresql", n)}, '')`).join(" || ' ' || ");
+      await this.#run((sql) => sql.unsafe(`create index ${quoteIdent("postgresql", spec.name)} on ${this.#q(table)} using gin (to_tsvector('simple', ${text}))`));
+      return;
+    }
     await this.#run((sql) => sql.unsafe(`create ${spec.unique ? "unique " : ""}index ${quoteIdent("postgresql", spec.name)} on ${this.#q(table)} (${cols})`));
   }
 
-  async dropIndex(_table: string, index: string): Promise<void> {
-    await this.#run((sql) => sql.unsafe(`drop index ${quoteIdent("postgresql", SCHEMA)}.${quoteIdent("postgresql", index)}`));
+  async dropIndex(table: string, index: string): Promise<void> {
+    await this.#run(async (sql) => {
+      // An index that backs a key belongs to its constraint and is dropped with it.
+      const owned = await sql.unsafe(
+        "select 1 from pg_constraint con join pg_class i on i.oid = con.conindid where con.conrelid = $1 and i.relname = $2 and con.contype in ('p', 'u')",
+        [(await this.#oid(sql, table)).oid, index],
+      );
+      const name = quoteIdent("postgresql", index);
+      await sql.unsafe(owned.length > 0 ? `alter table ${this.#q(table)} drop constraint ${name}` : `drop index ${quoteIdent("postgresql", SCHEMA)}.${name}`);
+    });
   }
 
   // --- dump ------------------------------------------------------------------
@@ -579,7 +578,7 @@ export class PostgresAdapter implements DbAdapter {
     });
   }
 
-  async *streamRows(table: string, columns: string[]): AsyncIterable<unknown[][]> {
+  async *streamRows(table: string, columns: string[], tail = ""): AsyncIterable<unknown[][]> {
     const sql = postgres({
       host: this.target.host,
       port: this.target.port,
@@ -594,7 +593,7 @@ export class PostgresAdapter implements DbAdapter {
     });
     try {
       const cols = columns.map((n) => quoteIdent("postgresql", n)).join(", ");
-      const cursor = sql.unsafe(`select ${cols} from ${this.#q(table)}`).values().cursor(BATCH);
+      const cursor = sql.unsafe(`select ${cols} from ${this.#q(table)}${tail}`).values().cursor(BATCH);
       for await (const batch of cursor) yield batch as unknown as unknown[][];
     } catch (error) {
       throw toDbError(error, "query");
@@ -651,11 +650,12 @@ export class PostgresAdapter implements DbAdapter {
 
   async listUsers(): Promise<DbUser[]> {
     return this.#run(async (sql) => {
-      const db = this.#db();
+      const db = this.db ?? String((await sql`select current_database() as name`)[0]?.name);
       const [roles, grants, tables] = await Promise.all([
         sql.unsafe(
           `select r.rolname as name, r.rolcanlogin as "canLogin", r.rolsuper as superuser, r.rolcreatedb as "createDb",
                   r.rolcreaterole as "createRole",
+                  r.rolreplication as "replication",
                   has_database_privilege(r.oid, $1, 'CONNECT') as connect, has_database_privilege(r.oid, $1, 'CREATE') as "createInDb"
            from pg_roles r where r.rolname not like 'pg\\_%' order by r.rolname`,
           [db],
@@ -688,6 +688,7 @@ export class PostgresAdapter implements DbAdapter {
           superuser: Boolean(row.superuser),
           createDb: Boolean(row.createDb),
           createRole: Boolean(row.createRole),
+          replication: Boolean(row.replication),
           connect: Boolean(row.connect),
           create: Boolean(row.createInDb),
         },

@@ -6,6 +6,7 @@ export * from "./commands.js";
 export * from "./rpc.js";
 export * from "./git.js";
 export * from "./database.js";
+export * from "./database-tools.js";
 export * from "./permissions.js";
 export * from "./workspace-roles.js";
 export * from "./agent-settings.js";

@@ -595,6 +595,26 @@ function database(action: string, summary: string, id?: string): ReturnType<Desc
   };
 }
 
+/** What is done to a whole server; `database_data` with no table, as anything on it may have changed. */
+const DB_SERVER = "/api/database-connections/:id/server";
+
+function describeDbServer(url: string, params: Params): ReturnType<Describe> | null {
+  if (!url.startsWith(DB_SERVER)) return null;
+  const rest = url.slice(DB_SERVER.length);
+  const [action, summary] = rest.startsWith("/users")
+    ? ["users", "Changed an account on a database server"]
+    : rest.startsWith("/processes")
+      ? ["process", "Stopped a process on a database server"]
+      : rest.startsWith("/variables")
+        ? ["variable", `Changed ${params.name ?? "a variable"} on a database server`]
+        : rest === "/import"
+          ? ["import", "Imported into a database server"]
+          : rest.startsWith("/databases")
+            ? ["operate", `Renamed, copied or changed database ${params.name ?? ""}`.trim()]
+            : ["sql", "Ran SQL on a database server"];
+  return database(`database.server.${action}`, summary!, params.id);
+}
+
 /** The database manager's routes, one prefix with many shapes under it. */
 const DB_MANAGER = "/api/database-connections/:id/db/:db";
 
@@ -615,6 +635,16 @@ function describeDbManager(method: string, url: string, params: Params): ReturnT
               ? { POST: "Added an index to", DELETE: "Dropped an index from" }[method]
               : rest.endsWith("/truncate")
                 ? "Truncated"
+                : rest.endsWith("/maintenance")
+                  ? "Ran maintenance on"
+                : rest.endsWith("/copy")
+                  ? "Copied or moved"
+                : rest.includes("/foreign-keys")
+                  ? "Changed the foreign keys of"
+                : rest.endsWith("/options") || rest.endsWith("/privileges")
+                  ? "Changed the settings of"
+                : rest.startsWith("/objects")
+                  ? "Changed or ran a routine, trigger or event in"
                 : rest.startsWith("/users")
                   ? "Changed database users on"
                   : rest.startsWith("/tables")
@@ -650,7 +680,7 @@ export function describeRoute(
   // The public API's own writes are commands, logged as the same command from a tab is.
   if (url.startsWith("/api/v1/")) return null;
   const record = body && typeof body === "object" && !Buffer.isBuffer(body) ? (body as Body) : undefined;
-  const described = TABLE[key]?.(params, record, query) ?? describeDbManager(method, url, params);
+  const described = TABLE[key]?.(params, record, query) ?? describeDbManager(method, url, params) ?? describeDbServer(url, params);
   if (described) {
     return {
       scope: url.startsWith("/api/projects/:hash") ? "project" : "account",

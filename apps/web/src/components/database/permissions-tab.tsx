@@ -4,10 +4,10 @@ import * as React from "react"
 import { KeyRoundIcon, Loader2Icon, MoreHorizontalIcon, PlusIcon, RefreshCwIcon, ShieldMinusIcon, Trash2Icon } from "lucide-react"
 import { CreateUserBody } from "@ucch/protocol/database"
 import { privilegesFor } from "@ucch/protocol/plain"
-import type { DbUser } from "@ucch/protocol"
+import type { DatabaseEngine, DbUser } from "@ucch/protocol"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
-import { Flag } from "@/components/database/column-form"
+import { Flag } from "@/components/database/fields"
 import { errorText, useDb, type Listing } from "@/components/database/db-context"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -144,7 +144,15 @@ export function PermissionsTab() {
         </div>
       )}
 
-      <CreateUserDialog open={creating} onOpenChange={setCreating} onCreated={load} />
+      <CreateUserDialog
+        engine={engine}
+        open={creating}
+        onOpenChange={setCreating}
+        onCreate={async (body) => {
+          await createUser(ref, body)
+          await load()
+        }}
+      />
       {granting && (
         <GrantDialog
           user={granting.user}
@@ -174,21 +182,40 @@ export function PermissionsTab() {
   )
 }
 
-function Chips({ items, empty }: { items: string[]; empty: string }) {
+const CHIPS_SHOWN = 8
+
+/** An administrator holds thirty-odd privileges, so a long list is folded after the first few. */
+export function Chips({ items, empty }: { items: string[]; empty: string }) {
+  const [all, setAll] = React.useState(false)
   if (items.length === 0) return <span className="text-muted-foreground text-xs">{empty}</span>
+  const folds = items.length > CHIPS_SHOWN + 2
   return (
-    <span className="flex flex-wrap gap-1">
-      {items.map((item) => (
+    <span className="flex flex-wrap items-center gap-1">
+      {(folds && !all ? items.slice(0, CHIPS_SHOWN) : items).map((item) => (
         <span key={item} className="bg-muted rounded px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap">
           {item}
         </span>
       ))}
+      {folds && (
+        <Button variant="ghost" size="xs" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `${items.length - CHIPS_SHOWN} more`}
+        </Button>
+      )}
     </span>
   )
 }
 
-function CreateUserDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; onCreated: () => Promise<void> }) {
-  const { ref, engine } = useDb()
+export function CreateUserDialog({
+  engine,
+  open,
+  onOpenChange,
+  onCreate,
+}: {
+  engine: DatabaseEngine
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onCreate: (body: CreateUserBody) => Promise<void>
+}) {
   const [name, setName] = React.useState("")
   const [host, setHost] = React.useState("%")
   const [password, setPassword] = React.useState("")
@@ -214,8 +241,7 @@ function CreateUserDialog({ open, onOpenChange, onCreated }: { open: boolean; on
     setPending(true)
     setError(null)
     try {
-      await createUser(ref, parsed.data)
-      await onCreated()
+      await onCreate(parsed.data)
       onOpenChange(false)
     } catch (caught) {
       setError(errorText(caught))

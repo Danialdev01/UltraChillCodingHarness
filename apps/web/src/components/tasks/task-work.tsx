@@ -2,7 +2,7 @@
 
 /**
  * The parts of a task's panel that are about its work rather than its
- * properties: the AI's draft plan, the verifier's verdict and the rounds
+ * properties: the verifier's verdict and the rounds
  * after it, and an agent's harness, model and schedule.
  */
 
@@ -12,8 +12,6 @@ import {
   CheckCircle2Icon,
   CpuIcon,
   ExternalLinkIcon,
-  Loader2Icon,
-  SparklesIcon,
   XCircleIcon,
 } from "lucide-react"
 import { TASK_AUTO_RUN_USAGE_LIMIT, TASK_FEEDBACK_MAX } from "@ucch/protocol/plain"
@@ -21,7 +19,6 @@ import type { Task, TaskAssignee, TaskRunSchedule } from "@ucch/protocol"
 
 import { FIELD, PopoverSelect, TEXTAREA } from "@/components/form-dialog"
 import { HarnessLimit } from "@/components/harness-limit"
-import { Markdown } from "@/components/markdown"
 import { HarnessCards } from "@/components/new-session-dialog"
 import { useProviders } from "@/components/provider-picker"
 import { Button } from "@/components/ui/button"
@@ -33,56 +30,6 @@ import { TransitionLink } from "@/lib/view-transitions"
 import { readableReason } from "./task-meta"
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-
-export function DraftPlan({
-  task,
-  pending,
-  onDraft,
-  onUse,
-}: {
-  task: Task
-  pending: boolean
-  onDraft: () => void
-  onUse: (text: string) => void
-}) {
-  const drafting = task.status === "running" && (task.stage === "inbox" || task.stage === "planned")
-  if (!task.project || (task.stage !== "inbox" && task.stage !== "planned" && !task.research)) return null
-  return (
-    <section className="grid gap-2 rounded-lg border p-3">
-      <div className="flex items-center gap-2">
-        <SparklesIcon className="text-muted-foreground size-4" />
-        <h3 className="text-sm font-medium">Draft plan from the AI</h3>
-        {(task.stage === "inbox" || task.stage === "planned") && (
-          <Button variant="outline" size="sm" className="ml-auto" disabled={pending || drafting} onClick={onDraft}>
-            {drafting ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />}
-            {drafting ? "Drafting…" : task.research ? "Draft again" : "Draft a plan"}
-          </Button>
-        )}
-      </div>
-      {!task.research && !drafting && (
-        <p className="text-muted-foreground text-xs">
-          The AI reads the project and writes a plan you can use. It changes nothing in the project.
-        </p>
-      )}
-      {task.research && (
-        <>
-          <div className="bg-muted/30 max-h-72 overflow-y-auto rounded-md border p-3 text-sm">
-            <Markdown>{task.research}</Markdown>
-          </div>
-          <div className="flex justify-end">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onUse(task.description.trim() ? `${task.description.trim()}\n\n${task.research}` : task.research!)}
-            >
-              Add to the plan
-            </Button>
-          </div>
-        </>
-      )}
-    </section>
-  )
-}
 
 export function Verification({ task, pending, onAnswer }: { task: Task; pending: boolean; onAnswer: (answer: string) => void }) {
   const [answer, setAnswer] = React.useState("")

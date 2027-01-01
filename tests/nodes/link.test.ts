@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LinkChannel, memoryTransportPair } from "../../packages/node-link/src/index.js";
-import { MAIN_TO_NODE, PERSONAL_SERVES, type NodeMethod } from "../../packages/protocol/src/index.js";
+import { MAIN_TO_NODE, NODE_FEATURES, PERSONAL_SERVES, type NodeMethod } from "../../packages/protocol/src/index.js";
 import { loadOrCreateIdentity } from "../../apps/headless/src/identity.js";
 import { MainLink, type MainLinkOptions } from "../../apps/headless/src/link.js";
-import { HeadlessNode } from "../../apps/headless/src/node.js";
+import { CAPABILITIES, capabilitiesOf, HeadlessNode } from "../../apps/headless/src/node.js";
 import { NodeRegistry, type NodeRegistryOptions } from "../../apps/server/src/nodes/registry.js";
+import { RemoteRuns } from "../../apps/server/src/nodes/remote-runs.js";
 import { MemoryNodeStore } from "../../apps/server/src/nodes/store.js";
 import { faultLink, upgradeServer, type FaultLink } from "./fault-link.js";
 import { configFor } from "./harness.js";
@@ -16,6 +17,7 @@ import { configFor } from "./harness.js";
 describe("a node's link to main", () => {
   let dir: string;
   let registry: NodeRegistry;
+  let store: MemoryNodeStore;
   let http: Awaited<ReturnType<typeof upgradeServer>>;
   let proxy: FaultLink;
   const links: MainLink[] = [];
@@ -53,11 +55,16 @@ describe("a node's link to main", () => {
     events.length = 0;
     oldMain = false;
     dir = await mkdtemp(join(tmpdir(), "ucch-link-"));
-    const store = new MemoryNodeStore();
+    store = new MemoryNodeStore();
     identity = await loadOrCreateIdentity(dir);
     const { token } = (await store.createJoinToken({ name: "vps", availability: "always_on", labels: [], createdBy: "a", ttlMs: 60_000 }))!;
     id = (await store.joinWithToken(token, { publicKey: identity.publicKey, hostname: "h", os: "linux", arch: "x64", version: "0", capabilities: [] }))!.id;
-    registry = new NodeRegistry({ store, mainVersion: "0" } satisfies NodeRegistryOptions);
+    registry = new NodeRegistry({
+      store,
+      mainVersion: "0",
+      // As main does before it uses a node.
+      prepare: (nodeId, channel, features) => new RemoteRuns({ registry }).reconcile(nodeId, channel, features, []),
+    } satisfies NodeRegistryOptions);
     http = await upgradeServer((request, socket, head) => {
       if (!oldMain) return registry.handleUpgrade(request, socket as never, head);
       // A main from before plan17: it names no features and drops `probe` frames it does not know.
@@ -142,6 +149,20 @@ describe("a node's link to main", () => {
     await start();
     proxy.cut();
     await vi.waitFor(() => expect(registry.lastDrop(id)?.reason).toBe("lost"));
+  });
+
+  it.each([
+    ["this version", () => capabilitiesOf("personal")],
+    ["an older version, which announces proc-attach", () => CAPABILITIES],
+  ])("connects a personal computer with %s, and keeps it connected", async (_name, capabilities) => {
+    await store.updateNode(id, { kind: "personal" });
+    const device = new HeadlessNode({ ...configFor(dir, "laptop"), kind: "personal" }, { log: () => {} });
+    await start({ capabilities: capabilities(), hello: { kind: "personal" }, channel: { handlers: device.handlers(), serves: device.serves } });
+    await vi.waitFor(() => expect(registry.isOnline(id)).toBe(true), 2_000);
+    expect(registry.has(id, NODE_FEATURES.procAttach)).toBe(false);
+    expect(registry.has(id, NODE_FEATURES.delegate)).toBe(true);
+    expect(events).toEqual(["up"]);
+    await device.stop();
   });
 });
 

@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query"
 import { bareModelId } from "@/lib/model-keys"
 import * as React from "react"
 import {
+  BookOpenIcon,
   BotIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -75,9 +76,14 @@ const DONE_OPEN_KEY = "ucch:context-card-done-open"
 export function SessionContextCard({
   project,
   session,
+  docsOpen,
+  onToggleDocs,
 }: {
   project: Project & { sessionHash?: string | null }
   session?: ProjectSession | null
+  /** Whether the documentation sidebar is open beside the chat. */
+  docsOpen: boolean
+  onToggleDocs: () => void
 }) {
   const [collapsed, setCollapsed] = React.useState(false)
   const [openedOnNarrow, setOpenedOnNarrow] = React.useState(false)
@@ -130,7 +136,7 @@ export function SessionContextCard({
             openedOnNarrow ? "flex" : "hidden @[84rem]/session:flex",
           )}
         >
-          <CardBody project={project} session={session} onHide={() => {
+          <CardBody project={project} session={session} docsOpen={docsOpen} onToggleDocs={onToggleDocs} onHide={() => {
               toggle(true)
               setOpenedOnNarrow(false)
             }} />
@@ -143,10 +149,14 @@ export function SessionContextCard({
 function CardBody({
   project,
   session,
+  docsOpen,
+  onToggleDocs,
   onHide,
 }: {
   project: Project & { sessionHash?: string | null }
   session?: ProjectSession | null
+  docsOpen: boolean
+  onToggleDocs: () => void
   onHide?: () => void
 }) {
   const { setMode } = useFilesPanel()
@@ -215,6 +225,9 @@ function CardBody({
               title="This project's tasks"
             >
               <span>Tasks</span>
+            </Row>
+            <Row icon={BookOpenIcon} onClick={onToggleDocs} expanded={docsOpen} title="This project's pages, diagrams and environment variables">
+              <span>Documentation</span>
             </Row>
           </>
         )}
@@ -651,6 +664,7 @@ function Row({
   href,
   to,
   title,
+  expanded,
   children,
 }: {
   icon: React.ComponentType<{ className?: string }>
@@ -660,6 +674,8 @@ function Row({
   /** A page of the app. */
   to?: string
   title?: string
+  /** For a row that opens and closes something: whether it is open. */
+  expanded?: boolean
   children: React.ReactNode
 }) {
   const className =
@@ -683,7 +699,14 @@ function Row({
       </a>
     )
   return (
-    <button type="button" onClick={onClick} title={title} className={className} disabled={!onClick}>
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      aria-expanded={expanded}
+      className={cn(className, expanded && "bg-muted")}
+      disabled={!onClick}
+    >
       {body}
     </button>
   )

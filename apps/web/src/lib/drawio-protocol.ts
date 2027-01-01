@@ -64,7 +64,12 @@ export type DrawioEvent =
   /** The person left without saving. */
   | { event: "exit" }
   /** Sent as the diagram changes, when loaded with `autosave`. */
-  | { event: "autosave"; xml: string };
+  | { event: "autosave"; xml: string }
+  /**
+   * A `load` is done; `mermaid` when it was Mermaid that was sent. Then `xml`
+   * is the drawing made of it, or `error` says why there is none.
+   */
+  | { event: "load"; mermaid: boolean; xml: string; error: string | null };
 
 /**
  * One message from the frame, or null for anything that is not one.
@@ -96,6 +101,14 @@ export function parseDrawioMessage(
         : null;
     case "autosave":
       return typeof message.xml === "string" ? { event: "autosave", xml: message.xml } : null;
+    case "load":
+      return {
+        event: "load",
+        // The reply carries the message it answers.
+        mermaid: (message.message as { descriptor?: unknown } | null | undefined)?.descriptor != null,
+        xml: typeof message.xml === "string" ? message.xml : "",
+        error: typeof message.error === "string" ? message.error : null,
+      };
     case "export":
       return typeof message.data === "string" && typeof message.format === "string"
         ? {
@@ -113,6 +126,14 @@ export function parseDrawioMessage(
 /** Puts a diagram into the editor. Empty xml opens a blank one. */
 export function drawioLoadMessage(xml: string): string {
   return JSON.stringify({ action: "load", xml, autosave: 1 });
+}
+
+/**
+ * Puts Mermaid source into the editor as shapes to edit, in place of what it
+ * holds. The editor answers with a `load` event carrying the drawing.
+ */
+export function drawioLoadMermaidMessage(source: string): string {
+  return JSON.stringify({ action: "load", descriptor: { format: "mermaid", data: source }, autosave: 1 });
 }
 
 /**

@@ -289,6 +289,9 @@ import { isPlaceholderTitle, memoriesDirsUnder, SESSION_RETENTION, SessionMemory
 import { WebProxy } from "./web-proxy.js";
 import { FileWatcher } from "./file-watcher.js";
 import { registerDbManagerRoutes } from "./db-manager-routes.js";
+import { registerDbObjectRoutes } from "./db-object-routes.js";
+import { registerDbRowRoutes } from "./db-row-routes.js";
+import { registerDbServerRoutes } from "./db-server-routes.js";
 import { adapterFor } from "./db-manager/index.js";
 import { DatabaseConnectionService } from "./database-connections.js";
 import { devServersFromConfig, writeDatabaseUrl, ensureProjectInfo, refreshIndexFiles, renderDefaultInfo } from "./dev-database.js";
@@ -7064,12 +7067,14 @@ registerAgentProfileRoutes(app, {
   },
 });
 
-registerDbManagerRoutes(app, {
-  principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
-  connections: databaseConnections,
-  secretKey: config.SECRET_KEY,
-  adapterFor,
-});
+for (const register of [registerDbManagerRoutes, registerDbRowRoutes, registerDbObjectRoutes, registerDbServerRoutes]) {
+  register(app, {
+    principalFor: (cookies) => auth.resolveSession(cookies[SESSION_COOKIE]),
+    connections: databaseConnections,
+    secretKey: config.SECRET_KEY,
+    adapterFor,
+  });
+}
 
 /**
  * The read-only public site: on or off, and its address.

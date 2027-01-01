@@ -1,21 +1,20 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon, KeyRoundIcon, Loader2Icon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
-import { Identifier } from "@ucch/protocol/database"
-import type { ColumnInfo, IndexInfo, TableDetail } from "@ucch/protocol"
+import { ArrowDownUpIcon, ChevronRightIcon, KeyRoundIcon, Loader2Icon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
+import type { ColumnAdvice, ColumnInfo, ForeignKeyInfo, IndexInfo, TableDetail } from "@ucch/protocol"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
-import { ColumnFormDialog, Flag, selectClass } from "@/components/database/column-form"
+import { ColumnFormDialog } from "@/components/database/column-form"
 import { errorText, useDb } from "@/components/database/db-context"
+import { ActionNote, Chip as Badge, Rows, useAction, useLoaded } from "@/components/database/parts"
+import { AddColumnsDialog, AddIndexDialog, ForeignKeyDialog, MoveColumnDialog } from "@/components/database/structure-dialogs"
 import { CodeLinesSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Field, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { addColumn, addIndex, dropColumn, dropIndex, fetchCreateSql, modifyColumn } from "@/lib/database-api"
+import { dropColumn, dropIndex, fetchCreateSql, modifyColumn } from "@/lib/database-api"
+import { dropForeignKey, fetchAdvice, fetchTableOptions } from "@/lib/database-tools-api"
 import { cn } from "@/lib/utils"
 
 /**
@@ -32,6 +31,10 @@ export function TableStructureTab({ detail, onChanged }: { detail: TableDetail; 
   const [droppingColumn, setDroppingColumn] = React.useState<ColumnInfo | null>(null)
   const [addingIndex, setAddingIndex] = React.useState(false)
   const [droppingIndex, setDroppingIndex] = React.useState<IndexInfo | null>(null)
+  const [moving, setMoving] = React.useState<string | null>(null)
+  const [addingKey, setAddingKey] = React.useState(false)
+  const [droppingKey, setDroppingKey] = React.useState<ForeignKeyInfo | null>(null)
+  const shared = { detail, onChanged }
 
   return (
     <div className="flex flex-col gap-6 p-4">
@@ -42,11 +45,11 @@ export function TableStructureTab({ detail, onChanged }: { detail: TableDetail; 
           {!isView && (
             <Button size="sm" variant="outline" className="ml-auto" onClick={() => setAdding(true)}>
               <PlusIcon />
-              Add column
+              Add columns
             </Button>
           )}
         </div>
-        <div className="rounded-lg border">
+        <div className="overflow-hidden rounded-lg border">
           <Table>
             <TableHeader>
               <TableRow>
@@ -56,7 +59,7 @@ export function TableStructureTab({ detail, onChanged }: { detail: TableDetail; 
                 <TableHead>Default</TableHead>
                 <TableHead>Attributes</TableHead>
                 <TableHead>Comment</TableHead>
-                {!isView && <TableHead className="w-16" />}
+                {!isView && <TableHead className="bg-background sticky right-0 w-24" />}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -82,12 +85,18 @@ export function TableStructureTab({ detail, onChanged }: { detail: TableDetail; 
                   </TableCell>
                   <TableCell className="text-muted-foreground max-w-48 truncate text-xs">{column.comment}</TableCell>
                   {!isView && (
-                    <TableCell className="py-1">
+                    <TableCell className="bg-background sticky right-0 py-1">
                       <span className="flex items-center">
                         <Button variant="ghost" size="icon-xs" onClick={() => setEditing(column)} title="Change">
                           <PencilIcon />
                           <span className="sr-only">Change {column.name}</span>
                         </Button>
+                        {engine === "mysql" && (
+                          <Button variant="ghost" size="icon-xs" onClick={() => setMoving(column.name)} title="Move">
+                            <ArrowDownUpIcon />
+                            <span className="sr-only">Move {column.name}</span>
+                          </Button>
+                        )}
                         <Button variant="ghost" size="icon-xs" onClick={() => setDroppingColumn(column)} title="Drop">
                           <Trash2Icon />
                           <span className="sr-only">Drop {column.name}</span>
@@ -153,47 +162,54 @@ export function TableStructureTab({ detail, onChanged }: { detail: TableDetail; 
         </section>
       )}
 
-      {detail.foreignKeys.length > 0 && (
+      {!isView && (
         <section className="flex flex-col gap-2">
-          <h2 className="text-sm font-medium">Foreign keys</h2>
-          <div className="rounded-lg border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Columns</TableHead>
-                  <TableHead>References</TableHead>
-                  <TableHead>On update</TableHead>
-                  <TableHead>On delete</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {detail.foreignKeys.map((fk) => (
-                  <TableRow key={fk.name}>
-                    <TableCell className="font-mono text-xs font-medium">{fk.name}</TableCell>
-                    <TableCell className="font-mono text-xs">{fk.columns.join(", ")}</TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {fk.refTable}({fk.refColumns.join(", ")})
-                    </TableCell>
-                    <TableCell className="text-xs">{fk.onUpdate}</TableCell>
-                    <TableCell className="text-xs">{fk.onDelete}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-medium">Foreign keys</h2>
+            <span className="text-muted-foreground text-xs">{detail.foreignKeys.length}</span>
+            <Button size="sm" variant="outline" className="ml-auto" onClick={() => setAddingKey(true)}>
+              <PlusIcon />
+              Add foreign key
+            </Button>
           </div>
+          <Rows
+            empty="No foreign keys."
+            head={["Name", "Columns", "References", "On update", "On delete", { label: "", className: "w-10" }]}
+            rows={detail.foreignKeys.map((fk) => ({
+              key: fk.name,
+              cells: [
+                <span key="n" className="font-mono font-medium">{fk.name}</span>,
+                <span key="c" className="font-mono">{fk.columns.join(", ")}</span>,
+                <span key="r" className="font-mono">{`${fk.refTable}(${fk.refColumns.join(", ")})`}</span>,
+                fk.onUpdate,
+                fk.onDelete,
+                <Button key="d" variant="ghost" size="icon-xs" onClick={() => setDroppingKey(fk)} title="Drop">
+                  <Trash2Icon />
+                  <span className="sr-only">Drop {fk.name}</span>
+                </Button>,
+              ],
+            }))}
+          />
         </section>
       )}
 
+      {!isView && <Partitions table={detail.name} />}
+      <Advice detail={detail} onUse={isView ? undefined : (column) => setEditing(column)} />
       <CreateStatement table={detail.name} />
 
-      <ColumnFormDialog
-        open={adding}
-        onOpenChange={setAdding}
-        engine={engine}
-        columns={detail.columns}
-        onSubmit={async (spec, after) => {
-          await addColumn(ref, detail.name, { column: spec, ...(after ? { after } : {}) })
+      {adding && <AddColumnsDialog {...shared} onClose={() => setAdding(false)} />}
+      {moving && <MoveColumnDialog {...shared} column={moving} onClose={() => setMoving(null)} />}
+      {addingIndex && <AddIndexDialog {...shared} onClose={() => setAddingIndex(false)} />}
+      {addingKey && <ForeignKeyDialog {...shared} onClose={() => setAddingKey(false)} />}
+      <ConfirmDialog
+        open={droppingKey !== null}
+        onOpenChange={(open) => !open && setDroppingKey(null)}
+        title={`Drop foreign key ${droppingKey?.name ?? ""}?`}
+        description="Rows stay as they are; the server stops checking that what they point to exists."
+        confirmLabel="Drop foreign key"
+        onConfirm={async () => {
+          if (!droppingKey) return
+          await dropForeignKey(ref, detail.name, droppingKey.name)
           onChanged()
         }}
       />
@@ -203,7 +219,6 @@ export function TableStructureTab({ detail, onChanged }: { detail: TableDetail; 
           onOpenChange={(open) => !open && setEditing(null)}
           engine={engine}
           existing={editing}
-          columns={detail.columns}
           onSubmit={async (spec) => {
             await modifyColumn(ref, detail.name, editing.name, spec)
             onChanged()
@@ -219,15 +234,6 @@ export function TableStructureTab({ detail, onChanged }: { detail: TableDetail; 
         onConfirm={async () => {
           if (!droppingColumn) return
           await dropColumn(ref, detail.name, droppingColumn.name)
-          onChanged()
-        }}
-      />
-      <AddIndexDialog
-        open={addingIndex}
-        onOpenChange={setAddingIndex}
-        columns={detail.columns}
-        onSubmit={async (spec) => {
-          await addIndex(ref, detail.name, spec)
           onChanged()
         }}
       />
@@ -247,8 +253,72 @@ export function TableStructureTab({ detail, onChanged }: { detail: TableDetail; 
   )
 }
 
-function Badge({ children }: { children: React.ReactNode }) {
-  return <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap">{children}</span>
+/** How the table is split, when it is. */
+function Partitions({ table }: { table: string }) {
+  const { ref } = useDb()
+  const load = React.useCallback(() => fetchTableOptions(ref, table), [ref, table])
+  const partitions = useLoaded(load).data?.partitions ?? []
+  if (partitions.length === 0) return null
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="text-sm font-medium">Partitions</h2>
+      <Rows
+        empty=""
+        head={["Name", "Holds", { label: "Rows", right: true }]}
+        rows={partitions.map((p) => ({ key: p.name, cells: [<span key="n" className="font-mono">{p.name}</span>, <span key="e" className="font-mono">{p.expression}</span>, p.rows === null ? "—" : `~${p.rows.toLocaleString()}`] }))}
+      />
+    </section>
+  )
+}
+
+/** What the columns really hold, and a tighter type where one fits. Asked for, since it reads the table. */
+function Advice({ detail, onUse }: { detail: TableDetail; onUse?: (column: ColumnInfo) => void }) {
+  const { ref } = useDb()
+  const [advice, setAdvice] = React.useState<ColumnAdvice[] | null>(null)
+  const action = useAction()
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <h2 className="text-sm font-medium">Values in use</h2>
+        <Button size="sm" variant="outline" className="ml-auto" disabled={action.pending} onClick={() => void action.run(async () => setAdvice(await fetchAdvice(ref, detail.name)))}>
+          {action.pending && <Loader2Icon className="animate-spin" />}
+          {advice ? "Read again" : "Read the values"}
+        </Button>
+      </div>
+      <ActionNote of={action} />
+      {advice ? (
+        <Rows
+          empty="No columns to read."
+          head={["Column", { label: "Distinct", right: true }, { label: "NULL", right: true }, "Lowest", "Highest", { label: "Longest", right: true }, "Suggested type"]}
+          rows={advice.map((a) => ({
+            key: a.column,
+            cells: [
+              <span key="n" className="font-mono font-medium">{a.column}</span>,
+              a.distinct.toLocaleString(),
+              a.nulls.toLocaleString(),
+              <span key="lo" className="block max-w-40 truncate font-mono" title={a.min ?? undefined}>{a.min ?? "—"}</span>,
+              <span key="hi" className="block max-w-40 truncate font-mono" title={a.max ?? undefined}>{a.max ?? "—"}</span>,
+              a.maxLength?.toLocaleString() ?? "—",
+              a.suggestion ? (
+                <span key="s" className="flex items-center gap-2 font-mono">
+                  {a.suggestion}
+                  {onUse && (
+                    <Button size="xs" variant="ghost" onClick={() => onUse(detail.columns.find((c) => c.name === a.column)!)}>
+                      Change…
+                    </Button>
+                  )}
+                </span>
+              ) : (
+                <span key="s" className="text-muted-foreground">Fits</span>
+              ),
+            ],
+          }))}
+        />
+      ) : (
+        <p className="text-muted-foreground text-xs">Counts distinct and missing values in each column and suggests smaller types. It reads the table, so it can take a while on a large one.</p>
+      )}
+    </section>
+  )
 }
 
 /** The CREATE statement, fetched only when unfolded: it is a round trip of its own. */
@@ -288,112 +358,5 @@ function CreateStatement({ table }: { table: string }) {
         )}
       </CollapsibleContent>
     </Collapsible>
-  )
-}
-
-function AddIndexDialog({
-  open,
-  onOpenChange,
-  columns,
-  onSubmit,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  columns: ColumnInfo[]
-  onSubmit: (spec: { name: string; columns: string[]; unique: boolean }) => Promise<void>
-}) {
-  const [name, setName] = React.useState("")
-  const [chosen, setChosen] = React.useState<string[]>([])
-  const [unique, setUnique] = React.useState(false)
-  const [pending, setPending] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-
-  React.useEffect(() => {
-    if (!open) return
-    setName("")
-    setChosen([])
-    setUnique(false)
-    setPending(false)
-    setError(null)
-  }, [open])
-
-  // A name suggested from the columns, until one is typed.
-  const suggested = chosen.length > 0 ? `idx_${chosen.join("_")}`.slice(0, 63) : ""
-
-  async function submit(event: React.FormEvent) {
-    event.preventDefault()
-    const parsed = Identifier.safeParse((name || suggested).trim())
-    if (!parsed.success) return setError(`name: ${parsed.error.issues[0]!.message}`)
-    if (chosen.length === 0) return setError("pick at least one column")
-    setPending(true)
-    setError(null)
-    try {
-      await onSubmit({ name: parsed.data, columns: chosen, unique })
-      onOpenChange(false)
-    } catch (caught) {
-      setError(errorText(caught))
-      setPending(false)
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
-        <form onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>Add index</DialogTitle>
-            <DialogDescription>Columns are indexed in the order chosen.</DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-col gap-3 py-4">
-            <Field>
-              <FieldLabel htmlFor="index-name">Name</FieldLabel>
-              <Input
-                id="index-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={suggested || "idx_column"}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={pending}
-                className="font-mono text-sm"
-              />
-            </Field>
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">Columns</span>
-              <select
-                multiple
-                aria-label="Columns"
-                value={chosen}
-                onChange={(e) => setChosen(Array.from(e.target.selectedOptions, (o) => o.value))}
-                disabled={pending}
-                className={cn(selectClass, "h-32 py-1 font-mono text-xs")}
-              >
-                {columns.map((c) => (
-                  <option key={c.name} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              {chosen.length > 0 && <span className="text-muted-foreground font-mono text-xs">{chosen.join(", ")}</span>}
-            </div>
-            <Flag id="index-unique" label="Unique" checked={unique} disabled={pending} onChange={setUnique} className="text-sm" />
-            {error && (
-              <p role="alert" className="text-destructive text-sm">
-                {error}
-              </p>
-            )}
-          </div>
-          <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" disabled={pending} />}>
-              Cancel
-            </DialogClose>
-            <Button type="submit" disabled={pending}>
-              {pending && <Loader2Icon className="animate-spin" />}
-              Add index
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   )
 }

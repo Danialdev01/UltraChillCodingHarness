@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { FileIcon, FileTextIcon, GlobeIcon, LinkIcon, Loader2Icon, PaperclipIcon, PlayIcon, PlusIcon, XIcon } from "lucide-react"
+import { FileIcon, FileTextIcon, GlobeIcon, Loader2Icon, PaperclipIcon, PlayIcon, PlusIcon, XIcon } from "lucide-react"
 import { TASK_REFERENCES_MAX, previewKindFor } from "@ucch/protocol/plain"
 import type { TaskReference } from "@ucch/protocol"
 
@@ -19,7 +19,6 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { fetchTree, rawFileUrl, type FileNode } from "@/lib/files-api"
-import { parseReferenceUrl } from "@/lib/task-edit"
 import { stageUpload, uploadContentUrl, uploadThumbnailUrl } from "@/lib/uploads-api"
 import { cn } from "@/lib/utils"
 import { videoPreview, videoTitle } from "@/lib/video-preview"
@@ -49,8 +48,9 @@ export function withReferences(references: readonly TaskReference[], extra: read
 
 /**
  * What a task points at -- links, files of its project, files attached from
- * this computer -- in one dashed drop zone: a link row, the attach buttons,
- * then the cards. Files can be dropped on it once the task has a project.
+ * this computer -- in one dashed drop zone: the attach buttons, then the cards.
+ * Files can be dropped on it once the task has a project. New links go in the
+ * plan's text; ones added here before still show as cards.
  */
 export function ReferencesEditor({
   projectHash,
@@ -63,7 +63,6 @@ export function ReferencesEditor({
   onChange: (references: TaskReference[]) => void
   disabled?: boolean
 }) {
-  const [url, setUrl] = React.useState("")
   const [uploading, setUploading] = React.useState(false)
   const [dragging, setDragging] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -77,15 +76,6 @@ export function ReferencesEditor({
     if (references.length + extra.length > TASK_REFERENCES_MAX) setError(fullReason)
     const next = withReferences(references, extra)
     if (next.length !== references.length) onChange(next)
-  }
-
-  function addUrl() {
-    if (full) return setError(fullReason)
-    const parsed = parseReferenceUrl(url)
-    if (!parsed) return setError("That does not look like a web address.")
-    add([{ kind: "url", url: parsed }])
-    setUrl("")
-    setError(null)
   }
 
   async function attach(files: FileList | File[] | null) {
@@ -135,40 +125,7 @@ export function ReferencesEditor({
           dragging ? "border-ucch-active bg-ucch-active-bg" : "border-border-strong",
         )}
       >
-        <div className="flex items-center gap-2">
-          <LinkIcon className="text-muted-foreground ml-1 size-4 shrink-0" />
-          <input
-            aria-label="Reference link"
-            value={url}
-            disabled={disabled}
-            onChange={(e) => {
-              setUrl(e.target.value)
-              if (error) setError(null)
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault()
-                addUrl()
-              }
-            }}
-            placeholder="Paste a link to a doc, PR, issue…"
-            autoComplete="off"
-            spellCheck={false}
-            className="placeholder:text-text-subtle focus-visible:ring-ring h-8 min-w-0 flex-1 rounded-md bg-transparent px-1.5 text-sm outline-none focus-visible:ring-2"
-          />
-          <Button type="button" size="sm" variant="outline" disabled={disabled || !url.trim()} onClick={addUrl}>
-            Add
-          </Button>
-        </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {projectHash && (
-            <ProjectFilePicker
-              key={projectHash}
-              projectHash={projectHash}
-              disabled={full || !!disabled}
-              onPick={(path) => add([{ kind: "file", path }])}
-            />
-          )}
           {projectHash ? (
             <Button
               type="button"
@@ -199,6 +156,14 @@ export function ReferencesEditor({
               </TooltipTrigger>
               <TooltipContent>{noProject}</TooltipContent>
             </Tooltip>
+          )}
+          {projectHash && (
+            <ProjectFilePicker
+              key={projectHash}
+              projectHash={projectHash}
+              disabled={full || !!disabled}
+              onPick={(path) => add([{ kind: "file", path }])}
+            />
           )}
           <input ref={fileInput} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
           <span id={hintId} className="text-muted-foreground text-xs">

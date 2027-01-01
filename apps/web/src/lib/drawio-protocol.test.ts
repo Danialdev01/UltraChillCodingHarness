@@ -5,6 +5,7 @@ import {
   drawioOrigin,
   drawioServer,
   drawioExportMessage,
+  drawioLoadMermaidMessage,
   drawioLoadMessage,
   parseDrawioMessage,
 } from "./drawio-protocol";
@@ -35,6 +36,19 @@ describe("parseDrawioMessage", () => {
 describe("outgoing messages", () => {
   it("load carries the xml and asks for autosave", () => {
     expect(JSON.parse(drawioLoadMessage("<x/>"))).toMatchObject({ action: "load", xml: "<x/>", autosave: 1 });
+  });
+
+  it("Mermaid is loaded through a descriptor, and the drawing or the error read back", () => {
+    expect(JSON.parse(drawioLoadMermaidMessage("flowchart LR"))).toEqual({
+      action: "load",
+      descriptor: { format: "mermaid", data: "flowchart LR" },
+      autosave: 1,
+    });
+    const reply = (rest: object) => JSON.stringify({ event: "load", message: { action: "load", descriptor: { format: "mermaid" } }, ...rest });
+    expect(parseDrawioMessage(reply({ xml: "<x/>" }), DRAWIO_ORIGIN)).toEqual({ event: "load", mermaid: true, xml: "<x/>", error: null });
+    expect(parseDrawioMessage(reply({ error: "bad" }), DRAWIO_ORIGIN)).toEqual({ event: "load", mermaid: true, xml: "", error: "bad" });
+    // The answer to an ordinary load is not a drawing of anything new.
+    expect(parseDrawioMessage('{"event":"load","xml":"<x/>","message":{"action":"load","xml":""}}', DRAWIO_ORIGIN)).toMatchObject({ mermaid: false });
   });
 
   it("export asks for svg with the source embedded", () => {

@@ -1,11 +1,10 @@
 import { Readable } from "node:stream";
+import { createGzip, gunzipSync } from "node:zlib";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { ZodError } from "zod";
 import {
   AddColumnBody,
   CreateTableBody,
   CreateUserBody,
-  DbName,
   DropUserQuery,
   ExistingName,
   ExportQuery,
@@ -17,20 +16,20 @@ import {
   RowDeleteBody,
   RowInsertBody,
   RowUpdateBody,
-  RowsQuery,
+  GridQuery,
   SqlBody,
+  type ExportFormat,
   type ImportResult,
   type TableDetail,
 } from "@ucch/protocol";
-import { decryptSecret } from "./crypto.js";
-import type { DatabaseConnectionService } from "./database-connections.js";
-import { DbConnectError, DbQueryError, DbRefusal, RowConflictError, type DbAdapter, type DbTarget } from "./db-manager/index.js";
+import { databaseAccess, jsonParam, type DbAccessDeps } from "./db-access.js";
+import { DbRefusal, RowConflictError, type DbAdapter } from "./db-manager/index.js";
+import { requireColumns } from "./db-manager/adapter.js";
+import { scopeTail } from "./db-manager/rows.js";
 import { parseCsv } from "./db-manager/csv.js";
-import { csvDump, sqlDump } from "./db-manager/dump.js";
+import { csvDump, jsonDump, sqlDump } from "./db-manager/dump.js";
 import { splitStatements } from "./db-manager/sql-split.js";
 import { contentDisposition } from "./uploads.js";
-
-type Principal = { userId: string };
 
 /**
  * A dump that always ends. The headers are gone by the time a table is
@@ -41,7 +40,7 @@ type Principal = { userId: string };
  */
 async function* finishing(
   generator: AsyncIterable<string>,
-  format: "sql" | "csv",
+  format: ExportFormat,
   request: FastifyRequest,
 ): AsyncGenerator<string> {
   try {
@@ -49,74 +48,98 @@ async function* finishing(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     request.log.warn({ err: error }, "export failed partway");
-    yield format === "csv" ? `\n"export failed: ${message.replace(/"/g, '""')}"\n` : `\n-- export failed: ${message.replace(/\n/g, " ")}\n`;
+    // In JSON it also keeps the file from parsing, so half a table is not taken for a whole one.
+    yield format !== "sql" ? `\n"export failed: ${message.replace(/"/g, '""')}"\n` : `\n-- export failed: ${message.replace(/\n/g, " ")}\n`;
   }
-}
-
-export interface DbManagerRouteDeps {
-  principalFor(cookies: Record<string, string | undefined>): Promise<Principal | null>;
-  connections: DatabaseConnectionService;
-  secretKey: string | undefined;
-  adapterFor(target: DbTarget, db: string): DbAdapter;
 }
 
 type DbParams = { id: string; db: string };
 type TableParams = DbParams & { table: string };
 
-const NO_SECRET_KEY = "SECRET_KEY is not configured, so the stored password cannot be read";
+const CONTENT_TYPES: Record<ExportFormat, string> = {
+  sql: "application/sql; charset=utf-8",
+  csv: "text/csv; charset=utf-8",
+  json: "application/json; charset=utf-8",
+};
+
+/** Streams a dump to a file, compressed when asked; a closed tab stops reading the tables. */
+export function sendDump(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  generator: AsyncIterable<string>,
+  format: ExportFormat,
+  stem: string,
+  gzip: boolean,
+): FastifyReply {
+  const text = Readable.from(finishing(generator, format, request));
+  request.raw.on("close", () => text.destroy());
+  const body = gzip ? text.pipe(createGzip()) : text;
+  return reply
+    .header("content-type", gzip ? "application/gzip" : CONTENT_TYPES[format])
+    .header("content-disposition", contentDisposition(`${stem}.${format}${gzip ? ".gz" : ""}`))
+    .header("cache-control", "private, no-store")
+    .send(body);
+}
+
+/** The most an uploaded archive may unpack to: a few kilobytes can claim to be gigabytes. */
+const UNPACKED_MAX = 256 * 1024 * 1024;
+
+/** An uploaded file as text, unpacked first when it is gzip. */
+export function uploadText(body: Buffer): string {
+  let bytes = body;
+  if (body[0] === 0x1f && body[1] === 0x8b) {
+    try {
+      bytes = gunzipSync(body, { maxOutputLength: UNPACKED_MAX });
+    } catch {
+      throw new DbRefusal("the gzip file is damaged, or unpacks to more than 256 MB");
+    }
+  }
+  return bytes.toString("utf8").replace(/^\uFEFF/, "");
+}
+
+/** Runs an uploaded SQL script and says where it stopped. */
+export async function importSql(adapter: DbAdapter, text: string, continueOnError: boolean): Promise<ImportResult> {
+  const started = performance.now();
+  const statements = splitStatements(text, adapter.engine);
+  const results = await adapter.runSql(text, { maxRows: 1, continueOnError, timeoutMs: 0 });
+  const failedAt = results.findIndex((r) => r.error);
+  return {
+    format: "sql",
+    statements: statements.length,
+    executed: results.filter((r) => !r.error).length,
+    durationMs: Math.round(performance.now() - started),
+    ...(failedAt === -1 ? {} : { failed: { index: failedAt, statement: results[failedAt]!.statement, error: results[failedAt]!.error! } }),
+  };
+}
+
+/** A JSON array of objects as the header and rows a CSV would have had. */
+function jsonRows(text: string): { header: string[]; rows: string[][] } {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new DbRefusal("the file is not valid JSON");
+  }
+  if (!Array.isArray(data) || data.length === 0 || data.some((row) => !row || typeof row !== "object" || Array.isArray(row))) {
+    throw new DbRefusal("a JSON import is a list of objects, one per row");
+  }
+  const objects = data as Record<string, unknown>[];
+  const header = [...new Set(objects.flatMap((row) => Object.keys(row)))];
+  // `\N` is what the CSV reader takes for NULL, apart from an empty string.
+  const cell = (value: unknown) => (value === null || value === undefined ? "\\N" : typeof value === "object" ? JSON.stringify(value) : typeof value === "boolean" ? (value ? "1" : "0") : String(value));
+  return { header, rows: objects.map((row) => header.map((name) => cell(row[name]))) };
+}
 
 /**
  * The database views: structure, rows, SQL, import/export, users -- every
  * one under `/api/database-connections/:id/db/:db`.
- *
- * All of it runs on the user's own server with the user's own stored
- * credentials; what the routes guard is *which* server (the ownership
- * check on `:id`), not what may be asked of it. Errors keep the engine's
- * own words, since "column x of relation y does not exist" is the answer.
+ * Who may ask, and what an error becomes, is `databaseAccess`.
  */
-export function registerDbManagerRoutes(app: FastifyInstance, deps: DbManagerRouteDeps): void {
-  /** Auth, ownership, decryption and error mapping, once. */
-  async function withAdapter(
-    request: FastifyRequest<{ Params: DbParams }>,
-    reply: FastifyReply,
-    fn: (adapter: DbAdapter, db: string) => Promise<unknown>,
-  ): Promise<unknown> {
-    const params = request.params as DbParams;
-    const principal = await deps.principalFor(request.cookies);
-    if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    const row = await deps.connections.findForUser(params.id, principal.userId);
-    if (!row) return reply.code(404).send({ error: "connection not found" });
-    if (!deps.secretKey) return reply.code(409).send({ error: NO_SECRET_KEY });
-    const db = DbName.safeParse(params.db);
-    if (!db.success) return reply.code(400).send({ error: "invalid database name" });
-
-    let password: string;
-    try {
-      password = decryptSecret(row.passwordEncrypted, deps.secretKey);
-    } catch {
-      return reply.code(409).send({ error: "the stored password cannot be read; remove and add the connection again" });
-    }
-    const adapter = deps.adapterFor(
-      { engine: row.engine as DbTarget["engine"], host: row.host, port: row.port, username: row.username, password, database: row.database },
-      db.data,
-    );
-
-    try {
-      return await fn(adapter, db.data);
-    } catch (error) {
-      if (error instanceof ZodError) {
-        const issue = error.issues[0];
-        return reply.code(400).send({ error: issue ? `${issue.path.join(".") || "body"}: ${issue.message}` : "invalid request" });
-      }
-      if (error instanceof DbRefusal) return reply.code(422).send({ error: error.message });
-      if (error instanceof DbQueryError) return reply.code(400).send({ error: error.message, code: error.code });
-      if (error instanceof DbConnectError) {
-        request.log.info({ engine: row.engine, host: row.host, port: row.port, reason: error.message }, "database request failed");
-        return reply.code(502).send({ error: `Could not connect: ${error.message}` });
-      }
-      throw error;
-    }
-  }
+export function registerDbManagerRoutes(app: FastifyInstance, deps: DbAccessDeps): void {
+  const withAccess = databaseAccess(deps);
+  /** The same, for the routes that only need the open database's adapter. */
+  const withAdapter = (request: FastifyRequest<{ Params: DbParams }>, reply: FastifyReply, fn: (adapter: DbAdapter, db: string) => Promise<unknown>) =>
+    withAccess(request, reply, ({ adapter, db }) => fn(adapter, db!));
 
   const base = "/api/database-connections/:id/db/:db";
 
@@ -203,10 +226,6 @@ export function registerDbManagerRoutes(app: FastifyInstance, deps: DbManagerRou
 
   // --- rows ----------------------------------------------------------------
 
-  app.get<{ Params: TableParams; Querystring: Record<string, string> }>(`${base}/tables/:table/rows`, (request, reply) =>
-    withAdapter(request, reply, (adapter) => adapter.browse(ExistingName.parse(request.params.table), RowsQuery.parse(request.query))),
-  );
-
   app.post<{ Params: TableParams }>(`${base}/tables/:table/rows`, (request, reply) =>
     withAdapter(request, reply, async (adapter) => {
       const result = await adapter.insertRow(ExistingName.parse(request.params.table), RowInsertBody.parse(request.body).values);
@@ -250,19 +269,22 @@ export function registerDbManagerRoutes(app: FastifyInstance, deps: DbManagerRou
         .map((t) => t.trim())
         .filter(Boolean);
       const names = wanted && wanted.length > 0 ? wanted : (await adapter.listTables()).map((t) => t.name);
-      if (query.format === "csv" && names.length !== 1) throw new DbRefusal("a CSV export is one table at a time");
+      if (query.format !== "sql" && names.length !== 1) throw new DbRefusal(`a ${query.format.toUpperCase()} export is one table at a time`);
+      if ((query.scope || query.columns) && names.length !== 1) throw new DbRefusal("chosen rows or columns are exported one table at a time");
       const tables: TableDetail[] = [];
       for (const name of names) tables.push(await adapter.describeTable(ExistingName.parse(name)));
 
       const stem = names.length === 1 ? `${db}-${names[0]}` : db;
-      const generator = query.format === "csv" ? csvDump(adapter, tables[0]!) : sqlDump(adapter, db, tables, query);
-      const stream = Readable.from(finishing(generator, query.format, request));
-      request.raw.on("close", () => stream.destroy());
-      return reply
-        .header("content-type", query.format === "csv" ? "text/csv; charset=utf-8" : "application/sql; charset=utf-8")
-        .header("content-disposition", contentDisposition(`${stem}.${query.format}`))
-        .header("cache-control", "private, no-store")
-        .send(stream);
+      const only = tables[0]!;
+      const tail = query.scope ? scopeTail(adapter, only, GridQuery.parse(jsonParam(query.scope))) : "";
+      if (query.columns) {
+        const keep = query.columns.split(",");
+        requireColumns(only, keep, "columns");
+        only.columns = keep.map((name) => only.columns.find((c) => c.name === name)!);
+      }
+      const generator =
+        query.format === "csv" ? csvDump(adapter, only, tail) : query.format === "json" ? jsonDump(adapter, only, tail) : sqlDump(adapter, db, tables, { ...query, tail });
+      return sendDump(request, reply, generator, query.format, stem, query.gzip);
     }),
   );
 
@@ -270,29 +292,22 @@ export function registerDbManagerRoutes(app: FastifyInstance, deps: DbManagerRou
     withAdapter(request, reply, async (adapter) => {
       if (!Buffer.isBuffer(request.body)) return reply.code(415).send({ error: "send the file as application/octet-stream" });
       const query = ImportQuery.parse(request.query);
-      const text = request.body.toString("utf8").replace(/^﻿/, "");
+      const text = uploadText(request.body);
+      if (query.format === "sql") return importSql(adapter, text, query.continueOnError);
+
       const started = performance.now();
-
-      if (query.format === "csv") {
-        if (!query.table) throw new DbRefusal("a CSV import needs a target table");
-        const rows = parseCsv(text);
-        const header = rows.shift();
-        if (!header || header.length === 0) throw new DbRefusal("the CSV has no header row");
-        const { inserted } = await adapter.importCsv(query.table, header, rows, { emptyAsNull: query.emptyAsNull });
-        const result: ImportResult = { format: "csv", inserted, durationMs: Math.round(performance.now() - started) };
-        return result;
+      if (!query.table) throw new DbRefusal(`a ${query.format.toUpperCase()} import needs a target table`);
+      let header: string[] | undefined;
+      let rows: string[][];
+      if (query.format === "json") ({ header, rows } = jsonRows(text));
+      else {
+        rows = parseCsv(text);
+        header = rows.shift();
       }
-
-      const statements = splitStatements(text, adapter.engine);
-      const results = await adapter.runSql(text, { maxRows: 1, continueOnError: query.continueOnError, timeoutMs: 0 });
-      const failedAt = results.findIndex((r) => r.error);
-      const result: ImportResult = {
-        format: "sql",
-        statements: statements.length,
-        executed: results.filter((r) => !r.error).length,
-        durationMs: Math.round(performance.now() - started),
-        ...(failedAt === -1 ? {} : { failed: { index: failedAt, statement: results[failedAt]!.statement, error: results[failedAt]!.error! } }),
-      };
+      if (!header || header.length === 0) throw new DbRefusal("the CSV has no header row");
+      // An empty string in JSON is an empty string; only CSV cannot say which it meant.
+      const { inserted } = await adapter.importCsv(query.table, header, rows, { emptyAsNull: query.format === "csv" && query.emptyAsNull });
+      const result: ImportResult = { format: query.format, inserted, durationMs: Math.round(performance.now() - started) };
       return result;
     }),
   );

@@ -460,16 +460,20 @@ The Gantt timeline was removed; planning is done on the Tasks board (§17). Its 
 ## 19. Database manager
 
 **UI.** `/{ws}/database`: a phpMyAdmin-style manager for MySQL/MariaDB and PostgreSQL servers saved in the workspace.
+- **Overview**: connections online, databases, tables and total size, then every database of every connection. Each server is checked on its own when the page opens, so an offline one shows its error and **Retry** without holding up the rest.
 - **Connections**: add by fields or by pasting a URL. The connection is tested on save, and the password never comes back. Edit and remove connections.
-- **A server**: list, create, drop, back up and import databases.
-- **A database**: Structure (tables with sizes), SQL console (statement by statement, a result per statement), Export (whole database or ticked tables as SQL; one table as CSV), Import (SQL script or CSV into a table; reports where it stopped), Permissions (MySQL users or Postgres roles; grant and revoke).
-- **A table**:
-  - Browse: a paginated grid with inline edits, insert, update and delete. An edit is refused if the row changed meanwhile, and both versions are shown.
-  - Structure: columns, indexes and foreign keys, with add, change and drop, plus `SHOW CREATE`.
-  - Insert.
-  - Operations: rename, truncate, drop. Destructive actions need the name typed.
+- **A server**, by tab: Databases (create, rename, copy, drop), SQL, Status (counters, processes), User accounts, Export, Import, Settings, Replication, Variables, Charsets, Engines, Plugins. Tabs an engine lacks are left out. An account without the privilege is told which one is missing.
+- **A database**, by tab: Structure (tables with sizes, actions on ticked tables, data dictionary), SQL console (a result per statement, history, saved queries, explain), Search (every table), Query (a builder that writes the SQL), Export, Import, Operations, Privileges, Routines, Events (MySQL), Triggers, Designer (tables and their relations as a diagram).
+- **A table**, by tab: Browse, Structure (columns, indexes, foreign keys, suggested types, `SHOW CREATE`), SQL, Search (by column, a range on a plot, find and replace), Insert (several rows, functions), Export, Import, Privileges, Operations, Triggers. Destructive actions ask first, and dropping needs the name typed.
+- **Browse** is a grid:
+  - Columns are moved, resized, hidden and pinned; rows are pinned; the layout is kept per table in this browser. Filters, several sorts, a search and saved views narrow the rows, and the filter and sort are in the address.
+  - Cells are selected, copied, pasted and filled like a spreadsheet. One edited cell saves at once. A paste, fill or cleared range waits for **Save**, which writes all of it or none, 1,000 rows at a time. MyISAM and similar engines cannot undo a failed batch, and the grid says so.
+  - An edit is refused if the row changed meanwhile: **Use theirs** or **Keep mine**. Undo and redo cover saved edits.
+  - Pages or endless scroll, expandable rows with linked records, groups by a column's value, and totals under columns.
+  - A table without a primary key, and a view, is read-only.
+- The list of tables on the right can be hidden; the choice is remembered. On a phone, a tapped row opens in a sheet.
 
-**Flow.** `/api/workspaces/:id/database-connections`, `/api/database-connections/:id[/databases[/:db]]`, and the manager under `/api/database-connections/:id/db/:db/*` (see [`reference.md`](./reference.md#http-api)). Each request opens and closes its own connection. Identifiers are quoted and values bound. Exports stream to a file.
+**Flow.** `/api/workspaces/:id/database-connections`, `/api/database-connections/:id[/databases[/:db]]`, the server's own routes under `/api/database-connections/:id/server/*`, and the manager under `/api/database-connections/:id/db/:db/*` (see [`reference.md`](./reference.md#http-api)). Each request opens and closes its own connection. Identifiers are quoted. Row writes bind their values; filters, searches and definitions write them as escaped literals (`db-manager/filter-sql.ts`). Exports stream to a file.
 
 **Dev databases.** In the container, projects reach the embedded Postgres (`127.0.0.1:5432`) and, with `ENABLE_MYSQL=true`, MariaDB (`:3306`) as the `dev` user. The `dev` user may create databases but can't reach the harness's own database.
 
