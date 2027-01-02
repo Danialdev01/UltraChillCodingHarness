@@ -2811,7 +2811,8 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
       await turn(run);
       expect(ends(run)).toEqual([expect.objectContaining({ checksPending: true })]);
       expect(ends(run)[0]).not.toHaveProperty("gate");
-      expect(run.agent.activeTurns).toBe(0);
+      // The turn's end is told before its cleanup is through.
+      await vi.waitFor(() => expect(run.agent.activeTurns).toBe(0));
       expect(finished(run)).toEqual([]);
       const request = followUp.mock.calls[0]![0];
       expect(request).toMatchObject({ followups: 0, agent: { provider: "claude" } });

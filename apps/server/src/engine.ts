@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   generateHash,
   hasScope,
@@ -354,6 +354,11 @@ export class OrchestrationEngine {
     return { ok: true, events: stored };
   }
 
+  async #newestTurn(threadId: string): Promise<string | null> {
+    const [row] = await this.db.select({ id: turns.id }).from(turns).where(eq(turns.threadId, threadId)).orderBy(desc(turns.seq)).limit(1);
+    return row?.id ?? null;
+  }
+
   async #loadState(command: Command, principal: Principal): Promise<DecisionState> {
     const state: DecisionState = {};
 
@@ -390,6 +395,9 @@ export class OrchestrationEngine {
           treeHash: row.treeHash,
           nodeId: row.nodeId,
           parentThreadId: row.parentThreadId,
+          role: row.role,
+          orchestratorThreadId: row.orchestratorThreadId,
+          ...(command.type === "thread.send" && command.answersTurnId ? { newestTurnId: await this.#newestTurn(row.id) } : {}),
           profileId: row.profileId,
           createdByUserId: row.createdByUserId,
           providerSessionId: row.providerSessionId,
@@ -1121,9 +1129,14 @@ export async function applyProjection(
           nodeId: event.nodeId ?? null,
           parentThreadId: event.parentThreadId ?? null,
           readOnly: event.readOnly ?? false,
+          role: event.role ?? null,
+          orchestratorThreadId: event.orchestratorThreadId ?? null,
+          staffState: event.orchestratorThreadId ? "working" : null,
           sealedBy: event.arriving ? (event.delegationId ?? null) : null,
           profileId: existingProfile(event.profileId),
         });
+        // A handoff: the work is the new session's now, and only it reports.
+        if (event.orchestratorThreadId && event.worktreeOf) await tx.update(threads).set({ staffState: null }).where(eq(threads.id, event.worktreeOf));
         // A subagent's session is not one of the project's sessions.
         if (event.parentThreadId) break;
         // An upsert, so a project without a row yet still counts.

@@ -979,6 +979,13 @@ describe("the tool surface", () => {
       "env_list",
       "env_request",
       "env_run",
+      "orchestrator_start",
+      "orchestrator_sessions",
+      "orchestrator_overlaps",
+      "orchestrator_stop",
+      "orchestrator_models",
+      "orchestrator_tasks",
+      "staff_report",
     ]);
   });
 
@@ -1111,7 +1118,7 @@ describe("the tool surface", () => {
     expect(toolsFor("standard").map((t) => t.name)).toEqual(
       ALL.map((t) => t.name).filter(
         (n) =>
-          !n.startsWith("research_") &&
+          !n.startsWith("orchestrator_") && n !== "staff_report" && !n.startsWith("research_") &&
           !n.startsWith("doc_") &&
           !n.startsWith("ucch_") &&
           !n.startsWith("browser_") &&

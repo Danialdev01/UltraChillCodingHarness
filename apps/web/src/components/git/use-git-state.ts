@@ -15,6 +15,7 @@ import {
   fetchGitCommitDiff,
   fetchGitDiff,
   fetchGitLanding,
+  gitLandStaff,
   fetchGitLog,
   fetchGitStatus,
   gitLand,
@@ -62,6 +63,8 @@ export interface GitState {
   settling: boolean
   /** Merges what is waiting. With `update`, origin's commits are taken in too. */
   land(update?: boolean): Promise<void>
+  /** Merges the blocked work of a session that works for the Orchestrator. */
+  mergeStaff(): Promise<void>
 }
 
 /** The pages of history read past the first, and which first page they follow. */
@@ -285,12 +288,16 @@ export function useGitState(project: Project): GitState {
     [hash, mutate],
   )
 
+  const mergeStaff = React.useCallback(async () => void (await mutate("Merge", () => gitLandStaff(hash))), [hash, mutate])
+
+  // Staff work is its Orchestrator's to merge, or a person's who says so.
+  const staff = Boolean(landing?.staff)
   // Opening the changes is what merges them: once per visit, and again when
   // an agent that was at work meanwhile is. A merge that failed waits for an answer.
   const [settled, setSettled] = React.useState<string | null>(null)
   const visit = `${projectHash}:${sessionHash ?? ""}`
   const ready = landing !== null
-  const wanted = ready && !landing.merging && (landing.waiting || landing.outdated)
+  const wanted = ready && !staff && !landing.merging && (landing.waiting || landing.outdated)
   const wantedRef = React.useRef(wanted)
   wantedRef.current = wanted
   React.useEffect(() => {
@@ -302,7 +309,7 @@ export function useGitState(project: Project): GitState {
       setSettled(null)
     }
   }, [ready, visit, land])
-  const atWork = landing?.busy === true && !landing.pending && settled === visit
+  const atWork = !staff && landing?.busy === true && !landing.pending && settled === visit
   React.useEffect(() => {
     if (atWork) void land()
   }, [atWork, land])
@@ -344,6 +351,7 @@ export function useGitState(project: Project): GitState {
     landing,
     settling: own && !landingQuery.error && settled !== visit,
     land,
+    mergeStaff,
   }
 }
 

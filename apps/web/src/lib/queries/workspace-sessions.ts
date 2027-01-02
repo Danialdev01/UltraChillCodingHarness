@@ -4,6 +4,7 @@ import * as React from "react"
 import { useQuery, type QueryClient } from "@tanstack/react-query"
 
 import type { ClientEvent } from "../client"
+import { fetchEnquiries, fetchOrchestrators } from "../projects-api"
 import { qk } from "../query-keys"
 import { useRealtime } from "../realtime"
 import { freshLive, statusOf, type LiveTurnState, type SidebarMode, type SidebarSession, type WorkspaceSessions } from "../session-sidebar"
@@ -44,6 +45,27 @@ export function useWorkspaceSessions(workspaceId: string, archived: boolean) {
     queryKey: qk.sessions.workspace(workspaceId, archived),
     queryFn: () => fetchWorkspaceSessions(workspaceId, archived),
     enabled: Boolean(workspaceId),
+    refetchInterval: SESSIONS_POLL_MS,
+    refetchIntervalInBackground: false,
+  })
+}
+
+/** The Orchestrator tab: each project's Orchestrator, its staff, and how many questions wait. Kept fresh as the sessions are. */
+export function useOrchestrators(workspaceId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.sessions.orchestrators(workspaceId),
+    queryFn: () => fetchOrchestrators(workspaceId),
+    enabled: enabled && Boolean(workspaceId),
+    refetchInterval: SESSIONS_POLL_MS,
+    refetchIntervalInBackground: false,
+  })
+}
+
+/** What sessions wait on a person for: a project's, or with null every one of theirs. */
+export function useEnquiries(projectHash: string | null) {
+  return useQuery({
+    queryKey: qk.sessions.enquiries(projectHash),
+    queryFn: () => fetchEnquiries(projectHash),
     refetchInterval: SESSIONS_POLL_MS,
     refetchIntervalInBackground: false,
   })
@@ -179,18 +201,22 @@ function store(key: string, value: string): void {
   }
 }
 
-const isMode = (value: unknown): value is SidebarMode => value === "sessions" || value === "projects"
+/** A saved tab: "projects", the one Orchestrator replaced, is read as Sessions. Null for anything else. */
+export function savedMode(value: unknown): SidebarMode | null {
+  if (value === "projects") return "sessions"
+  return value === "sessions" || value === "orchestrator" ? value : null
+}
 
 /**
- * Sessions or Projects, per person. This browser's copy paints first; the
+ * Sessions or Orchestrator, per person. "projects", the tab Orchestrator replaced, is read as Sessions. This browser's copy paints first; the
  * account's (`users.sidebar_mode`) is read once and wins when this browser
  * has none, so a second device opens the same way. A change goes to both.
  */
 export function useSidebarMode(fallback: SidebarMode): [SidebarMode, (mode: SidebarMode) => void] {
   const [mode, setMode] = React.useState<SidebarMode>(fallback)
   React.useEffect(() => {
-    const local = readStored(MODE_KEY)
-    if (isMode(local)) {
+    const local = savedMode(readStored(MODE_KEY))
+    if (local) {
       setMode(local)
       return
     }
@@ -198,7 +224,8 @@ export function useSidebarMode(fallback: SidebarMode): [SidebarMode, (mode: Side
     void fetch("/api/account/sidebar-mode", { credentials: "include" })
       .then((r) => (r.ok ? (r.json() as Promise<{ mode: unknown }>) : null))
       .then((body) => {
-        if (!cancelled && body && isMode(body.mode)) setMode(body.mode)
+        const mode = savedMode(body?.mode)
+        if (!cancelled && mode) setMode(mode)
       })
       .catch(() => {})
     return () => {

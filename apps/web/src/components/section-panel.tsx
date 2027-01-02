@@ -60,7 +60,7 @@ import { LogoTile } from "@/components/sidebar/workspace-logo"
  * panel, not about the sections themselves -- `sections.ts` is also read by
  * the rail and the pages, neither of which cares.
  */
-const LISTS_PROJECTS: ReadonlySet<string> = new Set(["dashboard"])
+const LISTS_PROJECTS: ReadonlySet<string> = new Set(["dashboard", "projects"])
 
 export function SectionPanel({
   section,

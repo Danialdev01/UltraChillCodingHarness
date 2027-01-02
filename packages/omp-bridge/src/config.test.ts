@@ -50,6 +50,7 @@ describe("readBridgeConfig", () => {
       env: false,
       runs: false,
       evaluator: false,
+      role: null,
       ssh: false,
     });
   });
@@ -81,6 +82,7 @@ describe("readBridgeConfig", () => {
       env: false,
       runs: false,
       evaluator: false,
+      role: null,
       ssh: false,
     });
   });

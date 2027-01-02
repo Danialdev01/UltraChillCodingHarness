@@ -16,6 +16,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-o
 import { agentDeliberations, agentRuns, events, projects, threads, turns, users, workspaces, type AgentProfile, type Database } from "@ucch/db";
 import {
   KNOWLEDGE_TOOL_NAMES,
+  KNOWLEDGE_WRITE_TOOLS,
   DB_TOOL_NAMES,
   hostToolSchemas,
   invalidateTree,
@@ -117,7 +118,7 @@ import {
   formatEnvRef,
   type GateCheckTiming,
 } from "@ucch/protocol";
-import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, isRemoteSshTool, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog, type RemoteSshTool } from "@ucch/protocol/plain";
+import { effortByIntent, capturedExcerpt, IMAGE_GENERATE_TOOL, IMAGE_PROMPT_MAX, isOrchestratorTool, isRemoteSshTool, ORCHESTRATOR_TOOLS, STAFF_REPORT_TOOL, type SubagentEffort, OUTPUT_STORE_REQUEST, OUTPUT_TOOL_NAMES, USE_SKILL_TOOL, skillCatalog, type RemoteSshTool } from "@ucch/protocol/plain";
 import type { RemoteCliTurnRunner } from "./remote-chat.js";
 import {
   claudeSshToolNames,
@@ -191,6 +192,7 @@ import type { BrowserManager } from "@ucch/browser";
 import { browserSpec, isBrowserOp, type BrowserProvider, type BrowserResult } from "@ucch/browser/tools";
 import { ChoiceWaiters, accountBlocker, harnessAvailability, harnessLabel, limitOptions, limitReset, waitOption, type LimitAccount } from "./choices.js";
 import { AgentMessaging, COLLABORATION_GUIDE, limitStillOpen } from "./agent-messaging.js";
+import { roleGuide, roleOf, type SessionRole } from "./orchestrator/guide.js";
 import { decideRetry, lastTurnWorked, recentlyFailed, type RetryDecision } from "./turn-retry.js";
 import type { AgentKnowledge } from "./agent-knowledge.js";
 import type { AgentOutputs } from "./agent-outputs.js";
@@ -451,6 +453,8 @@ export interface AgentOptions {
    * and handed the `run_*` tool calls. Absent: no runs on this server.
    */
   runs?: RunHooks | undefined;
+  /** Projects' Orchestrators and their staff (plan20): their tools, and cards that outlive a restart. */
+  orchestrator?: OrchestratorHooks | undefined;
   /**
    * The Terminal section's agent's `ssh_*` tools, for a CLI harness's turn
    * there (`runRemoteCliTurn`): from its bridge (`collaboration`) or OMP's
@@ -468,6 +472,13 @@ export interface RemoteSshTools {
     args: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<{ text: string } | { error: string }>;
+}
+
+/** What the agent reactor asks of the Orchestrators (`orchestrator/service.ts`). */
+export interface OrchestratorHooks {
+  call(threadId: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string } | { error: string }>;
+  /** Takes the answer to a card of its own; false when the card is not one. */
+  choice(threadId: string, requestId: string, optionId: string | null, userId: string): Promise<boolean>;
 }
 
 /** What the agent reactor asks of the run driver (`runs/driver.ts`). */
@@ -1421,6 +1432,7 @@ export class AgentTurnReactor {
       return outcome.isError ? { error: outcome.content } : { text: outcome.content };
     }
     if (KNOWLEDGE_TOOL_NAMES.includes(name)) {
+      if ((KNOWLEDGE_WRITE_TOOLS as readonly string[]).includes(name) && (await this.#isOrchestrator(holder.threadId))) return { error: "the Orchestrator changes nothing itself: start a staff session for this" };
       if (!this.options.knowledgeTools) return { error: "workspace knowledge is unavailable" };
       const outcome = await this.options.knowledgeTools.call(holder.threadId, name, args);
       return outcome.isError ? { error: outcome.content } : { text: outcome.content };
@@ -1445,6 +1457,10 @@ export class AgentTurnReactor {
       });
       return { text: JSON.stringify(kept) };
     }
+    if (isOrchestratorTool(name)) {
+      if (!this.options.orchestrator) return { error: "Orchestrators are unavailable on this server" };
+      return this.options.orchestrator.call(holder.threadId, name, args, signal);
+    }
     // A run's feature-list tools (plan15 L2), from a native turn or a bridge alike.
     if (isRunTool(name) || isEvaluatorTool(name)) {
       if (!this.options.runs) return { error: "runs are unavailable on this server" };
@@ -1460,6 +1476,11 @@ export class AgentTurnReactor {
     }
     if (!this.messaging) return { error: "project messaging is unavailable" };
     return this.messaging.call(holder.threadId, name, args);
+  }
+
+  async #isOrchestrator(threadId: string): Promise<boolean> {
+    const [thread] = await this.db.select({ role: threads.role }).from(threads).where(eq(threads.id, threadId)).limit(1);
+    return thread?.role === "orchestrator";
   }
 
   /** Whose turn a thread's is, for a call that came without it. */
@@ -1769,7 +1790,7 @@ export class AgentTurnReactor {
     if (!model) return { content: "Image generation is not configured on this server (IMAGE_MODEL).", isError: true };
     const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
     if (!thread) return { content: "The session is gone.", isError: true };
-    if (thread.readOnly) return { content: "This session is read-only, so it cannot save a picture.", isError: true };
+    if (thread.readOnly || thread.role === "orchestrator") return { content: "This session is read-only, so it cannot save a picture.", isError: true };
     const owner = await this.#owner(thread.projectId, thread);
     if (!owner) return { content: "The session's project is gone.", isError: true };
     let apiKey: string;
@@ -1918,7 +1939,10 @@ export class AgentTurnReactor {
       // A subagent waiting in this process takes it; otherwise it is a
       // card of the thread's own, read back from its log.
       if (this.#choices.answer(command.requestId, answer)) return;
-      void this.#answerLimitCard(command.threadId, command.requestId, answer, principal).catch(this.onError);
+      void (async () => {
+        if (principal && (await this.options.orchestrator?.choice(command.threadId, command.requestId, answer.optionId, principal.userId))) return;
+        await this.#answerLimitCard(command.threadId, command.requestId, answer, principal);
+      })().catch(this.onError);
       return;
     }
 
@@ -2172,6 +2196,56 @@ export class AgentTurnReactor {
     return { provider: routing.provider, model: routing.model };
   }
 
+  /**
+   * The harness and model for a staff session (plan20): the person's
+   * subscriptions by what is left on them, as for a subagent. A billed key
+   * only after the person said yes on the Orchestrator's own card.
+   */
+  async routeStaff(
+    orchestrator: { threadId: string; projectId: string },
+    subject: string,
+    input: { title: string; brief: string; model?: string | undefined; size: SubagentEffort },
+    signal: AbortSignal,
+  ): Promise<{ provider: ProviderId; model: string | null; label: string; profileId?: string } | { error: string }> {
+    const [last] = await this.db.select({ model: turns.model, provider: threads.provider }).from(threads).leftJoin(turns, eq(turns.threadId, threads.id))
+      .where(eq(threads.id, orchestrator.threadId)).orderBy(desc(turns.seq)).limit(1);
+    const harnesses = await this.#routingHarnesses(subject, input.model, orchestrator.threadId);
+    const routing = routeSubagent(input.model, {
+      harnesses,
+      catalogue: input.model ? await catalogue().catch(() => []) : [],
+      parent: { provider: (last?.provider as ProviderId | null) ?? this.#customProvider(), model: last?.model ?? null },
+      customProvider: this.#customProvider(),
+      description: input.title,
+      task: input.brief,
+      effort: input.size,
+    });
+    if (!routing.ok) return { error: routing.candidates.length ? `${routing.reason}: ${routing.candidates.join(", ")}` : routing.reason };
+    if (routing.via === "openrouter" || (routing.via === "inherit" && !isSubscription(routing.provider))) {
+      const requestId = randomUUID();
+      const append = (events: DomainEvent[]) => this.store.append(orchestrator, events, (tx) => applyProjection(tx, events, null));
+      await append([{
+        type: "agent.choice_requested", threadId: orchestrator.threadId, requestId, kind: "subagent_openrouter",
+        title: `Run "${input.title}" on a billed key?`,
+        detail: `${routing.label}. It is billed to your key, not to a subscription.`,
+        options: [{ id: "allow", label: `Use ${routing.model ?? "the key"}`, provider: routing.provider, ...(routing.model ? { model: routing.model } : {}) }],
+      }]);
+      const answer = await this.#choices.wait(requestId, signal);
+      await append([{ type: "agent.choice_resolved", threadId: orchestrator.threadId, requestId, optionId: answer.optionId }]).catch(this.onError);
+      if (answer.optionId !== "allow") return { error: "the person did not allow a billed key for this. No subscription can run it now" };
+    }
+    const profileId = harnesses.find((h) => h.provider === routing.provider)?.profileId;
+    return { provider: routing.provider, model: routing.model, label: routing.label, ...(profileId ? { profileId } : {}) };
+  }
+
+  /** What can run a staff session now, for `orchestrator_models`. */
+  async staffHarnesses(threadId: string, subject: string) {
+    return (await this.#routingHarnesses(subject, undefined, threadId)).map((h) => ({
+      harness: h.label, usable: h.usable, ...(h.blocker ? { why: h.blocker } : {}), billed: h.custom,
+      ...(h.usedPercent !== undefined ? { planUsedPercent: h.usedPercent } : {}),
+      ...(h.models ? { models: h.models.map((m) => m.id).slice(0, 30) } : {}),
+    }));
+  }
+
   /** The mode a thread's next question is judged under. */
   #modeFor(threadId: string, owner: { agentPermissionMode: string | null }): AgentPermissionMode {
     // Another machine's work keeps the level it came with, "Allow all" or not.
@@ -2394,9 +2468,10 @@ export class AgentTurnReactor {
       agentSettings: readAgentSettings(project.agent),
       trusted: project.ompTrusted === true,
       ...(mode ? { mode } : {}),
-      ...(planning ? { readOnly: true } : {}),
+      ...(planning || thread.role === "orchestrator" ? { readOnly: true } : {}),
+      role: roleOf(thread),
       session: { sessionPrefix: thread.sessionPrefix, contextReading: thread.contextReading },
-      prepare: { checks: isRepo && !planning && Boolean(this.options.verification), keep: (made) => (entry = made) },
+      prepare: { checks: isRepo && !planning && thread.role !== "orchestrator" && Boolean(this.options.verification), keep: (made) => (entry = made) },
     });
     return entry;
   }
@@ -4494,7 +4569,7 @@ export class AgentTurnReactor {
       snapshot = tree.captured;
       const before = tree.captured;
       const verification = this.options.verification;
-      if (before && verification && !thread.readOnly && plan !== "draft" && mode !== "research") {
+      if (before && verification && !thread.readOnly && thread.role !== "orchestrator" && plan !== "draft" && mode !== "research") {
         const executor = new RoutedExecutor(workspace, {
           heavyJobs: this.options.heavyJobs,
           wrapArgv: this.options.wrapArgv,
@@ -4885,7 +4960,8 @@ export class AgentTurnReactor {
           agentSettings: readAgentSettings(project.agent),
           trusted: project.ompTrusted === true,
           ...(mode ? { mode } : {}),
-          ...(plan === "draft" || thread.readOnly ? { readOnly: true } : {}),
+          ...(plan === "draft" || thread.readOnly || thread.role === "orchestrator" ? { readOnly: true } : {}),
+          role: roleOf(thread),
           ...(thread.readOnly && !evaluator ? { sealed: true } : {}),
           ...(evaluator ? { evaluator } : {}),
           ...(noWeb ? { noWeb: true } : {}),
@@ -4946,7 +5022,8 @@ export class AgentTurnReactor {
       // through `use_skill`. Not for a sealed session, which answers its
       // brief and nothing else.
       const skills = thread.readOnly || skillChat ? null : await this.#skillsFor(owner.id, threadId, turnId);
-      const envTools = !thread.readOnly && plan !== "draft" && mode !== "research" && (await this.#envOffered(thread.projectId, threadId));
+      const role = roleOf(thread);
+      const envTools = !thread.readOnly && role !== "orchestrator" && plan !== "draft" && mode !== "research" && (await this.#envOffered(thread.projectId, threadId));
       // The message's skills ride in the system prompt, as plan mode's rules
       // do: the history is the log, which does not hold them.
       const attachment = matched ? await this.#attachSkills(threadId, turnId, owner.id, matched, false) : "";
@@ -4966,7 +5043,8 @@ export class AgentTurnReactor {
         ...(effort ? { effort: effort === "xhigh" || effort === "max" ? "high" : effort } : {}),
         history: history.map((row) => row.event),
         instructions: [
-          ...(this.messaging && !thread.readOnly ? [COLLABORATION_GUIDE, !thread.parentThreadId ? UCCH_AGENT_GUIDE : ""] : []),
+          ...(this.messaging && !thread.readOnly ? [COLLABORATION_GUIDE, !thread.parentThreadId && thread.role !== "orchestrator" ? UCCH_AGENT_GUIDE : ""] : []),
+          ...(this.messaging && role ? [roleGuide(role)] : []),
           ...(this.#knowledge ? [KNOWLEDGE_TOOLS_GUIDE, catalog?.system ?? "", catalog?.note ?? ""] : []),
           ...(code.on ? [CODE_INDEX_RULES, code.map ?? ""] : []),
           ...(skills ? [skills.catalog] : []),
@@ -4990,7 +5068,7 @@ export class AgentTurnReactor {
         // The preset and the mode travel together: each mode's prompt
         // describes its own tools, and only its preset offers them. A plan
         // draft reads only.
-        preset: plan === "draft" || thread.readOnly ? "readonly" : mode === "research" || mode === "documentation" ? mode : "standard",
+        preset: plan === "draft" || thread.readOnly || role === "orchestrator" ? "readonly" : mode === "research" || mode === "documentation" ? mode : "standard",
         ...(mode === "research" ? { mode, research: this.options.research } : {}),
         ...(mode === "documentation" ? { mode, documents: this.options.documents } : {}),
         // The workspace's "Allow interactive widgets": the prompt section
@@ -5000,7 +5078,7 @@ export class AgentTurnReactor {
           browser: nativeBrowser,
           widgets: widgetsOn(readAgentSettings(project.agent)) && !thread.parentThreadId,
           ...(noWeb ? { web: false } : {}),
-          ...(this.messaging && (!thread.readOnly || evaluator) ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId && !this.options.delegation?.modeOf(threadId) } : {}),
+          ...(this.messaging && (!thread.readOnly || evaluator) ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx), subagents: !thread.parentThreadId && role !== "orchestrator" && !this.options.delegation?.modeOf(threadId), role } : {}),
           ...(inRun && this.messaging && !thread.readOnly ? { runs: true } : {}),
           ...(evaluator && this.messaging ? { evaluator: true } : {}),
           ...(this.#knowledge ? { knowledge: this.#knowledge } : {}),
@@ -5028,6 +5106,8 @@ export class AgentTurnReactor {
         complete: route.complete,
         signal: controller.signal,
         approve: (request) => thread.readOnly ? Promise.resolve<ApprovalDecision>({ behavior: "deny", message: READ_ONLY_DENIAL }) :
+          // Its preset offers reads and messages alone; nothing else may be let through by a person's "Allow all".
+          role === "orchestrator" ? Promise.resolve<ApprovalDecision>(request.toolName === "ucch_message" ? { behavior: "allow" } : { behavior: "deny", message: READ_ONLY_DENIAL }) :
           this.#approveNative({
             threadId,
             turnId,
@@ -6145,6 +6225,8 @@ export class AgentTurnReactor {
       images?: readonly ProviderImage[];
       /** A subagent's own session: it is not offered `ucch_agent`. */
       subagent?: boolean;
+      /** An Orchestrator (with `readOnly`), or a staff session: their tools and rules (plan20). */
+      role?: SessionRole | null;
       /** The project's dev server, when one is serving (`#livePreview`). Absent: the turn is told nothing of it. */
       preview?: PreviewContext | null;
       /**
@@ -6218,8 +6300,11 @@ export class AgentTurnReactor {
       // own tools alone, so nothing of UCCH's -- no host callback -- runs
       // inside its process tree with the pilot's login beside it.
       const bridged = provider === "claude" || provider === "codex";
-      const offersSubagents = bridged || provider === "omp" ? this.#subagents !== null && !input.subagent && !input.sealed && !this.options.delegation?.modeOf(input.threadId) && (stored ? stored.tools.subagents : true) : false;
-      const ompTools = !bridged || input.sealed ? false : stored ? stored.tools.omp : input.agentSettings?.ompBridge.enabled === true;
+      const role = input.sealed || input.subagent || !this.messaging ? null : (input.role ?? null);
+      const orchestrating = role === "orchestrator";
+      if (orchestrating && provider === "antigravity") throw new Error("The Orchestrator does not run on Antigravity: pick another harness.");
+      const offersSubagents = bridged || provider === "omp" ? this.#subagents !== null && !orchestrating && !input.subagent && !input.sealed && !this.options.delegation?.modeOf(input.threadId) && (stored ? stored.tools.subagents : true) : false;
+      const ompTools = !bridged || input.sealed || orchestrating ? false : stored ? stored.tools.omp : input.agentSettings?.ompBridge.enabled === true;
       // Interactive widgets: taught in the instructions (the fence works on
       // every harness), and `show_widget` on the bridge. Not for a
       // subagent, whose answer goes to its parent rather than the reader.
@@ -6299,8 +6384,8 @@ export class AgentTurnReactor {
       // its subscription's own image generation (codex-images.ts).
       const imageTools = provider === "claude" && Boolean(this.#images) && !input.sealed && !input.readOnly;
       const checkHooks = bridged && (input.prepare ? input.prepare.checks : this.#checks.has(input.turnId));
-      if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools || runTools || evaluatorTools || envTools)) {
-        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools, runs: runTools, evaluator: evaluatorTools, env: envTools });
+      if (bridged && (checkHooks || outputTools || ompTools || offersSubagents || widgets || messaging || knowledgeTools || browserTools || codeIndexTools || imageTools || skillTools || runTools || evaluatorTools || envTools || role)) {
+        bridge = await this.#openBridge(provider, input, { omp: ompTools, subagents: offersSubagents, widgets, messaging, knowledge: knowledgeTools, codeIndex: codeIndexTools, browser: browserOffer, images: imageTools, skills: skillTools, outputs: outputTools, runs: runTools, evaluator: evaluatorTools, env: envTools, role });
       }
       // Where no hook stores the CLI's large output, the model is told of the
       // wrapper that does. Kept with the session, as its instructions are.
@@ -6320,6 +6405,7 @@ export class AgentTurnReactor {
         mode: input.mode,
         planDraft: input.readOnly === true && !input.sealed && !input.evaluator,
         subagent: input.subagent === true,
+        role,
         bridge: bridge ? { omp: bridge.omp } : null,
         offersSubagents,
         messaging,
@@ -6382,14 +6468,15 @@ export class AgentTurnReactor {
         ...(openrouterKey ? { openrouterKey, ompPreset: preset } : {}),
         ...(input.profile ? { profile: input.profile } : {}),
       });
-      const permissionMode = input.readOnly ? "strict" : this.#modeFor(input.threadId, input.owner);
+      // An Orchestrator has no tool that changes anything: what it has left runs unasked.
+      const permissionMode = orchestrating && provider !== "omp" ? "normal" : input.readOnly ? "strict" : this.#modeFor(input.threadId, input.owner);
       let omp: OmpRunFiles | undefined;
       let host: Pick<ProviderRunInput, "hostTools" | "onHostToolCall"> = {};
       if (provider === "omp") {
         const providers = this.options.providers;
         const browserOn = !input.sealed && this.#browserOn(input.agentSettings);
         const hostTools = input.sealed ? [] : [
-          ...hostToolSchemas(preset, { ...this.options.registry, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(this.#database ? { database: this.#database } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}), ...(skills ? { skills: skills.load } : {}), ...(envTools && this.#env ? { env: this.#env } : {}) }),
+          ...hostToolSchemas(orchestrating ? "readonly" : preset, { ...this.options.registry, role, widgets, browser: browserOn, ...(this.messaging ? { coordination: (name, args, ctx) => this.#coordinate(name, args, ctx) } : {}), ...(this.#knowledge ? { knowledge: this.#knowledge } : {}), ...(this.#database ? { database: this.#database } : {}), ...(codeIndexTools && this.#codeIndex ? { codeIndex: this.#codeIndex } : {}), ...(this.#images ? { images: this.#images } : {}), ...(skills ? { skills: skills.load } : {}), ...(envTools && this.#env ? { env: this.#env } : {}) }),
           ...(offersSubagents ? [UCCH_AGENT_HOST_TOOL] : []),
         ];
         // The session's bank and the ones it may recall, under the subject that pays.
@@ -6405,7 +6492,7 @@ export class AgentTurnReactor {
             memory: input.sealed ? { ...memory, enabled: false } : memory,
           },
           ...(recall ? { memoryDbPath: recall.path } : {}),
-          preset: input.sealed ? "review" : preset,
+          preset: input.sealed || orchestrating ? "review" : preset,
           permissionMode,
           // A trusted project keeps its debugger (§0.3); its LSP is the argv's.
           trusted: input.trusted === true,
@@ -6426,7 +6513,7 @@ export class AgentTurnReactor {
         host = {
           hostTools,
           onHostToolCall: (call, signal) =>
-            [UCCH_AGENT_TOOL, "ucch_sessions", "ucch_session_read", "ucch_message", "ucch_inbox", "ucch_agent_status", "ucch_agent_cancel"].includes(call.toolName) && hostTools.some((tool) => tool.name === call.toolName)
+            [UCCH_AGENT_TOOL, "ucch_sessions", "ucch_session_read", "ucch_message", "ucch_inbox", "ucch_agent_status", "ucch_agent_cancel", ...ORCHESTRATOR_TOOLS, STAFF_REPORT_TOOL].includes(call.toolName) && hostTools.some((tool) => tool.name === call.toolName)
               ? this.#coordinate(call.toolName, call.arguments, { threadId: input.threadId, turnId: input.turnId, toolUseId: call.toolCallId, signal })
               : this.#runHostTool(call, signal, {
               ...input,
@@ -6459,6 +6546,7 @@ export class AgentTurnReactor {
         ...(effort ? { effort } : {}),
         permissionMode,
         ...(input.readOnly ? { readOnly: true } : {}),
+        ...(orchestrating ? { noShell: true } : {}),
         ...(input.noWeb ? { noWeb: true } : {}),
         ...(input.readDirs?.length ? { readDirs: input.readDirs } : {}),
         ...(instructions ? { instructions } : {}),
@@ -6780,7 +6868,7 @@ export class AgentTurnReactor {
       prepare?: { checks: boolean };
     },
     /** What the bridge carries: OMP's tools (the workspace's bridge), `ucch_agent`, `show_widget`, in any mix. */
-    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean; outputs?: boolean; runs?: boolean; evaluator?: boolean; env?: boolean },
+    offer: { omp: boolean; subagents: boolean; widgets?: boolean; messaging?: boolean; knowledge?: boolean; codeIndex?: boolean; browser?: boolean | "entry" | "full"; images?: boolean; skills?: boolean; outputs?: boolean; runs?: boolean; evaluator?: boolean; env?: boolean; role?: SessionRole | null },
   ): Promise<OpenedBridge | null> {
     const options = this.options.ompBridge;
     const providers = this.options.providers;
@@ -6796,7 +6884,7 @@ export class AgentTurnReactor {
       }
     }
     const checkHooks = input.prepare ? input.prepare.checks : this.#checks.has(input.turnId);
-    if (!checkHooks && !openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images && !offer.skills && !offer.outputs && !offer.runs) return null;
+    if (!checkHooks && !openrouterKey && !offer.subagents && !offer.widgets && !offer.messaging && !offer.knowledge && !offer.browser && !offer.codeIndex && !offer.images && !offer.skills && !offer.outputs && !offer.runs && !offer.role) return null;
     // A bridge for `ucch_agent` alone is offered to every Claude Code and
     // Codex turn, so a server without the bundle must not hand the CLI an
     // MCP server it cannot start.
@@ -6855,6 +6943,7 @@ export class AgentTurnReactor {
         outputs: offer.outputs === true,
         runs: offer.runs === true,
         evaluator: offer.evaluator === true,
+        role: offer.role ?? null,
         widgets: offer.widgets === true,
         browser: offer.browser === true ? "full" : (offer.browser ?? false),
         worktree: input.workspace,

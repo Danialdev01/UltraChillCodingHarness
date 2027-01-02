@@ -185,6 +185,9 @@ const ThreadCreated = z.object({
   arriving: z.literal(true).optional(),
   /** With `delegationId`: it works in the project itself, not in a clone of what was sent. */
   place: z.literal(true).optional(),
+  /** The project's Orchestrator (plan20), or a staff session and the Orchestrator it works for. */
+  role: z.literal("orchestrator").optional(),
+  orchestratorThreadId: z.string().uuid().optional(),
 });
 
 /** The session's worktree exists and is checked out on its branch. */
@@ -1053,9 +1056,11 @@ const AgentChoiceRequested = z.object({
    * `resume_compact`: a big session idle past its cache's life is offered a compaction before it resumes.
    * `provider_down`: the provider kept failing until the automatic tries ran out.
    * `subagent_openrouter`: a subagent would run on OpenRouter (billed to a key); the person allows it first.
+   * `orchestrator_merge`: a staff session's finished work cannot merge by itself (plan20).
+   * `orchestrator_continue`: an Orchestrator has worked a long time without a word from a person.
    * `delegation_secrets`: files that look like secrets would be sent to another machine; the person allows it first.
    */
-  kind: z.enum(["harness_limit", "subagent_limit", "resume_compact", "provider_down", "subagent_openrouter", "delegation_secrets"]),
+  kind: z.enum(["harness_limit", "subagent_limit", "resume_compact", "provider_down", "subagent_openrouter", "delegation_secrets", "orchestrator_merge", "orchestrator_continue"]),
   title: z.string(),
   detail: z.string().optional(),
   options: z.array(ChoiceOption).max(12),

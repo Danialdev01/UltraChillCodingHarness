@@ -241,8 +241,8 @@ describe("use_skill", () => {
   });
 
   it("sits after every tool before it, so adding it moved no other tool", () => {
-    // Only the output tools (plan12), a run's tools (plan15 L2, L5c) the evaluator's (L5b) and the environment variable tools have been appended since.
-    expect(ALL.at(-15)?.name).toBe("use_skill");
+    // Only the output tools (plan12), a run's tools (plan15 L2, L5c) the evaluator's (L5b), the environment variable tools and the Orchestrator's (plan20) have been appended since.
+    expect(ALL.at(-22)?.name).toBe("use_skill");
   });
 
   it("answers with the skill, and refuses one that is not enabled", async () => {
@@ -296,5 +296,22 @@ describe("the environment variable tools", () => {
     expect(names("standard")).toEqual([]);
     expect(names("standard", { env })).toEqual(["env_list", "env_request", "env_run"]);
     for (const preset of ["readonly", "minimal", "research"] as const) expect(names(preset, { env })).toEqual([]);
+  });
+});
+
+describe("an Orchestrator's tools", () => {
+  const names = (role: "orchestrator" | "staff" | null, preset: "readonly" | "standard" = "standard") =>
+    toolsFor(preset, { coordination: async () => ({ content: "" }), role }).map((tool) => tool.name);
+
+  it("lets it start and watch sessions, and change no file", () => {
+    const offered = names("orchestrator", "readonly");
+    expect(offered).toEqual(expect.arrayContaining(["orchestrator_start", "orchestrator_sessions", "orchestrator_overlaps", "orchestrator_stop", "ucch_message", "read_file"]));
+    for (const name of ["write_file", "edit_file", "delete_file", "bash", "staff_report"]) expect(offered).not.toContain(name);
+  });
+
+  it("gives staff only its report, and any other session neither", () => {
+    expect(names("staff")).toContain("staff_report");
+    expect(names("staff").filter((name) => name.startsWith("orchestrator_"))).toEqual([]);
+    expect(names(null).filter((name) => name.startsWith("orchestrator_") || name === "staff_report")).toEqual([]);
   });
 });

@@ -12,6 +12,7 @@ import {
   type ReasoningEffort,
   type TokenUsage,
 } from "@ucch/protocol";
+import { ORCHESTRATOR_TOOLS, STAFF_REPORT_TOOL } from "@ucch/protocol/plain";
 import { isDevServerCommand } from "./dev-server.js";
 import { claudeFileDiff, fileDiffEvent } from "./file-diff.js";
 import type { ChildHandle, ExitStatus } from "./process.js";
@@ -107,7 +108,7 @@ export function claudeShowsThinking(version: string): boolean {
  * statement that may write -- a second question from Claude Code would
  * only repeat it. So do `env_request` and `env_run`, before every use.
  */
-export const OMP_BRIDGE_READ_TOOLS = ["omp_symbols", "omp_recall", "omp_review", "omp_task", "ucch_agent", "ucch_sessions", "ucch_session_read", "ucch_inbox", "ucch_message", "ucch_agent_status", "ucch_agent_cancel", "show_widget", "knowledge_list", "knowledge_search", "knowledge_read", "code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links", "use_skill", "db_connections", "db_schema", "db_query", "output_search", "output_read", "env_list", "env_request", "env_run"] as const;
+export const OMP_BRIDGE_READ_TOOLS = ["omp_symbols", "omp_recall", "omp_review", "omp_task", "ucch_agent", "ucch_sessions", "ucch_session_read", "ucch_inbox", "ucch_message", "ucch_agent_status", "ucch_agent_cancel", "show_widget", "knowledge_list", "knowledge_search", "knowledge_read", "code_search", "code_symbol", "code_outline", "code_trace", "code_architecture", "code_impact", "code_links", "use_skill", "db_connections", "db_schema", "db_query", "output_search", "output_read", "env_list", "env_request", "env_run", ...ORCHESTRATOR_TOOLS, STAFF_REPORT_TOOL] as const;
 
 /**
  * How long Claude Code waits on one MCP tool call (`MCP_TOOL_TIMEOUT`, ms):
@@ -168,6 +169,8 @@ export function claudeArgv(input: {
    * (`PLAN_DRAFT_RULES`), for the chat to show and offer.
    */
   readOnly?: boolean;
+  /** No shell and no subagents of its own (`ProviderRunInput.noShell`). */
+  noShell?: boolean;
   /** A knowledge-only turn: Claude Code's own web tools are held back. */
   noWeb?: boolean;
   /** Folders outside the working directory it may read (`--add-dir`). */
@@ -229,6 +232,7 @@ export function claudeArgv(input: {
   if (input.noBuiltinTools) argv.push("--tools", "");
   const heldBack = [
     ...(input.readOnly ? CLAUDE_PLAN_HELD_BACK : []),
+    ...(input.noShell ? CLAUDE_SHELL_TOOLS : []),
     ...(input.noWeb ? CLAUDE_WEB_TOOLS : []),
     // Read, never written: `//` roots a permission rule at the filesystem's `/`.
     ...(input.readDirs ?? []).flatMap((dir) => [`Edit(/${dir}/**)`, `Write(/${dir}/**)`]),
@@ -330,6 +334,9 @@ export async function probeClaude(
  * ones that write files, and the CLI's own plan and question tools.
  */
 export const CLAUDE_PLAN_HELD_BACK = ["Edit", "Write", "NotebookEdit", "ExitPlanMode", "AskUserQuestion", "EnterPlanMode"] as const;
+
+/** What an Orchestrator runs without (`claudeArgv`'s `noShell`): commands, and workers UCCH would not see. */
+export const CLAUDE_SHELL_TOOLS = ["Bash", "Monitor", "Agent", "Task", "Workflow"] as const;
 
 /** The tools a knowledge-only turn runs without (`claudeArgv`'s `noWeb`). */
 export const CLAUDE_WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
@@ -1849,6 +1856,7 @@ export class ClaudeProvider implements AgentProvider {
         ...(input.instructions ? { appendSystemPrompt: input.instructions } : {}),
         ...(input.mcpConfigPath ? { mcpConfigPath: input.mcpConfigPath } : {}),
         ...(input.readOnly ? { readOnly: true } : {}),
+        ...(input.noShell ? { noShell: true } : {}),
         ...(input.noWeb ? { noWeb: true } : {}),
         ...(input.readDirs?.length ? { readDirs: input.readDirs } : {}),
         ...(input.noBuiltinTools ? { noBuiltinTools: true } : {}),

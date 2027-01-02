@@ -108,7 +108,7 @@ export function ConnectionsPanel({
     <SidebarGroup className="px-0">
       {!compact && (
         <>
-          <SidebarGroupLabel className="px-4">Connections</SidebarGroupLabel>
+          <SidebarGroupLabel className="px-4">Databases</SidebarGroupLabel>
           <SidebarGroupAction aria-label="New database connection" onClick={() => setAdding(true)}>
             <PlusIcon />
           </SidebarGroupAction>

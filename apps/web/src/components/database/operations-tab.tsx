@@ -263,8 +263,8 @@ function CopyDialog({ table, move, onClose, onDone }: { table: string; move: boo
       {engine === "mysql" && (
         <label className="flex flex-col gap-1 text-sm">
           To database
-          <select value={target} onChange={(e) => setTarget(e.target.value)} className={selectClass}>
-            {(move || !databases.data) && <option value={move ? "" : db}>{databases.busy ? "Loading…" : move ? "Choose one" : db}</option>}
+          <select value={target} onChange={(e) => setTarget(e.target.value)} disabled={databases.busy} aria-busy={databases.busy} className={selectClass}>
+            {(move || !databases.data) && <option value={move ? "" : db}>{move ? "Choose one" : db}</option>}
             {databases.data
               ?.filter((d) => !move || d !== db)
               .map((d) => (

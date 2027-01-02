@@ -72,7 +72,7 @@ export interface WorkspaceSessions {
   projects: SidebarProject[]
 }
 
-export type SidebarMode = "sessions" | "projects"
+export type SidebarMode = "sessions" | "orchestrator"
 
 /**
  * `queued`: a message was sent but its turn has not started, because it waits
@@ -212,37 +212,6 @@ export function dayGroupLabel(session: SidebarSession, now: Date): string {
     month: "short",
     ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
   })
-}
-
-export interface ProjectGroup {
-  project: SidebarProject
-  sessions: SidebarSession[]
-}
-
-/**
- * Sessions under their projects. Every project is a group, the empty ones
- * too (they say "No sessions yet"), ordered by their latest session's
- * activity -- a project with none by its own -- then by name.
- */
-export function groupByProject(
-  sessions: readonly SidebarSession[],
-  projects: readonly SidebarProject[],
-): ProjectGroup[] {
-  const groups = new Map<string, ProjectGroup>()
-  for (const project of projects) groups.set(project.id, { project, sessions: [] })
-  for (const session of sessions) {
-    let group = groups.get(session.project.id)
-    if (!group) {
-      group = { project: session.project, sessions: [] }
-      groups.set(session.project.id, group)
-    }
-    group.sessions.push(session)
-  }
-  const latest = (g: ProjectGroup) =>
-    g.sessions.reduce((max, s) => Math.max(max, time(s.lastActivityAt)), time(g.project.lastActiveAt))
-  return [...groups.values()]
-    .map((g) => ({ ...g, sessions: sortSessions(g.sessions) }))
-    .sort((a, b) => latest(b) - latest(a) || a.project.name.localeCompare(b.project.name))
 }
 
 // -- Search -------------------------------------------------------------------

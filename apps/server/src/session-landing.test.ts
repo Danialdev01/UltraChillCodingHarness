@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DomainEvent } from "@ucch/protocol";
+import type { DomainEvent, GitLandingStaff } from "@ucch/protocol";
 import { runGit } from "./git-exec.js";
 import { GitService } from "./git.js";
 import { ProjectGit } from "./project-git.js";
@@ -27,6 +27,8 @@ let tree: string;
 let session: SessionRecord;
 let busy: string | null;
 let writer: boolean;
+let staff: GitLandingStaff | null;
+const mergeStaff = vi.fn(async (..._args: unknown[]): Promise<string | null> => null);
 let announced: DomainEvent[];
 let app: FastifyInstance;
 let landing: SessionLanding;
@@ -60,6 +62,8 @@ beforeEach(async () => {
   session = { id: THREAD, projectId: PROJECT, hash: HASH, title: "Add a page", status: "idle", branch: `ucch/${HASH}`, baseBranch: "main", worktreeState: "ready" };
   busy = null;
   writer = true;
+  staff = null;
+  mergeStaff.mockReset().mockResolvedValue(null);
   announced = [];
   ask.mockReset().mockResolvedValue(null);
   pushed.mockClear();
@@ -71,6 +75,8 @@ beforeEach(async () => {
     credentials: async () => ({ auth: null, author: AUTHOR }),
     session: async () => session,
     busy: async () => busy,
+    staff: async () => staff,
+    mergeStaff,
     cached: (_session, read) => read(),
     setBase: async (_session, baseBranch) => void (session = { ...session, baseBranch }),
     ask,
@@ -198,5 +204,51 @@ describe("a session's work and the branch it is for", () => {
     expect(await main()).toBe("Add a page");
     await post("/push");
     expect(pushed).toHaveBeenCalledWith({ id: PROJECT }, "other");
+  });
+});
+
+describe("a session that works for the Orchestrator", () => {
+  beforeEach(() => writeFile(join(tree, "b.txt"), "b\n"));
+
+  it("is looked at without merging anything, and without an error", async () => {
+    for (const standing of [{ state: "held", problem: null }, { state: "blocked", problem: "its checks fail" }] as const) {
+      staff = standing;
+      const opened = await post();
+      expect(opened.statusCode).toBe(200);
+      expect(opened.json().landing).toMatchObject({ staff: standing, waiting: true, pending: false, last: null });
+    }
+    // Nor while it works, for when its turn ends.
+    busy = "at work";
+    expect((await post()).json().landing.pending).toBe(false);
+    expect(mergeStaff).not.toHaveBeenCalled();
+    expect(await main()).toBe("init");
+  });
+
+  it("is merged by the button alone, through its Orchestrator, which says why when it is not", async () => {
+    staff = { state: "blocked", problem: null };
+    expect((await post("", { byPerson: true })).statusCode).toBe(200);
+    expect(mergeStaff).toHaveBeenCalledOnce();
+    mergeStaff.mockResolvedValue("This session is still working.");
+    const refused = await post("", { byPerson: true });
+    expect([refused.statusCode, refused.json().error]).toEqual([409, "This session is still working."]);
+    writer = false;
+    expect((await post("", { byPerson: true })).statusCode).toBe(403);
+    expect(mergeStaff).toHaveBeenCalledTimes(2);
+  });
+
+  it("does nothing when the button comes after the merge, rather than merge as a person's session does", async () => {
+    expect((await post("", { byPerson: true })).statusCode).toBe(200);
+    expect(mergeStaff).not.toHaveBeenCalled();
+    expect(await main()).toBe("init");
+  });
+
+  it("is not moved, fixed, pulled or pushed from here", async () => {
+    staff = { state: "blocked", problem: null };
+    for (const [path, body] of [["", { update: true }], ["/branch", { name: "other", create: true }], ["/branch", { name: "main" }], ["/fix", {}], ["/push", {}]] as const) {
+      expect((await post(path, body)).statusCode, path).toBe(409);
+    }
+    expect(pushed).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+    expect(await main()).toBe("init");
   });
 });

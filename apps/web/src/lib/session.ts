@@ -5,6 +5,7 @@ import { WORKSPACE_HEADER } from "./workspace-header";
 import { listedWorkspaces } from "./listed-workspaces";
 import { apiFetch } from "./api-agent";
 import type { AccountAccess } from "@ucch/protocol";
+import type { StaffState } from "@ucch/protocol/plain";
 import type {
   DatabaseConnectionSummary,
   WorkspacePermission,
@@ -440,6 +441,10 @@ export interface ProjectSession {
   handoffFromThreadId?: string | null;
   /** A subagent's session: the session whose agent started it. Never one a person picks from a list. */
   parentThreadId?: string | null;
+  /** The project's Orchestrator, or a session that works for it: in a tab of their own, never where the person left off. */
+  role?: "orchestrator" | null;
+  orchestratorThreadId?: string | null;
+  staffState?: StaffState | null;
   /** Designer mode is on for it (`/design`): sticky until turned off. */
   design?: boolean;
   createdAt: string;

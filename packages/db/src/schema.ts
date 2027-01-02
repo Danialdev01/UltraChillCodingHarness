@@ -44,7 +44,7 @@ import type {
   RunProposal,
   RunSpent,
 } from "@ucch/protocol";
-import type { SkillFinding } from "@ucch/protocol/plain";
+import type { SkillFinding, StaffReport, StaffState } from "@ucch/protocol/plain";
 
 /**
  * `events` is the source of truth. Every other table here is a projection --
@@ -581,6 +581,16 @@ export const projects = pgTable(
      * copy is kept until 30 days after this, then deleted.
      */
     syncArchivedAt: timestamp("sync_archived_at", { withTimezone: true }),
+    /** The Projects page's card (plan20): its column, `ProjectStage` in protocol, and its place there. */
+    stage: text("stage").notNull().default("ongoing"),
+    stagePosition: real("stage_position").notNull().default(0),
+    /** Whose it is: "Personal", or a client's or company's name. Null: not said. */
+    projectType: text("project_type"),
+    description: text("description").notNull().default(""),
+    goal: text("goal").notNull().default(""),
+    linkLabel: text("link_label"),
+    /** http or https only, checked where it is saved. */
+    linkUrl: text("link_url"),
     lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -729,6 +739,13 @@ export const threads = pgTable(
     parentThreadId: uuid("parent_thread_id"),
     /** A reviewer's or council member's session: every turn of it is read-only, whoever sends it. */
     readOnly: boolean("read_only").notNull().default(false),
+    /** `orchestrator`: the project's Orchestrator (plan20), which hands work out and changes nothing itself. */
+    role: text("role").$type<"orchestrator">(),
+    /** A staff session: the Orchestrator that started it. Left out of the sessions list, otherwise an ordinary session. */
+    orchestratorThreadId: uuid("orchestrator_thread_id"),
+    /** How far a staff session's work is: `StaffState` in protocol. Null on every other session. */
+    staffState: text("staff_state").$type<StaffState>(),
+    staffReport: jsonb("staff_report").$type<StaffReport>(),
     /**
      * null | settled | failed: the outcome of the last settle. A settled
      * session's branch was merged into `settleBaseBranch` at
@@ -782,6 +799,9 @@ export const threads = pgTable(
     index("threads_last_activity_idx").on(t.projectId, t.lastActivityAt),
     // A parent's subagent sessions.
     index("threads_parent_idx").on(t.parentThreadId),
+    // One Orchestrator a project, however many people open it at once.
+    uniqueIndex("threads_orchestrator_unique").on(t.projectId).where(sql`${t.role} = 'orchestrator'`),
+    index("threads_staff_idx").on(t.orchestratorThreadId).where(sql`${t.orchestratorThreadId} is not null`),
     // The in-flight threads: `listProjects`' "is anything running" EXISTS
     // and the workspace list's `runningCount` (running, queued, cancelling)
     // touch only these few rows rather than every thread of the project.

@@ -24,6 +24,7 @@ let lifecycle: SessionLifecycle;
 let sharers: { count: number; running: boolean };
 let settings: ProjectSettleSettings;
 let marked: SettleOutcome[];
+let neverPushes: boolean;
 let activity: boolean;
 let refuseDelete: boolean;
 
@@ -71,6 +72,7 @@ beforeEach(async () => {
   deleted = [];
   announced = [];
   marked = [];
+  neverPushes = false;
   settings = { baseBranch: "main", autoPushBase: false, deleteBranchOnSettle: true };
   lifecycle = new SessionLifecycle({
     git: new GitService(root),
@@ -79,6 +81,7 @@ beforeEach(async () => {
     markSettled: async (_session, outcome) => void marked.push(outcome),
     turnCount: async () => turns,
     hasActivity: async () => activity,
+    neverPushes: async () => neverPushes,
     sharers: async () => sharers,
     deleteThread: async (id, onlyIfEmpty) => {
       if (onlyIfEmpty && refuseDelete) return false;
@@ -223,6 +226,17 @@ describe("settle", () => {
     expect((await runGit(["rev-parse", "main"], origin, 20_000)).trim()).toBe(
       (result as { mergeCommitSha: string }).mergeCommitSha,
     );
+  });
+
+  it("merges the work of an Orchestrator's session without pushing it, though auto-push is on", async () => {
+    const origin = await addOrigin();
+    settings.autoPushBase = true;
+    neverPushes = true;
+    const before = (await runGit(["rev-parse", "main"], origin, 20_000)).trim();
+    await writeFile(join(tree, "mine.txt"), "mine\n");
+    expect(await lifecycle.settle(session())).toMatchObject({ state: "settled", pushed: false });
+    expect(await sh(["show", "main:mine.txt"])).toBe("mine\n");
+    expect((await runGit(["rev-parse", "main"], origin, 20_000)).trim()).toBe(before);
   });
 
   it("aborts a conflicting merge, leaving the base, the worktree and the branch as they were", async () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
-import { threads, turns } from "@ucch/db";
+import { threads, turns, users } from "@ucch/db";
 import type { DomainEvent } from "@ucch/protocol";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -95,5 +95,36 @@ describe.skipIf(!TEST_DATABASE_AVAILABLE)("a session that waits for its person",
 
     await project({ type: "user.message", threadId, text: "run it", plan: "run" });
     expect(await awaiting()).toBe(false);
+  });
+});
+
+describe.skipIf(!TEST_DATABASE_AVAILABLE)("the sidebar's saved tab", () => {
+  let test: TestDatabase;
+  let userId: string;
+  const app = Fastify();
+  const url = "/api/account/sidebar-mode";
+  beforeAll(async () => {
+    test = await openTestDatabase();
+    userId = (await seedThread(test.db)).userId;
+    registerSessionRoutes(app, { db: test.db, principal: async () => ({ userId }), canView: async () => true });
+  }, 120_000);
+  afterAll(async () => {
+    await app.close();
+    await test?.close();
+  });
+  const save = (mode: unknown) => app.inject({ method: "PUT", url, payload: { mode } });
+  const read = async () => (await app.inject(url)).json();
+
+  it("opens as Sessions when it was Projects, the tab Orchestrator replaced", async () => {
+    await test.db.update(users).set({ sidebarMode: "projects" }).where(eq(users.id, userId));
+    expect(await read()).toEqual({ mode: "sessions" });
+    // A page loaded before the change still saves the old name.
+    expect((await save("projects")).json()).toEqual({ mode: "sessions" });
+  });
+
+  it("keeps Orchestrator, and refuses a tab there is not", async () => {
+    expect((await save("orchestrator")).json()).toEqual({ mode: "orchestrator" });
+    expect((await save("tasks")).statusCode).toBe(400);
+    expect(await read()).toEqual({ mode: "orchestrator" });
   });
 });

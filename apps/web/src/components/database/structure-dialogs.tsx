@@ -244,8 +244,8 @@ export function ForeignKeyDialog({ detail, start, onClose, onChanged }: Props & 
             <span className="text-muted-foreground" aria-hidden>
               →
             </span>
-            <select aria-label={`Referenced column ${i + 1}`} value={pair.ref} onChange={(e) => set({ ref: e.target.value })} disabled={!target.data} className={cn(selectClass, "min-w-0 flex-1")}>
-              <option value="">{refTable && target.busy ? "Loading…" : "Column there"}</option>
+            <select aria-label={`Referenced column ${i + 1}`} value={pair.ref} onChange={(e) => set({ ref: e.target.value })} disabled={!target.data} aria-busy={Boolean(refTable) && target.busy} className={cn(selectClass, "min-w-0 flex-1")}>
+              <option value="">Column there</option>
               {target.data?.columns.map((c) => (
                 <option key={c.name}>{c.name}</option>
               ))}

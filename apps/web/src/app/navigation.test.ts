@@ -163,6 +163,8 @@ describe("loading states are skeletons", () => {
   const ALLOWED: Array<[file: string, fragment: string]> = [
     // A button that fetches the next page on request: an action in flight.
     ["components/public/public-timeline.tsx", '{loading ? "Loading…" : "Show older"}'],
+    // The same, for a group's next rows in the grid.
+    ["components/database/use-table-rows.ts", 'label: g.busy ? "Loading…" : `Show '],
   ]
 
   it('no "Loading…" text in components', () => {

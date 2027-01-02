@@ -33,6 +33,7 @@ import { isTypingTarget, plainLetter } from "@/lib/task-edit"
 import { pruneSelected, selectRange, setSelected, toggleSelected } from "@/lib/task-selection"
 import { InboxSelectionBar } from "./inbox-selection-bar"
 import { NewTaskDialog, type NewTaskPreset } from "./new-task-dialog"
+import { WaitingForYou } from "./waiting-for-you"
 import { TaskList, listOrder } from "./task-list"
 import { TaskPanel } from "./task-panel"
 import { TasksBoard, boardOrder } from "./tasks-board"
@@ -339,6 +340,7 @@ export function MyTasksPage({ view }: { view: TaskView }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <TasksHeader icon={meta.icon} title={meta.title} count={tasks?.length ?? null} />
+      {view === "inbox" && <WaitingForYou />}
       {view === "inbox" && <TaskCapture onCreated={created} onExpand={(title) => newTask.show(title ? { title } : {})} />}
       <ErrorBar error={error ?? state.error?.message ?? null} onDismiss={() => setError(null)} />
       {view === "inbox" && select.tasks.length > 0 && (

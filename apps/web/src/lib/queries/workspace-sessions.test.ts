@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { qk } from "../query-keys"
 import type { SidebarSession } from "../session-sidebar"
-import { fetchWorkspaceSessions, heardTurn, resumeOrRefresh, SESSIONS_POLL_MS } from "./workspace-sessions"
+import { fetchWorkspaceSessions, heardTurn, resumeOrRefresh, savedMode, SESSIONS_POLL_MS } from "./workspace-sessions"
 
 const WS = "w"
 const list = (over: Partial<SidebarSession> = {}) => ({ workspaceName: null, sessions: [{ id: "t", status: "idle", ...over }], projects: [] })
@@ -75,5 +75,12 @@ describe("resumeOrRefresh", () => {
   it("passes any other failure on", async () => {
     stub(reply({ error: "you cannot resume this session" }, 403), list())
     await expect(resumeOrRefresh(new QueryClient(), target)).rejects.toThrow("you cannot resume this session")
+  })
+})
+
+describe("savedMode", () => {
+  it("reads the old Projects tab as Sessions, and nothing it does not know", () => {
+    expect(["projects", "sessions", "orchestrator"].map(savedMode)).toEqual(["sessions", "sessions", "orchestrator"])
+    expect([null, undefined, "", "tasks", 1].map(savedMode)).toEqual([null, null, null, null, null])
   })
 })

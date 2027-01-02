@@ -19,6 +19,7 @@ import {
   SettingsIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  SquareKanbanIcon,
   SquareTerminalIcon,
   StickyNoteIcon,
   UserRoundIcon,
@@ -144,6 +145,13 @@ export const SECTIONS = [
     icon: ListTodoIcon,
     blurb: "Your ideas and tasks across every workspace: plan them in the Inbox, then hand them to a person or an AI agent.",
   },
+  // Every project by stage, as a board or a list.
+  section(
+    "projects",
+    "Projects",
+    SquareKanbanIcon,
+    "The workspace's projects by stage, from plan to archive, with what each one is for and what its sessions are doing.",
+  ),
   section(
     "knowledge",
     "Knowledge",

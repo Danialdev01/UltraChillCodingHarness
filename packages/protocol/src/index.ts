@@ -28,3 +28,4 @@ export * from "./delegation.js";
 export * from "./delegation-plain.js";
 export * from "./repo-key.js";
 export * from "./runs.js";
+export type * from "./enquiries.js";

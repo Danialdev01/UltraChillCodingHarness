@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import { BOARD_STAGES } from "@ucch/protocol/plain"
+import { BOARD_STAGES, PROJECT_STAGES } from "@ucch/protocol/plain"
 
 import { Skeleton } from "@/components/ui/skeleton"
 
@@ -595,6 +595,44 @@ export function TaskColumnsSkeleton() {
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+/** The Projects page's header: its two views, the search and the type. */
+export function ProjectsToolbarSkeleton() {
+  return (
+    <div className="flex h-12 shrink-0 items-center gap-4 border-b px-4">
+      <Skeleton className="h-4 w-16" />
+      <Skeleton className="h-4 w-12" />
+      <div className="flex-1" />
+      <Skeleton className="h-8 w-40 rounded-md sm:w-56" />
+    </div>
+  )
+}
+
+/** The Projects board: one column a stage, with the board's own sizing. */
+export function ProjectColumnsSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 items-start gap-2.5 overflow-x-auto p-4">
+      {PROJECT_STAGES.map((stage, i) => (
+        <div key={stage} className="bg-muted/40 flex min-h-full w-[min(18rem,82vw)] min-w-[min(13rem,82vw)] flex-1 flex-col gap-2 rounded-lg p-2.5">
+          <Skeleton className="mb-1 h-6 w-24 rounded-md" />
+          {Array.from({ length: [1, 2, 3, 1, 1][i]! }, (_, j) => (
+            <Skeleton key={j} className="h-20 rounded-lg" />
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** The Projects page, until its own code is there. */
+export function ProjectsPageSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ProjectsToolbarSkeleton />
+      <ProjectColumnsSkeleton />
     </div>
   )
 }

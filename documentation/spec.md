@@ -102,7 +102,7 @@ The stack is re-checked every 5 turns. A project whose stack matches a framework
 
 A **session** is a conversation (a `thread`) with an agent, at `/{ws}/p/{project}/{sessionHash}`. Several can run at once.
 
-**Starting.** A project's first session works in the project's own checkout. "New session" (the + on the project's sidebar row) picks a **branch** beside the project, and **Where** it runs: one of the person's devices, or a server. The branch is the one its work goes into. The session shares the project's folder when that is on the picked branch and the person has "New branch for every session" off. Otherwise (`ownFolder`, that setting on, or another server) it gets its own git worktree on the hidden branch `ucch/{hash}` under `WORKSPACE_ROOT/.worktrees/{projectId}/{hash}` (`thread.worktree_ready`, or `thread.worktree_failed`), so those sessions never touch each other's files. `ucch/…` names are never shown in the app and never pushed.
+**Starting.** A project's first session works in the project's own checkout. "New session" (in the sidebar) picks a **branch** beside the project, and **Where** it runs: one of the person's devices, or a server. The branch is the one its work goes into. The session shares the project's folder when that is on the picked branch and the person has "New branch for every session" off. Otherwise (`ownFolder`, that setting on, or another server) it gets its own git worktree on the hidden branch `ucch/{hash}` under `WORKSPACE_ROOT/.worktrees/{projectId}/{hash}` (`thread.worktree_ready`, or `thread.worktree_failed`), so those sessions never touch each other's files. `ucch/…` names are never shown in the app and never pushed.
 
 **Projects on a computer.** In the desktop app, "New project" offers a location: Cloud (selected) or This device. A project on a device (`projects.location = 'native'`, `home_node_id`) has its entry and chats here and its files there. Its sessions are delegations of kind `place`: they work in the folder itself, take text prompts from any browser, and queue them while the computer is offline. Files and changes are read from the computer, read-only. Each sidebar item has a dot for whether its machine is online. See [UCCH Native](native.md#projects-on-this-computer).
 
@@ -451,6 +451,44 @@ The dialog shows "Listening" / "Nothing on port" live.
 
 ---
 
+## 17a. Projects page
+
+**UI.** `/{ws}/projects`, the icon below Tasks: every project of the workspace as a **board** or a **list**, in five stages: Plan, Ongoing, Production, Maintenance, Archive. Projects that existed before the page started in Ongoing. Search matches a project's name, description, goal and type; "All types" filters by type.
+- A card shows the name, description, current goal, progress through the project's tasks (done of total), a link tag, what its sessions are doing (working, waiting for you) and its type: Personal, or a name you type.
+- Cards are dragged between stages on the board, or moved from their menu. **Edit details** sets the rest. **Create** in a stage makes a project there.
+- Changing a card needs the same right as renaming the project. Archive only hides the project from the Orchestrator tab: nothing is stopped or deleted.
+
+**API.** `GET /api/workspaces/:id/project-board`, `PATCH /api/projects/:hash/board`.
+
+---
+
+## 17b. Orchestrator
+
+**What it is.** One session per project, shared by its members and made the first time somebody opens it from the sidebar's **Orchestrator** tab. It looks like any other session, with a crown tag at the top. It plans and hands work out; the sessions it starts (its **staff**) do the work, so its own chat stays short.
+- It is read-only: no edits, no shell, no subagents of its own. Antigravity cannot be held to that, so the Orchestrator does not run on it. It cannot be archived, deleted or handed off; its harness can be changed.
+- Projects on a person's computer and quick-session workspaces have none.
+
+**Staff.** A staff session is a normal session with a folder and branch of its own. It is listed under its Orchestrator, not in the Sessions tab, and its chat links back.
+- The Orchestrator names a model, or a size (light, standard, deep). The server then picks the signed-in subscription with the most room. A model only OpenRouter has asks the person first.
+- At most 4 work at once in a project. After 40 turns with nothing from a person, the Orchestrator asks whether to go on.
+- It can also read, message and stop sessions people started themselves. It cannot delete them.
+- Before it starts a job, and on request, it is told which unmerged sessions change the same files.
+
+**Merging.** A staff session ends with a report: done or blocked. After "done" the project's checks run. When they pass, the work is merged into the project's branch on the server as a commit of its own. **It is never pushed**, even in a project that pushes by itself. Merges go one at a time.
+- Checks fail: the session is told, and nothing is merged.
+- No checks: the person is asked before the merge.
+- Conflict: the session settles it, twice at most, then the person is asked.
+- A restart in the middle carries on where it stopped.
+- Looking at a staff session's changes merges nothing. When its work is blocked (checks that stay red, "Leave unmerged", or it says it cannot go on), its Changes view says why and offers **Merge into {branch}**. A person's word is enough, even after failed checks. It is merged like the Orchestrator's own: not pushed, and sent back to the session on a conflict.
+- Settling a staff session merges its work too, and does not push it either.
+- Until it is merged, staff work cannot be pulled, pushed or moved to another branch from there.
+
+**Questions.** Everything a session of the project asks (a question, a plan, a permission, a choice) also shows above the Orchestrator's message box, one at a time. Only a person answers. The answer goes to the session that asked, which carries on. The first answer counts: the card then leaves both places, and a second answer is refused. Messages from the Orchestrator to a session that waits are held until it is answered. Tasks → Inbox lists the same questions under **Waiting for you**; a row opens the Orchestrator at that question.
+
+**API.** `GET /api/workspaces/:id/orchestrators`, `POST /api/projects/:hash/orchestrator`, `GET /api/enquiries`, `GET /api/projects/:hash/enquiries`.
+
+---
+
 ## 18. Timeline (removed)
 
 The Gantt timeline was removed; planning is done on the Tasks board (§17). Its `timeline_tasks` table is kept, unused.
@@ -534,7 +572,7 @@ Browser-only preferences (font sizes, keybindings, theme presets, document width
 
 ## 23. App shell, PWA and offline
 
-- **Shell**: an icon rail (Dashboard, Connections, Publish, Todo; settings from the profile menu), a section panel, a header with breadcrumbs and the project's view switcher, and a collapsible right column (files). When the sidebar is collapsed, hovering a rail icon shows its panel as a flyout. There's a skip link for keyboard users.
+- **Shell**: an icon rail (Dashboard, Connections, Tasks, Projects and the rest of `sections.ts`; settings from the profile menu), a section panel, a header with breadcrumbs and the project's view switcher, and a collapsible right column (files). When the sidebar is collapsed, hovering a rail icon shows its panel as a flyout. There's a skip link for keyboard users.
 - **Instant navigation**: every click paints the target page's skeleton in the same frame. Recent projects' content comes from the persisted cache.
 - **PWA** (`NEXT_PUBLIC_PWA=1`): installable (manifest and icons), with a Serwist service worker. `/offline` lists recently visited pages that are cached. An **update toast** appears when a new `BUILD_ID` is deployed.
 - **Health**: `/health` (server, database and web) and `/healthz` (web).

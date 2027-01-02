@@ -76,6 +76,12 @@ describe("claudeArgv", () => {
     expect(claudeArgv({ bin: "claude", caps })).not.toContain("--disallowedTools");
   });
 
+  it("gives an Orchestrator no shell, no editor and no workers of its own", () => {
+    const argv = claudeArgv({ bin: "claude", caps, readOnly: true, noShell: true });
+    const held = argv.slice(argv.indexOf("--disallowedTools") + 1);
+    for (const name of ["Edit", "Write", "NotebookEdit", "Bash", "Monitor", "Agent", "Task"]) expect(held).toContain(name);
+  });
+
   it("holds back the web tools on a knowledge-only turn, beside a plan's", () => {
     const argv = claudeArgv({ bin: "claude", caps, noWeb: true });
     const at = argv.indexOf("--disallowedTools");
@@ -220,6 +226,13 @@ describe("claudeArgv", () => {
         "mcp__omp__env_list",
         "mcp__omp__env_request",
         "mcp__omp__env_run",
+        "mcp__omp__orchestrator_start",
+        "mcp__omp__orchestrator_sessions",
+        "mcp__omp__orchestrator_overlaps",
+        "mcp__omp__orchestrator_stop",
+        "mcp__omp__orchestrator_models",
+        "mcp__omp__orchestrator_tasks",
+        "mcp__omp__staff_report",
       ]);
       // `--allowedTools` takes every word up to the next flag: whatever follows it is one.
       const resumed = claudeArgv({ bin: "claude", caps, mcpConfigPath: "/x", model: "opus", resumeToken: "s1" });

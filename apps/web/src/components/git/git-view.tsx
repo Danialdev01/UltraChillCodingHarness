@@ -226,6 +226,7 @@ export function GitView({
           onFix={() => void git.mutate("Fix", () => gitLandingFix(hash, session?.hash))}
           onSaveAs={(name) => void git.mutate("Create branch", () => gitLandingBranch(hash, name, true))}
           onRetry={() => void git.land()}
+          onMergeStaff={() => void git.mergeStaff()}
           onShow={(sha) => {
             setTab("history")
             git.select({ kind: "commit", sha, path: null })

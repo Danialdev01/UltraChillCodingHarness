@@ -90,6 +90,12 @@ export interface ThreadSnapshot {
   nodeId?: string | null;
   /** A subagent's session: the thread whose agent started it. */
   parentThreadId?: string | null;
+  /** The project's Orchestrator (plan20). */
+  role?: "orchestrator" | null;
+  /** A staff session: the Orchestrator it works for. */
+  orchestratorThreadId?: string | null;
+  /** Its newest turn, read for an answer to one (`answersTurnId`): a turn with a later one is answered. */
+  newestTurnId?: string | null;
   /** The subscription account it is bound to; null: the default. */
   profileId?: string | null;
   createdByUserId?: string | null;
@@ -323,6 +329,9 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       // Its folder is not on this server: nothing could work in it here.
       if (project.value.elsewhere && !command.place) return fail("conflict", "this project is on a computer: start a session that runs there");
       if (command.arriving && !command.delegationId) return fail("invalid", "only a session that is being moved here arrives");
+      if ((command.role || command.orchestratorThreadId) && !ctx.internal) return fail("forbidden", "only the server starts an Orchestrator or its staff");
+      if (command.role && (command.parentThreadId || command.worktreeOf || command.baseBranch || command.orchestratorThreadId)) return fail("invalid", "an Orchestrator works in the project's own folder and changes nothing there");
+      if (command.orchestratorThreadId && (command.parentThreadId || command.worktreeOf || !command.baseBranch || !command.ownFolder)) return fail("invalid", "a staff session needs a folder and a branch of its own");
       if (command.readOnly && !command.parentThreadId && !command.delegationId) return fail("invalid", "only a subagent's session is read-only");
       if (command.parentThreadId) {
         // A subagent's session (`ucch_agent`): only the server starts one,
@@ -408,6 +417,8 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
             credentialSource: "member",
             hash,
             worktreeOf: source.value.id,
+            // Its work carried on elsewhere is still its Orchestrator's.
+            ...(source.value.orchestratorThreadId ? { orchestratorThreadId: source.value.orchestratorThreadId } : {}),
             ...(command.profileId ? { profileId: command.profileId } : {}),
             ...(tree
               ? {
@@ -438,6 +449,8 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
           createdByUserId: ctx.userId,
           credentialSource: "member",
           hash,
+          ...(command.role ? { role: command.role } : {}),
+          ...(command.orchestratorThreadId ? { orchestratorThreadId: command.orchestratorThreadId } : {}),
           ...(command.profileId ? { profileId: command.profileId } : {}),
           // A parallel session: its own worktree, on its own branch, so two
           // sessions forked from the same base never share a checkout --
@@ -494,6 +507,11 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         return fail("forbidden", "only the account that ran this turn can follow up with its provider worker");
       }
 
+      // The first answer claims the thread, and its turn is then the newest.
+      if (command.answersTurnId && (thread.value.newestTurnId !== command.answersTurnId || (thread.value.status !== "idle" && thread.value.status !== "error"))) {
+        return fail("conflict", "this was answered already");
+      }
+
       // One turn at a time per thread. Queueing a second would interleave two
       // agents editing the same working tree. A `queued` thread has a message
       // whose turn is about to open; the `user.message` projection is what
@@ -538,6 +556,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
         if (thread.value.credentialUserId && thread.value.providerSessionId && thread.value.credentialUserId !== ctx.userId) {
           return fail("forbidden", "Only the account that started this Antigravity session can continue it.");
         }
+        if (thread.value.role === "orchestrator") return fail("invalid", "Antigravity cannot be held to read-only, so the Orchestrator does not run on it; pick another harness.");
         // UCCH cannot hold `agy` to read-only, so a plan draft does not run on it.
         if (command.plan === "draft") return fail("invalid", "Antigravity cannot run a read-only plan draft; pick another harness to plan.");
         if (command.subagentId) return fail("invalid", "Antigravity has no subagents to follow up with.");
@@ -719,6 +738,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       if (title === undefined && pinned === undefined && archived === undefined && design === undefined) {
         return fail("invalid", "nothing to change");
       }
+      if (archived && thread.value.role === "orchestrator") return fail("conflict", "a project keeps its Orchestrator; move the project to Archive instead");
       return ok([
         {
           type: "thread.updated",
@@ -924,6 +944,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       const thread = requireThread(state, ctx, "session.create");
       if ("error" in thread) return thread.decision;
       if (thread.value.parentThreadId) return fail("invalid", "a subagent's work goes back to its parent, not to a new session");
+      if (thread.value.role === "orchestrator") return fail("invalid", "a project has one Orchestrator; switch its harness instead of handing it off");
       const writable = requireThread(state, ctx, "project.write");
       if ("error" in writable) return writable.decision;
       if (!thread.value.provider) return fail("conflict", "this thread has no conversation to hand off yet");
@@ -961,6 +982,7 @@ export function decide(state: DecisionState, command: Command, ctx: DecisionCont
       }
       const from = thread.value.provider;
       if (!from) return fail("conflict", "this thread has not run yet; pick its harness in the composer instead");
+      if (command.targetProvider === "antigravity" && thread.value.role === "orchestrator") return fail("invalid", "Antigravity cannot be held to read-only, so the Orchestrator does not run on it");
       if (command.targetProvider === "antigravity") {
         // Never the server's own choice: a pilot provider is picked by its person.
         if (command.auto || ctx.internal) return fail("forbidden", "an automatic switch never moves to Antigravity");

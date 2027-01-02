@@ -19,7 +19,7 @@ export async function accountDefaults(db: Database, id: string, fallback: string
     .where(and(eq(gitAccounts.userId, id), eq(gitAccounts.provider, "github"))).orderBy(gitAccounts.id).limit(1);
   return {
     owner: id, harness: user.provider ?? "native", model: user.model || fallback,
-    appearance: { sidebarMode: user.sidebar ?? "projects" },
+    appearance: { sidebarMode: user.sidebar === "orchestrator" ? "orchestrator" : "sessions" },
     git: { name: user.name || user.login, email: user.email },
     github: { linked: Boolean(account || user.github), login: account?.login ?? (user.github ? user.login : null) },
     workspaceId: membership?.id ?? null,

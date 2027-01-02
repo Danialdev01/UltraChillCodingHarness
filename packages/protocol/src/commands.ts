@@ -118,6 +118,10 @@ const ThreadCreate = z.object({
    * the person, else the Default account.
    */
   profileId: z.string().uuid().optional(),
+  /** Server-only: the project's Orchestrator (plan20), one a project. */
+  role: z.literal("orchestrator").optional(),
+  /** Server-only: a staff session, and the Orchestrator that starts it. */
+  orchestratorThreadId: z.string().uuid().optional(),
   /** Server-only, with `parentThreadId` or `delegationId`: a session no turn of which may change anything. */
   readOnly: z.literal(true).optional(),
   /** Server-only: a session for work another UCCH sent (plan17 D4), in a clone made from the commits that came with it. */
@@ -151,6 +155,11 @@ const ThreadSend = z.object({
   agentMessageIds: z.array(z.string().uuid()).min(1).max(100).optional(),
   /** Server-only: the review whose findings this message sends back to be fixed. */
   peerReviewId: z.string().uuid().optional(),
+  /**
+   * The turn whose questions or plan this answers. Refused once they are
+   * answered, so two people, or two tabs, never answer the same one twice.
+   */
+  answersTurnId: z.string().uuid().optional(),
   /** Server-only, with `peerReviewId`: review the fix. A person asks with `@reviewer` in `text`. */
   reviewer: ReviewerDirectiveSchema.optional(),
   threadId: z.string().uuid(),

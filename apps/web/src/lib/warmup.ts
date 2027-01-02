@@ -49,7 +49,7 @@ export function budgetFor(deviceMemory: number | undefined): WarmupBudget {
 
 /** The session a click on a project opens: its newest that is not a Tasks-board thread. */
 export function openSession(sessions: readonly ProjectSession[] | undefined): ProjectSession | undefined {
-  return sessions?.find((s) => !isTaskThreadTitle(s.title))
+  return sessions?.find((s) => !isTaskThreadTitle(s.title) && !s.role && !s.orchestratorThreadId)
 }
 
 /** The lists a project's pages open on, as its row in the sidebar leads to them. */

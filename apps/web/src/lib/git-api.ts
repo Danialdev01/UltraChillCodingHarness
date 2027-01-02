@@ -90,6 +90,9 @@ export const fetchGitLanding = (hash: ProjectTarget) => get<GitLanding>(hash, "l
 /** Merges a session's work into its branch, or has it merged when its agent finishes. `update`: also take in origin's. */
 export const gitLand = (hash: ProjectTarget, update = false) => post<GitLandingResult>(hash, "landing", { update }, "Could not merge the session's work.")
 
+/** A person merges the blocked work of a session that works for the Orchestrator. */
+export const gitLandStaff = (hash: ProjectTarget) => post<GitLandingResult>(hash, "landing", { byPerson: true }, "Could not merge the session's work.")
+
 /** Moves a session to another branch; `create` keeps its work on a new one instead. */
 export const gitLandingBranch = (hash: ProjectTarget, name: string, create = false) =>
   post<GitLandingResult>(hash, "landing/branch", { name, create }, create ? "Could not create the branch." : "Could not switch branches.")

@@ -71,6 +71,8 @@ export interface SessionLifecycleDeps {
   sharers?(session: SessionRecord): Promise<TreeSharers>;
   /** Why the session must be left alone right now (it is being moved, or its work went elsewhere), or null. */
   held?(session: SessionRecord, then: "settle" | "discard"): Promise<string | null>;
+  /** Its work is merged here and never pushed, whatever the project is set to: an Orchestrator's staff (plan20). */
+  neverPushes?(session: SessionRecord): Promise<boolean>;
   /** Checks drafts/activity again immediately before automatic removal. */
   hasActivity?(session: SessionRecord): Promise<boolean>;
   /** Deletes the thread row; its events and turns go with it. */
@@ -235,7 +237,7 @@ export class SessionLifecycle {
       author,
       auth,
       deleteBranch: settings.deleteBranchOnSettle,
-      autoPush: settings.autoPushBase,
+      autoPush: settings.autoPushBase && !(await this.deps.neverPushes?.(session)),
     });
     if (outcome.state === "settled" && outcome.cleanupError) {
       this.deps.onCleanupError?.(new Error(outcome.cleanupError), session);

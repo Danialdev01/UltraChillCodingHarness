@@ -69,6 +69,12 @@ When an agent has the task, [`task-pipeline.ts`](../../apps/server/src/task-pipe
 
 > Section 17 of [`spec.md`](../spec.md#17-tasks-board) describes an older board, with the columns Idea, Research, Ongoing and Verification. The stages above come from [`tasks.ts`](../../packages/protocol/src/tasks.ts), which the app uses.
 
+## Projects page
+
+**Projects**, below Tasks in the icon column, shows every project of the workspace as a board or a list. Drag a card between Plan, Ongoing, Production, Maintenance and Archive. A card's menu opens its details: type, description, goal and a link. Its progress bar counts the project's tasks.
+
+Questions that wait for you, from any project, are at the top of the Tasks **Inbox**.
+
 ## Notes
 
 ### What it does

@@ -22,6 +22,8 @@ export const qk = {
   projects: {
     all: ["projects"] as const,
     list: (workspaceId: string) => ["projects", "list", workspaceId] as const,
+    /** The Projects page's cards. */
+    board: (workspaceId: string) => ["projects", "board", workspaceId] as const,
   },
   /** One project as its pages show it (`lib/queries/project.ts`); `qk.project.all` reaches every one. */
   project: Object.assign((projectHash: string) => ["project", projectHash] as const, { all: ["project"] as const }),
@@ -46,6 +48,10 @@ export const qk = {
     list: (projectHash: string) => ["sessions", "list", projectHash] as const,
     /** Every session in a workspace, for the sidebar; `sessions.all` reaches it too. */
     workspace: (workspaceId: string, archived = false) => ["sessions", "workspace", workspaceId, archived] as const,
+    /** The sidebar's Orchestrator tab: each project's, with its staff. */
+    orchestrators: (workspaceId: string) => ["sessions", "orchestrators", workspaceId] as const,
+    /** What sessions wait on a person for: one project's, or with null everywhere. */
+    enquiries: (projectHash: string | null) => ["sessions", "enquiries", projectHash] as const,
     /** What one session has spent, for its sidebar preview. */
     usage: (threadId: string) => ["sessions", "usage", threadId] as const,
   },

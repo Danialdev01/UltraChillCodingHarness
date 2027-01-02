@@ -48,6 +48,8 @@ Pages 3 to 7 have the same parts: what it does, how it works, main files, tests,
 | a REST route | the matching `*-routes.ts` in [`apps/server/src`](../../apps/server/src), or `index.ts` |
 | the database schema | [`schema.ts`](../../packages/db/src/schema.ts) |
 | a page | [`apps/web/src/app/(app)`](<../../apps/web/src/app/(app)>) |
+| the Orchestrator and its staff sessions | [`orchestrator/service.ts`](../../apps/server/src/orchestrator/service.ts) |
+| the Projects page | [`project-board-routes.ts`](../../apps/server/src/project-board-routes.ts), [`components/projects`](../../apps/web/src/components/projects) |
 | the sidebar or the list of settings pages | [`sections.ts`](../../apps/web/src/lib/sections.ts) |
 
 ## Other documents

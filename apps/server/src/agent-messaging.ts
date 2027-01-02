@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { agentMessages, agentRuns, delegations, nodes, projects, threads, turns, users, workspaceMembers, workspaces, type Database } from "@ucch/db";
 import { can, type Command, type DomainEvent } from "@ucch/protocol";
+import { MAX_AUTOMATIC_TURNS } from "@ucch/protocol/plain";
 import type { Principal } from "./auth.js";
 import type { EngineResult } from "./engine.js";
 import { applyProjection } from "./engine.js";
@@ -47,6 +48,8 @@ export class AgentMessaging {
     setImmediate(() => void this.deliver(threadId).catch(this.onError));
   }
   shutdown(): void { this.closing = true; }
+  /** An Orchestrator took `MAX_AUTOMATIC_TURNS` turns by itself: the person is asked whether it goes on. */
+  onAutomaticLimit: ((threadId: string) => Promise<void>) | null = null;
   requestDelivery(threadId: string): void {
     this.requested.add(threadId);
     void this.deliver(threadId).catch(this.onError);
@@ -148,6 +151,9 @@ export class AgentMessaging {
       // Every message from an automatically awakened turn inherits its budget,
       // even if it omits replyTo or replies to an older message.
       depth = Math.max(depth, notificationDepth, (await this.messageDepth(threadId)) + 1);
+      // Between an Orchestrator and its project's sessions the budget is its
+      // own turns without a person (`automaticTurns`), not one chain's length.
+      if (target.projectId === source.thread.projectId && (target.role === "orchestrator" || source.thread.role === "orchestrator")) depth = 0;
 
       const result = await this.dispatch(source.principal, { type: "thread.agent_message", threadId: targetId, fromThreadId: threadId, text, depth, ...(replyTo ? { replyTo } : {}) });
       if (!result.ok) return { error: result.message };
@@ -214,6 +220,14 @@ export class AgentMessaging {
       // So does a turn about to be tried again: a message would take its place.
       const history = (await this.store.threadHistory(threadId)).map(({ event }) => event);
       if (limitStillOpen(history) || retryPending(history)) return;
+      // A question, a plan or a choice nobody answered: any message would
+      // overtake it, and the person would never see it again. The turn their
+      // answer starts delivers what waits here when it ends.
+      if (target.thread.openAsks?.open.some((ask) => ask.kind === "plan" || ask.kind === "choice" || ask.kind === "limit")) return;
+      if (target.thread.role === "orchestrator" && automaticTurns(history) >= MAX_AUTOMATIC_TURNS) {
+        await this.onAutomaticLimit?.(threadId);
+        return;
+      }
       const rows = await this.db.select({ message: agentMessages }).from(agentMessages)
         .innerJoin(users, and(eq(users.id, agentMessages.credentialUserId), isNull(users.suspendedAt)))
         .innerJoin(workspaceMembers, and(
@@ -305,6 +319,22 @@ export function limitStillOpen(events: readonly DomainEvent[]): boolean {
     if (event.type === "turn.started") return false;
   }
   return false;
+}
+
+/** The option that lets an Orchestrator go on; also what its count starts again from. */
+export const CONTINUE_OPTION = "orchestrator_continue";
+
+/** Turns a session took on other agents' messages since a person last wrote to it, or said to go on. */
+export function automaticTurns(events: readonly DomainEvent[]): number {
+  let count = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type === "agent.choice_resolved" && event.optionId === CONTINUE_OPTION) break;
+    if (event.type !== "user.message") continue;
+    if (!event.agentMessageIds?.length) break;
+    count += 1;
+  }
+  return count;
 }
 
 /** Bound context and bridge results, without splitting a message or skipping a cursor. */

@@ -1,4 +1,4 @@
-import type { DomainEvent, GitLanding, GitLandingOutcome } from "@ucch/protocol";
+import type { DomainEvent, GitLanding, GitLandingOutcome, GitLandingStaff } from "@ucch/protocol";
 import type { GitAuth } from "./git-auth.js";
 import type { GitAuthor, GitChangedPath } from "./git.js";
 import { type Landed, type LandingState, type LandInput, type MergeFailure, type ProjectGit, SettleRefusedError } from "./project-git.js";
@@ -19,6 +19,10 @@ export interface SessionLandingDeps {
   session(threadId: string): Promise<SessionRecord | null>;
   /** Why its folder must be left alone now: a turn in it, a move. Null when it is free. */
   busy(session: SessionRecord): Promise<string | null>;
+  /** How its work stands with its Orchestrator, which merges it (plan20): looking at the changes does not. Null for any other session. */
+  staff?(session: SessionRecord): Promise<GitLandingStaff | null>;
+  /** Merges blocked staff work on a person's word. Why not, when it did not start. */
+  mergeStaff?(session: SessionRecord): Promise<string | null>;
   /** Git's part of the answer, shared between viewers until something changes. */
   cached(session: SessionRecord, read: () => Promise<LandingState>): Promise<LandingState>;
   /** The session, and any other in its folder, works for another branch from now on. */
@@ -76,14 +80,26 @@ export class SessionLanding {
 
   async state(session: SessionRecord): Promise<GitLanding> {
     const key = treeHashOf(session);
-    const [baseBranch, busy] = await Promise.all([this.#base(session), this.deps.busy(session)]);
+    const [baseBranch, busy, staff] = await Promise.all([this.#base(session), this.deps.busy(session), this.staff(session)]);
     const git = await this.deps.cached(session, () => this.deps.projectGit.landing({ projectId: session.projectId, tree: this.#tree(session), baseBranch }));
     const pending = this.#pending.get(key);
-    return { branch: baseBranch, ...git, busy: busy !== null, pending: pending !== undefined, fixing: pending?.resolving !== undefined, last: this.#last.get(key) ?? null };
+    return { branch: baseBranch, ...git, busy: busy !== null, pending: pending !== undefined, fixing: pending?.resolving !== undefined, last: this.#last.get(key) ?? null, staff };
+  }
+
+  async staff(session: SessionRecord): Promise<GitLandingStaff | null> {
+    return (await this.deps.staff?.(session)) ?? null;
+  }
+
+  /** A person merges a staff session's blocked work. Merged meanwhile is fine; anything else is refused with the reason. */
+  async mergeStaff(session: SessionRecord): Promise<void> {
+    if (!(await this.staff(session))) return;
+    const refused = this.deps.mergeStaff ? await this.deps.mergeStaff(session) : "this session's work cannot be merged from here";
+    if (refused) throw new SettleRefusedError(refused);
   }
 
   /** Merges what is waiting, now or when the agent at work has finished. */
   async land(session: SessionRecord, options: { update?: boolean } = {}): Promise<void> {
+    if (await this.staff(session)) return;
     const key = treeHashOf(session);
     if (await this.deps.busy(session)) {
       if (!this.#pending.has(key)) this.#pending.set(key, { threadId: session.id, projectId: session.projectId });
@@ -95,6 +111,40 @@ export class SessionLanding {
     if (pending?.resolving && (await this.state(session)).merging) return;
     this.#pending.delete(key);
     await this.#land(session, options);
+  }
+
+  /**
+   * Merges a staff session's work now and says how it went. Never pushes,
+   * whatever the project is set to. `nothing`: there was nothing to merge.
+   */
+  async landStaff(session: SessionRecord, resolved?: string[]): Promise<GitLandingOutcome | { state: "nothing" }> {
+    const input = { ...(await this.#input(session)), autoPush: false, ...(resolved?.length ? { resolved } : {}) };
+    try {
+      const outcome = await this.deps.projectGit.land(input);
+      if (outcome.state === "failed") {
+        this.#failed(session, outcome);
+        return { state: "failed", reason: outcome.reason, files: outcome.conflicts, error: outcome.error };
+      }
+      await this.#landed(session, input.baseBranch, outcome);
+      return outcome.merged ? { state: "landed", files: outcome.files, sha: outcome.commitSha, pushed: false, pushError: null } : { state: "nothing" };
+    } catch (error) {
+      if (!(error instanceof SettleRefusedError)) throw error;
+      return { state: "failed", reason: "refused", files: [], error: error.message };
+    } finally {
+      this.deps.changed(session.projectId);
+    }
+  }
+
+  /** Starts the merge in a staff session's folder and has it settle the conflicts: the files, none when it merged cleanly. */
+  async fixStaff(session: SessionRecord, userId: string): Promise<string[]> {
+    const input = { ...(await this.#input(session)), autoPush: false };
+    const { conflicts, changed } = await this.deps.projectGit.startResolving(input);
+    await this.#files(session, [], changed);
+    this.deps.changed(session.projectId);
+    if (!conflicts.length) return [];
+    const refused = await this.deps.ask(session, userId, resolvePrompt(input.baseBranch, conflicts));
+    if (refused) throw new SettleRefusedError(refused);
+    return conflicts;
   }
 
   /** Keeps the session's work on a new branch, which it works for from then on. */

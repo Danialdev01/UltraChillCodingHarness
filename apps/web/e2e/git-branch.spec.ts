@@ -111,7 +111,7 @@ test("settling offers the same two ways on, and nothing to merge settles at once
 
 test("a new session picks its branch beside the project, and where it runs in one list", async ({ page }) => {
   await page.goto(`/${project.workspaceHash}/p/${project.hash}`);
-  await page.getByRole("button", { name: `New session in ${project.name}` }).first().click();
+  await page.getByRole("button", { name: "New session", exact: true }).first().click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("combobox", { name: "Project" })).toContainText(project.name);
   const branch = dialog.getByRole("combobox", { name: "Branch" });

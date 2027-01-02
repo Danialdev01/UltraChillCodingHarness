@@ -70,6 +70,17 @@ Search this file for the area you are changing; the code is the truth where they
 
 - Skills are folders: a hidden workspace (kind `skills`, one per account) with one project, `<name>/SKILL.md` plus reference files (`skill-folders.ts` syncs folder to database after file changes and turns; the folder wins for content, trigger and usage mode live in the database; nothing is deleted while the project is missing or before `.agent/skills-ready` exists). `skill-audit.ts` (rules, then the summary agent with no tools) must pass or the person approves that content hash before `skills.ts` serves it. `skill-use.ts` is the one path for `use_skill` (Permission mode card, grants bound to the hash) and for `/word` and trigger words; `skill-chat.ts` is the Skills project's instructions.
 
+## Orchestrator
+
+- `threads.role = 'orchestrator'` is a project's one Orchestrator (partial unique index); `orchestrator_thread_id` marks its staff. Only the server creates either (`decide.ts`, `ctx.internal`). Code that lists a person's sessions must leave both out, as `session-routes.ts` does.
+- `OrchestratorService` (`apps/server/src/orchestrator/service.ts`) holds the tools, reports and merging. `staff_state` and `staff_report` are written to the row, not as events; a step is saved before it is taken, so `sweep` can resume it after a restart.
+- `GET`/`POST …/git/landing` carry `landing.staff` (`held` or `blocked`, from `standing`). The Changes view posts when it opens, and for staff that must merge nothing: only `byPerson`, sent by the button, does (`mergeByPerson`, which claims `blocked` → `merging` in one update). Never send staff work through `SessionLanding.land`: it pushes where the project does.
+- Its turns are read-only on every harness: the `readonly` preset natively, `noShell` for Claude Code (`CLAUDE_SHELL_TOOLS`), the read-only sandbox for Codex. Antigravity is refused.
+- Its tools are appended last in the registry and the bridge; `OMP_BRIDGE_READ_TOOLS` must name a new one, or Claude Code asks for permission each time.
+- A person's answer carries `answersTurnId`. `decide.ts` refuses it when the session has a newer turn or is at work: that is what makes the first answer win. Do not answer an enquiry with a plain `thread.send`.
+- Messages to a session with an open ask are held (`agent-messaging.ts`) and delivered after the answer.
+- Tests: `orchestrator/service.pg.test.ts` (database and Git), `apps/web/e2e/orchestrator.spec.ts` (two places, one answer). The browser test sends real turns: run `scripts/load/mock-openrouter.mjs` and set `OPENROUTER_BASE_URL`.
+
 ## Terminal agent
 
 The agent beside the Terminal section's shells works on one SSH host, not a project.

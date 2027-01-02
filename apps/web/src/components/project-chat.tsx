@@ -190,6 +190,8 @@ import { runGoal, asideQuestion, isBareCommand, isExportChat, matchCommands, mat
 import { fetchSkills } from "@/lib/skills-api";
 import { takeStarter } from "@/lib/composer-starter";
 import { downloadChatExport } from "@/lib/chat-export";
+import { EnquiryStack } from "@/components/orchestrator/enquiry-stack";
+import { OrchestratorHint, OrchestratorTag, StaffTag } from "@/components/orchestrator/orchestrator-tag";
 import { PlanReadyCard } from "@/components/plan-ready";
 import { RunApprovalCard, RunCard, RunNeedsPersonCard, type RunControl, type RunExtension } from "@/components/run-card";
 import { currentRun, deriveRuns, needsPersonFeatures } from "@/lib/run-state";
@@ -812,13 +814,13 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
         });
         const listed = response.ok
           ? ((await response.json()) as {
-              threads: Array<{ id: string; title?: string; provider?: string | null; profileId?: string | null; parentThreadId?: string | null; design?: boolean }>
+              threads: Array<{ id: string; title?: string; provider?: string | null; profileId?: string | null; parentThreadId?: string | null; role?: string | null; orchestratorThreadId?: string | null; design?: boolean }>
             }).threads
           : [];
         // The newest conversation, passing over the Tasks board's own
         // threads and subagents' sessions: those are the agents' work, not
         // where the person left off.
-        opened = listed.find((t) => !isTaskThreadTitle(t.title) && !t.parentThreadId);
+        opened = listed.find((t) => !isTaskThreadTitle(t.title) && !t.parentThreadId && !t.role && !t.orchestratorThreadId);
       }
 
       if (cancelled) return;
@@ -1170,6 +1172,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // message is working although its run in this transcript says it failed.
   const { sessions: projectSessions } = useProjectSessions(project);
   const parentSession = session?.parentThreadId ? projectSessions?.find((s) => s.id === session.parentThreadId) : undefined;
+  const orchestrating = session?.role === "orchestrator";
+  const orchestratorHash = session?.orchestratorThreadId ? projectSessions?.find((s) => s.id === session.orchestratorThreadId)?.hash : undefined;
   // A switch rebinds the session: the next message goes to the new harness.
   const switchedTo = useMemo(() => messages.findLast((m) => m.switched)?.switched?.to ?? null, [messages]);
   useEffect(() => {
@@ -1220,8 +1224,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const planReady = useMemo(() => {
     // A run's line in the transcript is not an answer.
     const last = messages.findLast((m) => !m.runNote);
-    if (lastPlanStage === "run") return false;
-    return Boolean(last?.role === "assistant" && last.proposedPlan && !last.streaming && !last.error);
+    if (lastPlanStage === "run") return null;
+    return last?.role === "assistant" && last.proposedPlan && !last.streaming && !last.error ? { turnId: last.turnId } : null;
   }, [lastPlanStage, messages]);
   /**
    * The newest answer asked questions (`<plan_questions>`) nobody has
@@ -1232,7 +1236,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   const planQuestions = useMemo(() => {
     const last = messages.findLast((m) => !m.runNote);
     if (last?.role !== "assistant" || !last.planQuestions || last.streaming || last.error || last.proposedPlan) return null;
-    return { id: last.turnId ?? `${messages.length}`, questions: last.planQuestions };
+    return { id: last.turnId ?? `${messages.length}`, turnId: last.turnId, questions: last.planQuestions };
   }, [messages]);
 
   // A CLI's built-in subagent, opened from the session card: its own view
@@ -1713,7 +1717,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
    * what to do with the text then is the caller's decision.
    */
   const dispatchMessage = useCallback(
-    async (text: string, images: MessageImage[] = [], stage: PlanStage | null = planning ? "draft" : null) => {
+    async (text: string, images: MessageImage[] = [], stage: PlanStage | null = planning ? "draft" : null, answersTurnId?: string) => {
       const client = clientRef.current;
       if (!client || !threadId) throw new Error("The conversation is not connected.");
       const sentMode = stage ? { plan: stage } : mode ? { mode } : designOn ? { mode: "design" as const } : {};
@@ -1739,6 +1743,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           ...(effortLevels ? { effort: sentEffort } : {}),
           provider,
           ...sentMode,
+          ...(answersTurnId ? { answersTurnId } : {}),
           // The workspace's knowledge bases picked in the composer.
           ...(knowledge ? { knowledge } : {}),
         });
@@ -2564,10 +2569,11 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   );
 
   /** Plan mode's go-ahead: plan mode ends, and the agent carries the plan out. */
+  const planTurnId = planReady?.turnId ?? undefined;
   const runPlan = useCallback(async () => {
-    await dispatchMessage("Run the plan.", [], "run");
+    await dispatchMessage("Run the plan.", [], "run", planTurnId);
     setPlanning(false);
-  }, [dispatchMessage]);
+  }, [dispatchMessage, planTurnId]);
 
   /** Answers a choice card (`thread.choice_reply`); the card goes when `agent.choice_resolved` lands. */
   const replyChoice = useCallback(
@@ -3169,6 +3175,8 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           </div>
         </div>
       )}
+      {orchestrating && <OrchestratorTag />}
+      {session?.orchestratorThreadId && <StaffTag state={session.staffState ?? null} href={orchestratorHash ? threadHref(orchestratorHash) : null} />}
       {/* `relative` for the button below, which floats over the thread's
           floor rather than taking a row of its own. */}
       {/* A conversation not yet begun has nothing to read, so on a wide
@@ -3236,6 +3244,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                 {empty && (
                   <div className="hidden pt-4 pb-2 @2xl:block">
                     <Greeting />
+                    {orchestrating && <OrchestratorHint />}
                   </div>
                 )}
               </>
@@ -3492,7 +3501,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
             <PlanQuestionsCard
               key={planQuestions.id}
               questions={planQuestions.questions}
-              onSubmit={(text) => dispatchMessage(text, [], "draft")}
+              onSubmit={(text) => dispatchMessage(text, [], lastPlanStage === "draft" ? "draft" : null, planQuestions.turnId ?? undefined)}
               onDismiss={() => {
                 setDismissedQuestions(planQuestions.id);
                 draftRef.current?.focus({ preventScroll: true });
@@ -3509,6 +3518,7 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
               }}
             />
           )}
+          {orchestrating && threadId && <EnquiryStack projectHash={project.hash} projectId={project.id} threadId={threadId} cards={providers.cards} />}
           {compactionError && (
             <InlineError className="text-xs">{compactionError}</InlineError>
           )}

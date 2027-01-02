@@ -45,7 +45,7 @@ const RESOURCES: Record<LiveResource, CacheEffect> = {
   project_placement: { invalidate: [qk.placement.all, qk.bootstrap(), qk.project.all, qk.hostLoad.all] },
   session_placement: { invalidate: [qk.placement.all] },
   workspace_placement: { invalidate: [qk.placement.all, qk.bootstrap(), qk.hostLoad.all] },
-  keys: { invalidate: [qk.keys.all] },
+  keys: { invalidate: [qk.keys.all, [...qk.sessions.all, "enquiries"]] },
   git: { invalidate: [qk.git.all] },
   account_settings: { invalidate: [qk.bootstrap()] },
   project_settings: { invalidate: [qk.bootstrap(), qk.project.all] },
@@ -130,7 +130,10 @@ export function cacheEffect(event: DomainEvent): CacheEffect {
     // the sidebar's counts and dots. A project open here hears the turn's
     // own events too; the sink folds the two into one refetch.
     case "project.activity":
-      if (event.state === "queued" || event.state === "running" || (event.state === "waiting" && !event.ended)) return NONE
+      // The questions beside an Orchestrator's chat, and its tab: asked or answered mid-turn.
+      if (event.state === "queued" || event.state === "running" || (event.state === "waiting" && !event.ended)) {
+        return { invalidate: [[...qk.sessions.all, "enquiries"], [...qk.sessions.all, "orchestrators"]] }
+      }
       return { invalidate: [qk.sessions.all], deferred: [qk.bootstrap()] }
     // A message that never became a turn: the session's status is idle again.
     case "turn.dequeued":

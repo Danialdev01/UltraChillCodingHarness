@@ -172,6 +172,11 @@ Another application's way in: [`api.md`](./api.md). `/api/v1/<path>` is `/api/<p
 | GET | `/api/projects/:hash/search` | ripgrep search | `index.ts:1678` |
 | DELETE | `/api/projects/:hash/sessions/:sessionHash` | remove a session (`?ifEmpty=1`) | `index.ts:3819` |
 | GET | `/api/projects/:hash/stats` | the project's figures | `index.ts:1406` |
+| GET | `/api/workspaces/:id/project-board` | Projects page: every card | `project-board-routes.ts` |
+| PATCH | `/api/projects/:hash/board` | change a card, or its stage and place | `project-board-routes.ts` |
+| GET | `/api/workspaces/:id/orchestrators` | Orchestrators and their staff | `orchestrator/routes.ts` |
+| POST | `/api/projects/:hash/orchestrator` | open the project's Orchestrator, made on first use | `orchestrator/routes.ts` |
+| GET | `/api/enquiries`, `/api/projects/:hash/enquiries` | what waits for a person | `enquiries.ts` |
 | GET | `/api/projects/:hash/task-settings` | Tasks-board agent and Auto Run schedule | `tasks-routes.ts:312` |
 | PUT | `/api/projects/:hash/task-settings` | Tasks-board agent and Auto Run schedule | `tasks-routes.ts:320` |
 | GET | `/api/projects/:hash/tasks` | list / create cards | `tasks-routes.ts:136` |

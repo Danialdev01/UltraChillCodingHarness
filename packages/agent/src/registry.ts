@@ -32,6 +32,7 @@ import { showWidget } from "./tools/widget.js";
 import { imageGenerate } from "./tools/images.js";
 import { useSkill } from "./tools/skills.js";
 import { EVALUATOR_TOOLS, evaluatorTools, RUN_TOOLS, runTools } from "./tools/runs.js";
+import { orchestratorTools, staffTools } from "./tools/orchestrator.js";
 
 /**
  * Every tool, in the one order that exists.
@@ -116,7 +117,14 @@ export const ALL: readonly AnyTool[] = Object.freeze([
   // The project's environment variables. At the end for the reason above;
   // offered only where the server binds them (`RegistryOptions.env`).
   ...envTools,
+  // An Orchestrator's tools, and a staff session's report (plan20): only to
+  // the one or the other (`RegistryOptions.role`).
+  ...orchestratorTools,
+  ...staffTools,
 ]);
+
+const ORCHESTRATOR_ONLY: readonly string[] = orchestratorTools.map((tool) => tool.name);
+const STAFF_ONLY: readonly string[] = staffTools.map((tool) => tool.name);
 
 /**
  * `research` is the pipeline behind the composer's Research toggle: the
@@ -197,7 +205,7 @@ const toolCache = new Map<string, readonly AnyTool[]>();
 const schemaCache = new Map<string, readonly ToolSchema[]>();
 
 const cacheKey = (preset: ToolPreset, options: RegistryOptions): string =>
-  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}:${Boolean(options.runs)}:${Boolean(options.evaluator)}:${Boolean(options.env)}:${deferredGroups(options).map((group) => group.name).join()}`;
+  `${preset}:${options.allowHostShell ?? true}:${options.widgets ?? true}:${options.web ?? true}:${Boolean(options.coordination)}:${Boolean(options.subagents)}:${browserToolset(options)}:${Boolean(options.knowledge)}:${Boolean(options.codeIndex)}:${Boolean(options.database)}:${Boolean(options.images)}:${Boolean(options.skills)}:${Boolean(options.outputs)}:${Boolean(options.runs)}:${Boolean(options.evaluator)}:${Boolean(options.env)}:${options.role ?? ""}:${deferredGroups(options).map((group) => group.name).join()}`;
 
 /**
  * Filters a tool list to a preset, in the list's own order.
@@ -413,6 +421,8 @@ export interface RegistryOptions {
    * `coordination`, which answers them, so they need it too.
    */
   runs?: boolean;
+  /** An Orchestrator's tools, or a staff session's report (plan20). */
+  role?: "orchestrator" | "staff" | null;
   /**
    * The turn is a run evaluator's (plan15 L5b): `run_feature_verdict` and
    * `run_evidence_command` are offered, on any preset but `minimal` (an
@@ -449,8 +459,12 @@ export function selectPreset(
   return Object.freeze(
     tools.filter((tool) => {
       if (deferred.some((group) => group.tools.includes(tool.name) && !group.entries.includes(tool.name))) return false;
+      if (ORCHESTRATOR_ONLY.includes(tool.name)) return options.role === "orchestrator" && Boolean(options.coordination);
+      if (STAFF_ONLY.includes(tool.name)) return options.role === "staff" && Boolean(options.coordination);
       if (tool.name.startsWith("ucch_")) {
         if (!options.coordination || (tool.name === "ucch_agent" && !options.subagents)) return false;
+        // Read-only about files; messages are how it works.
+        if (options.role === "orchestrator" && tool.name === "ucch_message") return true;
         return preset !== "readonly" && preset !== "minimal" || tool.permission === "read";
       }
       if (KNOWLEDGE_TOOL_NAMES.includes(tool.name)) {

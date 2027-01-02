@@ -80,6 +80,8 @@ export interface BridgeConfig {
   env?: boolean;
   /** A run's `run_*` tools are offered (`UCCH_BRIDGE_RUNS=1`, plan15 L2): answered by the server. */
   runs?: boolean;
+  /** The Orchestrator's tools are offered, or a staff session's report (`UCCH_BRIDGE_ROLE`, plan20): answered by the server, which checks the role again. */
+  role?: "orchestrator" | "staff" | null;
   /** A run evaluator's tools are offered (`UCCH_BRIDGE_EVALUATOR=1`, plan15 L5b). */
   evaluator?: boolean;
   /**
@@ -157,6 +159,7 @@ export function readBridgeConfig(env: NodeJS.ProcessEnv, cwd: string = process.c
     env: env.UCCH_BRIDGE_ENV === "1",
     runs: env.UCCH_BRIDGE_RUNS === "1",
     evaluator: env.UCCH_BRIDGE_EVALUATOR === "1",
+    role: env.UCCH_BRIDGE_ROLE === "orchestrator" || env.UCCH_BRIDGE_ROLE === "staff" ? env.UCCH_BRIDGE_ROLE : null,
     ssh: env.UCCH_BRIDGE_SSH === "1",
     widgets: env.UCCH_WIDGETS === "1",
     browser: env.UCCH_BROWSER === "1" || env.UCCH_BROWSER === "full" ? "full" : env.UCCH_BROWSER === "entry" ? "entry" : false,

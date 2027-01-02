@@ -138,7 +138,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             className="min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none]"
           >
             <SidebarMenu className="gap-1.5">
-              {SECTIONS.filter((section) => sectionVisible(access, section.id) && (!skillsWorkspace || section.id === "dashboard")).map(
+              {SECTIONS.filter((section) => sectionVisible(access, section.id) && (!skillsWorkspace || section.id === "dashboard") && (!sessionWorkspace || section.id !== "projects")).map(
                 (section) => railItem(section),
               )}
               {access.resources !== "none" && !skillsWorkspace && (

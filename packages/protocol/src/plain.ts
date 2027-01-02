@@ -53,6 +53,8 @@ export * from "./git-providers.js";
 export * from "./context-budget.js";
 export * from "./attachments.js";
 export * from "./settled-sessions.js";
+export * from "./project-board.js";
+export * from "./orchestrator.js";
 
 /** In place of a server's id or name: the one with the most room (plan17 D7). */
 export const AUTO_SERVER = "auto";

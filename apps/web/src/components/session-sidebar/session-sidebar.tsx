@@ -1,14 +1,14 @@
 "use client"
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import { SETTLED_SESSION_RETENTION_DAYS } from "@ucch/protocol/plain"
 import { ArchiveIcon, ChevronRightIcon, CircleCheckIcon, SquarePenIcon } from "lucide-react"
 
-import { DeleteProjectDialog, NewProjectDialog, NewSessionDialog } from "@/components/on-demand"
+import { NewProjectDialog, NewSessionDialog } from "@/components/on-demand"
 import { SessionCard } from "@/components/session-sidebar/session-card"
 import { useSessionActions } from "@/components/session-sidebar/use-session-actions"
 import { FilterPopover } from "@/components/session-sidebar/filter-popover"
-import { ProjectGroupHeader } from "@/components/session-sidebar/project-group"
 import { ListRowsSkeleton } from "@/components/page-skeletons"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -19,22 +19,17 @@ import { startSessionReplay } from "@/lib/session-replay"
 import { isKeptSession, stageKey } from "@/lib/session-stage"
 import { sessionModelLabel } from "@/lib/harnesses"
 import {
-  useCollapsedProjects,
   useLiveTurns,
+  useOrchestrators,
   useSidebarMode,
   useWorkspaceSessions,
 } from "@/lib/queries/workspace-sessions"
-import { qk } from "@/lib/query-keys"
-import {
-  projectHref,
-  projectPageHref,
-} from "@/lib/sections"
+import { projectHref } from "@/lib/sections"
 import type { Project, Workspace } from "@/lib/session"
 import {
   dayGroupLabel,
   filterReducer,
   filtersActive,
-  groupByProject,
   NO_FILTERS,
   passesFilters,
   relativeTime,
@@ -45,24 +40,29 @@ import {
   type SidebarMode,
   type SidebarSession,
 } from "@/lib/session-sidebar"
-import { useInvalidate } from "@/lib/use-invalidate"
 import { useNewSession } from "@/lib/use-new-session"
 import { useMinuteClock } from "@/lib/uptime"
 import { cn } from "@/lib/utils"
-import { useTransitionRouter } from "@/lib/view-transitions"
 import { useWorkspaceHash } from "@/lib/workspace-context"
 import { useMe } from "@/lib/workspace-context"
 import { useAccountAccess } from "@/lib/account-access"
+
+// Every page has this sidebar, so the other tab's list loads when it is opened.
+const OrchestratorList = dynamic(() => import("@/components/session-sidebar/orchestrator-list").then((m) => m.OrchestratorList), {
+  ssr: false,
+  loading: () => <ListRowsSkeleton rows={6} />,
+})
 
 /** Past this many cards the list lets the browser skip laying out what is off screen. */
 const VIRTUALIZE_AFTER = 100
 
 /**
  * The sidebar's list of coding sessions: every session in the workspace,
- * either newest first (Sessions) or under their projects (Projects).
+ * newest first (Sessions), and each project's Orchestrator with the sessions
+ * it started (Orchestrator).
  *
  * Session workspaces always show the sessions list; project workspaces
- * remember the chosen grouping per account. The cards come from
+ * remember the chosen tab per account. The cards come from
  * `GET /api/workspaces/:id/sessions`, refreshed by the cache bridge as
  * sessions come, go, are renamed or end a turn; what a turn is doing right
  * now comes straight off the socket (`useLiveTurns`).
@@ -81,15 +81,14 @@ export function SessionSidebar({
 }) {
   const sessionWorkspace = workspace.kind === "session"
   const ws = useWorkspaceHash()
-  const router = useTransitionRouter()
-  const invalidate = useInvalidate()
   const me = useMe()
   const now = useMinuteClock()
 
-  const [savedMode, setMode] = useSidebarMode(sessionWorkspace ? "sessions" : "projects")
+  const [savedMode, setMode] = useSidebarMode("sessions")
   const mode = sessionWorkspace ? "sessions" : savedMode
   const [filters, dispatchFilter] = React.useReducer(filterReducer, NO_FILTERS)
-  const [collapsed, toggleCollapsed] = useCollapsedProjects(workspace.id)
+  const orchestrators = useOrchestrators(workspace.id, !sessionWorkspace)
+  const waiting = (orchestrators.data ?? []).reduce((sum, row) => sum + row.waiting, 0)
 
   /** The Settled and Archived dropdowns at the foot, each opening its list under its row. */
   const [settledOpen, setSettledOpen] = React.useState(false)
@@ -113,7 +112,6 @@ export function SessionSidebar({
 
   const [newSessionFor, setNewSessionFor] = React.useState<Project | null>(null)
   const [creatingProject, setCreatingProject] = React.useState(false)
-  const [deleteTarget, setDeleteTarget] = React.useState<Project | null>(null)
   const { actionsFor, dialogs, isActive } = useSessionActions({ workspace, projects, activeProjectHash })
 
   const listRef = React.useRef<HTMLDivElement>(null)
@@ -155,7 +153,6 @@ export function SessionSidebar({
       sessionWorkspace ? projectHref(ws, "session", s.project.hash) : projectHref(ws, "project", s.project.hash, s.hash),
     [sessionWorkspace, ws],
   )
-  const projectOf = (projectId: string) => projects.find((p) => p.id === projectId) ?? null
 
   // -- New session ------------------------------------------------------------
 
@@ -264,7 +261,7 @@ export function SessionSidebar({
   let body: React.ReactNode
   if (isPending) {
     body = <ListRowsSkeleton rows={6} />
-  } else if (mode === "sessions") {
+  } else {
     if (total === 0) {
       body = (
         <EmptyState
@@ -279,59 +276,13 @@ export function SessionSidebar({
     } else {
       body = byDay(visible)
     }
-  } else {
-    // Projects: every project, the empty ones too, unless a filter narrows
-    // the list -- then only the groups with a match.
-    const groups = groupByProject(visible, narrowed ? [] : (data?.projects ?? [])).filter(
-      (g) => filters.projects.length === 0 || filters.projects.includes(g.project.id),
-    )
-    if (groups.length === 0) {
-      body = (
-        <EmptyState
-          narrowed={narrowed}
-          canStart={canStart}
-          onStart={() => startNew()}
-          onClear={() => {
-            dispatchFilter({ type: "clear" })
-          }}
-        />
-      )
-    } else {
-      body = groups.map((group) => {
-        // A filter opens every group it found something in.
-        const open = narrowed || !collapsed.has(group.project.id)
-        const project = projectOf(group.project.id)
-        return (
-          <section key={group.project.id} aria-label={group.project.name} className="flex flex-col">
-            <ProjectGroupHeader
-              project={group.project}
-              count={group.sessions.length}
-              open={open}
-              onToggle={() => toggleCollapsed(group.project.id)}
-              onNewSession={canStart && project ? () => startNew(project) : undefined}
-              onManage={!sessionWorkspace ? () => { router.push(projectPageHref(ws, group.project.hash, "manage")); onNavigate?.() } : undefined}
-              onDelete={!sessionWorkspace && permissions.includes("workspace.manage") && project ? () => setDeleteTarget(project) : undefined}
-              href={sessionWorkspace ? projectHref(ws, "session", group.project.hash) : projectHref(ws, "project", group.project.hash)}
-              isActive={group.project.hash === activeProjectHash}
-              onNavigate={onNavigate}
-            />
-            {open &&
-              (group.sessions.length === 0 ? (
-                <p className="text-muted-foreground py-1 pr-2 pl-8 text-xs">No active sessions</p>
-              ) : (
-                <ul className="flex flex-col gap-1 pl-3">{group.sessions.map((s) => card(s, true))}</ul>
-              ))}
-          </section>
-        )
-      })
-    }
   }
 
-  const tabs: { value: SidebarMode; label: string; count: number }[] = sessionWorkspace
+  const tabs: { value: SidebarMode; label: string; count: number | null }[] = sessionWorkspace
     ? [{ value: "sessions", label: "Sessions", count: visible.length }]
     : [
         { value: "sessions", label: "Sessions", count: visible.length },
-        { value: "projects", label: "Projects", count: data?.projects.length ?? projects.length },
+        { value: "orchestrator", label: "Orchestrator", count: orchestrators.data?.length ?? null },
       ]
 
   return (
@@ -357,31 +308,43 @@ export function SessionSidebar({
                 )}
               >
                 {tab.label}
-                <span className="text-text-subtle ml-0.5 pl-0.5 text-2xs tabular-nums">{tab.count}</span>
+                {tab.count !== null && <span className="text-text-subtle ml-0.5 pl-0.5 text-2xs tabular-nums">{tab.count}</span>}
+                {tab.value === "orchestrator" && waiting > 0 && (
+                  <span className="bg-warning-soft text-warning ml-1.5 rounded-full px-1.5 text-2xs font-medium tabular-nums" title="Questions waiting for you">
+                    {waiting}
+                    <span className="sr-only"> waiting for you</span>
+                  </span>
+                )}
               </button>
             )
           })}
         </div>
         <span className="flex-1" />
-        <FilterPopover
-          filters={filters}
-          dispatch={dispatchFilter}
-          projects={data?.projects ?? []}
-          sessionWorkspace={sessionWorkspace}
-        />
+        {mode === "sessions" && (
+          <FilterPopover
+            filters={filters}
+            dispatch={dispatchFilter}
+            projects={data?.projects ?? []}
+            sessionWorkspace={sessionWorkspace}
+          />
+        )}
       </div>
 
       <div
         ref={listRef}
         role="navigation"
-        aria-label="Sessions"
+        aria-label={mode === "sessions" ? "Sessions" : "Orchestrators"}
         onKeyDown={onListKeyDown}
         className="flex min-h-0 flex-1 flex-col"
       >
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5 [scrollbar-width:thin]">
-          <div className="flex flex-col">{body}</div>
+          {mode === "orchestrator" ? (
+            <OrchestratorList workspaceId={workspace.id} rows={orchestrators.data} failed={orchestrators.isError} now={now} canOpen={chat} onNavigate={onNavigate} />
+          ) : (
+            <div className="flex flex-col">{body}</div>
+          )}
         </div>
-        {!isPending && (
+        {!isPending && mode === "sessions" && (
           // Dropdowns stacked at the foot. An open one lists its sessions
           // under its row, capped so the main list above keeps its room.
           <div className="border-sidebar-border flex shrink-0 flex-col gap-0.5 border-t px-2 pt-1.5 pb-2">
@@ -430,18 +393,6 @@ export function SessionSidebar({
           projects={projects}
           open
           onOpenChange={(open) => !open && setNewSessionFor(null)}
-        />
-      )}
-      {deleteTarget && (
-        <DeleteProjectDialog
-          project={deleteTarget}
-          open
-          onOpenChange={(open) => !open && setDeleteTarget(null)}
-          onDeleted={(deleted) => {
-            setDeleteTarget(null)
-            invalidate(qk.projects.all, qk.sessions.all, qk.bootstrap())
-            if (deleted.hash === activeProjectHash) router.push(`/${ws}`)
-          }}
         />
       )}
       {creatingProject && (

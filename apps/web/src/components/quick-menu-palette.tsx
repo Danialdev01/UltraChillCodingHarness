@@ -161,7 +161,7 @@ export function QuickMenuPalette({
 
         <CommandSeparator />
         <CommandGroup heading="Go to">
-          {SECTIONS.map((section) => (
+          {SECTIONS.filter((section) => !sessionWorkspace || section.id !== "projects").map((section) => (
             <CommandItem
               key={section.id}
               value={`go ${section.title}`}

@@ -51,6 +51,8 @@ export interface BridgeServerInput {
   outputs?: boolean;
   /** A run's `run_*` tools (plan15 L2), answered by the server the same way. */
   runs?: boolean;
+  /** The Orchestrator's tools, or a staff session's report (plan20), answered by the server the same way. */
+  role?: "orchestrator" | "staff" | null;
   /** A run evaluator's own tools (plan15 L5b): `run_feature_verdict`, `run_evidence_command`. */
   evaluator?: boolean;
   /** The worktree the CLI works in; every call runs there. */
@@ -111,6 +113,7 @@ export function bridgeServer(input: BridgeServerInput): BridgeServer {
       ...(input.outputs ? { UCCH_BRIDGE_OUTPUTS: "1" } : {}),
       ...(input.runs ? { UCCH_BRIDGE_RUNS: "1" } : {}),
       ...(input.evaluator ? { UCCH_BRIDGE_EVALUATOR: "1" } : {}),
+      ...(input.role ? { UCCH_BRIDGE_ROLE: input.role } : {}),
       ...(input.subagents ? { UCCH_BRIDGE_SUBAGENTS: "1" } : {}),
       UCCH_WORKTREE: input.worktree,
       UCCH_SCHEDULER_SOCK: input.schedulerSock,

@@ -62,6 +62,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { DeviceProjectFields, ProjectLocation, useDeviceProject } from "@/components/new-project-device";
 import { createProject } from "@/lib/create-project";
+import { updateProjectCard } from "@/lib/projects-api";
 import { shellError } from "@/lib/native-client";
 import {
   FrameworkOptionsFields,
@@ -70,7 +71,7 @@ import {
   useFrameworkServer,
   type FrameworkPick,
 } from "@/components/framework-options";
-import { FRAMEWORK_LABELS, type FrameworkOptions } from "@ucch/protocol/plain";
+import { FRAMEWORK_LABELS, type FrameworkOptions, type ProjectStage } from "@ucch/protocol/plain";
 import { setupProjectKey } from "@/lib/env-api";
 import { unlockProject } from "@/lib/project-key-store";
 import { newKeyProblem } from "@/lib/project-key";
@@ -175,8 +176,11 @@ export function NewProjectDialog({
   workspaceId,
   open,
   onOpenChange,
+  stage: boardStage,
 }: {
   workspaceId: string;
+  /** The Projects page's column it was asked for in. */
+  stage?: ProjectStage;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -580,6 +584,12 @@ export function NewProjectDialog({
       }
 
       const created = await createProject({ workspaceId, ...toSend, ...(serverId ? { serverNodeId: serverId } : {}) }, setStage);
+
+      if (boardStage) {
+        await updateProjectCard(created.hash, { stage: boardStage }).catch((e: unknown) =>
+          toast({ title: "Not moved to its stage", description: e instanceof Error ? e.message : undefined, tone: "error" }),
+        );
+      }
 
       // The project is fine without its database, so it opens either way and
       // the reason travels with it.

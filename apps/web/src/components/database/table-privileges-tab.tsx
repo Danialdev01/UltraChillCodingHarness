@@ -111,8 +111,8 @@ function ChangeDialog({ table, grantee, held, onClose, onDone }: { table: string
       {!grantee && (
         <label className="flex flex-col gap-1 text-sm">
           {engine === "mysql" ? "Account" : "Role"}
-          <select value={who} onChange={(e) => setWho(e.target.value)} className={selectClass}>
-            <option value="">{users.busy ? "Loading…" : "Choose one"}</option>
+          <select value={who} onChange={(e) => setWho(e.target.value)} disabled={users.busy} aria-busy={users.busy} className={selectClass}>
+            <option value="">Choose one</option>
             {users.data?.map((u) => (
               <option key={`${u.name}@${u.host}`} value={u.host === null ? u.name : `'${u.name}'@'${u.host}'`}>
                 {u.host === null ? u.name : `${u.name}@${u.host}`}

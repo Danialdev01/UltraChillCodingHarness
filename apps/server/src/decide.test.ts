@@ -1399,3 +1399,35 @@ describe("on another server", () => {
     expect(created(run({ ...state, workspace: { ...workspace(), skills: true } }, command))).not.toHaveProperty("branch");
   });
 });
+
+describe("an Orchestrator", () => {
+  const create = (over: object) => ({ type: "thread.create", projectId: PROJECT, ...over }) as Command;
+  const orchestrator = thread({ role: "orchestrator" });
+
+  it("and its staff are started by the server alone", () => {
+    for (const over of [{ role: "orchestrator" }, { orchestratorThreadId: THREAD, baseBranch: "main", ownFolder: true }]) {
+      expect(run({ project: project() }, create(over))).toMatchObject({ ok: false, error: { code: "forbidden" } });
+      expect(run({ project: project() }, create(over), { internal: true })).toMatchObject({ ok: true });
+    }
+  });
+
+  it("has no branch, and its staff always have one", () => {
+    expect(run({ project: project() }, create({ role: "orchestrator", baseBranch: "main" }), { internal: true })).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(run({ project: project() }, create({ orchestratorThreadId: THREAD }), { internal: true })).toMatchObject({ ok: false, error: { code: "invalid" } });
+  });
+
+  it("cannot be archived", () => {
+    expect(run({ project: project(), thread: orchestrator }, { type: "thread.update", threadId: THREAD, archived: true } as Command)).toMatchObject({ ok: false, error: { code: "conflict" } });
+  });
+});
+
+describe("an answer to a turn", () => {
+  const answer = { type: "thread.send", threadId: THREAD, text: "Blue", answersTurnId: TURN } as Command;
+  const other = "99999999-9999-4999-8999-999999999999";
+
+  it("is taken once: a later turn, or one under way, means it was answered", () => {
+    expect(run({ project: project(), thread: thread({ newestTurnId: TURN }) }, answer)).toMatchObject({ ok: true });
+    expect(run({ project: project(), thread: thread({ newestTurnId: other }) }, answer)).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(run({ project: project(), thread: thread({ newestTurnId: TURN, status: "running" }) }, answer)).toMatchObject({ ok: false, error: { code: "conflict" } });
+  });
+});

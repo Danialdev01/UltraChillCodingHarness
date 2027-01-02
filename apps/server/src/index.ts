@@ -230,6 +230,10 @@ import { registerAgentProfileRoutes } from "./agent-profiles-routes.js";
 import { AntigravityAuth } from "./antigravity-auth.js";
 import { backfillSessionTitles } from "./session-titles.js";
 import { registerSessionRoutes } from "./session-routes.js";
+import { EnquiryService, registerEnquiryRoutes } from "./enquiries.js";
+import { registerOrchestratorRoutes } from "./orchestrator/routes.js";
+import { OrchestratorService } from "./orchestrator/service.js";
+import { registerProjectBoardRoutes } from "./project-board-routes.js";
 import { exportFileName, loadSessionExport, renderSessionExport } from "./chat-export.js";
 import { DbAccountKeys, KeyUsage, backfillAccountKeyMetadata, checkKeyLive } from "./account-keys.js";
 import { DbStepUpStore } from "./step-up.js";
@@ -1322,6 +1326,11 @@ const agentTurns: AgentTurnReactor = new AgentTurnReactor(
     effortByIntent: config.EFFORT_BY_INTENT,
     ...(config.AGENT_WARM_START ? { warm: { max: config.AGENT_WARM_MAX, idleMs: config.AGENT_WARM_IDLE_MS, room: () => !governor.holding } } : {}),
     runs: runDriver,
+    // Bound late: it merges through the landing, which is built further down.
+    orchestrator: {
+      call: (...args) => orchestrators.call(...args),
+      choice: (...args) => orchestrators.choice(...args),
+    },
     verification: {
       // One queue for every turn's checks on this server (plan15 Phase 1).
       // In a run's thread, its open features stand in for the progress file's items (plan15 L2).
@@ -4632,6 +4641,10 @@ const sessionLifecycle = new SessionLifecycle({
     }
   },
   held: sessionHeld,
+  neverPushes: async (session) => {
+    const [row] = await db.select({ of: threads.orchestratorThreadId }).from(threads).where(eq(threads.id, session.id)).limit(1);
+    return Boolean(row?.of);
+  },
   hasActivity: async (session) => {
     const [row] = await db.select({ usedAt: threads.usedAt, status: threads.status }).from(threads).where(eq(threads.id, session.id)).limit(1);
     const draft = composer.get(session.id).draft;
@@ -4963,6 +4976,9 @@ async function sweepEmptySessions(): Promise<void> {
         eq(threads.status, "idle"),
         isNull(threads.usedAt),
         isNull(threads.parentThreadId),
+        // A project keeps its Orchestrator, and a staff session its place (plan20).
+        isNull(threads.role),
+        isNull(threads.orchestratorThreadId),
         lt(threads.createdAt, new Date(Date.now() - EMPTY_SESSION_AGE_MS)),
         notLike(threads.title, "Task: %"),
         notLike(threads.title, "Verify: %"),
@@ -7370,6 +7386,9 @@ const sessionLanding = new SessionLanding({
     bus.publish({ seq: null, projectId: session.projectId, threadId: null, event: { type: "resource.changed", projectId: session.projectId, resource: "sessions" } });
   },
   ask: (session, userId, text) => sendWhenFree(session.id, userId, text),
+  // A staff session's work is merged by the Orchestrator's steps, once its checks passed: looking at its changes must not.
+  staff: (session) => orchestrators.standing(session.id),
+  mergeStaff: (session) => orchestrators.mergeByPerson(session.id),
   announce: async (projectId, events) => {
     await store.append({ projectId, threadId: null }, events).catch((error) => app.log.error({ err: error }, "could not announce a merged session"));
     if (events.some((event) => event.type === "git.committed")) void codeIndex.settled(projectId).catch((error: unknown) => app.log.warn({ err: error }, "code index HEAD check failed"));
@@ -7379,6 +7398,96 @@ const sessionLanding = new SessionLanding({
 });
 bus.tap(({ projectId, event }) => {
   if (projectId) sessionLanding.heard(projectId, event);
+});
+
+/** Projects' Orchestrators and the sessions that work for them (plan20). */
+const orchestrators: OrchestratorService = new OrchestratorService({
+  db,
+  store,
+  dispatch: (principal, command) => engine.dispatch(principal, command),
+  principalOf: async (threadId) => {
+    if (!agentTurns.messaging) throw new Error("project messaging is unavailable");
+    return (await agentTurns.messaging.source(threadId)).principal;
+  },
+  message: async (from, to, text) => {
+    const sent = await agentTurns.messaging?.call(from, "ucch_message", { sessionId: to, text });
+    return !sent ? "project messaging is unavailable" : "error" in sent ? sent.error : null;
+  },
+  deliver: (threadId) => agentTurns.messaging?.requestDelivery(threadId),
+  route: (...args) => agentTurns.routeStaff(...args),
+  harnesses: (threadId, userId) => agentTurns.staffHarnesses(threadId, userId),
+  landing: {
+    waiting: async (session) => (await sessionLanding.state(session)).waiting,
+    land: (session, resolved) => sessionLanding.landStaff(session, resolved),
+    fix: (session, userId) => sessionLanding.fixStaff(session, userId),
+  },
+  session: async (threadId) => (await db.select(SESSION_COLUMNS).from(threads).where(eq(threads.id, threadId)).limit(1))[0] ?? null,
+  changedFiles: async (session) => {
+    const [at] = await db.select({ nodeId: threads.nodeId }).from(threads).where(eq(threads.id, session.id)).limit(1);
+    if ((await storageResolver.nodeOfThread({ projectId: session.projectId, nodeId: at?.nodeId ?? null })) !== LOCAL_NODE_ID) return null;
+    const { baseBranch } = await settleSettingsOf(session.projectId);
+    const tree = sessionTree(config.WORKSPACE_ROOT, session.projectId, treeHashOf(session));
+    const git = async (argv: string[]) => (await runGit(argv, tree, 10_000, { read: true })).split("\0").filter(Boolean);
+    const [base] = await git(["merge-base", "HEAD", session.baseBranch ?? baseBranch]);
+    const [changed, untracked] = await Promise.all([
+      git(["diff", "--name-only", "-z", base!.trim(), "--"]),
+      git(["ls-files", "--others", "--exclude-standard", "-z"]),
+    ]);
+    return [...new Set([...changed, ...untracked])];
+  },
+  tasks: {
+    open: async (projectId, userId) => {
+      const workspaceId = await tasksService.workspaceOfProject(projectId);
+      if (!workspaceId) return [];
+      return (await tasksService.listWorkspace(workspaceId, userId, projectId))
+        .filter((task) => task.stage !== "done" && task.stage !== "canceled")
+        .slice(0, 60)
+        .map(({ id, title, description, stage, priority, dueDate }) => ({ id, title, description: description.slice(0, 1_000), stage, priority, dueDate }));
+    },
+    start: async (taskId, projectId, threadId) => {
+      const task = z.string().uuid().safeParse(taskId).success ? await tasksService.get(taskId) : null;
+      if (task?.project?.id !== projectId) return "no such task in this project";
+      const moved = await tasksService.progress(taskId, { stage: "in_progress", threadId });
+      if (moved) await announceTask(moved);
+      return null;
+    },
+    merged: async (threadId) => {
+      for (const taskId of await tasksService.startedIn(threadId)) {
+        const moved = await tasksService.progress(taskId, { stage: "in_review" });
+        if (moved) await announceTask(moved);
+      }
+    },
+  },
+  // The lists, and an open Changes view, which says how staff work stands.
+  changed: (projectId) => {
+    for (const resource of ["sessions", "git"] as const) bus.publish({ seq: null, projectId, threadId: null, event: { type: "resource.changed", projectId, resource } });
+  },
+  onError: (error) => app.log.error({ err: error }, "an Orchestrator's step failed"),
+});
+bus.tap(({ event }) => orchestrators.heard(event));
+if (agentTurns.messaging) agentTurns.messaging.onAutomaticLimit = (threadId) => orchestrators.askToContinue(threadId);
+const sweepStaff = () => void orchestrators.sweep().catch((error: unknown) => app.log.error({ err: error }, "could not go on with staff sessions' work"));
+setInterval(sweepStaff, 60_000).unref();
+setTimeout(sweepStaff, 10_000).unref();
+
+const enquiries = new EnquiryService(db, envUse);
+registerEnquiryRoutes(app, { enquiries, projectFor, userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null });
+registerOrchestratorRoutes(app, {
+  db,
+  orchestrators,
+  enquiries,
+  projectFor,
+  canView: (workspaceId, userId) => workspaceService.canView(workspaceId, userId),
+  canWrite: (project) => can(project.membership, "project.write"),
+  userFor: async (request) => (await auth.resolveSession(request.cookies[SESSION_COOKIE]))?.userId ?? null,
+});
+registerProjectBoardRoutes(app, {
+  db,
+  projectFor,
+  principal: (request) => auth.resolveSession(request.cookies[SESSION_COOKIE]),
+  canView: (workspaceId, userId) => workspaceService.canView(workspaceId, userId),
+  canWrite: (project) => can(project.membership, "project.write"),
+  changed: (workspaceId) => bus.publishToWorkspace(workspaceId, { type: "resource.changed", projectId: null, resource: "projects" }),
 });
 registerSessionLandingRoutes(app, {
   landing: sessionLanding,
@@ -9096,6 +9205,10 @@ app.get<{ Params: { hash: string } }>("/api/projects/:hash/threads", async (requ
       // A subagent's session: listed so its page can open by hash, and left
       // out of every list a person picks sessions from.
       parentThreadId: threads.parentThreadId,
+      // A project's Orchestrator and its staff, in a tab of their own.
+      role: threads.role,
+      orchestratorThreadId: threads.orchestratorThreadId,
+      staffState: threads.staffState,
       pinned: threads.pinned,
       design: threads.design,
       archivedAt: threads.archivedAt,
@@ -9182,6 +9295,11 @@ app.delete<{ Params: { hash: string; sessionHash: string }; Querystring: { ifEmp
       .where(and(eq(threads.hash, request.params.sessionHash), eq(threads.projectId, project.id)))
       .limit(1);
     if (!session) return reply.code(404).send({ error: "session not found" });
+    const [{ role } = { role: null }] = await db.select({ role: threads.role }).from(threads).where(eq(threads.id, session.id)).limit(1);
+    if (role === "orchestrator") {
+      if (request.query.ifEmpty === "1") return { removed: false, pushed: null };
+      return reply.code(409).send({ error: "a project keeps its Orchestrator; move the project to Archive instead" });
+    }
 
     const record = (summary: string) =>
       audit

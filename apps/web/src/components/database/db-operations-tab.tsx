@@ -129,8 +129,8 @@ function CollationDialog({ onClose, onSave }: { onClose: () => void; onSave: (co
     >
       <label className="flex flex-col gap-1 text-sm">
         Collation
-        <select value={value} onChange={(e) => setValue(e.target.value)} className={selectClass}>
-          <option value="">{list.busy ? "Loading…" : "Choose one"}</option>
+        <select value={value} onChange={(e) => setValue(e.target.value)} disabled={list.busy} aria-busy={list.busy} className={selectClass}>
+          <option value="">Choose one</option>
           {list.data?.rows.map(([name]) => (
             <option key={name}>{name}</option>
           ))}

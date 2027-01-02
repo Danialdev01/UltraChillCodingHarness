@@ -29,6 +29,7 @@ import {
 } from "@ucch/protocol";
 import { ompBridgeGuide } from "@ucch/providers";
 import { COLLABORATION_GUIDE } from "./agent-messaging.js";
+import { roleGuide, type SessionRole } from "./orchestrator/guide.js";
 import { catalogDiff, KNOWLEDGE_TOOLS_GUIDE } from "./knowledge-catalog.js";
 import { SKILL_CHAT_RULES } from "./skill-chat.js";
 
@@ -135,6 +136,8 @@ export interface CliInstructionsInput {
   planDraft: boolean;
   /** A subagent's own session. */
   subagent: boolean;
+  /** An Orchestrator, or a staff session of one (plan20). */
+  role?: SessionRole | null;
   /**
    * The session is handed its instructions this turn: always for Claude
    * Code and OMP, only on a new session for Codex, which reads them from
@@ -226,6 +229,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
       longTask,
       input.offersSubagents ? UCCH_AGENT_GUIDE : null,
       input.messaging ? COLLABORATION_GUIDE : null,
+      input.role ? roleGuide(input.role) : null,
       input.knowledgeTools ? KNOWLEDGE_TOOLS_GUIDE : null,
       input.knowledgeTools ? (input.workspaceKnowledge ?? null) : null,
       input.codeIndexTools ? CODE_INDEX_RULES : null,
@@ -265,6 +269,7 @@ export function assembleCliInstructions(input: CliInstructionsInput): CliInstruc
         bridge.omp ? ompBridgeGuide() : null,
         input.offersSubagents ? UCCH_AGENT_GUIDE : null,
         input.messaging ? COLLABORATION_GUIDE : null,
+        input.role ? roleGuide(input.role) : null,
         input.knowledgeTools ? KNOWLEDGE_TOOLS_GUIDE : null,
         input.codeIndexTools ? CODE_INDEX_RULES : null,
         input.imageTools ? IMAGE_TOOL_GUIDE : null,

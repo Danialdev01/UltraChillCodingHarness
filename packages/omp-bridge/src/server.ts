@@ -17,6 +17,7 @@ import { registerBrowserTools } from "./tools/browser.js";
 import { imageGenerate } from "./tools/images.js";
 import { useSkill } from "./tools/skills.js";
 import { evaluatorTools, runTools } from "./tools/runs.js";
+import { orchestratorTools, staffTools } from "./tools/orchestrator.js";
 import { sshTools } from "./tools/ssh.js";
 
 /**
@@ -54,6 +55,8 @@ export function createBridgeServer(config: BridgeConfig, host: ProcessHost, pare
     ...(config.runs ? runTools : []),
     ...(config.evaluator ? evaluatorTools : []),
     ...(config.env ? envTools : []),
+    ...(config.role === "orchestrator" ? orchestratorTools : []),
+    ...(config.role === "staff" ? staffTools : []),
   ];
 
   if (config.ompTools && !ssh) server.registerTool(

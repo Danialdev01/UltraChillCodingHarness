@@ -112,7 +112,7 @@ describe("turn edges", () => {
       expect(effect.deferred?.map(prefixOf)).toEqual([["bootstrap"]])
     }
     for (const state of ["queued", "running"]) {
-      expect(cacheEffect(ev({ type: "project.activity", projectId: P, threadId: P, state })).invalidate).toEqual([])
+      expect(cacheEffect(ev({ type: "project.activity", projectId: P, threadId: P, state })).invalidate).toEqual([["sessions", "enquiries"], ["sessions", "orchestrators"]])
     }
   })
 

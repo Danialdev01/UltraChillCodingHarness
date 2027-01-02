@@ -178,6 +178,14 @@ export type GitLandingOutcome = z.infer<typeof GitLandingOutcome>;
  * branch only UCCH knows (`ucch/*`); this is the branch the person knows,
  * which that work is merged into, and what stands between the two.
  */
+/**
+ * A session that works for the project's Orchestrator, whose work is not
+ * merged yet. `held`: the Orchestrator sees to it. `blocked`: it stopped, and
+ * why; only a person's own word merges it now.
+ */
+const GitLandingStaff = z.object({ state: z.enum(["held", "blocked"]), problem: z.string().nullable() });
+export type GitLandingStaff = z.infer<typeof GitLandingStaff>;
+
 export const GitLanding = z.object({
   /** The branch the session works for: what every view names. */
   branch: z.string(),
@@ -199,6 +207,8 @@ export const GitLanding = z.object({
   ahead: z.number().int().min(0),
   behind: z.number().int().min(0),
   last: GitLandingOutcome.nullable(),
+  /** Null for a person's own session, and for staff work that is merged. */
+  staff: GitLandingStaff.nullable(),
 });
 export type GitLanding = z.infer<typeof GitLanding>;
 
@@ -209,6 +219,8 @@ export type GitLandingResult = z.infer<typeof GitLandingResult>;
 export const GitLandBody = z.object({
   /** Also bring the branch up to origin's when nothing is waiting: a pull. */
   update: z.boolean().optional(),
+  /** A person pressed Merge on a staff session's work. Opening its changes does not send this, and merges nothing. */
+  byPerson: z.boolean().optional(),
 });
 export const GitLandingBranchBody = z.object({
   /** A branch of the project, or the name of a new one. */

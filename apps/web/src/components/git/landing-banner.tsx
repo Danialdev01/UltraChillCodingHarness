@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import type { GitLanding } from "@ucch/protocol"
-import { CheckIcon, GitMergeIcon, Loader2Icon, SparklesIcon, TriangleAlertIcon, XIcon } from "lucide-react"
+import { CheckIcon, CrownIcon, GitMergeIcon, Loader2Icon, SparklesIcon, TriangleAlertIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -23,6 +23,7 @@ export function LandingBanner({
   onFix,
   onSaveAs,
   onRetry,
+  onMergeStaff,
   onShow,
 }: {
   landing: GitLanding
@@ -34,12 +35,30 @@ export function LandingBanner({
   onFix(): void
   onSaveAs(name: string): void
   onRetry(): void
+  /** Merges blocked staff work on the person's word. */
+  onMergeStaff(): void
   /** Shows a merged commit. */
   onShow(sha: string): void
 }) {
   const [naming, setNaming] = React.useState(false)
   const [dismissed, setDismissed] = React.useState<string | null>(null)
-  const { branch, last } = landing
+  const { branch, last, staff } = landing
+
+  if (staff?.state === "held") {
+    return <Strip icon={<CrownIcon />} title={`The Orchestrator merges this into ${branch}`} detail="It does so when the work is reported done and its checks pass." />
+  }
+  if (staff) {
+    return (
+      <Strip icon={<TriangleAlertIcon className="text-warning" />} title={`Not merged into ${branch}`} {...(staff.problem ? { detail: sentence(staff.problem) } : {})}>
+        {(landing.waiting || landing.merging) && (
+          <Button size="sm" disabled={busy !== null || landing.busy} onClick={onMergeStaff}>
+            {busy === "Merge" ? <Loader2Icon className="animate-spin" /> : <GitMergeIcon />}
+            <span className="max-w-40 truncate">Merge into {branch}</span>
+          </Button>
+        )}
+      </Strip>
+    )
+  }
 
   if (landing.fixing && landing.busy) {
     return <Strip icon={<Loader2Icon className="animate-spin" />} title={`The agent is resolving the conflict with ${branch}`} detail="It is merged when the agent finishes. You can follow it in the chat." />
@@ -130,9 +149,9 @@ export function LandingBanner({
 
 function Strip({ icon, title, detail, problem = false, children }: { icon: React.ReactNode; title: string; detail?: string; problem?: boolean; children?: React.ReactNode }) {
   return (
-    <div role="status" className="bg-muted/40 flex items-center gap-2 border-b px-3 py-2 text-xs">
+    <div role="status" className="bg-muted/40 flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
       <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-48">
         <p className="font-medium">{title}</p>
         {detail && <p className={cn("break-words", problem ? "text-destructive" : "text-muted-foreground")}>{detail}</p>}
       </div>

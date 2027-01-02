@@ -9,6 +9,8 @@ import type { ProjectSummary } from "./workspaces.js";
 
 type LandingRequest = { cookies: Record<string, string | undefined>; params: { hash: string }; query?: unknown };
 
+const STAFF_ONLY_MERGES = "This session works for the Orchestrator, so its work can only be merged into its own branch for now.";
+
 export interface SessionLandingRouteDeps {
   landing: SessionLanding;
   /** The caller's project for `:hash`, or null. */
@@ -50,6 +52,12 @@ export function registerSessionLandingRoutes(app: FastifyInstance, deps: Session
   }
 
   async function change(reply: FastifyReply, session: SessionRecord, work: () => Promise<unknown>): Promise<GitLandingResult | FastifyReply> {
+    // Its Orchestrator keeps track of this work: on another branch, or pushed, it would lose it.
+    if (await landing.staff(session)) return reply.code(409).send({ error: STAFF_ONLY_MERGES });
+    return perform(reply, session, work);
+  }
+
+  async function perform(reply: FastifyReply, session: SessionRecord, work: () => Promise<unknown>): Promise<GitLandingResult | FastifyReply> {
     try {
       await work();
     } catch (error) {
@@ -74,7 +82,11 @@ export function registerSessionLandingRoutes(app: FastifyInstance, deps: Session
     if (!body.success) return reply.code(400).send({ error: "bad request" });
     const found = await target(request, reply, true);
     if (!found) return reply;
-    return change(reply, found.session, () => landing.land(found.session, body.data.update ? { update: true } : {}));
+    // The button on staff work. Pressed twice, the second finds it merged and does nothing.
+    if (body.data.byPerson) return perform(reply, found.session, () => landing.mergeStaff(found.session));
+    if (body.data.update) return change(reply, found.session, () => landing.land(found.session, { update: true }));
+    // Opening the changes asks for this: for staff work it only answers how it stands.
+    return perform(reply, found.session, () => landing.land(found.session));
   });
 
   app.post<Route>(`${url}/branch`, async (request, reply) => {

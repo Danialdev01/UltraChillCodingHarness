@@ -36,7 +36,7 @@ export interface WorkspaceSessionRow {
   project: { id: string; hash: string; name: string; mode?: string; homeNodeId?: string | null; stack: string | null };
 }
 
-export const SidebarMode = z.enum(["sessions", "projects"]);
+export const SidebarMode = z.enum(["sessions", "orchestrator"]);
 export type SidebarMode = z.infer<typeof SidebarMode>;
 
 /**
@@ -130,6 +130,9 @@ export async function listWorkspaceSessions(
       and(
         eq(projects.workspaceId, workspaceId),
         isNull(threads.parentThreadId),
+        // An Orchestrator and the sessions it started are in their own tab (plan20).
+        isNull(threads.role),
+        isNull(threads.orchestratorThreadId),
         archived ? undefined : isNull(threads.archivedAt),
       ),
     )
@@ -283,15 +286,16 @@ export function registerSessionRoutes(app: FastifyInstance, deps: SessionRouteDe
       .from(users)
       .where(eq(users.id, principal.userId))
       .limit(1);
-    const mode = SidebarMode.safeParse(row?.mode);
+    // "projects" was the tab Orchestrator replaced: saved before, it reads as Sessions.
+    const mode = SidebarMode.safeParse(row?.mode === "projects" ? "sessions" : row?.mode);
     return { mode: mode.success ? mode.data : null };
   });
 
   app.put("/api/account/sidebar-mode", async (request, reply) => {
     const principal = await deps.principal(request);
     if (!principal) return reply.code(401).send({ error: "unauthorized" });
-    const parsed = z.object({ mode: SidebarMode }).safeParse(request.body);
-    if (!parsed.success) return reply.code(400).send({ error: "mode is sessions or projects" });
+    const parsed = z.object({ mode: z.preprocess((mode) => (mode === "projects" ? "sessions" : mode), SidebarMode) }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "mode is sessions or orchestrator" });
     await deps.db.update(users).set({ sidebarMode: parsed.data.mode }).where(eq(users.id, principal.userId));
     return { mode: parsed.data.mode };
   });

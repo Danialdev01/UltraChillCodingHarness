@@ -6,7 +6,6 @@ import {
   dateBucket,
   filterReducer,
   filtersActive,
-  groupByProject,
   highlightRanges,
   matchSession,
   NO_FILTERS,
@@ -24,7 +23,6 @@ import {
 
 const BAKERY: SidebarProject = { id: "p1", hash: "bakery000001", name: "BakeryShop", stack: "laravel" }
 const DBOT: SidebarProject = { id: "p2", hash: "dbot00000002", name: "dbot", stack: "node" }
-const EMPTY: SidebarProject = { id: "p3", hash: "empty0000003", name: "Empty", stack: null, lastActiveAt: "2026-11-01T00:00:00Z" }
 
 let n = 0
 function session(over: Partial<SidebarSession> = {}): SidebarSession {
@@ -139,24 +137,6 @@ describe("ordering", () => {
     expect(dateBucket(at(new Date(2026, 10, 3, 12, 0)), now)).toBe("This week")
     expect(dateBucket(at(new Date(2026, 9, 1)), now)).toBe("Older")
     expect(dateBucket(session({ pinned: true }), now)).toBe("Pinned")
-  })
-})
-
-describe("groupByProject", () => {
-  it("groups under every project, empty ones too, busiest first", () => {
-    const a = session({ project: BAKERY, lastActivityAt: "2026-11-05T00:00:00Z" })
-    const b = session({ project: DBOT, lastActivityAt: "2026-11-07T00:00:00Z" })
-    const c = session({ project: DBOT, lastActivityAt: "2026-11-06T00:00:00Z", pinned: true })
-    const groups = groupByProject([a, b, c], [BAKERY, DBOT, EMPTY])
-    expect(groups.map((g) => g.project.name)).toEqual(["dbot", "BakeryShop", "Empty"])
-    // Inside a group, sessions sort as in the flat list.
-    expect(groups[0]!.sessions.map((s) => s.id)).toEqual([c.id, b.id])
-    expect(groups[2]!.sessions).toEqual([])
-  })
-
-  it("keeps a session whose project is not in the list", () => {
-    const stray = session({ project: { id: "p9", hash: "stray0000009", name: "Stray", stack: null } })
-    expect(groupByProject([stray], []).map((g) => g.project.name)).toEqual(["Stray"])
   })
 })
 

@@ -55,6 +55,9 @@
       ],
       "ignoreDependencies": [
         "material-icon-theme"
+      ],
+      "ignoreBinaries": [
+        "psql"
       ]
     },
     "packages/browser": {

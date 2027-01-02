@@ -127,6 +127,30 @@ This leaves out `paused`, which the server uses when it holds a turn to protect 
 
 If the sidebar misses the end of a turn, it reads the sessions again by itself. A reload is not needed.
 
+## The Orchestrator
+
+Each project has an **Orchestrator**, in its own tab beside Sessions. Use it to hand out a larger piece of work without following every chat.
+
+1. Open the **Orchestrator** tab and click a project.
+2. Describe the work. It splits it into jobs and starts a **staff session** for each, in its own folder and branch.
+3. Answer the questions that appear above its message box. They come from every session of the project, and you can also answer in the session itself. The first answer counts.
+4. Finished work is merged into the project's branch on this server once the project's checks pass. It is not pushed.
+5. Work that is blocked, for example because its checks fail, stays unmerged. To merge it anyway, open the session's **Changes** and choose **Merge into** its branch.
+
+```mermaid
+flowchart LR
+  you([You]) -->|work, answers| boss[Orchestrator<br/>read-only]
+  boss -->|brief| a[Staff session]
+  boss -->|brief| b[Staff session]
+  a -->|report| checks{Checks pass?}
+  b -->|report| checks
+  checks -->|yes| base[(Project branch)]
+  checks -->|no, or conflict| a
+  a -.->|question| you
+```
+
+Staff sessions are ordinary sessions. They are listed under their Orchestrator, not in the Sessions tab. The server side is [`orchestrator/service.ts`](../../apps/server/src/orchestrator/service.ts).
+
 ## Main files
 
 | File | Role |

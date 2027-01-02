@@ -73,6 +73,18 @@ The answer has the `session` and, when you sent a prompt, `prompt.sent`. **If `s
 
 Everything else the app does over REST is under the same URL: `/api/v1/projects/HASH/files` is the app's `/api/projects/HASH/files`. [reference.md](./reference.md#http-api) lists them all. Only the routes in the OpenAPI file are kept stable.
 
+### Projects and their questions
+
+These are the app's own routes, under `/api/v1` like the others. They may change.
+
+| Request | Does |
+|---|---|
+| `GET /workspaces/ID/project-board` | the workspace's projects by stage, with task progress and live sessions |
+| `PATCH /projects/HASH/board` | changes a card: `stage`, `before`, `type`, `description`, `goal`, `link` |
+| `GET /workspaces/ID/orchestrators` | each project's Orchestrator and its staff sessions |
+| `POST /projects/HASH/orchestrator` | the project's Orchestrator, made if there is none; prompt it like any session |
+| `GET /enquiries`, `GET /projects/HASH/enquiries` | what waits for an answer |
+
 ## Follow what happens
 
 **Ask:** `GET /status` counts what is running, queued and waiting, lists those sessions, and gives today's usage. `GET /account/quotas` says what is left of your AI limits, and `GET /me/usage-report?range=month` what was used.

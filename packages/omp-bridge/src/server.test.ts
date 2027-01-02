@@ -367,3 +367,16 @@ describe("the shared browser on the bridge", () => {
     }
   });
 });
+
+describe("the Orchestrator's tools", () => {
+  const offered = async (role?: string) =>
+    (await (await connect({ UCCH_OMP_BIN: FAKE_OMP, ...(role ? { UCCH_BRIDGE_ROLE: role } : {}) })).listTools()).tools
+      .map((tool) => tool.name).filter((name) => name.startsWith("orchestrator_") || name === "staff_report");
+
+  it("are offered by role, and to no other session", async () => {
+    expect((await offered("orchestrator")).sort()).toEqual(["orchestrator_models", "orchestrator_overlaps", "orchestrator_sessions", "orchestrator_start", "orchestrator_stop", "orchestrator_tasks"]);
+    expect(await offered("staff")).toEqual(["staff_report"]);
+    expect(await offered()).toEqual([]);
+    expect(await offered("admin")).toEqual([]);
+  });
+});

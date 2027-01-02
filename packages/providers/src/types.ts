@@ -107,6 +107,12 @@ export interface ProviderRunInput {
    */
   readOnly?: boolean;
   /**
+   * With `readOnly`: no shell and no built-in subagents either (an
+   * Orchestrator, plan20). Claude Code runs without those tools; Codex's
+   * read-only sandbox already keeps its commands from writing.
+   */
+  noShell?: boolean;
+  /**
    * A knowledge-only turn: the chat chose to answer from its knowledge bases
    * alone. Each CLI's own web tools are switched off where it allows.
    */
