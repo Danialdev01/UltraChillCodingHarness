@@ -2011,6 +2011,12 @@ bus.tap(({ projectId, event }) => {
   }
   // A viewer may have opened the project, or the session, before its folder existed.
   if (event.type === "project.cloned" || event.type === "thread.worktree_ready") fileWatcher.rearm(projectId);
+  // Its files, read before the first message waits on it.
+  const reading =
+    event.type === "project.cloned" ? agentTurns.projectSnapshotAhead(projectId)
+    : event.type === "thread.worktree_ready" && !delegation.host.hosts(event.threadId) ? agentTurns.snapshotAhead(event.threadId)
+    : null;
+  void reading?.catch((error: unknown) => app.log.warn({ err: error }, "could not read a new folder ahead of its first message"));
   // A new checkout to index; a session merged into the base branch moves its HEAD (plan7 §4).
   if (event.type === "project.cloned") void codeIndex.index(projectId, "cloned").catch((error: unknown) => app.log.warn({ err: error }, "could not queue a code index"));
   if (event.type === "thread.settled") void codeIndex.settled(projectId).catch((error: unknown) => app.log.warn({ err: error }, "code index HEAD check failed"));

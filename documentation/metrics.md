@@ -135,6 +135,10 @@ Percentiles are estimated from histogram buckets, as Prometheus's
   the model, running tools and the done gate (`turn_time_seconds{provider,part}`).
   A moment when the gate and a tool both run counts as gate time. A moment when
   several tools run counts once.
+- `agentStart`: time from a message to its agent's first event, which says it has the prompt
+  (`turn_start_seconds{provider,start}`). This is UCCH's part of the wait, and should stay
+  under 2 seconds ([plan 19](plan/plan19.md)). `turn_phase_seconds{provider,phase}` says which step
+  took it: `slot_wait`, `pre_turn` (with `snapshot` inside it), `cli_setup` or `first_event`.
 - `firstOutput`: time from a message to the first thinking and the first word of its reply
   (`turn_first_output_seconds{provider,start,first}`). `warm` means Claude Code was started
   while the message was typed, `cold` means it was started on send.

@@ -15,6 +15,8 @@
  *   --length N   tokens in the answer        FAKE_CLAUDE_LENGTH  (1500)
  *   --rss-mb N   memory to allocate and hold FAKE_CLAUDE_RSS_MB  (0), as the
  *                real CLI holds ~370 MB
+ *   --start-ms N time to load before it      FAKE_CLAUDE_START_MS (0), as
+ *                reads stdin, as the real CLI does: 500-1500
  *   --fixture F  the stream to replay        FAKE_CLAUDE_FIXTURE
  *                (fixtures/claude-text.jsonl, from packages/providers)
  *
@@ -41,7 +43,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const OWN = new Set(["--rate", "--chunk", "--length", "--rss-mb", "--fixture"]);
+const OWN = new Set(["--rate", "--chunk", "--length", "--rss-mb", "--start-ms", "--fixture"]);
 const argv = process.argv.slice(2);
 const own = {};
 const cli = [];
@@ -57,6 +59,7 @@ const rate = Math.max(1, option("rate", "FAKE_CLAUDE_RATE", 60));
 const chunk = Math.max(1, Math.round(option("chunk", "FAKE_CLAUDE_CHUNK", 1)));
 const length = Math.max(1, Math.round(option("length", "FAKE_CLAUDE_LENGTH", 1500)));
 const rssMb = option("rss-mb", "FAKE_CLAUDE_RSS_MB", 0);
+const startMs = option("start-ms", "FAKE_CLAUDE_START_MS", 0);
 const fixture =
   own.fixture ?? process.env.FAKE_CLAUDE_FIXTURE ?? join(dirname(fileURLToPath(import.meta.url)), "fixtures", "claude-text.jsonl");
 
@@ -196,6 +199,25 @@ async function streamText(index) {
   }
 }
 
+// Asked for its models, by a caller that then kills it: the real one answers in about half a second.
+const firstRead = firstLine.then((raw) => {
+  try {
+    const line = JSON.parse(raw);
+    return line.type === "control_request" ? line : null;
+  } catch {
+    return null;
+  }
+});
+
+// Loading its session and tools: a line that comes meanwhile waits.
+if (startMs > 0) await sleep(startMs);
+const control = await firstRead;
+if (control) {
+  const models = [{ value: "sonnet", resolvedModel: "claude-sonnet-5-6", displayName: "Sonnet 5.6", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"] }];
+  out({ type: "control_response", response: { subtype: "success", request_id: control.request_id, response: { models } } });
+  await sleep(30_000);
+  process.exit(0);
+}
 const opening = await firstLine;
 try {
   echo(JSON.parse(opening));

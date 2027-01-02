@@ -770,6 +770,7 @@ const subagentsTotal = metrics.counter("omp_subagents_total", "Subagents agent t
  * - `slot_wait`: the turn waiting for a CLI slot (`TurnScheduler`).
  * - `pre_turn`: attachments, the tree snapshot and the knowledge and pull
  *   request lookups, up to `turn.started`.
+ * - `snapshot`: the tree snapshot alone, most of `pre_turn` in a new session.
  * - `cli_setup`: the bridge, instructions and provider, up to the spawn.
  * - `first_event`: spawn to the CLI's first event (its own start-up).
  * - `first_text`: spawn to the first streamed word of the reply.
@@ -794,6 +795,20 @@ const firstOutputSeconds = metrics.histogram(
   [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20, 30, 60, 120],
   ["provider", "start", "first"],
 );
+
+/**
+ * From the message being taken up to the CLI's first event, which says it has
+ * the prompt: the part of the wait that is UCCH's, held to 2 s (plan19).
+ */
+const startSeconds = metrics.histogram(
+  "turn_start_seconds",
+  "Time from a message to its agent's first event, by provider and start (warm or cold)",
+  [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 15, 30, 60],
+  ["provider", "start"],
+);
+
+/** How long a tree read ahead of a message stays recent enough not to be read again while it is typed. */
+const SNAPSHOT_AHEAD_MS = 60_000;
 
 /** `/btw`: how long a side question may take, and how long its answer may run. */
 const ASIDE_TIMEOUT_MS = 120_000;
@@ -932,6 +947,8 @@ export class AgentTurnReactor {
   /** A Sync project's turn running here, per thread, as its lease records it. */
   readonly #syncTurns = new Map<string, string>();
   readonly #spawnCalls = new Map<string, { turnId: string; calls: { toolUseId: string; task: string | null }[] }>();
+  /** When each session's tree was last read ahead of its message. */
+  readonly #readAhead = new Map<string, number>();
   /** Agents started while their message is typed; null when turned off. */
   readonly #warm: WarmRuns<OpenedBridge | null> | null;
 
@@ -1181,7 +1198,7 @@ export class AgentTurnReactor {
 
   /** The harnesses a subject could run a turn on now. */
   async #harnesses(subject: string, known?: Awaited<ReturnType<ProviderService["cards"]>>) {
-    const cards = known ?? (await this.options.providers?.cards(subject));
+    const cards = known ?? (await this.options.providers?.cards(subject, { signInsOnly: true }));
     if (!cards) {
       return [{ provider: "native" as const, label: "Custom (OpenRouter)", usable: true, blocker: null, custom: true }];
     }
@@ -2241,18 +2258,57 @@ export class AgentTurnReactor {
    * the reply does not wait for the CLI to load (`warm-runs.ts`). `maySend`
    * is asked once per agent started, not at every keystroke.
    */
-  composing(threadId: string, draft: Pick<ComposerDraft, "provider" | "model" | "effort" | "mode" | "research">, userId: string, maySend: () => Promise<boolean>): void {
+  composing(threadId: string, draft: Pick<ComposerDraft, "provider" | "model" | "effort" | "mode" | "research" | "plan">, userId: string, maySend: () => Promise<boolean>): void {
     const warm = this.#warm;
-    if (!warm || this.#stopping || this.#running.has(threadId)) return;
-    if (draft.research || (draft.provider !== undefined && draft.provider !== "claude")) return void warm.drop(threadId).catch(this.onError);
+    if (this.#stopping || this.#running.has(threadId)) return;
+    if (!warm || draft.research || (draft.provider !== undefined && draft.provider !== "claude")) {
+      void warm?.drop(threadId).catch(this.onError);
+      // Nothing to start ahead, but its tree can still be read: `#prepareWarm` does both.
+      if (Date.now() - (this.#readAhead.get(threadId) ?? -Infinity) < SNAPSHOT_AHEAD_MS) return;
+      this.#readAhead.set(threadId, Date.now());
+      void maySend().then((may) => (may ? this.snapshotAhead(threadId) : undefined)).catch(this.onError);
+      return;
+    }
     if (!(this.options.warm?.room?.() ?? true)) return;
-    const asked = JSON.stringify([draft.provider ?? null, draft.model ?? null, draft.effort ?? null, draft.mode ?? null]);
+    const asked = JSON.stringify([draft.provider ?? null, draft.model ?? null, draft.effort ?? null, draft.mode ?? null, draft.plan ?? null]);
     warm.offer(threadId, userId, asked, async () => ((await maySend()) ? this.#prepareWarm(threadId, draft, userId) : null));
+  }
+
+  /**
+   * Reads a session's tree before its message comes, whatever agent it goes
+   * to, so the snapshot at the send has only the changes since: reading a new
+   * worktree for the first time can take seconds.
+   */
+  async snapshotAhead(threadId: string): Promise<void> {
+    if (!this.#mayReadAhead(threadId)) return;
+    const [thread] = await this.db.select().from(threads).where(eq(threads.id, threadId)).limit(1);
+    if (!thread || thread.status !== "idle" || thread.readOnly || thread.archivedAt) return;
+    if (thread.worktreeState && thread.worktreeState !== "ready") return;
+    await this.#readTree(thread.projectId, treeFor(this.options.workspaceRoot, thread.projectId, thread), threadId);
+  }
+
+  /** The same for a project just cloned: its sessions' trees start out as this one. */
+  async projectSnapshotAhead(projectId: string): Promise<void> {
+    if (this.#mayReadAhead()) await this.#readTree(projectId, projectRoot(this.options.workspaceRoot, projectId));
+  }
+
+  /** Not on a server short of room, nor under running checks: they compare against what this could tidy away. */
+  #mayReadAhead(threadId?: string): boolean {
+    return !this.#stopping && !(threadId && (this.#running.has(threadId) || this.#afterChecks.has(threadId))) && (this.options.warm?.room?.() ?? true);
+  }
+
+  async #readTree(projectId: string, tree: string, threadId?: string): Promise<void> {
+    const [project] = await this.db.select({ location: projects.location }).from(projects).where(eq(projects.id, projectId)).limit(1);
+    // A device's own folder is not read here.
+    if (!project || project.location === "sync" || !this.#mayReadAhead(threadId)) return;
+    await this.#snapshots.ahead(projectId, tree);
   }
 
   /** The message being written was sent or given up. */
   composed(threadId: string): void {
-    if (!this.#running.has(threadId)) this.#warm?.emptied(threadId);
+    if (this.#running.has(threadId)) return;
+    this.#readAhead.delete(threadId);
+    this.#warm?.emptied(threadId);
   }
 
   /** The session's waiting agent, if any, no longer fits: it was cleared, moved, archived or deleted. */
@@ -2278,7 +2334,7 @@ export class AgentTurnReactor {
    */
   async #prepareWarm(
     threadId: string,
-    draft: Pick<ComposerDraft, "provider" | "model" | "effort" | "mode">,
+    draft: Pick<ComposerDraft, "provider" | "model" | "effort" | "mode" | "plan">,
     userId: string,
   ): Promise<WarmEntry<OpenedBridge | null> | null> {
     const providers = this.options.providers;
@@ -2299,8 +2355,12 @@ export class AgentTurnReactor {
       .where(eq(projects.id, thread.projectId))
       .limit(1);
     if (project) this.#skillProjects.set(thread.projectId, project.workspaceKind === "skills");
-    const owner = project && project.location !== "sync" ? await this.#owner(thread.projectId, thread, userId) : null;
-    if (!project || !owner) return null;
+    if (!project || project.location === "sync") return null;
+    const workspace = treeFor(this.options.workspaceRoot, thread.projectId, thread);
+    // Whatever comes of the rest: the scan at the send then has only what changes from here on.
+    if (this.#mayReadAhead(threadId)) void this.#snapshots.ahead(thread.projectId, workspace).catch(this.onError);
+    const owner = await this.#owner(thread.projectId, thread, userId);
+    if (!owner) return null;
     const asked = ProviderId.safeParse(draft.provider);
     const provider = resolveProvider(asked.success ? asked.data : undefined, thread.provider, owner.defaultProvider, { ompEnabled: this.options.ompEnabled ?? false, antigravityEnabled: false });
     if (provider !== "claude" || (await this.#serverOf(thread)) !== LOCAL_NODE_ID) return null;
@@ -2310,12 +2370,11 @@ export class AgentTurnReactor {
     if (resumeToken && (thread.credentialUserId !== owner.id || thread.placementGeneration > 1 || offerCompactOnResume(thread.contextReading, Date.now()))) return null;
     const account = await this.#profileFor(thread.projectId, owner, thread.profileId, provider);
     const profile = account ? toRef(account) : null;
-    const workspace = treeFor(this.options.workspaceRoot, thread.projectId, thread);
     if (resumeToken && !(await cliTranscriptExistsFor(providers.credsRoot, providers.credsDir(owner.id, provider, profile), provider, resumeToken, workspace))) return null;
     const isRepo = await stat(join(workspace, ".git")).then(() => true, () => false);
-    // Reads the files changed since the last turn now, so the scan at the send has only the rest.
-    // Not under running checks: they compare against what this could tidy away.
-    if (isRepo && !this.#afterChecks.has(threadId)) void this.#snapshots.capture(thread.projectId, workspace).catch(this.onError);
+    const planning = draft.plan === "draft";
+    // Designer mode is the session's: the message says so, its draft does not.
+    const mode = planning ? undefined : (draft.mode ?? (thread.design ? "design" : undefined));
     let entry: WarmEntry<OpenedBridge | null> | null = null;
     await this.#runCli(provider, {
       ownerId: owner.id,
@@ -2334,9 +2393,10 @@ export class AgentTurnReactor {
       append: async () => {},
       agentSettings: readAgentSettings(project.agent),
       trusted: project.ompTrusted === true,
-      ...(draft.mode ? { mode: draft.mode } : {}),
+      ...(mode ? { mode } : {}),
+      ...(planning ? { readOnly: true } : {}),
       session: { sessionPrefix: thread.sessionPrefix, contextReading: thread.contextReading },
-      prepare: { checks: isRepo && Boolean(this.options.verification), keep: (made) => (entry = made) },
+      prepare: { checks: isRepo && !planning && Boolean(this.options.verification), keep: (made) => (entry = made) },
     });
     return entry;
   }
@@ -2427,6 +2487,8 @@ export class AgentTurnReactor {
         if (this.#syncTurns.get(threadId) === report.turnId) this.#syncTurns.delete(threadId);
         await this.options.sync?.mainTurnEnded(threadId, report.turnId).catch(this.onError);
       }
+      // The next message's tree has this turn's changes to read.
+      this.#readAhead.delete(threadId);
       await this.#warm?.turnEnded(threadId);
       // Only if it is still ours: a turn that overran its own cancellation
       // must not clear a controller the next turn has already registered.
@@ -4375,10 +4437,12 @@ export class AgentTurnReactor {
           this.onError(error);
           return [] as ProviderImage[];
         });
+        const snapshotBegan = performance.now();
         const captured = await this.#snapshots.capture(thread.projectId, workspace).catch((error: unknown) => {
           this.onError(error);
           return null;
         });
+        observePhase(provider, "snapshot", snapshotBegan);
         return { placed, captured };
       })();
 
@@ -6473,6 +6537,7 @@ export class AgentTurnReactor {
           if (!heard) {
             heard = true;
             observePhase(provider, "first_event", spawnedAt);
+            if (input.sentAt !== undefined) startSeconds.observe({ provider, start }, (performance.now() - input.sentAt) / 1000);
           }
           if (!spoke && (event.type === "agent.text_delta" || event.type === "agent.message")) {
             spoke = true;

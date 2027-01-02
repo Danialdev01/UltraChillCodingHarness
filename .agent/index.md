@@ -82,6 +82,7 @@ This file is loaded on every turn. Keep it to what most tasks need; put details 
 - `progress/b07b3d37.md`
 - `progress/b0aadcb2.md`
 - `progress/bbfb876d.md`
+- `progress/c1ac725f.md`
 - `progress/c4d56897.md`
 - `progress/c67388bc.md`
 - `progress/c7528b5a.md`

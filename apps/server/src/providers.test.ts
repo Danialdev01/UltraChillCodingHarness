@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createProviders, forbiddenEnvFor, ompGuardHookSource } from "@ucch/providers";
+import { createProviders, forbiddenEnvFor, ompGuardHookSource, type AgentProvider } from "@ucch/providers";
 import { FakeProcessHost, stdout } from "@ucch/providers/testing";
 import { loadConfig } from "./config.js";
 import { ProviderService } from "./providers.js";
@@ -350,6 +350,20 @@ describe("health", () => {
     await racing;
     await svc.cards(USER);
     expect(probes()).toBe(3);
+  });
+
+  it("says who is signed in before the model lists are in, from the same probe", async () => {
+    const host = new FakeProcessHost(scripts(true));
+    const svc = service(host);
+    let list = (_models: never[]) => {};
+    const claude = (svc as unknown as { providers: Record<string, AgentProvider> }).providers.claude!;
+    claude.listModels = () => new Promise((resolve) => (list = resolve));
+    const signIns = await svc.cards(USER, { signInsOnly: true });
+    expect(signIns.claude.authenticated).toBe(true);
+    const whole = svc.cards(USER);
+    list([{ id: "claude-new", name: "New" }] as never[]);
+    expect((await whole).claude.models).toEqual([{ id: "claude-new", name: "New" }]);
+    expect(host.spawned.filter((s) => s.argv[0] === "claude" && s.argv[1] === "auth")).toHaveLength(1);
   });
 
   it("finds a CLI installed after the first look when refreshed", async () => {

@@ -23,5 +23,6 @@ B=.optimization/bench
 | Browser tests | `$B/e2e.sh session-stage.spec.ts` | (leaves a draft: restart before screenshots)
 | Main-thread work, idle and at a click | `node $B/trace.mjs`, `node $B/trace.mjs --still` |
 | Typing in a long chat | `node $B/typing.mjs` |
+| Time from a message to its agent | `$B/agent-start.sh apps/server/dist [--runs 3]` (starts and drops its own server and database; no web build) |
 | First-load JavaScript | `node apps/web/scripts/bundle-budget.mjs apps/web/.next-base` |
 | Tests in parallel | `pnpm exec vitest run --shard=N/3 --maxWorkers=2`, N = 1 to 3 at once |

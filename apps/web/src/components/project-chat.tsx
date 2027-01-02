@@ -975,12 +975,24 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
     return hold({ client, threadId, sync, off });
   }, [threadId, sharedClient, project.panelKey]);
 
+  // What a send would run on, as `dispatchMessage` names it: the server starts
+  // that agent while this is typed, and has no use for one started on another.
+  // An effort the model does not take is left out, and stays this window's.
+  const runsOn = useMemo(
+    () => ({
+      provider,
+      ...(activeModel ? { model: activeModel } : {}),
+      ...(effortLevels?.includes(effort) ? { effort } : {}),
+      ...(planning ? { plan: "draft" as const } : {}),
+    }),
+    [provider, activeModel, effortLevels, effort, planning],
+  );
   // Every local change to the box -- typing, a chip, a toggle -- goes out.
   // A change that came in from elsewhere is the synced draft already, and
   // `local` ignores it.
   useEffect(() => {
-    syncRef.current?.local(composerDraft(draft, attachments, reference, mode, effort));
-  }, [draft, attachments, reference, mode, effort]);
+    syncRef.current?.local(composerDraft(draft, attachments, reference, mode, runsOn));
+  }, [draft, attachments, reference, mode, runsOn]);
 
   /**
    * Whether the thread follows the reply as it streams.
@@ -4363,7 +4375,7 @@ function composerDraft(
   attachments: readonly Attachment[],
   reference: CodeReference | null,
   mode: MessageMode | null,
-  effort: ReasoningEffort,
+  runsOn: Pick<ComposerDraft, "provider" | "model" | "effort" | "plan">,
 ): ComposerDraft {
   return {
     text,
@@ -4382,7 +4394,7 @@ function composerDraft(
     // Both, so a window still running the old build keeps its toggle right.
     research: mode === "research",
     ...(mode ? { mode } : {}),
-    effort,
+    ...runsOn,
   };
 }
 

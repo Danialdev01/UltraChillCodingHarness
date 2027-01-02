@@ -100,10 +100,18 @@ interface Cached {
   cards: Record<ProviderId, ProviderCard>;
 }
 
+const ANTIGRAVITY_OFF: ProviderCard = { id: "antigravity", label: PROVIDER_LABELS.antigravity, installed: false, authenticated: false, authMode: "none", enabled: false, models: [] };
+
+/** A probe under way: who is signed in to what comes before the lists of models, which take longer. */
+interface Probe {
+  signIns: Promise<Record<ProviderId, ProviderCard>>;
+  cards: Promise<Record<ProviderId, ProviderCard>>;
+}
+
 export class ProviderService {
   readonly #cache = new Map<string, Cached>();
   /** A probe under way, per subject: concurrent asks share it. */
-  readonly #inflight = new Map<string, Promise<Record<ProviderId, ProviderCard>>>();
+  readonly #inflight = new Map<string, Probe>();
   /** Bumped when probes are dropped, so one started before is not cached after. */
   #generation = 0;
   /** A named (non-Default) account's probe, by `profileKey`. */
@@ -429,7 +437,7 @@ export class ProviderService {
   async health(userId: string, options: { fresh?: boolean } = {}): Promise<Record<ProviderId, ProviderCard>> {
     const cached = this.#cache.get(userId);
     if (cached && !options.fresh && Date.now() - cached.at < HEALTH_TTL_MS) return cached.cards;
-    return this.#probe(userId, options.fresh === true);
+    return this.#probe(userId, options.fresh === true).cards;
   }
 
   /**
@@ -438,70 +446,96 @@ export class ProviderService {
    * subject never probed (or just invalidated: a login, a sign-out) waits.
    * A sign-in that lapsed outside the app still fails the turn, in the
    * CLI's own words.
+   *
+   * `signInsOnly`, for who asks only which harnesses can be used: the wait
+   * is then for the sign-ins, and not for the CLIs' model lists and
+   * Antigravity, which one that hangs holds back for 20 s.
    */
-  async cards(userId: string): Promise<Record<ProviderId, ProviderCard>> {
+  async cards(userId: string, options: { signInsOnly?: boolean } = {}): Promise<Record<ProviderId, ProviderCard>> {
     const cached = this.#cache.get(userId);
-    if (!cached) return this.#probe(userId, false);
-    if (Date.now() - cached.at >= HEALTH_TTL_MS) void this.#probe(userId, false).catch(() => {});
+    if (!cached) {
+      const probe = this.#probe(userId, false);
+      return options.signInsOnly ? probe.signIns : probe.cards;
+    }
+    if (Date.now() - cached.at >= HEALTH_TTL_MS) void this.#probe(userId, false).cards.catch(() => {});
     return cached.cards;
   }
 
   /** Starts a probe for `cards`, warming the cache ahead of a send. */
   warm(userId: string): void {
     if (this.#cache.has(userId) || this.#inflight.has(userId)) return;
-    void this.#probe(userId, false).catch(() => {});
+    void this.#probe(userId, false).cards.catch(() => {});
   }
 
   /** One probe per subject at a time; one invalidated meanwhile is not cached. */
-  #probe(userId: string, fresh: boolean): Promise<Record<ProviderId, ProviderCard>> {
+  #probe(userId: string, fresh: boolean): Probe {
     const running = this.#inflight.get(userId);
     if (running && !fresh) return running;
     const generation = this.#generation;
-    const run: Promise<Record<ProviderId, ProviderCard>> = this.#probeCards(userId)
-      .then((cards) => {
-        if (this.#generation === generation) this.#cache.set(userId, { at: Date.now(), cards });
-        return cards;
-      })
-      .finally(() => {
-        if (this.#inflight.get(userId) === run) this.#inflight.delete(userId);
-      });
+    const { signIns, cards } = this.#probeCards(userId);
+    const run: Probe = {
+      signIns,
+      cards: cards
+        .then((cards) => {
+          if (this.#generation === generation) this.#cache.set(userId, { at: Date.now(), cards });
+          return cards;
+        })
+        .finally(() => {
+          if (this.#inflight.get(userId) === run) this.#inflight.delete(userId);
+        }),
+    };
+    // Whoever asked for the cards alone hears a failure there.
+    signIns.catch(() => {});
     this.#inflight.set(userId, run);
     return run;
   }
 
-  async #probeCards(userId: string): Promise<Record<ProviderId, ProviderCard>> {
+  #probeCards(userId: string): Probe {
     const keys = nativeRouter
       ? deviceModels().then(data => data.defaultKey || data.keys.length > 0, () => false)
       : this.#storedKeys(userId).then(row => Boolean(row?.openrouter || row?.named));
 
-    const enabled = cliProvidersEnabled(this.config);
-    const probe = async (id: CliProviderId): Promise<ProviderHealth & { models?: AgentProvider["models"] }> => {
-      try {
+    type Found = ProviderHealth & { models?: AgentProvider["models"] };
+    const probe = (id: CliProviderId): { health: Promise<ProviderHealth>; listed: Promise<Found> } => {
+      const found = (async () => {
         const { provider, ctx } = await this.resolve(userId, id);
         const context = ctx(this.config.WORKSPACE_ROOT);
-        const health = await provider.probe(context);
-        if (health.installed && health.authenticated && provider.listModels) {
+        return { provider, context, health: await provider.probe(context) };
+      })();
+      const failed = (error: unknown): ProviderHealth => ({
+        installed: false,
+        authenticated: false,
+        authMode: "none",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return {
+        health: found.then(({ health }) => health, failed),
+        listed: found.then(async ({ provider, context, health }): Promise<Found> => {
+          if (!health.installed || !health.authenticated || !provider.listModels) return health;
           try {
             return { ...health, models: await provider.listModels(context) };
           } catch {
             return { ...health, warnings: [...(health.warnings ?? []), "Could not refresh the model catalogue; showing fallback models."] };
           }
-        }
-        return health;
-      } catch (error) {
-        return {
-          installed: false,
-          authenticated: false,
-          authMode: "none",
-          error: error instanceof Error ? error.message : String(error),
-        };
-
-      }
+        }, failed),
+      };
     };
+    const claude = probe("claude");
+    const codex = probe("codex");
+    return {
+      signIns: Promise.all([claude.health, codex.health, keys]).then(([claude, codex, hasKeys]) => this.#cardsOf(claude, codex, ANTIGRAVITY_OFF, hasKeys)),
+      cards: Promise.all([claude.listed, codex.listed, this.#antigravityCard(userId), keys]).then((found) => this.#cardsOf(...found)),
+    };
+  }
 
-    const [claude, codex, antigravity, hasKeys] = await Promise.all([probe("claude"), probe("codex"), this.#antigravityCard(userId), keys]);
-
-    const cards: Record<ProviderId, ProviderCard> = {
+  #cardsOf(
+    claude: ProviderHealth & { models?: AgentProvider["models"] },
+    codex: ProviderHealth & { models?: AgentProvider["models"] },
+    antigravity: ProviderCard,
+    hasKeys: boolean,
+  ): Record<ProviderId, ProviderCard> {
+    const enabled = cliProvidersEnabled(this.config);
+    return {
       native: {
         id: "native",
         label: PROVIDER_LABELS.native,
@@ -541,7 +575,6 @@ export class ProviderService {
       },
       antigravity,
     };
-    return cards;
   }
 
   /**
@@ -550,7 +583,7 @@ export class ProviderService {
    * (`visibleCards`), so a second account cannot tell it exists.
    */
   async #antigravityCard(subject: string): Promise<ProviderCard> {
-    const off: ProviderCard = { id: "antigravity", label: PROVIDER_LABELS.antigravity, installed: false, authenticated: false, authMode: "none", enabled: false, models: [] };
+    const off = ANTIGRAVITY_OFF;
     const provider = this.providers.antigravity;
     if (!provider || !this.antigravityEligible(subject)) return off;
     try {

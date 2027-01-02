@@ -1904,6 +1904,8 @@ export const ComposerDraft = z.object({
   research: z.boolean().optional(),
   mode: MessageMode.optional(),
   provider: z.string().max(40).optional(),
+  /** Plan mode, for the agent started ahead of the message. Like `model` and `provider`, this window's own: no other takes it up. */
+  plan: PlanStage.optional(),
 });
 export type ComposerDraft = z.infer<typeof ComposerDraft>;
 

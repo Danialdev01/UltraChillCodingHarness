@@ -2467,7 +2467,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
     /** The turn's own lookups, after the preparation's. */
     const again = [[idle], [{ stack: null, agent: {} }], [owner], [keyed]];
 
-    async function typed(draft: { model?: string }, sent: Command, maySend = true) {
+    async function typed(draft: { model?: string; plan?: "draft" }, sent: Command, maySend = true) {
       const bridgeBin = join(root, "omp-bridge.mjs");
       await writeFile(bridgeBin, "");
       const warmed: ProviderRunInput[] = [];
@@ -2488,7 +2488,7 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
       // The preparation's lookups are over: the turn makes its own.
       await settle();
       if (maySend) run.rows.splice(0, run.rows.length, ...again);
-      await turn(run, sent);
+      await turn(run, sent, "plan" in sent ? ({ ...message, plan: sent.plan } as DomainEvent) : message);
       await vi.waitFor(() => expect(run.tokens.size).toBe(0));
       return { run, warmed, started, disposed: () => disposed, liveWhileWaiting };
     }
@@ -2513,6 +2513,20 @@ describe("the OMP bridge on a Claude Code turn (OM6.4)", () => {
       expect(run.seen).toHaveLength(1);
       expect(run.seen[0]!.input.model).toBe("claude-opus-5-6");
       await vi.waitFor(() => expect(existsSync(warmed[0]!.mcpConfigPath!)).toBe(false));
+    });
+
+    it("is the one that answers when its draft named the model, or plan mode, the message asks for", async () => {
+      const model = await typed({ model: "claude-opus-5-6" }, { ...ask, model: "claude-opus-5-6" } as Command);
+      expect([model.started.length, model.disposed()]).toEqual([1, 0]);
+      expect(model.warmed[0]!.model).toBe("claude-opus-5-6");
+
+      const plan = await typed({ plan: "draft" }, { ...ask, plan: "draft" } as Command);
+      expect([plan.started.length, plan.disposed()]).toEqual([1, 0]);
+      expect(plan.warmed[0]!.readOnly).toBe(true);
+
+      // Typed as an ordinary message, sent as a plan: that one could have written files.
+      const late = await typed({}, { ...ask, plan: "draft" } as Command);
+      expect([late.started.length, late.disposed()]).toEqual([0, 1]);
     });
 
     it("is not started for someone who may not send", async () => {

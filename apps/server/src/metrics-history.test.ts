@@ -107,6 +107,7 @@ describe("digestWindow", () => {
     const first = registry.histogram("turn_first_output_seconds", "First", buckets, ["provider", "start", "first"]);
     first.observe({ provider: "claude", start: "warm", first: "text" }, 5);
     first.observe({ provider: "claude", start: "cold", first: "text" }, 8);
+    registry.histogram("turn_start_seconds", "Start", buckets, ["provider", "start"]).observe({ provider: "claude", start: "warm" }, 2);
     registry.counter("warm_runs_total", "Warm", ["outcome"]).inc({ outcome: "used" }, 2);
     const digest = digestWindow(diffSnapshots(null, await registry.snapshot()), { name: "boot", since: null, until: new Date(0), periods: 0 });
     expect(digest.turns.time.model).toMatchObject({ count: 2, totalSeconds: 120, meanSeconds: 60 });
@@ -120,6 +121,8 @@ describe("digestWindow", () => {
     expect(digest.turns.firstOutput.text.warm).toMatchObject({ count: 1, meanSeconds: 5 });
     expect(digest.turns.firstOutput.text.cold).toMatchObject({ count: 1, meanSeconds: 8 });
     expect(digest.turns.firstOutput.thinking.warm.count).toBe(0);
+    expect(digest.turns.agentStart.warm).toMatchObject({ count: 1, meanSeconds: 2 });
+    expect(digest.turns.agentStart.cold.count).toBe(0);
     expect(digest.turns.warmRuns).toEqual({ used: 2 });
   });
 

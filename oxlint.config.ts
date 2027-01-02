@@ -109,6 +109,7 @@ export default defineConfig({
     ...cloudflare.ignorePatterns,
     // Build output, caches and per-session scratch: nothing written by hand.
   "**/dist/**",
+  "**/dist-*/**",
   "**/.next/**",
   "**/.next-*/**",
   "**/coverage/**",

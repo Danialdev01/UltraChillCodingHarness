@@ -23,6 +23,7 @@ interface Spread {
 
 interface TurnsDigest {
   time: Record<"model" | "tools" | "gate", Spread>
+  agentStart: Record<"warm" | "cold", Spread>
   firstOutput: Record<"thinking" | "text", Record<"warm" | "cold", Spread>>
   warmRuns: Record<string, number>
   gateChecks: (Spread & { run: string; scope: string })[]
@@ -57,6 +58,11 @@ const PARTS = [
   ["model", "Waiting on the model"],
   ["tools", "Running tools"],
   ["gate", "Done gate"],
+] as const
+
+const STARTS = [
+  ["warm", "Agent started, readied while typing"],
+  ["cold", "Agent started, from the send"],
 ] as const
 
 const FIRSTS = [
@@ -118,6 +124,14 @@ export function TurnTimingCard() {
                 <Cells key={name} a={String(digest.time.model.count)} b="" />
               ))}
             </tr>
+            {STARTS.map(([start, label]) => (
+              <tr key={label}>
+                <td className={TD}>{label}</td>
+                {windows.map(({ name, digest }) => (
+                  <Cells key={name} a={seconds(digest.agentStart[start].p50Seconds)} b={seconds(digest.agentStart[start].p90Seconds)} />
+                ))}
+              </tr>
+            ))}
             {FIRSTS.map(([first, start, label]) => (
               <tr key={label}>
                 <td className={TD}>{label}</td>

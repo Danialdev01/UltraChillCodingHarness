@@ -15,6 +15,10 @@
  *   If it was refused over a change nobody typed -- the box emptied after a
  *   send, or a snapshot this window missed -- what was typed here is resent
  *   on the newer rev instead, so no keystrokes are lost.
+ * - What the agent would run on (harness, model, plan mode) goes with the
+ *   draft, so the server can start the right one early, but is each window's
+ *   own. A change of it is sent only when made here: two windows on different
+ *   models would otherwise correct each other for ever.
  */
 
 import type { ComposerDraft } from "@ucch/protocol";
@@ -63,6 +67,11 @@ export function draftKey(draft: ComposerDraft): string {
   ]);
 }
 
+/** What only the agent started ahead of the message goes by. */
+function launchKey(draft: ComposerDraft): string {
+  return JSON.stringify([draft.provider ?? null, draft.model ?? null, draft.plan ?? null]);
+}
+
 export function createComposerSync(options: ComposerSyncOptions): ComposerSync {
   const setT = options.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
   const clearT = options.clearTimeout ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
@@ -71,6 +80,8 @@ export function createComposerSync(options: ComposerSyncOptions): ComposerSync {
   let baseRev = 0;
   /** What the server and this window last agreed the box holds. */
   let synced = draftKey({ text: "", attachments: [], reference: null });
+  /** What the agent would run on here, when it was last looked at. */
+  let launch: string | null = null;
   let waiting: ComposerDraft | null = null;
   let inFlight = false;
   let timer: unknown = null;
@@ -129,7 +140,10 @@ export function createComposerSync(options: ComposerSyncOptions): ComposerSync {
   return {
     local(draft) {
       if (disposed) return;
-      if (draftKey(draft) === synced && !waiting) return;
+      const before = launch;
+      launch = launchKey(draft);
+      const chosen = before !== null && before !== launch && draft.text.trim() !== "";
+      if (draftKey(draft) === synced && !waiting && !chosen) return;
       waiting = draft;
       schedule();
     },

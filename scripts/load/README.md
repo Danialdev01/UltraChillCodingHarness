@@ -65,6 +65,7 @@ Options go on its command line or in the environment, because `CLAUDE_BIN` is a 
 | `--chunk` | `FAKE_CLAUDE_CHUNK` | 1 | tokens per text delta |
 | `--length` | `FAKE_CLAUDE_LENGTH` | 1500 | tokens in the answer |
 | `--rss-mb` | `FAKE_CLAUDE_RSS_MB` | 0 | memory to allocate and hold (the real CLI holds ~370 MB) |
+| `--start-ms` | `FAKE_CLAUDE_START_MS` | 0 | time to load before it reads its first message (the real CLI takes 500-1500 ms) |
 | `--fixture` | `FAKE_CLAUDE_FIXTURE` | `fixtures/claude-text.jsonl` | the stream to replay |
 
 To give flags instead, wrap it:

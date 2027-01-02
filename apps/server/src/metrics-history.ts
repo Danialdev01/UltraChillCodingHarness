@@ -242,6 +242,8 @@ interface Spread {
 
 export interface TurnsDigest {
   time: Record<"model" | "tools" | "gate", Spread>;
+  /** From a message to its agent's first event, which says it has the prompt: held to 2 s (plan19). */
+  agentStart: Record<"warm" | "cold", Spread>;
   /** From a message to the first thinking and first word of its reply, by whether the agent was waiting for it. */
   firstOutput: Record<"thinking" | "text", Record<"warm" | "cold", Spread>>;
   /** Agents started while a message was typed, by outcome: `used`, `mismatch`, `expired`… */
@@ -289,12 +291,14 @@ export function turnsDigest(data: SnapshotData): TurnsDigest {
     const at = (start: "warm" | "cold") => part(data.histograms.turn_first_output_seconds, (l) => `${l.first}/${l.start}`, `${what}/${start}`);
     return { warm: at("warm"), cold: at("cold") };
   };
+  const started = (start: "warm" | "cold") => part(data.histograms.turn_start_seconds, (l) => l.start ?? "", start);
   return {
     time: {
       model: part(time, (l) => l.part ?? "", "model"),
       tools: part(time, (l) => l.part ?? "", "tools"),
       gate: part(time, (l) => l.part ?? "", "gate"),
     },
+    agentStart: { warm: started("warm"), cold: started("cold") },
     firstOutput: { thinking: first("thinking"), text: first("text") },
     warmRuns: { ...data.counters.warm_runs_total?.values },
     gateChecks: [...groupBy(checks, (l) => `${l.run}\u0001${l.scope}`)]
