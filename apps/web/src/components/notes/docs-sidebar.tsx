@@ -2,52 +2,65 @@
 
 import * as React from "react"
 import {
-  FileTextIcon,
+  BookOpenIcon,
+  FilePlusIcon,
   HouseIcon,
   KeyRoundIcon,
+  RefreshCwIcon,
   SearchIcon,
   SettingsIcon,
-  ShapesIcon,
-  SquarePenIcon,
   XIcon,
   type LucideIcon,
 } from "lucide-react"
 
 import { DIAGRAM_ICONS } from "@/components/diagrams/diagram-icons"
+import { useFilesPanel } from "@/components/files-panel"
 import { NoteSearchDialog } from "@/components/notes/note-search-dialog"
 import { NoteSettingsDialog } from "@/components/notes/note-settings-dialog"
 import { NotePageRows } from "@/components/notes/note-tree-sidebar"
 import { NotesProvider, type NotesContextValue } from "@/components/notes/notes-context"
-import type { DocLocation } from "@/components/notes/notes-workspace"
 import { useNoteTree } from "@/components/notes/use-note-tree"
 import { TreeRowsSkeleton } from "@/components/page-skeletons"
+import { ChevronColumn, TREE_LABEL_CLASS, TREE_SCROLLER_CLASS, useTreeFontSize } from "@/components/tree-parts"
 import { Button } from "@/components/ui/button"
+import {
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+} from "@/components/ui/sidebar"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { buildNoteTree, isUnder } from "@/lib/note-tree"
+import type { DocLocation } from "@/lib/panel-state"
 import { useCachedState } from "@/lib/queries/cached-state"
 import { projectQueries } from "@/lib/queries/project-data"
 import { isOwnChange, useProjectEvents, useToast } from "@/lib/realtime"
 import { DIAGRAM_KINDS } from "@/lib/sections"
 import type { Project } from "@/lib/session"
+import { treeMetricsStyle } from "@/lib/tree-font-size"
 import { cn } from "@/lib/utils"
 
 /**
- * A project's documentation beside its session: search, the pages, the
- * diagrams and the environment variables, in one column at the right. Opened
- * from the session details card; picking anything shows it where the chat
- * was, with this still beside it. On a phone it covers the page.
+ * A project's documentation in the right-hand column: its pages, its diagrams
+ * and its environment variables. The column, its width and its slide belong
+ * to `RightSidebar`, and the rows are the file tree's (`tree-parts.tsx`), so
+ * the two feel like one sidebar with different contents. Picking anything
+ * shows it where the chat was, with this still beside it. On a phone it
+ * covers the page until something is picked.
  */
-export function DocsSidebar({
-  project,
-  location,
-  onOpen,
-  onClose,
-}: {
-  project: Project
-  /** What is open, or null while the chat is on screen. */
-  location: DocLocation | null
-  onOpen(next: DocLocation): void
-  onClose(): void
-}) {
+export function DocsSidebar({ project }: { project: Project }) {
+  const { mode, setMode, doc, setDoc, closeDocs } = useFilesPanel()
+  /** What is open, or null while another view is on screen. */
+  const location = mode === "docs" ? doc : null
+  const onOpen = (next: DocLocation) => {
+    setDoc(next)
+    setMode("docs")
+  }
+  const isMobile = useIsMobile()
+  const treeFontSize = useTreeFontSize()
+  const [refreshing, setRefreshing] = React.useState(false)
   const { notes, rootId, error, refresh, createPage, movePage, deletePage } = useNoteTree(project.hash)
   const tree = React.useMemo(() => buildNoteTree(notes), [notes])
   const envQuery = projectQueries.env(project.hash)
@@ -90,135 +103,135 @@ export function DocsSidebar({
     if (open) onOpenRef.current({ noteId: null, view: "notes" })
   }
 
+  async function reload() {
+    setRefreshing(true)
+    try {
+      await refresh()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
   return (
     <NotesProvider value={context}>
-      <aside
+      {/* The same two bars as the file tree, so switching between them moves nothing. */}
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b px-4">
+        <BookOpenIcon className="size-4 shrink-0" />
+        <span className="flex-1 truncate text-sm font-medium">Documentation</span>
+        <BarButton icon={RefreshCwIcon} label="Reload" spinning={refreshing} onClick={() => void reload()} />
+        <BarButton icon={XIcon} label="Close documentation" onClick={closeDocs} />
+      </div>
+      <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
+        <span className="text-muted-foreground flex-1 truncate px-2 text-xs">{project.name}</span>
+        <BarButton icon={SearchIcon} label="Search pages" onClick={() => setSearchOpen(true)} />
+        <BarButton icon={SettingsIcon} label="Documentation settings" onClick={() => setSettingsOpen(true)} />
+        <BarButton icon={FilePlusIcon} label="New page" disabled={!rootId || creating} onClick={() => void newPage()} />
+      </div>
+
+      <nav
         aria-label="Documentation"
-        className="ucch-view-in bg-background flex w-64 shrink-0 flex-col border-l max-md:absolute max-md:inset-0 max-md:z-20 max-md:w-full"
+        className={TREE_SCROLLER_CLASS}
+        style={{ ...treeMetricsStyle(treeFontSize), ...(isMobile && { "--tree-row-height": "40px" }) } as React.CSSProperties}
       >
-        <div className="flex shrink-0 flex-col gap-2 p-2">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              className="bg-muted/40 hover:bg-muted text-muted-foreground focus-visible:ring-ring flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5 text-left text-sm outline-none focus-visible:ring-2"
-            >
-              <SearchIcon className="size-4 shrink-0" />
-              Search pages
-            </button>
-            <Button variant="ghost" size="icon-sm" title="Close" aria-label="Close documentation" onClick={onClose}>
-              <XIcon />
-            </Button>
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              aria-current={activeId !== null && activeId === rootId ? "page" : undefined}
-              onClick={() => onOpen({ noteId: null, view: "notes" })}
-              className={cn(ROW, "w-auto px-2.5", activeId !== null && activeId === rootId ? ACTIVE : "text-foreground")}
-            >
-              <HouseIcon className="size-4 shrink-0" />
-              <span className="font-medium">Home</span>
-            </button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground"
-              title="Documentation settings"
-              aria-label="Documentation settings"
-              onClick={() => setSettingsOpen(true)}
-            >
-              <SettingsIcon />
-            </Button>
-          </div>
-          <SidebarRow icon={SquarePenIcon} label="New page" disabled={!rootId || creating} onClick={() => void newPage()} />
-        </div>
+        <Section title="Pages">
+          <DocRow
+            icon={HouseIcon}
+            label="Home"
+            active={activeId !== null && activeId === rootId}
+            onClick={() => onOpen({ noteId: null, view: "notes" })}
+          />
+          {error ? (
+            <p role="alert" className="text-destructive px-2 py-1 text-xs">{error}</p>
+          ) : !tree ? (
+            <TreeRowsSkeleton rows={6} dense />
+          ) : (
+            <NotePageRows tree={tree} onCreate={createPage} onDelete={removePage} onMove={movePage} />
+          )}
+        </Section>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 pt-1 pb-4 [scrollbar-width:thin]">
-          <Section icon={FileTextIcon} title="Pages">
-            {error ? (
-              <p className="text-muted-foreground px-2 py-1 text-xs">{error}</p>
-            ) : !tree ? (
-              <TreeRowsSkeleton />
-            ) : tree.children.length === 0 ? (
-              <p className="text-muted-foreground px-2 py-1 text-xs">No pages yet besides Home.</p>
-            ) : (
-              <NotePageRows tree={tree} onCreate={createPage} onDelete={removePage} onMove={movePage} />
-            )}
-          </Section>
-
-          <Section icon={ShapesIcon} title="Diagrams">
-            {DIAGRAM_KINDS.map(({ id, label }) => (
-              <SidebarRow
-                key={id}
-                icon={DIAGRAM_ICONS[id]}
-                label={label}
-                active={location?.view === "diagrams" && (location.diagram ?? "database") === id}
-                onClick={() => onOpen({ noteId: location?.noteId ?? null, view: "diagrams", diagram: id })}
-              />
-            ))}
-          </Section>
-
-          <Section icon={KeyRoundIcon} title="Environment">
-            <SidebarRow
-              icon={KeyRoundIcon}
-              label="Environment variables"
-              count={env?.configured ? env.vars.length : undefined}
-              active={location?.view === "env"}
-              onClick={() => onOpen({ noteId: location?.noteId ?? null, view: "env" })}
+        <Section title="Diagrams">
+          {DIAGRAM_KINDS.map(({ id, label }) => (
+            <DocRow
+              key={id}
+              icon={DIAGRAM_ICONS[id]}
+              label={label}
+              active={location?.view === "diagrams" && (location.diagram ?? "database") === id}
+              onClick={() => onOpen({ noteId: doc.noteId, view: "diagrams", diagram: id })}
             />
-          </Section>
-        </div>
-      </aside>
+          ))}
+        </Section>
+
+        <Section title="Environment">
+          <DocRow
+            icon={KeyRoundIcon}
+            label="Environment variables"
+            count={env?.configured ? env.vars.length : undefined}
+            active={location?.view === "env"}
+            onClick={() => onOpen({ noteId: doc.noteId, view: "env" })}
+          />
+        </Section>
+      </nav>
       <NoteSearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
       <NoteSettingsDialog hash={project.hash} open={settingsOpen} onOpenChange={setSettingsOpen} />
     </NotesProvider>
   )
 }
 
-const ROW =
-  "focus-visible:ring-ring flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 max-md:h-10"
-const ACTIVE = "bg-ucch-active-bg text-ucch-active"
-
-function Section({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: React.ReactNode }) {
-  const id = React.useId()
+/** One of the bars' buttons, sized as the file tree's. */
+function BarButton({
+  icon: Icon,
+  label,
+  spinning = false,
+  disabled,
+  onClick,
+}: {
+  icon: LucideIcon
+  label: string
+  spinning?: boolean
+  disabled?: boolean
+  onClick(): void
+}) {
   return (
-    <section aria-labelledby={id}>
-      <h3 id={id} className="text-muted-foreground flex h-7 items-center gap-1.5 px-2 text-xs font-medium">
-        <Icon className="size-3.5 shrink-0" aria-hidden />
-        {title}
-      </h3>
-      {children}
-    </section>
+    <Button variant="ghost" size="icon" className="size-6 shrink-0 max-md:size-9" title={label} disabled={disabled} onClick={onClick}>
+      <Icon className={cn(spinning && "animate-spin")} />
+      <span className="sr-only">{label}</span>
+    </Button>
   )
 }
 
-function SidebarRow({
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <SidebarGroup className="p-0 pb-2">
+      <SidebarGroupLabel className={TREE_LABEL_CLASS}>{title}</SidebarGroupLabel>
+      <SidebarGroupContent>
+        <SidebarMenu>{children}</SidebarMenu>
+      </SidebarGroupContent>
+    </SidebarGroup>
+  )
+}
+
+/** A row that is not a page of the tree: it has nothing to fold, but keeps the chevron's column. */
+function DocRow({
   icon: Icon,
   label,
   count,
   active = false,
-  disabled,
   onClick,
 }: {
   icon: LucideIcon
   label: string
   count?: number
   active?: boolean
-  disabled?: boolean
   onClick(): void
 }) {
   return (
-    <button
-      type="button"
-      disabled={disabled}
-      aria-current={active ? "page" : undefined}
-      onClick={onClick}
-      className={cn(ROW, active ? ACTIVE : "text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50")}
-    >
-      <Icon className="size-4 shrink-0" aria-hidden />
-      <span className="truncate">{label}</span>
-      {count !== undefined && <span className="ml-auto shrink-0 text-2xs tabular-nums">{count}</span>}
-    </button>
+    <SidebarMenuItem>
+      <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} onClick={onClick}>
+        <ChevronColumn />
+        <Icon data-file-icon aria-hidden className={active ? undefined : "text-muted-foreground"} />
+        <span className="truncate">{label}</span>
+        {count !== undefined && <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums">{count}</span>}
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   )
 }

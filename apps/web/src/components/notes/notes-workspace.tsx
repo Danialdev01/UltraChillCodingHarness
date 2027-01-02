@@ -27,7 +27,8 @@ import {
   useToast,
 } from "@/lib/realtime"
 import { DEFAULT_DOC_WIDTH, docMaxWidth, readDocWidth, watchDocWidth } from "@/lib/doc-width"
-import { DIAGRAM_KINDS, docViewFromParam, noteHref, noteIdFromPath, type DiagramKindId, type DocView } from "@/lib/sections"
+import { DIAGRAM_KINDS, docViewFromParam, noteHref, noteIdFromPath, type DocView } from "@/lib/sections"
+import type { DocLocation } from "@/lib/panel-state"
 import { useProject } from "@/lib/queries/project"
 import { useWorkspaceHash } from "@/lib/workspace-context"
 import type { Project } from "@/lib/session"
@@ -37,14 +38,6 @@ import { useTransitionRouter } from "@/lib/view-transitions"
 const DiagramEditor = dynamic(() => import("@/components/diagrams/diagram-editor").then((m) => m.DiagramEditor))
 const DiagramsView = dynamic(() => import("@/components/diagrams/diagrams-view").then((m) => m.DiagramsView))
 const EnvWorkspace = dynamic(() => import("@/components/env/env-workspace").then((m) => m.EnvWorkspace))
-
-/** Which page of the notes is open (null for the root), and which view. */
-export interface DocLocation {
-  noteId: string | null
-  view: DocView
-  /** The open diagram, in the Diagrams view. */
-  diagram?: DiagramKindId
-}
 
 /**
  * A project's notes: the page tree on the left, one page open on the right.
@@ -56,7 +49,7 @@ export interface DocLocation {
  * changes. In a project session it is one of the session's views instead,
  * on the session's own URL, so `location` is passed in and every move is
  * handed back through `onLocationChange` rather than navigated to. There the
- * tree and the views are in the session's own sidebar (`docs-sidebar.tsx`),
+ * tree and the views are in the right-hand column (`docs-sidebar.tsx`),
  * which `sidebar` shows and hides, so only the open page is drawn here. This
  * component owns the open page's record. The editor is keyed by page id, so moving
  * between pages remounts it with the new document rather than swapping

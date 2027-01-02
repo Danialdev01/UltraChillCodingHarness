@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { FolderIcon, FolderOpenIcon, GlobeIcon, SearchIcon, SettingsIcon } from "lucide-react"
+import { BookOpenIcon, FolderIcon, FolderOpenIcon, GlobeIcon, SearchIcon, SettingsIcon } from "lucide-react"
 
 import { useFilesPanel } from "@/components/files-panel"
 import { Hint, ICON_BUTTON, IconButton } from "@/components/topbar/primitives"
@@ -60,6 +60,26 @@ export function BrowserButton() {
       className="hidden md:@3xl:inline-flex"
     >
       <GlobeIcon />
+    </IconButton>
+  )
+}
+
+/**
+ * The project's documentation -- pages, diagrams, environment variables -- in
+ * the column the file tree uses. Picking one shows it in place of the chat.
+ */
+export function DocsButton() {
+  const { project, docsOpen, openDocs, closeDocs } = useFilesPanel()
+  return (
+    <IconButton
+      label={docsOpen ? "Hide documentation" : "Documentation"}
+      active={docsOpen}
+      aria-pressed={docsOpen}
+      disabled={!project}
+      onClick={() => (docsOpen ? closeDocs() : openDocs())}
+      className="hidden md:@3xl:inline-flex"
+    >
+      <BookOpenIcon />
     </IconButton>
   )
 }

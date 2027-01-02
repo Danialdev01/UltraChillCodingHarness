@@ -49,7 +49,7 @@ import { isCollaboraFile } from "@/lib/collabora"
 import type { Project } from "@/lib/session"
 import { isOwnChange, useProjectEvents, useToast } from "@/lib/realtime"
 import { codeReference, type CodeReference } from "@/lib/code-chat"
-import { panelKeyOf, PanelStore, unsavedPaths, type Sidebar, type ViewMode } from "@/lib/panel-state"
+import { panelKeyOf, PanelStore, unsavedPaths, type DocLocation, type Sidebar, type ViewMode } from "@/lib/panel-state"
 import { timeOpening } from "@/lib/vitals"
 
 
@@ -66,7 +66,7 @@ export interface FilesPanelContextValue {
   readOnly: boolean
 
   /**
-   * The right-hand column: one slot, two possible contents.
+   * The right-hand column: one slot, several possible contents.
    *
    * One rather than two columns because two eighteen-rem panels either side of
    * a conversation leave it unreadable on anything but a very wide screen --
@@ -80,6 +80,13 @@ export interface FilesPanelContextValue {
   closeFiles: () => void
   openSearch: () => void
   closeSearch: () => void
+  /** The documentation's pages, diagrams and variables, in the same column. */
+  docsOpen: boolean
+  openDocs: () => void
+  closeDocs: () => void
+  /** What the documentation view shows, or was last left on. */
+  doc: DocLocation
+  setDoc: (next: DocLocation) => void
   /**
    * The conversation, docked beside the editor.
    *
@@ -337,6 +344,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     chatDock,
     sidebar,
     mode,
+    doc,
     reveal,
     tabs,
     activeTab,
@@ -364,6 +372,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
   const {
     setSidebar,
     setMode,
+    setDoc,
     setReveal,
     setTabs,
     setActiveTab,
@@ -731,6 +740,11 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
       closeFiles: () => setSidebar((current) => (current === "files" ? null : current)),
       openSearch: () => setSidebar("search"),
       closeSearch: () => setSidebar((current) => (current === "search" ? null : current)),
+      docsOpen: sidebar === "docs",
+      openDocs: () => setSidebar("docs"),
+      closeDocs: () => setSidebar((current) => (current === "docs" ? null : current)),
+      doc,
+      setDoc,
       setCurrentProject: (next) => void show(next, true),
       leaveProject: (left) => setKey((current) => (current === left ? null : current)),
       onProjectPage,
@@ -753,6 +767,11 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
         // The chat cannot be in the column and on the page at once: the page
         // wins, and the column gives its width back.
         if (next === "chat") setSidebar((current) => (current === "chat" ? null : current))
+        // A page opens with the list it was picked from beside it, which then
+        // stays like the search. On a phone the list covers the page, so
+        // showing any view puts it away.
+        if (window.matchMedia("(max-width: 767px)").matches) setSidebar((current) => (current === "docs" ? null : current))
+        else if (next === "docs") setSidebar((current) => current ?? "docs")
       },
 
       tabs,
@@ -1110,6 +1129,7 @@ export function FilesPanelProvider({ children }: { children: React.ReactNode }) 
     sidebar,
     reveal,
     mode,
+    doc,
     tabs,
     activeTab,
     dirty,

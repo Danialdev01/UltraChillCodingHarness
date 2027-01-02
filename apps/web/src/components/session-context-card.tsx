@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query"
 import { bareModelId } from "@/lib/model-keys"
 import * as React from "react"
 import {
-  BookOpenIcon,
   BotIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -76,14 +75,9 @@ const DONE_OPEN_KEY = "ucch:context-card-done-open"
 export function SessionContextCard({
   project,
   session,
-  docsOpen,
-  onToggleDocs,
 }: {
   project: Project & { sessionHash?: string | null }
   session?: ProjectSession | null
-  /** Whether the documentation sidebar is open beside the chat. */
-  docsOpen: boolean
-  onToggleDocs: () => void
 }) {
   const [collapsed, setCollapsed] = React.useState(false)
   const [openedOnNarrow, setOpenedOnNarrow] = React.useState(false)
@@ -136,7 +130,7 @@ export function SessionContextCard({
             openedOnNarrow ? "flex" : "hidden @[84rem]/session:flex",
           )}
         >
-          <CardBody project={project} session={session} docsOpen={docsOpen} onToggleDocs={onToggleDocs} onHide={() => {
+          <CardBody project={project} session={session} onHide={() => {
               toggle(true)
               setOpenedOnNarrow(false)
             }} />
@@ -149,14 +143,10 @@ export function SessionContextCard({
 function CardBody({
   project,
   session,
-  docsOpen,
-  onToggleDocs,
   onHide,
 }: {
   project: Project & { sessionHash?: string | null }
   session?: ProjectSession | null
-  docsOpen: boolean
-  onToggleDocs: () => void
   onHide?: () => void
 }) {
   const { setMode } = useFilesPanel()
@@ -225,9 +215,6 @@ function CardBody({
               title="This project's tasks"
             >
               <span>Tasks</span>
-            </Row>
-            <Row icon={BookOpenIcon} onClick={onToggleDocs} expanded={docsOpen} title="This project's pages, diagrams and environment variables">
-              <span>Documentation</span>
             </Row>
           </>
         )}

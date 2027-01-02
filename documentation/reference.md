@@ -116,6 +116,7 @@ Another application's way in: [`api.md`](./api.md). `/api/v1/<path>` is `/api/<p
 | PATCH | `/api/projects/:hash` | a project (read, rename, delete) | `index.ts:1577` |
 | DELETE | `/api/projects/:hash` | a project (read, rename, delete) | `index.ts:1595` |
 | GET | `/api/projects/:hash/activity` | the project's activity feed | `index.ts:1982` |
+| GET | `/api/projects/:hash/diagrams` | the kinds of diagram the project has | `index.ts` |
 | POST | `/api/projects/:hash/diagrams/:kind/generate` | generate a diagram from the codebase / its job state | `index.ts:2847` |
 | GET | `/api/projects/:hash/diagrams/:kind/generate` | generate a diagram from the codebase / its job state | `index.ts:2878` |
 | GET | `/api/projects/:hash/file` | read / save / create / rename-move / delete a file | `index.ts:2640` |

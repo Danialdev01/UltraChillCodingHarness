@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query"
 import { ChevronDownIcon, GitBranchIcon, PanelLeftIcon, SettingsIcon, XIcon } from "lucide-react"
 
 import { ConnectionSettingsDialog, PreviewDialog } from "@/components/on-demand"
-import { BrowserButton, FilesButton, ProjectSettingsButton, SearchButton } from "@/components/file-explorer-toggle"
+import { BrowserButton, DocsButton, FilesButton, ProjectSettingsButton, SearchButton } from "@/components/file-explorer-toggle"
 import { HarnessIcon } from "@/components/harness-icon"
 import { ProjectStackIcon } from "@/components/project-stack-icon"
 import { RunCluster, useCommandBar, type CommandBar } from "@/components/topbar/run-cluster"
@@ -249,6 +249,8 @@ function ProjectContext({
   const git = useGitSummary(project, sessionHash, !sessionWorkspace)
 
   const inSession = sessionWorkspace || Boolean(sessionHash)
+  // A session workspace and the Skills one keep no documentation.
+  const hasDocs = !sessionWorkspace && workspace?.kind !== "skills"
   const title = sessionWorkspace ? (card?.title ?? project?.name ?? "Session") : (card?.title ?? listed?.title ?? "Session")
   const provider = card?.provider ?? listed?.provider ?? null
   const base = card?.baseBranch ?? listed?.baseBranch ?? (project?.defaultBranch || null)
@@ -325,7 +327,7 @@ function ProjectContext({
           {(commands) => (
             <>
               <ViewSwitcher>
-                <ViewModeToggle session={sessionWorkspace} gitChanges={git.changes} commands={commands} />
+                <ViewModeToggle session={sessionWorkspace} docs={hasDocs} gitChanges={git.changes} commands={commands} />
               </ViewSwitcher>
               <div className="flex shrink-0 items-center gap-2">
                 {!onComputer && <RunCluster project={project} bar={commands} />}
@@ -336,6 +338,7 @@ function ProjectContext({
                 </Suspense>
                 <Divider className="hidden md:@3xl:block" />
                 {!onComputer && <BrowserButton />}
+                {hasDocs && <DocsButton />}
                 <FilesButton />
                 <SearchButton />
                 {/* In a session its menu carries the project's settings on a narrow bar. */}

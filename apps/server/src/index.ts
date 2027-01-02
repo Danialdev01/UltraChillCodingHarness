@@ -63,7 +63,7 @@ import { BridgeLeases } from "./bridge-leases.js";
 import { documentsBackends } from "./documents.js";
 import { DeliberationSettings, recoverDeliberations } from "./deliberations.js";
 import { researchBackends } from "./research.js";
-import { DIAGRAM_FILES, diagramAsk, extractMermaid, isDiagramKind, type DiagramKind } from "./diagrams.js";
+import { DIAGRAM_FILES, diagramAsk, drawnKinds, extractMermaid, isDiagramKind, type DiagramKind } from "./diagrams.js";
 import { CloneReactor, ensureSyncTarget, ensureWorkspaceRoot, listRemoteBranches } from "./clone.js";
 import { WorktreeReactor } from "./worktrees.js";
 import { RoutedExecutor } from "./nodes/remote-executor.js";
@@ -7752,6 +7752,15 @@ app.put<{ Params: { hash: string } }>("/api/projects/:hash/file", async (request
     }
     return fileFailure(error, reply);
   }
+});
+
+/** Which diagrams the project has, for the documentation sidebar to list. */
+app.get<{ Params: { hash: string } }>("/api/projects/:hash/diagrams", async (request, reply) => {
+  const project = await projectFor(request);
+  if (!project) return reply.code(404).send({ error: "project not found" });
+  const tree = await sessionTarget(request, project);
+  if (!tree) return reply.code(404).send({ error: "session not found" });
+  return { kinds: await drawnKinds((path) => workspaceFiles.has(tree, path)) };
 });
 
 /**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DIAGRAM_FILES, diagramAsk, extractMermaid, isDiagramKind } from "./diagrams.js";
+import { DIAGRAM_FILES, diagramAsk, drawnKinds, extractMermaid, isDiagramKind } from "./diagrams.js";
 
 describe("extractMermaid", () => {
   it("takes the diagram out of its fence", () => {
@@ -64,5 +64,13 @@ describe("extractMermaid repairs", () => {
   it("quotes a flowchart's labels before it is saved", () => {
     const reply = "```mermaid\nflowchart TD\n  View -->|@auth| Edit\n```";
     expect(extractMermaid(reply, "user-flow")).toBe('flowchart TD\n  View -->|"@auth"| Edit\n');
+  });
+});
+
+describe("drawnKinds", () => {
+  it("lists a kind with either file, and none for a new project", async () => {
+    const files = new Set([".agent/diagrams/user-flow.drawio", ".agent/diagrams/database.mmd"]);
+    expect(await drawnKinds(async (path) => files.has(path))).toEqual(["database", "user-flow"]);
+    expect(await drawnKinds(async () => false)).toEqual([]);
   });
 });

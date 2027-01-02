@@ -22,6 +22,18 @@ export function isDiagramKind(kind: string): kind is DiagramKind {
   return Object.hasOwn(DIAGRAM_FILES, kind);
 }
 
+/** The kinds a project has a diagram of: a drawing, or the Mermaid an agent wrote for one. */
+export async function drawnKinds(has: (path: string) => Promise<boolean>): Promise<DiagramKind[]> {
+  const kinds = Object.keys(DIAGRAM_FILES) as DiagramKind[];
+  const drawn = await Promise.all(
+    kinds.map(async (kind) => {
+      const source = DIAGRAM_FILES[kind];
+      return (await has(source.replace(/\.mmd$/, ".drawio"))) || (await has(source));
+    }),
+  );
+  return kinds.filter((_, i) => drawn[i]);
+}
+
 /**
  * What each kind of diagram is, for the model: the Mermaid type its reply
  * must start with, what to draw, where to look, and what to say when there

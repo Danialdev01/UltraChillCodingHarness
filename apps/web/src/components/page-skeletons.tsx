@@ -269,15 +269,20 @@ export function NotesSkeleton({ embedded = false }: { embedded?: boolean }) {
   )
 }
 
-/** A session's documentation sidebar: the search field, two rows, then the page rows. */
+/** The documentation sidebar: its header, its toolbar, then the page rows. */
 export function DocsSidebarSkeleton() {
   return (
-    <aside className="bg-background flex w-64 shrink-0 flex-col gap-2 border-l p-2 max-md:absolute max-md:inset-0 max-md:z-20 max-md:w-full">
-      <Skeleton className="h-9 w-full rounded-lg" />
-      <Skeleton className="h-8 w-24 rounded-md" />
-      <Skeleton className="h-8 w-32 rounded-md" />
-      <TreeRowsSkeleton rows={6} />
-    </aside>
+    <>
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b px-4">
+        <Skeleton className="size-4 rounded-sm" />
+        <Skeleton className="h-3 w-28" />
+      </div>
+      <div className="flex h-[37px] shrink-0 items-center border-b px-4">
+        <Skeleton className="h-2.5 w-24" />
+      </div>
+      <div className="h-[22px]" />
+      <TreeRowsSkeleton rows={8} dense />
+    </>
   )
 }
 

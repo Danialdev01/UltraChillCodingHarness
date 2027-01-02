@@ -406,7 +406,7 @@ The dialog shows "Listening" / "Nothing on port" live.
 
 ## 15. Documentation (notes)
 
-**UI.** `/{ws}/p/{project}/documentation`: a page tree (create, nest, drag to move, icons, covers) and a rich editor (Tiptap): headings, lists, tables, callouts, code, links to other pages, images, embeds, Mermaid diagrams, tldraw whiteboards and emoji. Markdown can be pasted. There is search by title and by content (`GET …/notes/search?q=`). The page width is a project preference. The documentation page has four tabs (`?view=`): **Notes**, **Diagrams** (§16), **References** (a placeholder) and **Keys** (§3).
+**UI.** `/{ws}/p/{project}/documentation`: a page tree (create, nest, drag to move, icons, covers) and a rich editor (Tiptap): headings, lists, tables, callouts, code, links to other pages, images, embeds, Mermaid diagrams, tldraw whiteboards and emoji. Markdown can be pasted. There is search by title and by content (`GET …/notes/search?q=`). The page width is a project preference. The documentation page has four tabs (`?view=`): **Notes**, **Diagrams** (§16), **References** (a placeholder) and **Keys** (§3). In a session, the book button in the top bar opens the same pages, diagrams and variables in the right-hand column, where the file tree opens. On a phone it is **Show documentation** in the session's menu.
 
 **Flow.**
 - `GET/POST /api/projects/:hash/notes`, `GET/PATCH/DELETE …/notes/:noteId`, `POST …/notes/:noteId/move`, `POST …/notes/assets` (images).

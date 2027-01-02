@@ -9,11 +9,9 @@ import { ArrowLeftIcon } from "lucide-react"
 import { FrameworkSuggestion } from "@/components/framework-suggestion"
 import { ChatDock, ChatPortal } from "@/components/chat-dock"
 import { useCurrentProject, useFilesPanel, type ViewMode } from "@/components/files-panel"
-import type { DocLocation } from "@/components/notes/notes-workspace"
-import { BrowserViewSkeleton, CodeLinesSkeleton, DesignViewSkeleton, DocsSidebarSkeleton, NotesSkeleton } from "@/components/page-skeletons"
+import { BrowserViewSkeleton, CodeLinesSkeleton, DesignViewSkeleton, NotesSkeleton } from "@/components/page-skeletons"
 import { ProjectChat, type BrowserReference } from "@/components/project-chat"
 import { SessionContextCard } from "@/components/session-context-card"
-import { useIsMobile } from "@/hooks/use-mobile"
 import { flattenEntries } from "@/lib/file-tree"
 import { useProject } from "@/lib/queries/project"
 import { useComputerOf } from "@/lib/project-server"
@@ -54,10 +52,6 @@ const NotesWorkspace = dynamic(
   () => import("@/components/notes/notes-workspace").then((m) => m.NotesWorkspace),
   { ssr: false, loading: () => <NotesSkeleton embedded /> },
 )
-const DocsSidebar = dynamic(() => import("@/components/notes/docs-sidebar").then((m) => m.DocsSidebar), {
-  ssr: false,
-  loading: () => <DocsSidebarSkeleton />,
-})
 const BrowserView = dynamic(() => import("@/components/browser-view").then((m) => m.BrowserView), {
   ssr: false,
   loading: () => <BrowserViewSkeleton />,
@@ -95,7 +89,7 @@ export function ProjectWorkspace({
   const sessionHash = session && (session.branch || onComputer) ? (session.treeHash ?? session.hash) : null
   const project = React.useMemo(() => ({ ...base, sessionHash, panelKey, onComputer }), [base, sessionHash, panelKey, onComputer])
   useCurrentProject(project)
-  const { mode, sidebar, setMode, panelKey: open } = useFilesPanel()
+  const { mode, sidebar, setMode, doc, setDoc, docsOpen, openDocs, closeDocs, panelKey: open } = useFilesPanel()
   React.useEffect(() => {
     if (onComputer && ON_SERVER_ONLY.has(mode)) setMode("chat")
   }, [onComputer, mode, setMode])
@@ -128,16 +122,6 @@ export function ProjectWorkspace({
   const [terminalOpened, setTerminalOpened] = React.useState(mode === "terminal")
   if (mode === "terminal" && !terminalOpened) setTerminalOpened(true)
 
-  // The page and view of the documentation open here. Held by the session
-  // rather than the workspace, which unmounts behind the chat, so coming
-  // back lands where you left it.
-  const [doc, setDoc] = React.useState<DocLocation>({ noteId: null, view: "notes" })
-  // Its sidebar: beside the chat when asked for, beside a page unless closed.
-  // A phone has no room for both, so there it waits to be asked.
-  const isMobile = useIsMobile()
-  const [docsPanel, setDocsPanel] = React.useState<boolean | null>(null)
-  const docsOpen = docsPanel ?? (mode === "docs" && !isMobile)
-  const toggleDocs = () => setDocsPanel(!docsOpen)
   const [gitRepair, setGitRepair] = React.useState<{ token: number; text: string } | null>(null)
   // A page marked up in the browser, on its way into the composer.
   const [browserRef, setBrowserRef] = React.useState<BrowserReference | null>(null)
@@ -160,16 +144,13 @@ export function ProjectWorkspace({
       <ChatPortal>
         <ProjectChat project={project} session={session} gitRepair={gitRepair} browserRef={browserRef} />
       </ChatPortal>
-      {/* Relative, for the documentation's sidebar, which covers the page on a phone. */}
-      <div className="relative flex min-h-0 flex-1">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!docked && (
         // Relative, for the details card that floats at its top right.
         <div className={mode === "chat" ? "ucch-view-in @container/session relative flex min-h-0 flex-1 flex-col" : "hidden"}>
           {/* "This looks like Laravel": shown only while it has something to offer (plan3 §3.7). */}
           {mode === "chat" && !skillsProject && !onComputer && <FrameworkSuggestion project={project} />}
           <ChatDock className="flex min-h-0 flex-1 flex-col" />
-          {mode === "chat" && <SessionContextCard project={project} session={session} docsOpen={docsOpen} onToggleDocs={toggleDocs} />}
+          {mode === "chat" && <SessionContextCard project={project} session={session} />}
         </div>
       )}
       <KeptView shown={mode === "file"}>
@@ -180,7 +161,7 @@ export function ProjectWorkspace({
           pages changes `doc`, not the address. Kept like the editor; the
           note editor inside it is code-split. */}
       <KeptView shown={mode === "docs"}>
-        <NotesWorkspace project={base} location={doc} onLocationChange={setDoc} sidebar={{ open: docsOpen, toggle: toggleDocs }} />
+        <NotesWorkspace project={base} location={doc} onLocationChange={setDoc} sidebar={{ open: docsOpen, toggle: docsOpen ? closeDocs : openDocs }} />
       </KeptView>
 
       {/* Mounted alongside the chat rather than swapped in: a shell keeps
@@ -216,20 +197,6 @@ export function ProjectWorkspace({
         setGitRepair((previous) => ({ token: (previous?.token ?? 0) + 1, text }))
         setMode("chat")
       }} /></div>}
-      </div>
-      {docsOpen && (mode === "chat" || mode === "docs") && !skillsProject && project.workspaceKind !== "session" && (
-        <DocsSidebar
-          project={base}
-          location={mode === "docs" ? doc : null}
-          onOpen={(next) => {
-            setDoc(next)
-            setMode("docs")
-            setDocsPanel(!isMobile)
-          }}
-          onClose={() => setDocsPanel(false)}
-        />
-      )}
-      </div>
     </>
   )
 }

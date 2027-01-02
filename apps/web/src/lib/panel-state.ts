@@ -1,12 +1,21 @@
 import type { CodeReference } from "./code-chat"
 import type { FileNode } from "./files-api"
+import type { DiagramKindId, DocView } from "./sections"
 import type { Project } from "./session"
 
 /** What the project page is showing: the conversation, the files, or a shell. */
 export type ViewMode = "chat" | "file" | "docs" | "terminal" | "git" | "browser" | "design"
 
 /** Which panel the right-hand column is showing, or none. */
-export type Sidebar = "files" | "search" | "chat"
+export type Sidebar = "files" | "search" | "docs" | "chat"
+
+/** Which page of the documentation is open (null for the root), and which view. */
+export interface DocLocation {
+  noteId: string | null
+  view: DocView
+  /** The open diagram, in the Diagrams view. */
+  diagram?: DiagramKindId
+}
 
 /**
  * What one session has open beside its conversation: its view, side panel,
@@ -19,6 +28,8 @@ export interface PanelState {
   chatDock: HTMLDivElement | null
   sidebar: Sidebar | null
   mode: ViewMode
+  /** Where the documentation was left, so coming back lands there. */
+  doc: DocLocation
   reveal: { path: string; line: number; token: number } | null
   tabs: readonly string[]
   activeTab: string | null
@@ -55,6 +66,7 @@ export const EMPTY_PANEL: PanelState = {
   chatDock: null,
   sidebar: null,
   mode: "chat",
+  doc: { noteId: null, view: "notes" },
   reveal: null,
   tabs: [],
   activeTab: null,

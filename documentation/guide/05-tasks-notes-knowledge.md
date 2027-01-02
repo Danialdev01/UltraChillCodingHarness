@@ -81,6 +81,8 @@ Questions that wait for you, from any project, are at the top of the Tasks **Inb
 
 Each project has a tree of pages with a rich text editor. Several people can edit a page together.
 
+In a session, open them with the book button in the top bar, next to the browser button. The list opens at the right, in the same place as the file tree.
+
 ![A note called Release checklist, with its page tree on the right](../images/note.png)
 
 ### How it works

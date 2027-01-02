@@ -97,7 +97,7 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
                     narrows the content instead of covering it; and it lives inside
                     the inset, below the header, so the header stays one unbroken bar
                     across the app. */}
-                <div className="flex min-h-0 flex-1">
+                <div className="relative flex min-h-0 flex-1">
                   {/* The page scrolls here rather than the window: a chat keeps its
                       composer pinned by bounding its own message list, and a page
                       that is simply long -- the dashboard, a section -- scrolls

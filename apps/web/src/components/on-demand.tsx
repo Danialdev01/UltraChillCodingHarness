@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic"
 
-import { ListRowsSkeleton, TreeRowsSkeleton } from "@/components/page-skeletons"
+import { DocsSidebarSkeleton, ListRowsSkeleton, TreeRowsSkeleton } from "@/components/page-skeletons"
 import { Skeleton } from "@/components/ui/skeleton"
 
 /**
@@ -52,6 +52,7 @@ const loaders = {
   resourcesPanel: () => import("@/components/resources/resources-panel"),
   imageEditor: () => import("@/components/image-editor-dialog"),
   filesTree: () => import("@/components/files-tree"),
+  docsSidebar: () => import("@/components/notes/docs-sidebar"),
 }
 
 /** Every chunk above, for the warmup to fetch while the page is idle. */
@@ -99,6 +100,10 @@ export const ViewModeList = dynamic(() => loaders.viewModeList().then((m) => m.V
 export const FilesTree = dynamic(() => loaders.filesTree().then((m) => m.FilesTree), {
   ssr: false,
   loading: () => <TreeRowsSkeleton />,
+})
+export const DocsSidebar = dynamic(() => loaders.docsSidebar().then((m) => m.DocsSidebar), {
+  ssr: false,
+  loading: () => <DocsSidebarSkeleton />,
 })
 export const SearchPanel = dynamic(() => loaders.search().then((m) => m.SearchPanel), {
   ssr: false,

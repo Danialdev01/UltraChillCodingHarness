@@ -13,6 +13,7 @@ import {
 
 import { useNotes } from "@/components/notes/notes-context"
 import { TreeRowsSkeleton } from "@/components/page-skeletons"
+import { ChevronColumn, GuideLines, ROW_MENU_CLASS, depthStyle } from "@/components/tree-parts"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -21,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar"
 import type { NoteSummary } from "@/lib/notes-api"
 import { dropZoneAt, resolveNoteDrop, type DropZone } from "@/lib/note-drop"
 import { buildNoteTree, childrenOf, titleOrUntitled, type NoteTree } from "@/lib/note-tree"
@@ -30,11 +32,6 @@ interface TreeActions {
   onCreate(parentId: string, title?: string): Promise<NoteSummary>
   onDelete(id: string): Promise<void>
   onMove(id: string, to: { parentId: string; position: number }): Promise<void>
-}
-
-/** `roomy` rows are taller and rounded, and start folded: the session's documentation sidebar. */
-interface RowLook {
-  roomy?: boolean
 }
 
 const DRAG_TYPE = "application/x-ucch-note"
@@ -93,12 +90,12 @@ export function NoteTreeSidebar({
   )
 }
 
-/** The pages under the root, without the root itself: a sidebar that names it elsewhere. */
+/** The pages under the root as rows of the right-hand column, which names the root itself. */
 export function NotePageRows({ tree, ...actions }: TreeActions & { tree: NoteTree }) {
   return (
-    <DragScope>
+    <DragScope className="contents">
       {tree.children.map((node) => (
-        <TreeRow key={node.id} node={node} depth={0} roomy {...actions} />
+        <PageRow key={node.id} node={node} depth={0} {...actions} />
       ))}
     </DragScope>
   )
@@ -150,20 +147,18 @@ function NewPageButton({ parentId, onCreate }: { parentId: string } & Pick<TreeA
   )
 }
 
-function TreeRow({ node, depth, roomy, ...actions }: TreeActions & RowLook & { node: NoteTree; depth: number }) {
-  const { activeId, open, notes, rootId } = useNotes()
+/** One row's state: folded or not, the page open or not, and the drag over it. */
+function usePageRow(node: NoteTree, onMove: TreeActions["onMove"], startFolded = false) {
+  const { activeId, notes } = useNotes()
   const { over, setOver, draggingId, setDraggingId } = React.useContext(DragContext)
-  const [collapsed, setCollapsed] = React.useState(roomy ?? false)
+  const [collapsed, setCollapsed] = React.useState(startFolded)
   // The open page is never hidden in a folded row it was not folded into by hand.
-  const holdsActive = roomy ? holds(node, activeId) : false
+  const holdsActive = startFolded ? holds(node, activeId) : false
   React.useEffect(() => {
     if (holdsActive) setCollapsed(false)
   }, [holdsActive])
   const expandTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
-  const active = node.id === activeId
   const isRoot = node.parentId === null
-  const siblings = node.parentId ? childrenOf(notes, node.parentId) : []
-  const index = siblings.findIndex((s) => s.id === node.id)
   const zone = over?.id === node.id ? over.zone : null
 
   const clearExpand = () => {
@@ -171,62 +166,193 @@ function TreeRow({ node, depth, roomy, ...actions }: TreeActions & RowLook & { n
     expandTimer.current = null
   }
 
+  const drag: React.HTMLAttributes<HTMLElement> = {
+    draggable: !isRoot,
+    onDragStart: (event) => {
+      event.dataTransfer.setData(DRAG_TYPE, node.id)
+      event.dataTransfer.effectAllowed = "move"
+      setDraggingId(node.id)
+    },
+    onDragOver: (event) => {
+      if (!draggingId || !event.dataTransfer.types.includes(DRAG_TYPE)) return
+      event.preventDefault()
+      const rect = event.currentTarget.getBoundingClientRect()
+      const next = dropZoneAt(event.clientY - rect.top, rect.height, { canReorder: !isRoot })
+      const allowed = resolveNoteDrop(notes, draggingId, node.id, next) !== null
+      event.dataTransfer.dropEffect = allowed ? "move" : "none"
+      if (!allowed) {
+        setOver(null)
+        return
+      }
+      if (zone !== next) setOver({ id: node.id, zone: next })
+      // Hovering the middle of a folded row for a moment opens it.
+      if (next === "inside" && collapsed && !expandTimer.current) {
+        expandTimer.current = setTimeout(() => setCollapsed(false), 600)
+      } else if (next !== "inside") clearExpand()
+    },
+    onDragLeave: (event) => {
+      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+      clearExpand()
+      if (zone) setOver(null)
+    },
+    onDrop: (event) => {
+      const draggedId = event.dataTransfer.getData(DRAG_TYPE) || draggingId
+      clearExpand()
+      setOver(null)
+      setDraggingId(null)
+      if (!draggedId) return
+      event.preventDefault()
+      const rect = event.currentTarget.getBoundingClientRect()
+      const dropZone = dropZoneAt(event.clientY - rect.top, rect.height, { canReorder: !isRoot })
+      const to = resolveNoteDrop(notes, draggedId, node.id, dropZone)
+      if (!to) return
+      if (dropZone === "inside") setCollapsed(false)
+      void onMove(draggedId, to)
+    },
+  }
+  return { active: node.id === activeId, collapsed, setCollapsed, zone, drag }
+}
+
+/** What a page's menu does, the same in both trees. */
+function PageMenuItems({ node, onExpand, ...actions }: TreeActions & { node: NoteTree; onExpand(): void }) {
+  const { open, notes, rootId } = useNotes()
+  const isRoot = node.parentId === null
+  const siblings = node.parentId ? childrenOf(notes, node.parentId) : []
+  const index = siblings.findIndex((s) => s.id === node.id)
+  return (
+    <>
+      <DropdownMenuItem
+        onClick={async () => {
+          const page = await actions.onCreate(node.id)
+          onExpand()
+          open(page.id)
+        }}
+      >
+        <PlusIcon /> Add sub-page
+      </DropdownMenuItem>
+      {!isRoot && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            disabled={index <= 0}
+            onClick={() =>
+              actions.onMove(node.id, { parentId: node.parentId!, position: index - 1 })
+            }
+          >
+            <ArrowUpIcon /> Move up
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={index === -1 || index >= siblings.length - 1}
+            onClick={() =>
+              actions.onMove(node.id, { parentId: node.parentId!, position: index + 1 })
+            }
+          >
+            <ArrowDownIcon /> Move down
+          </DropdownMenuItem>
+          {node.parentId !== rootId && rootId && (
+            <DropdownMenuItem
+              onClick={() =>
+                actions.onMove(node.id, {
+                  parentId: rootId,
+                  position: childrenOf(notes, rootId).length,
+                })
+              }
+            >
+              <ArrowUpIcon className="-rotate-45" /> Move to top level
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onClick={() => actions.onDelete(node.id)}>
+            <Trash2Icon /> Delete page
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  )
+}
+
+/** A page in the right-hand column: the file tree's row, holding a page. */
+function PageRow({ node, depth, ...actions }: TreeActions & { node: NoteTree; depth: number }) {
+  const { open } = useNotes()
+  const { active, collapsed, setCollapsed, zone, drag } = usePageRow(node, actions.onMove, true)
+  const title = titleOrUntitled(node.title)
+  const nested = node.children.length > 0
+
+  return (
+    <>
+      <SidebarMenuItem style={depthStyle(depth)}>
+        <GuideLines depth={depth} />
+        <div data-drop={zone ?? undefined} className="group/row ucch-tree-row relative">
+          <SidebarMenuButton
+            render={<div role="link" tabIndex={0} />}
+            isActive={active}
+            aria-current={active ? "page" : undefined}
+            title={title}
+            {...drag}
+            className={cn("cursor-pointer", zone === "inside" && "ring-ucch-active bg-ucch-active-bg/60 ring-1 ring-inset")}
+            // Like a folder: opening a page opens what is under it, and a second click folds it.
+            onClick={() => {
+              setCollapsed(active && !collapsed)
+              open(node.id)
+            }}
+            onKeyDown={(event: React.KeyboardEvent) => {
+              // Not for Enter on the row's own buttons.
+              if (event.key === "Enter" && event.target === event.currentTarget) open(node.id)
+            }}
+          >
+            <ChevronColumn>
+              {nested && <ChevronRightIcon className={cn("transition-transform", !collapsed && "rotate-90")} />}
+            </ChevronColumn>
+            {node.icon ? (
+              <span data-file-icon className="flex shrink-0 items-center justify-center">{node.icon}</span>
+            ) : (
+              <FileTextIcon data-file-icon className="text-muted-foreground" />
+            )}
+            <span className="truncate">{title}</span>
+          </SidebarMenuButton>
+          {/* Over the chevron, which is only drawn: folding without opening the page. */}
+          {nested && (
+            <button
+              type="button"
+              aria-label={`${collapsed ? "Expand" : "Collapse"} ${title}`}
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed((c) => !c)}
+              className="focus-visible:ring-ring absolute inset-y-0 left-[calc(var(--tree-pad-x)+var(--tree-indent)*var(--ucch-tree-depth,0))] w-(--tree-chevron-size) rounded-sm outline-none focus-visible:ring-2"
+            />
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<SidebarMenuAction className={ROW_MENU_CLASS} aria-label={`${title} actions`} />}>
+              <MoreHorizontalIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <PageMenuItems node={node} onExpand={() => setCollapsed(false)} {...actions} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </SidebarMenuItem>
+      {!collapsed && node.children.map((child) => <PageRow key={child.id} node={child} depth={depth + 1} {...actions} />)}
+    </>
+  )
+}
+
+function TreeRow({ node, depth, ...actions }: TreeActions & { node: NoteTree; depth: number }) {
+  const { open } = useNotes()
+  const { active, collapsed, setCollapsed, zone, drag } = usePageRow(node, actions.onMove)
+
   return (
     <div>
       <div
         role="link"
         tabIndex={0}
-        draggable={!isRoot}
+        {...drag}
         onClick={() => open(node.id)}
         onKeyDown={(event) => {
           // Not for Enter on the row's own buttons.
           if (event.key === "Enter" && event.target === event.currentTarget) open(node.id)
         }}
-        onDragStart={(event) => {
-          event.dataTransfer.setData(DRAG_TYPE, node.id)
-          event.dataTransfer.effectAllowed = "move"
-          setDraggingId(node.id)
-        }}
-        onDragOver={(event) => {
-          if (!draggingId || !event.dataTransfer.types.includes(DRAG_TYPE)) return
-          event.preventDefault()
-          const rect = event.currentTarget.getBoundingClientRect()
-          const next = dropZoneAt(event.clientY - rect.top, rect.height, { canReorder: !isRoot })
-          const allowed = resolveNoteDrop(notes, draggingId, node.id, next) !== null
-          event.dataTransfer.dropEffect = allowed ? "move" : "none"
-          if (!allowed) {
-            setOver(null)
-            return
-          }
-          if (zone !== next) setOver({ id: node.id, zone: next })
-          // Hovering the middle of a folded row for a moment opens it.
-          if (next === "inside" && collapsed && !expandTimer.current) {
-            expandTimer.current = setTimeout(() => setCollapsed(false), 600)
-          } else if (next !== "inside") clearExpand()
-        }}
-        onDragLeave={(event) => {
-          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
-          clearExpand()
-          if (zone) setOver(null)
-        }}
-        onDrop={(event) => {
-          const draggedId = event.dataTransfer.getData(DRAG_TYPE) || draggingId
-          clearExpand()
-          setOver(null)
-          setDraggingId(null)
-          if (!draggedId) return
-          event.preventDefault()
-          const rect = event.currentTarget.getBoundingClientRect()
-          const dropZone = dropZoneAt(event.clientY - rect.top, rect.height, { canReorder: !isRoot })
-          const to = resolveNoteDrop(notes, draggedId, node.id, dropZone)
-          if (!to) return
-          if (dropZone === "inside") setCollapsed(false)
-          void actions.onMove(draggedId, to)
-        }}
         data-drop={zone ?? undefined}
         className={cn(
-          "group/row ucch-tree-row relative flex max-md:h-10 cursor-pointer items-center gap-1 pr-1 text-sm",
-          roomy ? "focus-visible:ring-ring h-8 rounded-md outline-none focus-visible:ring-2" : "h-7",
+          "group/row ucch-tree-row relative flex h-7 max-md:h-10 cursor-pointer items-center gap-1 pr-1 text-sm",
           active
             ? "bg-ucch-active-bg text-ucch-active"
             : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -263,59 +389,14 @@ function TreeRow({ node, depth, roomy, ...actions }: TreeActions & RowLook & { n
               <MoreHorizontalIcon />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" onClick={(event) => event.stopPropagation()}>
-              <DropdownMenuItem
-                onClick={async () => {
-                  const page = await actions.onCreate(node.id)
-                  setCollapsed(false)
-                  open(page.id)
-                }}
-              >
-                <PlusIcon /> Add sub-page
-              </DropdownMenuItem>
-              {!isRoot && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    disabled={index <= 0}
-                    onClick={() =>
-                      actions.onMove(node.id, { parentId: node.parentId!, position: index - 1 })
-                    }
-                  >
-                    <ArrowUpIcon /> Move up
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={index === -1 || index >= siblings.length - 1}
-                    onClick={() =>
-                      actions.onMove(node.id, { parentId: node.parentId!, position: index + 1 })
-                    }
-                  >
-                    <ArrowDownIcon /> Move down
-                  </DropdownMenuItem>
-                  {node.parentId !== rootId && rootId && (
-                    <DropdownMenuItem
-                      onClick={() =>
-                        actions.onMove(node.id, {
-                          parentId: rootId,
-                          position: childrenOf(notes, rootId).length,
-                        })
-                      }
-                    >
-                      <ArrowUpIcon className="-rotate-45" /> Move to top level
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" onClick={() => actions.onDelete(node.id)}>
-                    <Trash2Icon /> Delete page
-                  </DropdownMenuItem>
-                </>
-              )}
+              <PageMenuItems node={node} onExpand={() => setCollapsed(false)} {...actions} />
             </DropdownMenuContent>
           </DropdownMenu>
         </span>
       </div>
       {!collapsed &&
         node.children.map((child) => (
-          <TreeRow key={child.id} node={child} depth={depth + 1} roomy={roomy} {...actions} />
+          <TreeRow key={child.id} node={child} depth={depth + 1} {...actions} />
         ))}
     </div>
   )

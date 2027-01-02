@@ -3,6 +3,7 @@ import type { QueryKey } from "@tanstack/react-query"
 import { listCommands } from "../commands-api"
 import { listRuntimes } from "../runtimes-api"
 import { fetchProjectFramework } from "../frameworks-api"
+import { listDiagrams } from "../diagrams-api"
 import { fetchTree } from "../files-api"
 import { listEnvVars } from "../env-api"
 import { listNotes } from "../notes-api"
@@ -44,6 +45,7 @@ export const projectQueries = {
     persist: true,
   }),
   notesTree: (hash: string) => ({ queryKey: qk.notes.tree(hash), queryFn: () => listNotes(hash), persist: true }),
+  diagrams: (hash: string) => ({ queryKey: qk.diagrams.list(hash), queryFn: () => listDiagrams(hash), persist: true }),
   // Names, tags and links only: values never reach the cache.
   env: (hash: string) => ({ queryKey: qk.keys.list(hash), queryFn: () => listEnvVars(hash), persist: true }),
   commands: (hash: string) => ({ queryKey: qk.commands.list(hash), queryFn: () => listCommands(hash), persist: true }),

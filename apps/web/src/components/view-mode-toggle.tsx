@@ -30,7 +30,7 @@ export type Mode = { id: ViewMode; label: string; icon: typeof MessageSquareIcon
 
 const CHAT: Mode = { id: "chat", label: "Chat", icon: MessageSquareIcon }
 const FILES: Mode = { id: "file", label: "Files", icon: FolderTreeIcon }
-/** Not a tab: the session details card opens its sidebar, and a page picked there shows it. */
+/** Not a tab: a toggle beside the Browser one (`DocsButton`) opens its sidebar, and a page picked there shows it. */
 const DOCS: Mode = { id: "docs", label: "Documentation", icon: BookOpenIcon }
 const TERMINAL: Mode = { id: "terminal", label: "Terminal", icon: SquareTerminalIcon }
 const GIT: Mode = { id: "git", label: "Changes", icon: GitBranchIcon }
@@ -77,15 +77,18 @@ const ALL_MODES = [CHAT, FILES, DOCS, TERMINAL, GIT, DESIGN, BROWSER]
  */
 export function ViewModeToggle({
   session = false,
+  docs = false,
   gitChanges = 0,
   commands,
 }: {
   session?: boolean
+  /** Whether there is documentation to offer in the narrow bar's picker. */
+  docs?: boolean
   gitChanges?: number
   /** The project's commands, offered in the narrow bar's picker. */
   commands?: CommandBar
 }) {
-  const { project, mode, setMode, tabs, closeAllTabs, terminals } = useFilesPanel()
+  const { project, mode, setMode, tabs, closeAllTabs, terminals, closeDocs } = useFilesPanel()
   // No terminal or browser for a project on a person's computer.
   const onComputer = Boolean(project?.onComputer)
   const modes = onComputer ? COMPUTER_MODES : session ? SESSION_MODES : MODES
@@ -95,8 +98,10 @@ export function ViewModeToggle({
   // project's Changes or Documentation view would otherwise show a tab that is
   // not offered here.
   React.useEffect(() => {
-    if (session && (mode === "git" || mode === "docs")) setMode("chat")
-  }, [session, mode, setMode])
+    if (!session || (mode !== "git" && mode !== "docs")) return
+    setMode("chat")
+    closeDocs()
+  }, [session, mode, setMode, closeDocs])
 
   // ⌘1..⌘n, wherever focus is: the tabs are the page's own top level.
   React.useEffect(() => {
@@ -123,7 +128,7 @@ export function ViewModeToggle({
 
   return (
     <div className="flex items-center gap-1">
-      <ViewModeSelect modes={onComputer ? modes : [...modes, BROWSER]} mode={mode} onChange={setMode} gitChanges={gitChanges} commands={onComputer ? undefined : commands} />
+      <ViewModeSelect modes={[...modes, ...(onComputer ? [] : [BROWSER]), ...(docs ? [DOCS] : [])]} mode={mode} onChange={setMode} gitChanges={gitChanges} commands={onComputer ? undefined : commands} />
       <SegmentedTabs modes={modes} mode={mode} onChange={setMode} gitChanges={gitChanges} mac={mac} />
 
       {/* Beside the switcher rather than in it: the switcher is where you

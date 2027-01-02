@@ -65,6 +65,7 @@ export const qk = {
     /** Not under "tasks": a change to a task does not change what its files say. */
     referenceText: (projectHash: string, kind: string, id: string) => ["task-reference-text", projectHash, kind, id] as const,
   },
+  diagrams: { list: (projectHash: string) => ["diagrams", projectHash] as const },
   notes: {
     all: ["notes"] as const,
     tree: (projectHash: string) => ["notes", "tree", projectHash] as const,

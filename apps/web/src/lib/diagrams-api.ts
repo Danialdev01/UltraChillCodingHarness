@@ -29,6 +29,13 @@ async function fail(response: Response, fallback: string): Promise<never> {
   throw new Error(body.error ?? fallback);
 }
 
+/** The kinds of diagram the project has. */
+export async function listDiagrams(hash: string): Promise<BuiltDiagramKind[]> {
+  const response = await fetch(`/api/projects/${hash}/diagrams`, { credentials: "include" });
+  if (!response.ok) await fail(response, "Could not list the diagrams.");
+  return ((await response.json()) as { kinds: BuiltDiagramKind[] }).kinds;
+}
+
 /** One of a diagram's files and the version naming it, or null when it has not been written yet. */
 export async function fetchDiagramFile(
   hash: string,

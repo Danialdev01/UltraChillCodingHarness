@@ -134,7 +134,7 @@ describe("text keeps the contrast the engine gave it", () => {
           // An icon at 70% of the full ink: still well past 3:1.
           ["project-chat.tsx", '<XIcon className="size-3 opacity-70" />'],
           // The tree's indent guide is a hairline, not text.
-          ["files-tree.tsx", "bg-sidebar-border pointer-events-none absolute inset-y-0 z-10 w-px opacity-60"],
+          ["tree-parts.tsx", "bg-sidebar-border pointer-events-none absolute inset-y-0 z-10 w-px opacity-60"],
         ],
         (path, line) =>
           path.startsWith("ui/") ||

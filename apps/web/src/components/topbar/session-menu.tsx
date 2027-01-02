@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CopyIcon, ExternalLinkIcon, FolderIcon, SearchIcon, SettingsIcon, Trash2Icon } from "lucide-react"
+import { BookOpenIcon, CopyIcon, ExternalLinkIcon, FolderIcon, SearchIcon, SettingsIcon, Trash2Icon } from "lucide-react"
 
 import { useFilesPanel } from "@/components/files-panel"
 import { DeleteProjectDialog } from "@/components/on-demand"
@@ -54,7 +54,7 @@ export function SessionMenu({
   const invalidate = useInvalidate()
   const toast = useToast()
   // The panel's own project: in a session it is the session's worktree.
-  const { project: tree, closeFiles, filesOpen, openFiles, searchOpen, openSearch, closeSearch } = useFilesPanel()
+  const { project: tree, closeFiles, filesOpen, openFiles, searchOpen, openSearch, closeSearch, docsOpen, openDocs, closeDocs } = useFilesPanel()
   const [deleting, setDeleting] = React.useState(false)
 
   const actions = session && !skillsWorkspace ? actionsFor(session, statusOf(session)) : []
@@ -112,6 +112,12 @@ export function SessionMenu({
             <SearchIcon className="text-muted-foreground" />
             <span>{searchOpen ? "Hide search" : "Search files"}</span>
           </DropdownMenuItem>
+          {!sessionWorkspace && !skillsWorkspace && (
+            <DropdownMenuItem disabled={!tree} onClick={() => (docsOpen ? closeDocs() : openDocs())}>
+              <BookOpenIcon className="text-muted-foreground" />
+              <span>{docsOpen ? "Hide documentation" : "Show documentation"}</span>
+            </DropdownMenuItem>
+          )}
           {!sessionWorkspace && !skillsWorkspace && (
             <DropdownMenuItem onClick={() => router.push(projectPageHref(ws, project.hash, "manage"))}>
               <SettingsIcon className="text-muted-foreground" />

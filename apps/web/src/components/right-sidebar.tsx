@@ -6,7 +6,7 @@ import { XIcon } from "lucide-react"
 import { ChatDock } from "@/components/chat-dock"
 import { Button } from "@/components/ui/button"
 import { useFilesPanel, type Sidebar } from "@/components/files-panel"
-import { FilesTree, SearchPanel } from "@/components/on-demand"
+import { DocsSidebar, FilesTree, SearchPanel } from "@/components/on-demand"
 import { MAIN_CONTENT_ID } from "@/components/skip-link"
 import { glideFrom, MOTION, visibleColumns } from "@/lib/motion"
 import { cn } from "@/lib/utils"
@@ -19,7 +19,8 @@ import {
 } from "@/lib/files-tree-width"
 
 /**
- * The column to the right of the page: the file tree, or the search results.
+ * The column to the right of the page: the file tree, the
+ * documentation, or the search results.
  *
  * Below the header rather than beside it, because the header spans the app and a
  * column starting above it would cut the breadcrumb short.
@@ -48,9 +49,12 @@ export function RightSidebar() {
   const kind = sidebar ?? panel
   // Wider for the conversation than for a tree: a thread of prose and code
   // at eighteen rem is a column of wrapped fragments.
-  // The file tree's own width, which the person can drag wider. The chat and
+  // The width of the two trees, which the person can drag wider. The chat and
   // the search keep their fixed columns.
-  const resizable = kind === "files"
+  const resizable = kind === "files" || kind === "docs"
+  // Below `md` there is no column. Only the documentation has no other way
+  // in there, so it covers the page instead.
+  const covers = kind === "docs"
   const [treeWidth, setTreeWidth] = React.useState(DEFAULT_FILES_TREE_WIDTH)
   // Read after mount, so the server and the first paint agree.
   React.useEffect(() => setTreeWidth(readFilesTreeWidth()), [])
@@ -72,16 +76,17 @@ export function RightSidebar() {
       inert={!shown}
       // min-h-0 so the panel's own scroll container bounds itself against this
       // column rather than growing it. Over the page while it slides out.
-      className={cn("relative z-10 hidden min-h-0 shrink-0 md:block", shown ? ["overflow-hidden", width] : "w-0")}
+      className={cn("relative z-10 min-h-0 shrink-0", covers && shown ? "max-md:absolute max-md:inset-0 max-md:z-20 max-md:w-full!" : "hidden md:block", shown ? ["overflow-hidden", width] : "w-0")}
       style={shown ? widthStyle : undefined}
     >
       {resizable && shown && (
-        <ResizeHandle width={treeWidth} onResize={updateTreeWidth} />
+        <ResizeHandle label={kind === "docs" ? "Resize documentation" : "Resize file tree"} width={treeWidth} onResize={updateTreeWidth} />
       )}
       <div
         className={cn(
           "bg-sidebar text-sidebar-foreground absolute inset-y-0 right-0 flex min-h-0 flex-col overflow-hidden border-l ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
           width,
+          covers && "max-md:w-full!",
           // Out of sight, and out of the paint, once it has left.
           shown
             ? "visible translate-x-0 transition-[translate] duration-[180ms]"
@@ -114,6 +119,8 @@ export function RightSidebar() {
           )
         ) : kind === "search" ? (
           <SearchPanel />
+        ) : kind === "docs" ? (
+          project && <DocsSidebar project={project} />
         ) : (
           <FilesTree />
         )}
@@ -160,9 +167,11 @@ function centre(el: HTMLElement): number {
  * focusable separator: the arrow keys step it, Home and End go to either end.
  */
 function ResizeHandle({
+  label,
   width,
   onResize,
 }: {
+  label: string
   width: number
   onResize: (width: number) => void
 }) {
@@ -180,14 +189,14 @@ function ResizeHandle({
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label="Resize file tree"
+      aria-label={label}
       aria-valuemin={DEFAULT_FILES_TREE_WIDTH}
       aria-valuemax={MAX_FILES_TREE_WIDTH}
       aria-valuenow={width}
       tabIndex={0}
       title="Drag to resize. Double-click for the default width."
       className={cn(
-        "group absolute inset-y-0 left-0 z-20 w-1.5 cursor-col-resize touch-none outline-hidden",
+        "group absolute inset-y-0 left-0 z-20 w-1.5 max-md:hidden cursor-col-resize touch-none outline-hidden",
         // The line sits on the column's border, lit while hovered, dragged or focused.
         "after:absolute after:inset-y-0 after:left-0 after:w-0.5 after:transition-colors",
         "hover:after:bg-ucch-active/60 focus-visible:after:bg-ucch-active active:after:bg-ucch-active",
