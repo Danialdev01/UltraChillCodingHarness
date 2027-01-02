@@ -1,13 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { AlertCircleIcon, CheckIcon, Loader2Icon, PencilIcon, XIcon } from "lucide-react";
+import { AlertCircleIcon, CheckIcon, Loader2Icon, XIcon } from "lucide-react";
 import { AttachmentThumb, thumbKindOf } from "@/components/attachment-thumb";
 import {
   describeAttachment,
   excludedReason,
   isPlaceable,
-  previewKindOf,
   tokenLabel,
   type Attachment,
 } from "@/lib/attachments";
@@ -25,7 +24,6 @@ export function AttachmentChips({
   hash,
   leading,
   onPreview,
-  onEdit,
   onRemove,
 }: {
   files: readonly Attachment[];
@@ -34,12 +32,9 @@ export function AttachmentChips({
   leading?: ReactNode;
   /** Opens a staged file. */
   onPreview: (file: Attachment) => void;
-  /** Opens the image editor on a staged image. Without it there is no pencil. */
-  onEdit?: (file: Attachment) => void;
   onRemove: (file: Attachment) => void;
 }) {
   const thumbed = (file: Attachment) => hash !== undefined && Boolean(thumbKindOf(file.name));
-  const editable = (file: Attachment) => onEdit !== undefined && isPlaceable(file) && previewKindOf(file) === "image";
   return (
     <>
       {files.some(thumbed) && (
@@ -55,7 +50,6 @@ export function AttachmentChips({
               status={file.status === "failed" ? "failed" : isPlaceable(file) ? "ready" : "uploading"}
               error={file.error}
               onOpen={isPlaceable(file) ? () => onPreview(file) : undefined}
-              onEdit={editable(file) ? () => onEdit!(file) : undefined}
               onRemove={() => onRemove(file)}
             />
           ))}
@@ -116,17 +110,6 @@ export function AttachmentChips({
                 </button>
               ) : (
                 <span className="truncate">{describeAttachment(file)}</span>
-              )}
-              {editable(file) && (
-                <button
-                  type="button"
-                  onClick={() => onEdit!(file)}
-                  title={`Draw on or crop ${file.name}`}
-                  className="hover:text-foreground shrink-0 rounded-sm p-0.5"
-                >
-                  <PencilIcon className="size-3" />
-                  <span className="sr-only">Edit {file.name}</span>
-                </button>
               )}
               <button
                 type="button"

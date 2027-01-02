@@ -50,7 +50,6 @@ const loaders = {
   sshHostsPanel: () => import("@/components/terminal/ssh-hosts-panel"),
   knowledgePanel: () => import("@/components/knowledge/knowledge-panel"),
   resourcesPanel: () => import("@/components/resources/resources-panel"),
-  imageEditor: () => import("@/components/image-editor-dialog"),
   filesTree: () => import("@/components/files-tree"),
   docsSidebar: () => import("@/components/notes/docs-sidebar"),
 }
@@ -76,7 +75,6 @@ export const S3StoreDialog = dynamic(() => loaders.s3Store().then((m) => m.S3Sto
 export const NameDialog = dynamic(() => loaders.resourceName().then((m) => m.NameDialog), { ssr: false })
 export const KnowledgeBaseDialog = dynamic(() => loaders.knowledgeBase().then((m) => m.KnowledgeBaseDialog), { ssr: false })
 export const AttachmentPreviewDialog = dynamic(() => loaders.attachmentPreview().then((m) => m.AttachmentPreviewDialog), { ssr: false })
-export const ImageEditorDialog = dynamic(() => loaders.imageEditor().then((m) => m.ImageEditorDialog), { ssr: false })
 
 /** Rows of a picker list while its chunk is on the way. */
 function ListSkeleton({ rows }: { rows: number }) {

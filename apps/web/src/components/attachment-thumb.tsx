@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { AlertCircleIcon, FileTextIcon, Loader2Icon, PencilIcon, XIcon } from "lucide-react"
+import { AlertCircleIcon, FileTextIcon, Loader2Icon, XIcon } from "lucide-react"
 import { extensionOf, previewKindFor } from "@ucch/protocol/plain"
 
 import { uploadContentUrl, uploadThumbnailUrl } from "@/lib/uploads-api"
@@ -35,7 +35,6 @@ export function AttachmentThumb({
   error,
   onOpen,
   onRemove,
-  onEdit,
   size = "md",
 }: {
   hash: string
@@ -46,7 +45,6 @@ export function AttachmentThumb({
   error?: string
   onOpen?: () => void
   onRemove?: () => void
-  onEdit?: () => void
   /** `md` in the composer; `sm` under a sent message. */
   size?: "sm" | "md"
 }) {
@@ -121,31 +119,18 @@ export function AttachmentThumb({
           {face}
         </span>
       )}
-      {(onRemove || onEdit) && (
+      {onRemove && (
         // Shown on hover or focus; always on a touch screen, which has no hover.
-        <span className="absolute top-1 right-1 flex gap-0.5 opacity-0 transition-opacity group-focus-within/thumb:opacity-100 group-hover/thumb:opacity-100 pointer-coarse:opacity-100">
-          {onEdit && (
-            <button
-              type="button"
-              onClick={onEdit}
-              title={`Draw on or crop ${name}`}
-              className="rounded-full bg-black/70 p-1 text-white hover:bg-black/85"
-            >
-              <PencilIcon aria-hidden className="size-3" />
-              <span className="sr-only">Edit {name}</span>
-            </button>
-          )}
-          {onRemove && (
-            <button
-              type="button"
-              onClick={onRemove}
-              title={`Remove ${name}`}
-              className="rounded-full bg-black/70 p-1 text-white hover:bg-black/85"
-            >
-              <XIcon aria-hidden className="size-3" />
-              <span className="sr-only">Remove {name}</span>
-            </button>
-          )}
+        <span className="absolute top-1 right-1 flex opacity-0 transition-opacity group-focus-within/thumb:opacity-100 group-hover/thumb:opacity-100 pointer-coarse:opacity-100">
+          <button
+            type="button"
+            onClick={onRemove}
+            title={`Remove ${name}`}
+            className="rounded-full bg-black/70 p-1 text-white hover:bg-black/85"
+          >
+            <XIcon aria-hidden className="size-3" />
+            <span className="sr-only">Remove {name}</span>
+          </button>
         </span>
       )}
     </span>

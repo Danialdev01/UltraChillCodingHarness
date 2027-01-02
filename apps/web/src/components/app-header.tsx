@@ -148,9 +148,6 @@ export function AppHeader() {
     // A container: what fits is decided by the bar's own width, which an
     // open sidebar narrows, not the window's.
     <header className="bg-background border-border @container flex h-12 shrink-0 items-center gap-2 border-b px-2">
-      <SidebarToggle />
-      <Divider className="hidden @xl:block" />
-
       {projectHash ? (
         <ProjectContext
           workspace={workspace}
@@ -164,6 +161,8 @@ export function AppHeader() {
         />
       ) : (
         <>
+          <SidebarToggle />
+          <Divider className="hidden @xl:block" />
           <SectionCrumbs pathname={pathname} connections={connections} inSettings={inSettings} />
           <div className="flex-1" />
           {inSettings && <CloseSettingsButton />}
@@ -318,9 +317,14 @@ function ProjectContext({
 
   return (
     <>
-      {/* Its natural width, up to a share of the bar: the title is what
+      {/* The two ends share what the tabs leave equally, which is what puts the
+          tabs in the middle of the bar whatever the title's length. The title
           gives way when there is not room for everything. */}
-      <div className="flex max-w-[38%] min-w-0 shrink items-center lg:max-w-[28%] xl:max-w-[26rem]">{left}</div>
+      <div className="flex max-w-[calc(38%+2.5rem)] min-w-0 shrink items-center gap-2 @xl:max-w-none @xl:flex-1 @xl:basis-0">
+        <SidebarToggle />
+        <Divider className="hidden @xl:block" />
+        <div className="flex max-w-[26rem] min-w-0 items-center">{left}</div>
+      </div>
 
       {projectView && project ? (
         <WithCommands key={project.id} project={project}>
@@ -329,7 +333,7 @@ function ProjectContext({
               <ViewSwitcher>
                 <ViewModeToggle session={sessionWorkspace} docs={hasDocs} gitChanges={git.changes} commands={commands} />
               </ViewSwitcher>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 items-center justify-end gap-2 @xl:flex-1 @xl:basis-0">
                 {!onComputer && <RunCluster project={project} bar={commands} />}
                 {/* Suspense because this reads the search params, which
                     Next wants fenced off from any static parent. */}
@@ -350,15 +354,22 @@ function ProjectContext({
           )}
         </WithCommands>
       ) : (
-        <ViewSwitcher>{projectView && <ViewModeToggle gitChanges={git.changes} />}</ViewSwitcher>
+        projectView && (
+          <>
+            <ViewSwitcher>
+              <ViewModeToggle gitChanges={git.changes} />
+            </ViewSwitcher>
+            <div className="hidden @xl:block @xl:flex-1 @xl:basis-0" />
+          </>
+        )
       )}
     </>
   )
 }
 
-/** The middle of the bar. Never narrower than its tabs: the title gives way instead. Narrow, the picker sits at the right edge. */
+/** The middle of the bar, as wide as its tabs. Narrow, the picker sits at the right edge. */
 function ViewSwitcher({ children }: { children: React.ReactNode }) {
-  return <div className="flex flex-1 items-center justify-end @xl:justify-center @xl:px-2">{children}</div>
+  return <div className="flex flex-1 items-center justify-end @xl:flex-none @xl:px-2">{children}</div>
 }
 
 /** One reading of the project's commands for both the view picker and the commands icon. */

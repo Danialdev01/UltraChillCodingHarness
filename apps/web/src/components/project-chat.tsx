@@ -77,7 +77,7 @@ import {
 } from "@/lib/attachments";
 import { UploadTracker } from "@/lib/upload-tracker";
 import type { PreviewableAttachment } from "@/components/attachment-preview";
-import { AttachmentPreviewDialog, ImageEditorDialog } from "@/components/on-demand";
+import { AttachmentPreviewDialog } from "@/components/on-demand";
 import { useVoiceInput } from "@/lib/use-voice-input";
 import { insertTranscript } from "@/lib/voice-transcribe";
 import { discardUpload, stageLink, stageUpload } from "@/lib/uploads-api";
@@ -325,17 +325,6 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
   // Mounted from the first preview on, and then kept, so it can animate shut.
   const [previewed, setPreviewed] = useState(false);
   if (previewing && !previewed) setPreviewed(true);
-  /**
-   * The image being drawn on or cropped, or null.
-   *
-   * `replaceId` names the composer chip the result takes the place of. A
-   * picture from a sent message has none: the message is history, so its edit
-   * arrives as a new attachment instead.
-   */
-  const [editing, setEditing] = useState<{
-    source: PreviewableAttachment;
-    replaceId: string | null;
-  } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   /**
@@ -3334,25 +3323,16 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
           hash={project.hash}
           attachment={previewing}
           onClose={() => setPreviewing(null)}
-          onEdit={(source) => {
-            setPreviewing(null);
+          onSaveImage={(source, file) => {
             // Opened from a composer chip, the edit replaces that chip; opened
             // from a sent message, it becomes a new attachment.
             const chip = attachments.find((a) => a.uploadId && a.uploadId === source.uploadId);
-            setEditing({ source, replaceId: chip?.id ?? null });
+            if (chip) void replaceAttachment(chip.id, source.uploadId, file);
+            else void addFiles([file]);
+            requestAnimationFrame(() => draftRef.current?.focus({ preventScroll: true }));
           }}
         />
       )}
-      <ImageEditorDialog
-        hash={project.hash}
-        source={editing?.source ?? null}
-        onClose={() => setEditing(null)}
-        onSave={(file) => {
-          if (editing?.replaceId) void replaceAttachment(editing.replaceId, editing.source.uploadId, file);
-          else void addFiles([file]);
-          requestAnimationFrame(() => draftRef.current?.focus({ preventScroll: true }));
-        }}
-      />
 
       {/* shrink-0: the composer keeps its height and the message list gives
           way, so a long conversation can never squeeze the box you type in. */}
@@ -3642,7 +3622,6 @@ export function ProjectChat({ project, session, gitRepair, browserRef }: { proje
                   )
                 }
                 onPreview={setPreviewing}
-                onEdit={(file) => setEditing({ source: file, replaceId: file.id })}
                 onRemove={(file) => removeAttachment(file.id)}
               />
             }

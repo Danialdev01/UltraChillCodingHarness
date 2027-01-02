@@ -1,10 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { AlertCircleIcon, DownloadIcon, FileIcon, PencilIcon } from "lucide-react";
-import { extensionOf } from "@ucch/protocol/plain";
+import { AlertCircleIcon, DownloadIcon, FileIcon } from "lucide-react";
 
-import { ImageViewer } from "@/components/image-viewer";
+import { ImageEditor, type EditorState } from "@/components/image-editor";
 import { PdfViewer } from "@/components/pdf-viewer";
 import { CodeLinesSkeleton } from "@/components/page-skeletons";
 import { Button } from "@/components/ui/button";
@@ -44,7 +43,7 @@ export interface PreviewableAttachment {
  * none. Three mechanisms, each the safe one for its kind:
  *
  * An image goes in an `<img>`, which never runs script, so an SVG is a picture
- * and nothing else. A PDF goes to `PdfViewer`, the browser's own viewer on a
+ * and nothing else, with the tools to zoom, draw on and crop it around it. A PDF goes to `PdfViewer`, the browser's own viewer on a
  * `blob:` typed as a PDF, so the bytes cannot be read as anything else. Text
  * is fetched as a string and put in a `<pre>` -- never served as a document, which is why a
  * `.html` attachment is as safe to read as a `.txt`.
@@ -56,45 +55,80 @@ export function AttachmentPreviewDialog({
   hash,
   attachment,
   onClose,
-  onEdit,
+  onSaveImage,
 }: {
   hash: string;
   /** The attachment to show, or null when the dialog is closed. */
   attachment: PreviewableAttachment | null;
   onClose: () => void;
-  /** Opens the image editor on this attachment. Offered for images only. */
-  onEdit?: (attachment: PreviewableAttachment) => void;
+  /** Takes the edited copy of an image that was drawn on or cropped. */
+  onSaveImage: (source: PreviewableAttachment, file: File) => void;
 }) {
   const open = attachment !== null && attachment.uploadId !== null;
-  const editable = Boolean(onEdit && attachment && previewKindOf(attachment) === "image");
+  const image = attachment !== null && previewKindOf(attachment) === "image";
+  const editor = React.useRef<EditorState>("clean");
+  /** Closing was asked for with edits nowhere else: say so before dropping them. */
+  const [asking, setAsking] = React.useState(false);
+
+  function close() {
+    editor.current = "clean";
+    setAsking(false);
+    onClose();
+  }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="sm:max-w-3xl">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) return;
+        // Escape in a label drops the label, not the picture.
+        if (image && editor.current === "typing") return;
+        if (image && editor.current === "edited") setAsking(true);
+        else close();
+      }}
+    >
+      <DialogContent className={image ? "@container flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-5xl" : "sm:max-w-3xl"}>
         <DialogHeader>
-          <DialogTitle className="truncate pr-6">{attachment?.name ?? "Attachment"}</DialogTitle>
+          <DialogTitle className="truncate pr-6 leading-snug">{attachment?.name ?? "Attachment"}</DialogTitle>
           <DialogDescription>
             {attachment ? `${attachment.type || "file"} · ${formatBytes(attachment.size)}` : ""}
           </DialogDescription>
         </DialogHeader>
 
-        {/* Keyed on the upload, so opening a second attachment starts its
-            preview from scratch rather than showing the last one's state. */}
-        {attachment?.uploadId && (
-          <PreviewBody key={attachment.uploadId} hash={hash} attachment={attachment} />
+        {asking && (
+          <div role="alert" className="bg-muted flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2">
+            <p className="min-w-0 flex-1">Close without saving your edits?</p>
+            <Button variant="outline" size="sm" autoFocus onClick={() => setAsking(false)}>
+              Keep editing
+            </Button>
+            <Button variant="destructive" size="sm" onClick={close}>
+              Discard edits
+            </Button>
+          </div>
         )}
 
-        <div className="flex justify-end gap-2">
-          {editable && attachment && (
-            <Button variant="outline" size="sm" onClick={() => onEdit!(attachment)}>
-              <PencilIcon />
-              Edit
-            </Button>
-          )}
-          {attachment?.uploadId && (
-            <DownloadButton hash={hash} uploadId={attachment.uploadId} name={attachment.name} />
-          )}
-        </div>
+        {/* Keyed on the upload, so opening a second attachment starts its
+            preview from scratch rather than showing the last one's state. */}
+        {attachment?.uploadId &&
+          (image ? (
+            <ImageEditor
+              key={attachment.uploadId}
+              hash={hash}
+              source={attachment}
+              state={editor}
+              onSave={(file) => {
+                onSaveImage(attachment, file);
+                close();
+              }}
+            />
+          ) : (
+            <>
+              <PreviewBody key={attachment.uploadId} hash={hash} attachment={attachment} />
+              <div className="flex justify-end">
+                <DownloadButton hash={hash} uploadId={attachment.uploadId} name={attachment.name} />
+              </div>
+            </>
+          ))}
       </DialogContent>
     </Dialog>
   );
@@ -176,16 +210,6 @@ function PreviewBody({
           onError={() => setState("failed")}
           className="h-full w-full object-contain"
         />
-      ) : kind === "image" ? (
-        <ImageViewer
-          src={source}
-          alt={attachment.name}
-          // SVG is drawn from vectors: it stays sharp at any zoom, and the
-          // pixelation the viewer applies to a magnified bitmap would be wrong.
-          raster={extensionOf(attachment.name) !== "svg"}
-          onLoad={() => setState("ready")}
-          onError={() => setState("failed")}
-        />
       ) : (
         <PdfViewer
           src={source}
@@ -261,7 +285,7 @@ function TextPreview({ hash, uploadId }: { hash: string; uploadId: string }) {
  * copy -- so an attachment from an old conversation having gone is ordinary,
  * and worth saying plainly rather than leaving as a broken image.
  */
-function Gone({ kind }: { kind: "image" | "pdf" | "video" }) {
+export function Gone({ kind }: { kind: "image" | "pdf" | "video" }) {
   return (
     <div className="text-muted-foreground flex flex-col items-center gap-2 p-8 text-center text-sm">
       <AlertCircleIcon className="text-destructive size-5" />
