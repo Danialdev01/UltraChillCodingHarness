@@ -2,13 +2,14 @@
 
 import * as React from "react"
 import {
-  BookOpenIcon,
-  FilePlusIcon,
+  FileTextIcon,
   HouseIcon,
   KeyRoundIcon,
-  RefreshCwIcon,
+  PlusIcon,
   SearchIcon,
   SettingsIcon,
+  ShapesIcon,
+  SquarePenIcon,
   XIcon,
   type LucideIcon,
 } from "lucide-react"
@@ -21,34 +22,28 @@ import { NotePageRows } from "@/components/notes/note-tree-sidebar"
 import { NotesProvider, type NotesContextValue } from "@/components/notes/notes-context"
 import { useNoteTree } from "@/components/notes/use-note-tree"
 import { TreeRowsSkeleton } from "@/components/page-skeletons"
-import { ChevronColumn, TREE_LABEL_CLASS, TREE_SCROLLER_CLASS, useTreeFontSize } from "@/components/tree-parts"
 import { Button } from "@/components/ui/button"
 import {
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-} from "@/components/ui/sidebar"
-import { useIsMobile } from "@/hooks/use-mobile"
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { buildNoteTree, isUnder } from "@/lib/note-tree"
 import type { DocLocation } from "@/lib/panel-state"
 import { useCachedState } from "@/lib/queries/cached-state"
 import { projectQueries } from "@/lib/queries/project-data"
 import { isOwnChange, useProjectEvents, useToast } from "@/lib/realtime"
-import { DIAGRAM_KINDS } from "@/lib/sections"
+import { DIAGRAM_KINDS, type DiagramKindId } from "@/lib/sections"
 import type { Project } from "@/lib/session"
-import { treeMetricsStyle } from "@/lib/tree-font-size"
 import { cn } from "@/lib/utils"
 
 /**
  * A project's documentation in the right-hand column: its pages, its diagrams
  * and its environment variables. The column, its width and its slide belong
- * to `RightSidebar`, and the rows are the file tree's (`tree-parts.tsx`), so
- * the two feel like one sidebar with different contents. Picking anything
- * shows it where the chat was, with this still beside it. On a phone it
- * covers the page until something is picked.
+ * to `RightSidebar`, which shows the file tree in the same place. Picking
+ * anything shows it where the chat was, with this still beside it. On a phone
+ * it covers the page until something is picked.
  */
 export function DocsSidebar({ project }: { project: Project }) {
   const { mode, setMode, doc, setDoc, closeDocs } = useFilesPanel()
@@ -58,13 +53,17 @@ export function DocsSidebar({ project }: { project: Project }) {
     setDoc(next)
     setMode("docs")
   }
-  const isMobile = useIsMobile()
-  const treeFontSize = useTreeFontSize()
-  const [refreshing, setRefreshing] = React.useState(false)
   const { notes, rootId, error, refresh, createPage, movePage, deletePage } = useNoteTree(project.hash)
   const tree = React.useMemo(() => buildNoteTree(notes), [notes])
   const envQuery = projectQueries.env(project.hash)
   const [env] = useCachedState(envQuery.queryKey, envQuery.queryFn, { persist: envQuery.persist })
+  const diagramsQuery = projectQueries.diagrams(project.hash)
+  const [drawn, , refreshDiagrams, diagramsState] = useCachedState(diagramsQuery.queryKey, diagramsQuery.queryFn, { persist: diagramsQuery.persist })
+  // One just added has no file until something is drawn in it: listed while it is the one open.
+  const openKind = doc.view === "diagrams" ? (doc.diagram ?? "database") : null
+  const listed = DIAGRAM_KINDS.filter(({ id }) => drawn?.includes(id) || id === openKind)
+  const missing = DIAGRAM_KINDS.filter((kind) => !listed.includes(kind))
+  const openDiagram = (diagram: DiagramKindId) => onOpen({ noteId: doc.noteId, view: "diagrams", diagram })
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
@@ -74,7 +73,9 @@ export function DocsSidebar({ project }: { project: Project }) {
   const followed = location !== null
   useProjectEvents(project.id, (event) => {
     if (!followed && event.type === "note.changed" && !isOwnChange(event.origin)) void refresh()
-  })
+    // Drawn here, by an agent or by someone else: this tab's own saves count too.
+    if (event.type === "file.changed" && event.path.startsWith(".agent/diagrams/") && event.change !== "modified") void refreshDiagrams()
+  }, { files: true })
 
   const activeId = location?.view === "notes" ? (location.noteId ?? rootId) : null
   const onOpenRef = React.useRef(onOpen)
@@ -103,73 +104,102 @@ export function DocsSidebar({ project }: { project: Project }) {
     if (open) onOpenRef.current({ noteId: null, view: "notes" })
   }
 
-  async function reload() {
-    setRefreshing(true)
-    try {
-      await refresh()
-    } finally {
-      setRefreshing(false)
-    }
-  }
-
   return (
     <NotesProvider value={context}>
-      {/* The same two bars as the file tree, so switching between them moves nothing. */}
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b px-4">
-        <BookOpenIcon className="size-4 shrink-0" />
-        <span className="flex-1 truncate text-sm font-medium">Documentation</span>
-        <BarButton icon={RefreshCwIcon} label="Reload" spinning={refreshing} onClick={() => void reload()} />
-        <BarButton icon={XIcon} label="Close documentation" onClick={closeDocs} />
-      </div>
-      <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
-        <span className="text-muted-foreground flex-1 truncate px-2 text-xs">{project.name}</span>
-        <BarButton icon={SearchIcon} label="Search pages" onClick={() => setSearchOpen(true)} />
-        <BarButton icon={SettingsIcon} label="Documentation settings" onClick={() => setSettingsOpen(true)} />
-        <BarButton icon={FilePlusIcon} label="New page" disabled={!rootId || creating} onClick={() => void newPage()} />
+      <div className="flex shrink-0 flex-col gap-2 p-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            className="bg-muted/40 hover:bg-muted text-muted-foreground focus-visible:ring-ring flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5 text-left text-sm outline-none focus-visible:ring-2"
+          >
+            <SearchIcon className="size-4 shrink-0" />
+            Search pages
+          </button>
+          <Button variant="ghost" size="icon-sm" title="Close" aria-label="Close documentation" onClick={closeDocs}>
+            <XIcon />
+          </Button>
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-current={activeId !== null && activeId === rootId ? "page" : undefined}
+            onClick={() => onOpen({ noteId: null, view: "notes" })}
+            className={cn(ROW, "w-auto px-2.5", activeId !== null && activeId === rootId ? ACTIVE : "text-foreground")}
+          >
+            <HouseIcon className="size-4 shrink-0" />
+            <span className="font-medium">Home</span>
+          </button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground"
+            title="Documentation settings"
+            aria-label="Documentation settings"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <SettingsIcon />
+          </Button>
+        </div>
+        <SidebarRow icon={SquarePenIcon} label="New page" disabled={!rootId || creating} onClick={() => void newPage()} />
       </div>
 
-      <nav
-        aria-label="Documentation"
-        className={TREE_SCROLLER_CLASS}
-        style={{ ...treeMetricsStyle(treeFontSize), ...(isMobile && { "--tree-row-height": "40px" }) } as React.CSSProperties}
-      >
-        <Section title="Pages">
-          <DocRow
-            icon={HouseIcon}
-            label="Home"
-            active={activeId !== null && activeId === rootId}
-            onClick={() => onOpen({ noteId: null, view: "notes" })}
-          />
+      <nav aria-label="Documentation" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 pt-1 pb-4 [scrollbar-width:thin]">
+        <Section icon={FileTextIcon} title="Pages" action={<AddButton label="Add page" disabled={!rootId || creating} onClick={() => void newPage()} />}>
           {error ? (
-            <p role="alert" className="text-destructive px-2 py-1 text-xs">{error}</p>
+            <p role="alert" className={NOTHING}>{error}</p>
           ) : !tree ? (
-            <TreeRowsSkeleton rows={6} dense />
+            <TreeRowsSkeleton />
+          ) : tree.children.length === 0 ? (
+            <p className={NOTHING}>No pages yet besides Home.</p>
           ) : (
             <NotePageRows tree={tree} onCreate={createPage} onDelete={removePage} onMove={movePage} />
           )}
         </Section>
 
-        <Section title="Diagrams">
-          {DIAGRAM_KINDS.map(({ id, label }) => (
-            <DocRow
+        <Section
+          icon={ShapesIcon}
+          title="Diagrams"
+          action={
+            drawn && missing.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger render={<AddButton label="Add diagram" />} />
+                <DropdownMenuContent align="end" className="w-44">
+                  {missing.map(({ id, label }) => {
+                    const Icon = DIAGRAM_ICONS[id]
+                    return (
+                      <DropdownMenuItem key={id} onClick={() => openDiagram(id)}>
+                        <Icon /> {label}
+                      </DropdownMenuItem>
+                    )
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )
+          }
+        >
+          {listed.map(({ id, label }) => (
+            <SidebarRow
               key={id}
               icon={DIAGRAM_ICONS[id]}
               label={label}
-              active={location?.view === "diagrams" && (location.diagram ?? "database") === id}
-              onClick={() => onOpen({ noteId: doc.noteId, view: "diagrams", diagram: id })}
+              nested
+              active={location?.view === "diagrams" && openKind === id}
+              onClick={() => openDiagram(id)}
             />
           ))}
+          {!drawn && (diagramsState.error ? <p role="alert" className={NOTHING}>{diagramsState.error.message}</p> : <TreeRowsSkeleton rows={2} />)}
+          {drawn && listed.length === 0 && <p className={NOTHING}>No diagrams yet.</p>}
         </Section>
 
-        <Section title="Environment">
-          <DocRow
-            icon={KeyRoundIcon}
-            label="Environment variables"
-            count={env?.configured ? env.vars.length : undefined}
-            active={location?.view === "env"}
-            onClick={() => onOpen({ noteId: doc.noteId, view: "env" })}
-          />
-        </Section>
+        {/* One thing, so it needs no title over it. */}
+        <SidebarRow
+          icon={KeyRoundIcon}
+          label="Environment variables"
+          count={env?.configured ? env.vars.length : undefined}
+          active={location?.view === "env"}
+          onClick={() => onOpen({ noteId: doc.noteId, view: "env" })}
+        />
       </nav>
       <NoteSearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
       <NoteSettingsDialog hash={project.hash} open={settingsOpen} onOpenChange={setSettingsOpen} />
@@ -177,61 +207,83 @@ export function DocsSidebar({ project }: { project: Project }) {
   )
 }
 
-/** One of the bars' buttons, sized as the file tree's. */
-function BarButton({
+const ROW =
+  "focus-visible:ring-ring flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 max-md:h-10"
+const ACTIVE = "bg-muted text-foreground"
+/** Items start to the right of their section's title, in line with the pages' icons. */
+const NESTED = "pl-[30px]"
+const NOTHING = "text-muted-foreground py-1 pr-2 pl-[30px] text-xs"
+
+/** A titled group. The title has the accent and `action` shows on hover, so neither reads as one of the items. */
+function Section({
+  icon: Icon,
+  title,
+  action,
+  children,
+}: {
+  icon: LucideIcon
+  title: string
+  action: React.ReactNode
+  children: React.ReactNode
+}) {
+  const id = React.useId()
+  return (
+    <section aria-labelledby={id}>
+      <div className="group/title text-ucch-active flex h-7 items-center gap-1.5 pr-1 pl-2 text-xs font-semibold max-md:h-9">
+        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <h3 id={id} className="min-w-0 flex-1 truncate">{title}</h3>
+        {action}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+/** A section's plus: there on hover or focus, and always where nothing can hover. */
+function AddButton({ label, ...props }: { label: string } & React.ComponentProps<typeof Button>) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      title={label}
+      aria-label={label}
+      {...props}
+      className="opacity-0 group-hover/title:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100 max-md:size-8 max-md:opacity-100"
+    >
+      <PlusIcon />
+    </Button>
+  )
+}
+
+function SidebarRow({
   icon: Icon,
   label,
-  spinning = false,
+  count,
+  nested = false,
+  active = false,
   disabled,
   onClick,
 }: {
   icon: LucideIcon
   label: string
-  spinning?: boolean
+  count?: number
+  /** Under a section's title. */
+  nested?: boolean
+  active?: boolean
   disabled?: boolean
   onClick(): void
 }) {
   return (
-    <Button variant="ghost" size="icon" className="size-6 shrink-0 max-md:size-9" title={label} disabled={disabled} onClick={onClick}>
-      <Icon className={cn(spinning && "animate-spin")} />
-      <span className="sr-only">{label}</span>
-    </Button>
-  )
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <SidebarGroup className="p-0 pb-2">
-      <SidebarGroupLabel className={TREE_LABEL_CLASS}>{title}</SidebarGroupLabel>
-      <SidebarGroupContent>
-        <SidebarMenu>{children}</SidebarMenu>
-      </SidebarGroupContent>
-    </SidebarGroup>
-  )
-}
-
-/** A row that is not a page of the tree: it has nothing to fold, but keeps the chevron's column. */
-function DocRow({
-  icon: Icon,
-  label,
-  count,
-  active = false,
-  onClick,
-}: {
-  icon: LucideIcon
-  label: string
-  count?: number
-  active?: boolean
-  onClick(): void
-}) {
-  return (
-    <SidebarMenuItem>
-      <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} onClick={onClick}>
-        <ChevronColumn />
-        <Icon data-file-icon aria-hidden className={active ? undefined : "text-muted-foreground"} />
-        <span className="truncate">{label}</span>
-        {count !== undefined && <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums">{count}</span>}
-      </SidebarMenuButton>
-    </SidebarMenuItem>
+    <button
+      type="button"
+      disabled={disabled}
+      aria-current={active ? "page" : undefined}
+      onClick={onClick}
+      className={cn(ROW, nested && NESTED, active ? ACTIVE : "text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50")}
+    >
+      <Icon className="size-4 shrink-0" aria-hidden />
+      <span className="truncate">{label}</span>
+      {count !== undefined && <span className="ml-auto shrink-0 text-2xs tabular-nums">{count}</span>}
+    </button>
   )
 }

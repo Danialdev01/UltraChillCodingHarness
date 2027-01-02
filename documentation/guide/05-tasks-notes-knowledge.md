@@ -101,7 +101,7 @@ Notes are also Markdown files in the project's `.agent/notes` folder, so agents 
 
 ## Diagrams
 
-**Documentation → Diagrams** has one draw.io diagram of each kind: database, architecture, system flow and user flow. You edit it in draw.io, and it is saved a moment after you stop.
+**Documentation → Diagrams** has one draw.io diagram of each kind: database, architecture, system flow and user flow. You edit it in draw.io, and it is saved a moment after you stop. In a session, hover **Diagrams** in the documentation sidebar and press the plus to add one. It stays in the list once you draw something.
 
 Agents write Mermaid, and draw.io turns that into shapes. **Update with AI** has an agent redraw the diagram from the code. **Import Mermaid** replaces the drawing with the Mermaid file, for example after an agent in the chat changed it. **Undo import** brings the old drawing back.
 
